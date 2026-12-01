@@ -17,15 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""The Agent Wallet figure: the USD value of the Agent Safe and Agent Signer.
-
-What is valued: each chain's native coin, the ERC-20s the service funds the
-agent with, and on Robinhood Chain every Stock Token the registry lists.
-Funds a session moved into Polymarket are not in either wallet, so they are
-not counted. Stablecoins are $1; POL, ETH and CELO come from CoinGecko and
-Stock Tokens from Robinhood's reference price, both cached (README, "Pearl
-feed").
-"""
+"""The Agent Wallet figure: the USD value of the Agent Safe and the Agent Signer."""
 
 import logging
 import threading
@@ -37,7 +29,7 @@ import httpx
 from web3 import Web3
 
 from connect import wallet
-from connect.chains import NATIVE_ERC20_FACES, chain_info
+from connect.chains import ChainInfo, NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
@@ -279,45 +271,38 @@ def _positive(raw: t.Any, what: str) -> Decimal:
 
 
 def _registry_tokens(document: t.Any) -> list[StockToken]:
-    """Return every Stock Token the registry deploys on Robinhood Chain."""
-    tokens = []
+    """Return each Stock Token the registry deploys on Robinhood Chain, once per address.
+
+    :raises PriceUnavailable: for a document that is not the registry.
+    """
     assets = document.get("assets") if isinstance(document, dict) else None
-    for asset in assets if isinstance(assets, list) else []:
-        if not isinstance(asset, dict):
+    if not isinstance(assets, list):
+        raise PriceUnavailable("the Stock Token registry")
+    chain_id = t.cast(ChainInfo, chain_info(ROBINHOOD_CHAIN))["chain_id"]
+    tokens: dict[str, StockToken] = {}
+    for asset in assets:
+        if not isinstance(asset, dict) or not isinstance(asset.get("tokenSymbol"), str):
             continue
         for deployment in asset.get("deployments") or []:
-            if (
+            if not (
                 isinstance(deployment, dict)
-                and deployment.get("chainId") == _robinhood_chain_id()
+                and deployment.get("chainId") == chain_id
                 and isinstance(deployment.get("contractAddress"), str)
-                and isinstance(asset.get("tokenSymbol"), str)
             ):
-                try:
-                    multiplier = _multiplier(asset.get("currentMultiplier"))
-                except PriceUnavailable:
-                    logger.warning(
-                        "%s has no usable multiplier; not valued", asset["tokenSymbol"]
-                    )
-                    continue
-                tokens.append(
-                    StockToken(
-                        deployment["contractAddress"], asset["tokenSymbol"], multiplier
-                    )
+                continue
+            try:
+                multiplier = _positive(asset.get("currentMultiplier"), "multiplier")
+            except PriceUnavailable:
+                # never 1 by default: a split would misprice the holding
+                logger.warning(
+                    "%s has no usable multiplier; not valued", asset["tokenSymbol"]
                 )
-    return tokens
-
-
-def _robinhood_chain_id() -> int:
-    info = chain_info(ROBINHOOD_CHAIN)
-    assert info is not None  # nosec B101 - Connect's own chain table lists it
-    return info["chain_id"]
-
-
-def _multiplier(raw: t.Any) -> Decimal:
-    """Return a listing's multiplier; a missing one is 1, as before any split."""
-    if raw in (None, ""):
-        return Decimal(1)
-    return _positive(raw, "multiplier")
+                continue
+            address = deployment["contractAddress"]
+            tokens.setdefault(
+                address.lower(), StockToken(address, asset["tokenSymbol"], multiplier)
+            )
+    return list(tokens.values())
 
 
 def _reference_mid(symbol: str, document: t.Any) -> Decimal:

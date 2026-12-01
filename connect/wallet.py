@@ -134,11 +134,7 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
 
 
 def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
-    """Return `holder`'s balance of each token in one Multicall3 read.
-
-    A token whose balanceOf fails is left out, so one broken contract does not
-    hide the others.
-    """
+    """Return `holder`'s balance of each token in one Multicall3 read, failed reads left out."""
     data = BALANCE_OF_SELECTOR + bytes.fromhex(holder.removeprefix("0x").rjust(64, "0"))
     calls = [(Web3.to_checksum_address(token), True, data) for token in tokens]
     multicall = w3.eth.contract(

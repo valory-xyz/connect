@@ -96,9 +96,10 @@ class Token:
 class Multicall:
     """Multicall3 answering balanceOf for the tokens it knows."""
 
-    def __init__(self, balances: dict[str, int]) -> None:
-        """Initialize."""
+    def __init__(self, balances: dict[str, int], holders: dict[str, int] | None = None):
+        """Initialize; `holders` scales each holder's balance, keyed by address."""
         self.balances = balances
+        self.holders = holders
         self.functions = self
         self.calls: list = []
 
@@ -110,6 +111,9 @@ class Multicall:
             assert allow_failure is True
             assert data[:4] == wallet.BALANCE_OF_SELECTOR
             balance = self.balances.get(target.lower())
+            holder = "0x" + bytes(data[4:]).hex()[-40:]
+            if balance is not None and self.holders is not None:
+                balance *= self.holders[holder]
             if balance is None:
                 answers.append((False, b""))
             else:
@@ -301,7 +305,7 @@ def test_an_unpriceable_stock_token_keeps_the_last_figure(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None)),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, "1")),
             "https://api.robinhood.com/rhj/prices/TSLA": price,
         }
     )
@@ -411,3 +415,90 @@ def test_the_header_shows_each_figure_once_it_is_known(
     )
     assert transactions["description"]
     assert agent_wallet["description"]
+
+
+def test_each_holder_s_stock_tokens_are_read_for_that_holder(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """The safe and the signer are read once each, by their own address."""
+    holders = {SAFE.lower(): 3, account.address.lower(): 1}
+    multicall = Multicall({TSLA: ETHER}, holders)
+    w3 = ChainW3(
+        {wallet.MULTICALL3.lower(): multicall, TSLA.lower(): Token("TSLA", 18, 0)},
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, "1")),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "10", "10"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("40")
+    assert len(multicall.calls) == 2
+
+
+def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A registry that is not one is a failure; one address listed twice is one token."""
+    multicall = Multicall({TSLA: ETHER})
+    w3 = ChainW3(
+        {wallet.MULTICALL3.lower(): multicall, TSLA.lower(): Token("TSLA", 18, 0)},
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    listed = registry(
+        ("TSLA", TSLA, "1"), ("TSLA", TSLA.upper().replace("0X", "0x"), "1")
+    )
+    listed["assets"].insert(0, "junk")
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: listed,
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "10", "10"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("20")
+    fetch.answers[ROBINHOOD_ASSETS_URL] = {"error": "maintenance"}
+    valuer2 = WalletValuer(config, signer, fetch=fetch)
+    valuer2.refresh()
+    assert valuer2.usd is None
+    assert "no price for the Stock Token registry" in caplog.text
+
+
+def test_a_failed_read_logs_its_cause_without_the_url(
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An RPC error's URL and key never reach the log."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+
+    def leaky(address: str) -> int:
+        raise ConnectionError("failed: https://rpc.example/v2/secret-key")
+
+    monkeypatch.setattr(signer.w3("base").eth, "get_balance", leaky)
+    WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
+    assert "Agent Wallet value kept as it was" in caplog.text
+    assert "secret-key" not in caplog.text
+
+
+def test_the_safe_nonce_sums_every_chain_carrying_the_safe(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Chains without a safe are not read."""
+    signer, config = make_signer(
+        account,
+        store_path,
+        {
+            "base": ChainW3({SAFE: Token("", 0, 3)}),
+            "gnosis": ChainW3({SAFE: Token("", 0, 4)}),
+        },
+    )
+    config.chains["celo"] = ChainConfig(rpc_url="http://127.0.0.1:9", safe_address=None)
+    assert wallet.agent_safe_nonce(config, signer) == 7

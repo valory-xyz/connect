@@ -418,8 +418,7 @@ class Workspace:
         OCB never falls back: it was chosen for its own spending guardrails,
         and opening another harness instead would drop them unnoticed.
 
-        `prompt` is typed into a deep link's prompt box in place of the opening
-        question; a terminal harness (Codex CLI, OCB) opens without it.
+        `prompt` replaces a deep link's opening question; a terminal opens without it.
 
         :raises ValueError: on an unknown harness, or OCB on a chain without
             a chat mech;

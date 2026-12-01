@@ -42,6 +42,8 @@ ACTIVITY_LOG_FILE = "activity_log.jsonl"
 PERFORMANCE_FILE = "agent_performance.json"
 MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate to .1 beyond this
 ACTIVITY_GOAL_KEY = "activity_goal"
+MINUTES_CHANGED_KIND = "minutes_per_run_changed"
+MINUTES_RESTORED_KIND = "minutes_per_run_restored"
 # what the Pearl chat may mention that the feed does not show, as it names it
 CHAT_VISIBLE_KINDS = {
     "session_launched": "session started",
@@ -70,7 +72,7 @@ HOUSEKEEPING_KINDS = frozenset(
 )
 
 
-class ActivityLog:
+class ActivityLog:  # pylint: disable=too-many-instance-attributes
     """ActivityLog."""
 
     def __init__(self, store_path: Path, run_goal: RunGoal | None = None) -> None:
@@ -80,6 +82,8 @@ class ActivityLog:
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
         self._metrics: t.Callable[[], list[dict]] = list
         self._first_read_back = True
+        # Pearl set a target the file does not hold yet
+        self._unsaved_target = False
         self._lock = threading.Lock()
         self._count = 0
         self._last_activity: str | None = None
@@ -108,15 +112,14 @@ class ActivityLog:
         """Count."""
         return self._count
 
-    def recent_actions(self, limit: int = RECENT_ACTIONS) -> list[dict]:
-        """Return the newest sessions, transactions and mech requests, oldest first.
-
-        What the chat may mention beyond the feed's cards: when, what and on
-        which chain, never an amount. The chat's own requests are left out.
-        """
+    def recent_actions(
+        self, exclude_tool: str, limit: int = RECENT_ACTIONS
+    ) -> list[dict]:
+        """Return the newest sessions, transactions and mech requests, oldest first, no amounts."""
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
-            with self._path.open("r", encoding="utf-8") as f:
+            # the session's folder: a line may hold anything, bytes included
+            with self._path.open("r", encoding="utf-8", errors="replace") as f:
                 lines.extend(f)
         except FileNotFoundError:
             return []
@@ -125,23 +128,9 @@ class ActivityLog:
             return []
         actions: deque[dict] = deque(maxlen=limit)
         for line in lines:
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            kind = entry.get("kind") if isinstance(entry, dict) else None
-            if kind not in CHAT_VISIBLE_KINDS or entry.get("tool") == "chat":
-                continue
-            action = {
-                "at": time.strftime(
-                    TIME_FORMAT, time.gmtime(int(entry.get("timestamp", 0)))
-                ),
-                "what": CHAT_VISIBLE_KINDS[kind],
-            }
-            for key in ("chain", "harness", "tool"):
-                if entry.get(key):
-                    action[key] = entry[key]
-            actions.append(action)
+            action = _chat_visible(line, exclude_tool)
+            if action is not None:
+                actions.append(action)
         return list(actions)
 
     def _append(self, entry: dict) -> None:
@@ -173,37 +162,40 @@ class ActivityLog:
     def minutes_per_run(self) -> int:
         """Return the minutes per run in effect, as the session last left it."""
         with self._lock:
-            self._adopt_stored_target()
+            if not self._unsaved_target:
+                self._adopt_stored_target()
             return self._run_goal.target
 
     def set_minutes_per_run(self, minutes: int) -> int:
-        """Set minutes per run from Pearl; return the value it replaced.
-
-        The session's own edit of the file is adopted first, so it is neither
-        lost nor read back over this change. Audited as a change when it is one.
+        """Set minutes per run from Pearl, after adopting the session's edit; return the old value.
 
         :raises ValueError: unless `minutes` is a whole number >= 0.
         """
         check_target(minutes)
         with self._lock:
-            self._adopt_stored_target()
+            if not self._unsaved_target:
+                self._adopt_stored_target()
             previous = self._run_goal.target
             self._run_goal.set_target(minutes)
+            # until it reaches the disk, the file's older value must not win
+            self._unsaved_target = True
+            try:
+                self._write_performance(adopt=False)
+            except OSError:
+                logger.exception("could not persist minutes per run %d", minutes)
             try:
                 if minutes != previous:
                     self._append(
                         {
                             "timestamp": int(time.time()),
-                            "kind": "minutes_per_run_changed",
+                            "kind": MINUTES_CHANGED_KIND,
                             "old": previous,
                             "new": minutes,
                             "by": "pearl",
                         }
                     )
-                self._write_performance(adopt=False)
             except OSError:
-                # the new target is in effect; the next write persists it
-                logger.exception("could not persist minutes per run %d", minutes)
+                logger.exception("could not audit minutes per run %d", minutes)
             return previous
 
     def _stored_target(self) -> int | None:
@@ -242,7 +234,7 @@ class ActivityLog:
         self._run_goal.set_target(stored)
         # a boot read may hold an edit made while Connect was stopped, so it is
         # audited too, under its own kind: it may equally be an old value
-        kind = "minutes_per_run_restored" if restoring else "minutes_per_run_changed"
+        kind = MINUTES_RESTORED_KIND if restoring else MINUTES_CHANGED_KIND
         try:
             self._append(
                 {
@@ -259,7 +251,7 @@ class ActivityLog:
             )
 
     def _write_performance(self, adopt: bool = True) -> None:
-        if adopt:
+        if adopt and not self._unsaved_target:
             self._adopt_stored_target()
         payload = {
             "timestamp": int(time.time()),
@@ -272,3 +264,33 @@ class ActivityLog:
         tmp = self._performance_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         tmp.replace(self._performance_path)
+        self._unsaved_target = False
+
+
+def _chat_visible(line: str, exclude_tool: str) -> dict | None:
+    """Return one log line as the chat may see it, or None for any other or bad line."""
+    try:
+        entry = json.loads(line)
+        kind = entry.get("kind")
+        if kind not in CHAT_VISIBLE_KINDS or entry.get("tool") == exclude_tool:
+            return None
+        stamp = entry.get("timestamp")
+        if isinstance(stamp, bool) or not isinstance(stamp, int):
+            return None
+        action = {
+            "at": time.strftime(TIME_FORMAT, time.gmtime(stamp)),
+            "what": CHAT_VISIBLE_KINDS[kind],
+        }
+    except (
+        ValueError,
+        TypeError,
+        RecursionError,
+        AttributeError,
+        OverflowError,
+        OSError,
+    ):
+        return None
+    for key in ("chain", "harness", "tool"):
+        if isinstance(entry.get(key), str):
+            action[key] = entry[key]
+    return action

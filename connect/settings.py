@@ -129,9 +129,8 @@ OCB_CHAT_MECHS: dict[str, str | None] = {
     "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
     "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
 }
-# chain -> the most one Pearl chat message may pay its chat mech, in the mech's
-# payment asset base units: 10x each mech's price (0.02 xDAI on gnosis, 0.02
-# USDC elsewhere), so a repriced mech is refused before it is paid
+# chain -> the most one Pearl chat message may pay its chat mech, in its payment
+# asset's base units: 10x the price when set, so a repriced mech is refused unpaid
 CHAT_MECH_MAX_PAYMENT: dict[str, int] = {
     "gnosis": 200_000_000_000_000_000,
     "polygon": 200_000,

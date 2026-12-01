@@ -38,12 +38,12 @@ other non-aea agent. It:
      editing semantics are specced — while the `harness` preference and
      `minutes_per_run`, a whole number >= 0 applied at once, need none; `GET`
      reports `minutes_per_run` too).
-   - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
-     skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
-     [Pearl chat](#pearl-chat)
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
+   - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
+     skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
+     [Pearl chat](#pearl-chat)
    - `POST /session` (origin-gated, no token): opens an agent session in the
      configured harness (`claude_code_cli` →
      `claude-cli://open?cwd=…`, `codex_desktop` →
@@ -52,7 +52,9 @@ other non-aea agent. It:
      answers `{launched, harness, requested, reason?, error?}` — `harness` is
      the one that opened, `requested` the one it aimed for, and `reason`
      (only when nothing opened) is `not_installed`, or `install_failed` /
-     `launch_failed` for OCB. An optional `{"harness": …}`
+     `launch_failed` for OCB; `error` is then fixed words for that reason
+     (`launch_errors.LAUNCH_ERRORS`), the failure itself only in the log and
+     the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
      rewriting what the operator chose, and an optional `{"prompt": …}`
      (at most 2000 characters) is typed into the session's prompt box in
@@ -203,13 +205,15 @@ restarts. A card is `{id, ts, kind: "event", title, fields: [{label, value,
 url?}]}`, values display-ready; a chat line is `{id, ts, kind: "message",
 role, text, client_id}`. The feed starts empty when an instance updates to
 this version: nothing older is backfilled, and an older Connect with no file
-shows an empty feed.
+shows an empty feed. A card written under an action key carries it as
+`action_key`, which the server reads back at start, so a repeated report is
+dropped across a restart too.
 
 | Card | Written by | Fields |
 |---|---|---|
-| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat within the same run is ignored) | the skill's, e.g. Market (url), Side, Amount |
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry) | the skill's, e.g. Market (url), Side, Amount |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
-| Off-chain request | the server, for each session `mech_request` (not a replay) | Agent, Answer or "No answer", Paid |
+| Off-chain request | the server, for each session `mech_request`: not a `chat`-tool one (OCB's model turns), not a replay, and not a retry refused before sending (`MechReplayRefused`) | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
@@ -241,10 +245,14 @@ refreshed each time the server rewrites the file on its own (see
 `POST /api/v1/chat` (origin-gated, no token) is the middleware's chat route:
 it forwards `{text, client_id}` and passes the answer through. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
-`402 {error: "Not enough funds to send this message."}` when the Agent
-Wallet cannot pay the mech's top-up, `409` while a reply is pending, and
-`502`/`504` on any other failure, within 55 seconds — never 400/404/405,
-which the middleware reads as "no chat". Each message is a `chat` request to
+`402 {error: "Not enough funds to send this message."}` when the mech's
+top-up failed and its cause names a balance shortfall (`MechTopUpFailed`; a
+cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
+`502`, or `504` past 55 seconds, on any other failure, always in fixed words
+— never 400/404/405, which the middleware reads as "no chat". Past 55
+seconds the work runs on and the chat stays busy (409) until it ends; a paid
+request keeps its watch, a confirmed action completes, and how it ended is
+logged. Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
 paid from the Agent Safe and capped per message at `CHAT_MECH_MAX_PAYMENT`
 (10x the mech's price); a chain with no chat mech answers 502, and so does a
@@ -252,8 +260,9 @@ chain on which the pinned mech-client names no marketplace, since the request
 cannot be sent there.
 
 The chat's context is this instance only: chain, coding tool, minutes per
-run, both figures, wallet holdings, recent cards and recent sessions,
-transactions and session mech requests (no amounts). It never acts on its
+run, the Transactions figure, wallet holdings (amounts, never a USD value),
+recent cards and recent sessions, transactions and session mech requests (no
+amounts). It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in. The server holds the proposal and
 asks the user to confirm; a short "yes" (or "no") is recognised by the
@@ -737,7 +746,7 @@ above binds only a token minted from it, so an agent that can read
 |---|---|
 | `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
 | `mech` | `mech_request` |
-| `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message` |
+| `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
 Value caps are checked against the spend the call's intent declares (and its
 native `value`), which the intent gate then holds the transaction to; a capped
