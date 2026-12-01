@@ -662,11 +662,18 @@ def test_an_unreadable_or_dropped_report_answer_is_a_warning(
     assert "t1" in capsys.readouterr().err
 
 
+def unavailable() -> Exception:
+    """Return the error a 503 from /feed-event raises in the client."""
+    error = signer_client.SignerRequestError("signer returned HTTP 503: x")
+    error.status = 503
+    return error
+
+
 def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None:
     """A 503 leaves the id retryable; the server drops a repeat."""
     client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
     answers: list = [
-        signer_client.SignerRequestError("signer returned HTTP 503: x", status=503),
+        unavailable(),
         {"written": True},
     ]
 
@@ -678,7 +685,7 @@ def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None
 
     monkeypatch.setattr(client, "_post", post)
     assert client.report_action("t1", "Sold a Stock Token", []) is True
-    always = signer_client.SignerRequestError("signer returned HTTP 503: x", status=503)
+    always = unavailable()
     calls = []
 
     def down(path: str, payload: dict) -> dict:

@@ -37,7 +37,7 @@ from connect.activity import (
     STAKING_CHECKPOINT_FAILED_KIND,
     STAKING_CHECKPOINT_KIND,
 )
-from connect.chain_read import selector_of
+from connect.chain_read import selector_bytes
 from connect.config import AppConfig, StakingConfig
 from connect.guard import Guard
 from connect.safe import CHECKPOINT_SELECTOR
@@ -60,11 +60,6 @@ REQUEST_COUNT_INDEX = 1
 CHECKPOINT_DATA = "0x" + CHECKPOINT_SELECTOR
 
 
-def _selector(signature: str) -> bytes:
-    """Return a function's 4-byte selector, as bytes."""
-    return bytes.fromhex(selector_of(signature)[2:])
-
-
 def _read_block(w3: Web3) -> BlockIdentifier:
     """Return the block every read of one decision is taken at (README, "Staking")."""
     return max(w3.eth.block_number - 1, 0)
@@ -80,7 +75,7 @@ def _call(
 
 def _uint(w3: Web3, to: str, signature: str, block: BlockIdentifier) -> int:
     """Read a no-argument uint256 view."""
-    (value,) = _call(w3, to, _selector(signature), ["uint256"], block)
+    (value,) = _call(w3, to, selector_bytes(signature), ["uint256"], block)
     return value
 
 
@@ -114,7 +109,7 @@ def request_made_this_epoch(  # pylint: disable=too-many-locals
         lambda: _call(
             w3,
             checker,
-            _selector("getMultisigNonces(address)")
+            selector_bytes("getMultisigNonces(address)")
             + abi_encode(["address"], [Web3.to_checksum_address(staking.safe)]),
             ["uint256[]"],
             block,
@@ -122,7 +117,7 @@ def request_made_this_epoch(  # pylint: disable=too-many-locals
         lambda: _call(
             w3,
             contract,
-            _selector("getServiceInfo(uint256)")
+            selector_bytes("getServiceInfo(uint256)")
             + abi_encode(["uint256"], [staking.service_id]),
             ["(address,address,uint256[],uint256,uint256,uint256)"],
             block,

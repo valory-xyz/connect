@@ -207,9 +207,9 @@ middleware's `GET /api/v2/service/{id}/feed`, line by line and as-is. The
 server is its only writer (`connect/feed.py`); ids increase strictly across
 restarts. A card is `{id, ts, kind: "event", title, fields: [{label, value,
 url?}]}`, values display-ready; a chat line is `{id, ts, kind: "message",
-role, text, client_id}`. The feed starts empty when an instance updates to
-this version: nothing older is backfilled, and an older Connect with no file
-shows an empty feed. A card written under an action key carries it as
+role, text, client_id}`. The feed starts empty when an instance first runs a
+Connect that writes it: nothing older is backfilled, and a Connect with no
+file shows an empty feed. A card written under an action key carries it as
 `action_key`, which the server reads back at start, so a repeated report is
 dropped across a restart too.
 
@@ -217,7 +217,7 @@ dropped across a restart too.
 |---|---|---|
 | Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market and shares for a redeem; Token and USDG spent, or shares sold, for a Stock Token |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
-| Off-chain request | the server, for each session `mech_request` that is not a `chat`-tool one (OCB's model turns) nor a replay; a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`, a signer refusal other than a `ReplayRefused` retry), never for `MechReplayRefused`, `MechAnswerUnknown`, `MechDepositUnknown` or a spend-uncertain failure | Agent, Answer or "No answer", Paid |
+| Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns) nor a replay; a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`, a signer refusal other than a `ReplayRefused` retry), never for `MechReplayRefused`, `MechAnswerUnknown`, `MechDepositUnknown` or a spend-uncertain failure | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
@@ -242,9 +242,10 @@ native coins, the service's ERC-20s and, on Robinhood Chain, every Stock
 Token the Robinhood registry lists; stablecoins at $1, POL/ETH/CELO from
 CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
 on-chain `uiMultiplier()` (read only for held tokens), prices cached. A
-failed read or price keeps the last value; a Stock Token whose balance cannot
-be read is left out and logged. Both are refreshed every 15 seconds on their own task
-(`FIGURES_REFRESH_SECONDS`, one refresh at a time), so a slow RPC never holds
+failed read or price keeps the last value: so does a Stock Token balance read
+for only some holders, while one read for no holder is left out and logged.
+Both are refreshed on their own task every `FIGURES_REFRESH_SECONDS`, one
+refresh at a time, so a slow RPC never holds
 back the file's own rewrite. A damaged `transactions.json` is read from its
 backup (`transactions.json.bak`); without one the count is re-seeded no
 lower than the feed's own successful trade and transfer cards.
@@ -255,8 +256,8 @@ lower than the feed's own successful trade and transfer cards.
 it forwards `{text, client_id}` with no Origin and no token, and passes the
 answer through. Nothing Pearl's forward carries can tell it from another local
 process, so the gate is a budget that only a restart resets: `ChatBudget` admits
-`CHAT_MESSAGES_PER_WINDOW` messages a day and draws each top-up on as many
-capped prices, both over a rolling window, refusing past it with a 502. A
+`CHAT_MESSAGES_PER_WINDOW` messages, and top-ups up to as many capped prices,
+per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past it with a 502. A
 request carrying a bearer token is a session's, and is refused with a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
 `402 {error: "Not enough funds to send this message."}` when the mech's
@@ -290,7 +291,8 @@ per run through the same code as `PATCH /settings`, a hand-off through the
 same code as `POST /session` with `prompt`. The hand-off reply names the tool
 that actually opened (Codex CLI and OCB open blank, so the reply carries the
 request) and its `launch` field is the `POST /session` answer, so Pearl can
-raise its launch-failure alert.
+raise its launch-failure alert; a hand-off that never reached a launcher answers
+`reason: not_opened` (`launch_errors.NotOpened`).
 
 ## Codex
 

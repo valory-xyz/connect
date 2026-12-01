@@ -264,7 +264,7 @@ def _run_plan(
         if buying
         else {"label": "Amount", "value": f"{args.shares:,.4f} {args.symbol}"}
     )
-    fields = [{"label": "Token", "value": args.symbol}, amount_field]
+    fields: list[t.Any] = [{"label": "Token", "value": args.symbol}, amount_field]
     # the approvals and the swap are one trade: one card, and no Sent funds
     action_id = signer.begin_action("stocktokens")
     try:

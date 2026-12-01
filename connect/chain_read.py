@@ -195,6 +195,11 @@ def selector_of(signature: str) -> str:
     return "0x" + keccak(text=signature)[:4].hex()
 
 
+def selector_bytes(signature: str) -> bytes:
+    """Return the 4-byte selector of a function signature, as bytes."""
+    return keccak(text=signature)[:4]
+
+
 SELECTORS: dict[str, list[str]] = {}
 for _signature in dict.fromkeys(COMMON_SIGNATURES):
     SELECTORS.setdefault(selector_of(_signature), []).append(_signature)

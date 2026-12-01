@@ -1371,8 +1371,9 @@ class TestMcpTools:
             value=10**18,
             intent=pay(recipient, 10**18),
             action_id="trade-1",
+            wait_for_receipt=True,
         )
-        await tools["send_transaction"]("testchain", recipient, action_id="trade-1")
+        await tools["send_transaction"]("testchain", recipient, wait_for_receipt=True)
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         (card,) = [json.loads(line) for line in feed_lines]
         assert card["title"] == "Sent funds"
@@ -1411,13 +1412,19 @@ class TestMcpTools:
         with pytest.raises(MechNotSent):
             await tools["mech_request"]("[]", "chat", "testchain")
         assert not (store_path / "feed.jsonl").exists()
-        await tools["mech_request"]("q", "prediction", "testchain")
+        mech = "0x" + "ab" * 20
+        await tools["mech_request"]("q", "prediction", "testchain", priority_mech=mech)
         await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
         for _ in range(7):
             with pytest.raises((MechError, SignerError)):
                 await tools["mech_request"]("q", "prediction", "testchain")
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         titles = [json.loads(line)["title"] for line in feed_lines]
+        assert json.loads(feed_lines[0])["fields"] == [
+            {"label": "Agent", "value": "0xabab...abab"},
+            {"label": "Answer", "value": "42"},
+            {"label": "Paid", "value": "0 base units"},
+        ]
         assert titles == [
             "Off-chain request",
             "Off-chain request failed",  # not sent

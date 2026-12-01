@@ -235,7 +235,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        action_id: str | None = None,
         wait_for_receipt: bool = False,
         timeout: int = 60,
     ) -> dict:
@@ -243,10 +242,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
 
         `to` is the EOA's own recipient, not a call the safe makes, and the
         EOA's funds are for gas: to spend or act on-chain use safe_transaction.
-        Returns, request_id, action_id and `intent` semantics are
-        safe_transaction's; an EOA send never shows in Pearl's feed.
+        Returns, request_id and `intent` semantics are safe_transaction's;
+        an EOA send never shows in Pearl's feed.
         """
-        del action_id
         return await _dispatch(
             signer.send,
             signer,
@@ -462,24 +460,28 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
         return await asyncio.to_thread(
-            cards.track_offchain_request,
-            tool,
-            chain,
-            priority_mech,
             functools.partial(
-                mech.request,
-                prompt,
-                tool,
+                cards.track_offchain_request,
+                tool=tool,
                 chain=chain,
-                legacy_on_chain=legacy_on_chain,
-                priority_mech=priority_mech,
-                auto_deposit=auto_deposit,
-                timeout=timeout,
-                max_payment=None if max_payment is None else parse_amount(max_payment),
-                request_id=request_id,
-                request_context=request_context,
-                top_up_budget=_top_up_budget(grants, ctx),
-            ),
+                mech=priority_mech,
+                request=functools.partial(
+                    mech.request,
+                    prompt,
+                    tool,
+                    chain=chain,
+                    legacy_on_chain=legacy_on_chain,
+                    priority_mech=priority_mech,
+                    auto_deposit=auto_deposit,
+                    timeout=timeout,
+                    max_payment=(
+                        None if max_payment is None else parse_amount(max_payment)
+                    ),
+                    request_id=request_id,
+                    request_context=request_context,
+                    top_up_budget=_top_up_budget(grants, ctx),
+                ),
+            )
         )
 
     @mcp.tool(annotations=READ_ONLY)

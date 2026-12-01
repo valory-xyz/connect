@@ -50,6 +50,10 @@ USDC = "0x" + "33" * 20
 TSLA = "0x" + "44" * 20
 NVDA = "0x" + "55" * 20
 ETHER = 10**18
+# the selectors as literals, so a wrong signature in wallet.py fails here
+BALANCE_OF = bytes.fromhex("70a08231")
+UI_MULTIPLIER = bytes.fromhex("a60bf13d")
+SECRET = "secret" + "-key"  # never written whole in a line a traceback may quote
 
 
 class Call:
@@ -118,11 +122,11 @@ class Multicall:
         answers = []
         for target, allow_failure, data in calls:
             assert allow_failure is True
-            if data[:4] == wallet.UI_MULTIPLIER_SELECTOR:
+            if data[:4] == UI_MULTIPLIER:
                 multiplier = self.multipliers.get(target.lower(), 10**18)
                 answers.append((True, multiplier.to_bytes(32, "big")))
                 continue
-            assert data[:4] == wallet.BALANCE_OF_SELECTOR
+            assert data[:4] == BALANCE_OF
             balance = self.balances.get(target.lower())
             holder = "0x" + bytes(data[4:]).hex()[-40:]
             if balance is not None and self.holders is not None:
@@ -494,7 +498,7 @@ def test_a_failed_read_logs_its_cause_without_the_url(
     signer, config = make_signer(account, store_path, {"base": ChainW3({})})
 
     def leaky(address: str) -> int:
-        raise ConnectionError("failed: https://rpc.example/v2/secret-key")
+        raise ConnectionError("failed: https://rpc.example/v2/" + SECRET)
 
     monkeypatch.setattr(signer.w3("base").eth, "get_balance", leaky)
     WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
@@ -526,7 +530,7 @@ def test_a_held_stock_token_without_a_multiplier_keeps_the_last_figure(
 
     class NoMultiplier(Multicall):
         def aggregate3(self, calls: list) -> Call:
-            if calls and calls[0][2][:4] == wallet.UI_MULTIPLIER_SELECTOR:
+            if calls and calls[0][2][:4] == UI_MULTIPLIER:
                 if multiplier is None:
                     return Call([(False, b"") for _ in calls])
                 return Call([(True, (0).to_bytes(32, "big")) for _ in calls])
@@ -613,7 +617,7 @@ def test_a_stock_price_is_fetched_again_only_after_its_ttl(
     now[0] = wallet_value.PRICE_TTL_SECONDS - 1
     valuer.refresh()
     assert fetch.calls.count(price_url) == 1
-    now[0] = wallet_value.PRICE_TTL_SECONDS + 1
+    now[0] = wallet_value.PRICE_TTL_SECONDS  # the boundary itself: stale
     valuer.refresh()
     assert fetch.calls.count(price_url) == 2
 
@@ -693,6 +697,9 @@ def test_the_robinhood_facts_match_the_stock_token_skill() -> None:
     assert f'ASSETS_URL = "{wallet_value.ROBINHOOD_ASSETS_URL}"' in skill
     assert f'PRICES_URL = "{wallet_value.ROBINHOOD_PRICES_URL}"' in skill
     assert "MULTIPLIER_SCALE = Decimal(10**18)" in skill
+    assert 'SEL_UI_MULTIPLIER = selector("uiMultiplier()")' in skill
+    assert wallet.UI_MULTIPLIER_SELECTOR == UI_MULTIPLIER
+    assert wallet.BALANCE_OF_SELECTOR == BALANCE_OF
     assert wallet.MULTIPLIER_SCALE == 10**18
     robinhood = chains.chain_info("robinhood")
     assert robinhood is not None

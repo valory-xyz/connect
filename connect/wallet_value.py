@@ -33,7 +33,7 @@ from connect.chains import ChainInfo, NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
-from connect.signer_errors import cause_of
+from connect.signer_errors import logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -89,7 +89,7 @@ class _Cached(t.NamedTuple):
     value: t.Any
 
 
-class WalletValuer:
+class WalletValuer:  # pylint: disable=too-many-instance-attributes
     """Values the Agent Wallet on each refresh; keeps the last value on a failure."""
 
     def __init__(
@@ -109,6 +109,7 @@ class WalletValuer:
         self._usd: Decimal | None = None
         self._holdings: list[Holding] = []
         self._cache: dict[str, _Cached] = {}
+        self._reading = "no chain"  # the chain a refresh is reading, for its log
 
     @property
     def usd(self) -> Decimal | None:
@@ -138,8 +139,12 @@ class WalletValuer:
             logger.warning("Agent Wallet value kept as it was: no price for %s", e)
             return
         except Exception as e:  # pylint: disable=broad-exception-caught
-            # an RPC's or an HTTP API's error may carry a URL with a key
-            logger.warning("Agent Wallet value kept as it was: %s", cause_of(e))
+            # where it failed, and its cause redacted: an RPC URL may carry a key
+            logger.warning(
+                "Agent Wallet value kept as it was (reading %s): %s",
+                self._reading,
+                logged_cause(e),
+            )
             return
         with self._lock:
             self._usd = total
@@ -151,6 +156,7 @@ class WalletValuer:
             safe = chain_config.safe_address
             if not safe:
                 continue
+            self._reading = chain
             holdings.extend(self._chain_holdings(chain, (self._signer.address, safe)))
         return holdings
 
@@ -162,17 +168,18 @@ class WalletValuer:
         native = sum(w3.eth.get_balance(Web3.to_checksum_address(h)) for h in holders)
         holdings = [
             Holding(
-                chain, info["native_symbol"], _scaled(native, wallet.NATIVE_DECIMALS)
+                chain,
+                info["native_symbol"],
+                wallet.scaled(native, wallet.NATIVE_DECIMALS),
             )
         ]
         for asset in self._erc20_assets(chain):
-            total = 0
-            decimals = 18
-            for holder in holders:
-                balance, decimals = wallet.asset_balance(w3, asset, holder, chain)
-                total += balance
+            decimals = wallet.token_decimals(w3, asset, chain)
+            total = sum(
+                wallet.asset_balance(w3, asset, holder, chain)[0] for holder in holders
+            )
             symbol = wallet.token_symbol(w3, asset, chain)
-            holdings.append(Holding(chain, symbol, _scaled(total, decimals)))
+            holdings.append(Holding(chain, symbol, wallet.scaled(total, decimals)))
         if chain == ROBINHOOD_CHAIN:
             holdings.extend(self._stock_holdings(chain, holders))
         return holdings
@@ -226,7 +233,7 @@ class WalletValuer:
                 Holding(
                     chain,
                     token.symbol,
-                    _scaled(totals[token.address], decimals),
+                    wallet.scaled(totals[token.address], decimals),
                     Decimal(multiplier) / wallet.MULTIPLIER_SCALE,
                 )
             )
@@ -275,17 +282,13 @@ class WalletValuer:
         return prices
 
 
-def _scaled(amount: int, decimals: int) -> Decimal:
-    return Decimal(amount).scaleb(-decimals)
-
-
 def _positive(raw: t.Any, what: str) -> Decimal:
     """Parse a positive finite price, or raise PriceUnavailable."""
     try:
         value = Decimal(str(raw))
     except ArithmeticError as e:
         raise PriceUnavailable(what) from e
-    if isinstance(raw, bool) or not value.is_finite() or value <= 0:
+    if not value.is_finite() or value <= 0:
         raise PriceUnavailable(what)
     return value
 

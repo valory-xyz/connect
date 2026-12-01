@@ -85,10 +85,7 @@ class SignerRequestError(RuntimeError):
     an opaque "HTTP Error 400".
     """
 
-    def __init__(self, message: str, status: int | None = None) -> None:
-        """Keep the HTTP status beside the message."""
-        super().__init__(message)
-        self.status = status
+    status: int | None = None  # the HTTP status, when the signer answered one
 
 
 def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
@@ -97,9 +94,9 @@ def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
         detail = body.get("detail") or body.get("error")
     except Exception:  # pylint: disable=broad-exception-caught
         detail = None
-    raise SignerRequestError(
-        f"signer returned HTTP {e.code}: {detail or e.reason}", status=e.code
-    )
+    error = SignerRequestError(f"signer returned HTTP {e.code}: {detail or e.reason}")
+    error.status = e.code
+    raise error
 
 
 def _to_int(value: object) -> int:

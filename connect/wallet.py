@@ -26,10 +26,11 @@ import logging
 import typing as t
 from collections.abc import Collection
 from dataclasses import dataclass
+from decimal import Decimal
 
 from web3 import Web3
 
-from connect.chain_read import MULTICALL3, selector_of
+from connect.chain_read import MULTICALL3, selector_bytes
 from connect.chains import chain_info
 from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
@@ -70,8 +71,8 @@ SAFE_NONCE_ABI = [
         "outputs": [{"name": "", "type": "uint256"}],
     }
 ]
-BALANCE_OF_SELECTOR = bytes.fromhex(selector_of("balanceOf(address)")[2:])
-UI_MULTIPLIER_SELECTOR = bytes.fromhex(selector_of("uiMultiplier()")[2:])
+BALANCE_OF_SELECTOR = selector_bytes("balanceOf(address)")
+UI_MULTIPLIER_SELECTOR = selector_bytes("uiMultiplier()")
 # a native coin's decimals on every chain Connect runs on
 NATIVE_DECIMALS = 18
 MULTIPLIER_SCALE = 10**18
@@ -110,6 +111,11 @@ _symbol_cache: dict[tuple[str, str], str] = {}
 
 def _token(w3: Web3, asset: str) -> t.Any:
     return w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
+
+
+def scaled(amount: int, decimals: int) -> Decimal:
+    """Return base units as whole tokens."""
+    return Decimal(amount).scaleb(-decimals)
 
 
 def token_decimals(w3: Web3, asset: str, chain: str) -> int:
@@ -163,7 +169,7 @@ def ui_multipliers(w3: Web3, tokens: t.Sequence[str]) -> dict[str, int]:
 
 
 def agent_safe_nonce(config: AppConfig, signer: Signer) -> int:
-    """Return the transactions the Agent Safe executed, over every chain carrying it."""
+    """Return how many transactions the Agent Safe executed, over every chain carrying it."""
     return sum(
         safe_nonce(signer.w3(chain), chain_config.safe_address)
         for chain, chain_config in config.chains.items()

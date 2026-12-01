@@ -48,7 +48,7 @@ TRANSACTION_KIND = "transaction"
 SESSION_LAUNCHED_KIND = "session_launched"
 SESSION_LAUNCH_FAILED_KIND = "session_launch_failed"
 MECH_REQUEST_KIND = "mech_request"
-# what the Pearl chat may mention that the feed does not show, as it names it
+# the log lines the Pearl chat may mention, as it names them
 CHAT_VISIBLE_KINDS = {
     SESSION_LAUNCHED_KIND: "session started",
     TRANSACTION_KIND: "on-chain transaction",
