@@ -61,13 +61,19 @@ from connect.config import (
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechError, MechService
-from connect.mech_types import MechAnswerUnknown, MechReplayRefused
+from connect.mech_types import (
+    MechAnswerUnknown,
+    MechDepositUnknown,
+    MechNotSent,
+    MechReplayRefused,
+)
 from connect.run_goal import RunGoal
 from connect.server import receipts
 from connect.server.auth import AuthFailureLimiter, AuthMiddleware
 from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import Signer, SignerError, _IdempotencyCache
+from connect.signer_errors import ReplayRefused
 
 from tests.conftest import (
     FakeW3,
@@ -1379,11 +1385,19 @@ class TestMcpTools:
         store_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """One card per request, a failed one per failure; none for OCB, a replay or a refused retry."""
+        """Card a request, or a failure that surely paid nothing; nothing unknown."""
         reports: list[dict | Exception] = [
+            {"chain": "testchain", "completion": "hi"},  # OCB's model turn
+            MechNotSent("refused"),  # OCB's, failed
             {"chain": "testchain", "completion": "42", "payment": 0},
             {"chain": "testchain", "replayed": True},
-            MechError("over max_payment"),
+            MechNotSent("over max_payment"),
+            MechReplayRefused("already in flight"),
+            MechAnswerUnknown("lost", ["1"]),
+            MechDepositUnknown("0x" + "ab" * 32),
+            MechError("mech request failed: after paying"),  # spend-uncertain
+            SignerError("refused"),
+            ReplayRefused("request 'r' is already in flight; retry shortly"),
         ]
 
         def request(*args: t.Any, **kwargs: t.Any) -> dict:
@@ -1393,34 +1407,21 @@ class TestMcpTools:
             return answer
 
         monkeypatch.setattr(mech_service, "request", request)
-        chat_turns: list[dict | Exception] = [
-            {"chain": "testchain", "completion": "hi"},
-            MechError("refused"),
-        ]
-        reports[:0] = chat_turns
-        reports.append(MechReplayRefused("already in flight"))
-        reports.append(MechAnswerUnknown("lost", ["1"]))
-        reports.append(SignerError("refused"))
-        await tools["mech_request"]("[]", "chat", "testchain")  # OCB's model turn
-        with pytest.raises(MechError):
+        await tools["mech_request"]("[]", "chat", "testchain")
+        with pytest.raises(MechNotSent):
             await tools["mech_request"]("[]", "chat", "testchain")
         assert not (store_path / "feed.jsonl").exists()
         await tools["mech_request"]("q", "prediction", "testchain")
         await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
-        with pytest.raises(MechError):
-            await tools["mech_request"]("q", "prediction", "testchain")
-        with pytest.raises(MechReplayRefused):  # a refused retry gets no card
-            await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
-        with pytest.raises(MechAnswerUnknown):  # maybe paid: neither done nor failed
-            await tools["mech_request"]("q", "prediction", "testchain")
-        with pytest.raises(SignerError):  # a signer refusal is a failure
-            await tools["mech_request"]("q", "prediction", "testchain")
+        for _ in range(7):
+            with pytest.raises((MechError, SignerError)):
+                await tools["mech_request"]("q", "prediction", "testchain")
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         titles = [json.loads(line)["title"] for line in feed_lines]
         assert titles == [
             "Off-chain request",
-            "Off-chain request failed",
-            "Off-chain request failed",
+            "Off-chain request failed",  # not sent
+            "Off-chain request failed",  # the signer's refusal
         ]
 
     async def test_safe_transaction_rejects_a_negative_value(
@@ -1679,7 +1680,7 @@ class TestSignerExtras:
         thread = threading.Thread(target=first_send)
         thread.start()
         assert started.wait(timeout=10)  # original is now mid-broadcast
-        with pytest.raises(SignerError, match="already in flight"):
+        with pytest.raises(ReplayRefused, match="already in flight"):
             test_signer.send("testchain", to="0x" + "aa" * 20, request_id="dup")
         release.set()
         thread.join(timeout=10)
@@ -2221,6 +2222,21 @@ class TestMinutesPerRunFromPearl:
         activity.write_performance()
         assert _performance(store_path)["activity_goal"]["target"] == 6
         assert activity.minutes_per_run == 6
+
+    def test_a_saved_change_lets_the_session_s_next_edit_in(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """Once Pearl's value is on disk, the file is read back again."""
+        activity.write_performance()
+        activity.set_minutes_per_run(20)
+        _session_sets_target(store_path, 40)
+        assert activity.minutes_per_run == 40
+        changes = [
+            (e["old"], e["new"])
+            for e in audit_entries(store_path)
+            if e["kind"] == "minutes_per_run_changed"
+        ]
+        assert changes[-1] == (20, 40)
 
     def test_a_change_whose_audit_fails_still_stands(
         self,

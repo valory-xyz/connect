@@ -43,14 +43,8 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
 from connect.intent import AgentIntent, parse_amount, parse_tool_amount
-from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
+from connect.mech import DEFAULT_RESULT_TIMEOUT, MechService
 from connect.mech_allowances import TopUpBudget
-from connect.mech_types import (
-    CHAT_TOOL,
-    MechAnswerUnknown,
-    MechDepositUnknown,
-    MechReplayRefused,
-)
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
@@ -61,7 +55,7 @@ from connect.server.feed_cards import FeedCards
 from connect.server.receipts import mined_result, settled
 from connect.server.strict import make_tools_strict
 from connect.settings import SettingsStore
-from connect.signer import Signer, SignerError
+from connect.signer import Signer
 
 # tools that read and never sign, broadcast or pay: harnesses may run them
 # without asking the operator
@@ -252,7 +246,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         Returns, request_id, action_id and `intent` semantics are
         safe_transaction's; an EOA send never shows in Pearl's feed.
         """
-        del action_id  # the EOA's sends make no card
+        del action_id
         return await _dispatch(
             signer.send,
             signer,
@@ -467,8 +461,12 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
-        try:
-            report = await asyncio.to_thread(
+        return await asyncio.to_thread(
+            cards.track_offchain_request,
+            tool,
+            chain,
+            priority_mech,
+            functools.partial(
                 mech.request,
                 prompt,
                 tool,
@@ -481,23 +479,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 request_id=request_id,
                 request_context=request_context,
                 top_up_budget=_top_up_budget(grants, ctx),
-            )
-        except (MechReplayRefused, MechAnswerUnknown, MechDepositUnknown):
-            raise  # nothing failed that is known: no card rather than a wrong one
-        except (MechError, SignerError) as e:
-            if tool != CHAT_TOOL:
-                await asyncio.to_thread(
-                    cards.offchain_request_failed, priority_mech, str(e)
-                )
-            raise
-        if tool != CHAT_TOOL and not report.get("replayed"):
-            await asyncio.to_thread(
-                cards.offchain_request,
-                report.get("chain") or chain,
-                priority_mech,
-                report,
-            )
-        return report
+            ),
+        )
 
     @mcp.tool(annotations=READ_ONLY)
     async def mech_result(

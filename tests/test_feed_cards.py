@@ -34,11 +34,11 @@ from connect.config import AppConfig
 from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.safe import decode_transfer
 from connect.server import receipts
-from connect.server.feed_cards import FeedCards, display_amount
+from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
 
-from tests.conftest import FakeW3, feed_cards
+from tests.conftest import FakeW3, InlineExecutor, feed_cards
 
 RECIPIENT = "0x" + "ab" * 20
 TOKEN = "0x" + "33" * 20
@@ -473,7 +473,6 @@ def test_a_watched_transfer_that_reverts_is_a_failed_card(
 
 
 def test_closing_stops_a_running_watch_and_drops_queued_ones(
-    app_config: AppConfig,
     test_signer: Signer,
     fake_w3: FakeW3,
     store_path: Path,
@@ -482,10 +481,19 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     """close() returns at once; the running watch ends and the queued one never runs."""
     monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
     fake_w3.eth.receipt = None  # pending for as long as anyone waits
+    polling = threading.Event()
+    real_read = fake_w3.eth.get_transaction_receipt
+
+    def read(tx_hash: object) -> dict:
+        polling.set()
+        return real_read(tx_hash)
+
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
     feed = Feed(store_path, LifetimeCount(store_path))
     pool = ThreadPoolExecutor(max_workers=1)
     cards = FeedCards(feed, test_signer, pool)
     cards.sent("testchain", [], TX, None)
+    assert polling.wait(5)  # the watch is running
     queued = threading.Event()
     pool.submit(queued.set)
     began = time.monotonic()
@@ -494,10 +502,77 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     pool.shutdown(wait=True)  # the running watch noticed the stop
     assert time.monotonic() - began < 5
     assert not queued.is_set()
-    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
     assert not cards_on_disk(store_path)
     with pytest.raises(RuntimeError):
         cards.sent("testchain", [], TX, None)
+
+
+def test_a_receipt_that_lands_after_the_stop_writes_no_card(
+    test_signer: Signer, fake_w3: FakeW3, store_path: Path
+) -> None:
+    """A stopped server cards nothing, even a mined transfer."""
+    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+    feed = Feed(store_path, LifetimeCount(store_path))
+    held: list = []
+
+    class Later(InlineExecutor):
+        def submit(self, fn: t.Any, /, *args: t.Any, **kwargs: t.Any) -> t.Any:
+            held.append((fn, args))
+            return None
+
+    cards = FeedCards(feed, test_signer, Later())
+    cards.sent("testchain", [], TX, None)
+    cards._stop.set()  # pylint: disable=protected-access
+    fn, args = held[0]
+    fn(*args)
+    assert not cards_on_disk(store_path)
+
+
+def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
+    """Jobs run on daemon threads; after shutdown nothing runs and submits are refused."""
+    pool = DaemonPool(1)
+    done = threading.Event()
+    assert pool.submit(done.set).result(timeout=5) is None
+    assert pool.submit(lambda: 1 / 0).exception(timeout=5) is not None
+    gate = threading.Event()
+    pool.submit(gate.wait, 5)
+    later = pool.submit(done.clear)
+    pool.shutdown(wait=False, cancel_futures=True)
+    gate.set()
+    assert later.cancelled()
+    with pytest.raises(RuntimeError):
+        pool.submit(done.set)
+
+
+def test_a_transient_read_error_keeps_the_watch_going(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A read that fails is one failed poll, logged without the RPC's text."""
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
+    answers: list = [
+        ConnectionError("https://rpc.example/v2/secret-key down"),
+        ConnectionError("again"),
+        {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []},
+    ]
+
+    def read(tx_hash: object) -> dict:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sent funds"
+    assert caplog.text.count("receipt read of") == 1
+    assert "secret-key" not in caplog.text
 
 
 def test_a_signer_replay_refusal_is_not_a_failed_transfer(

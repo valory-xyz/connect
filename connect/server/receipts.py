@@ -33,6 +33,7 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound
 
 from connect.signer import Signer
+from connect.signer_errors import cause_of
 
 RECEIPT_POLL_SECONDS = 2
 MAX_RECEIPT_TIMEOUT = 300
@@ -83,15 +84,21 @@ def settled(
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
 ) -> dict | None:
-    """Poll for the receipt until it is mined, MAX_RECEIPT_TIMEOUT passes or `stop` is set."""
+    """Return the settled receipt, or None at MAX_RECEIPT_TIMEOUT or once `stop` is set."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
+    failing = False
     while not stop.is_set() and time.monotonic() < deadline:
         try:
             receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
+            return mined_result(tx_hash, receipt)
         except TransactionNotFound:
-            stop.wait(RECEIPT_POLL_SECONDS)
-            continue
-        return mined_result(tx_hash, receipt)
+            pass
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # a read error is one failed poll, as settled() treats it
+            if not failing:
+                logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
+            failing = True
+        stop.wait(RECEIPT_POLL_SECONDS)
     return None
 
 

@@ -21,19 +21,28 @@
 
 import json
 import logging
+import queue
 import threading
 import typing as t
-from concurrent.futures import Executor, ThreadPoolExecutor
+from concurrent.futures import Executor, Future
 from decimal import Decimal
 
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
-from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT
+from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT, tx_key
 from connect.mech_budget import payment_asset
+from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
 from connect.server.receipts import poll_settled
 from connect.signer import Signer
-from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
+from connect.signer_errors import (
+    ReplayRefused,
+    SendUnknown,
+    SignerError,
+    cause_of,
+    logged_cause,
+)
+from connect.wallet import NATIVE_DECIMALS
 
 logger = logging.getLogger("agent")
 
@@ -55,6 +64,59 @@ def short_address(address: str) -> str:
     return f"{address[:6]}...{address[-4:]}"
 
 
+# receipt waits at once: few, and never on the loop
+WATCHERS = 2
+
+
+class DaemonPool(Executor):
+    """A few daemon threads: a receipt wait still running never holds the process at exit."""
+
+    def __init__(self, workers: int) -> None:
+        """Start the workers."""
+        self._jobs: queue.Queue = queue.Queue()
+        self._closed = False
+        self._workers = workers
+        for index in range(workers):
+            threading.Thread(
+                target=self._work, name=f"feed-receipts-{index}", daemon=True
+            ).start()
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            future, fn, args = job
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(fn(*args))
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    future.set_exception(e)
+
+    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any
+    ) -> Future:
+        """Queue `fn(*args)`; refused once shut down."""
+        if self._closed:
+            raise RuntimeError("the receipt watcher is closed")
+        future: Future = Future()
+        self._jobs.put((future, fn, args))
+        return future
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Stop taking jobs, drop the queued ones, and let the workers end."""
+        self._closed = True
+        while cancel_futures:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                break
+            if job is not None:
+                job[0].cancel()
+        for _ in range(self._workers):
+            self._jobs.put(None)
+
+
 class FeedCards:
     """Writes the server's own cards to the feed."""
 
@@ -62,10 +124,7 @@ class FeedCards:
         """Initialize; `watcher` runs the receipt waits of sends nobody waited on."""
         self._feed = feed
         self._signer = signer
-        # few at once, never on the loop
-        self._watcher = watcher or ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="feed-receipts"
-        )
+        self._watcher = watcher or DaemonPool(WATCHERS)
         self._stop = threading.Event()
 
     def close(self) -> None:
@@ -78,7 +137,9 @@ class FeedCards:
     ) -> list[FeedEventField] | None:
         """Return a plain transfer's To and Amount, or None for any other call."""
         if not calldata_hex(data) and value > 0:
-            shown = display_amount(Decimal(value).scaleb(-18), _native_symbol(chain))
+            shown = display_amount(
+                Decimal(value).scaleb(-NATIVE_DECIMALS), _native_symbol(chain)
+            )
             return _transfer(target, shown)
         transfer = None if value else decode_transfer(data)
         if transfer is None:
@@ -91,8 +152,10 @@ class FeedCards:
             w3 = self._signer.w3(chain)
             decimals = wallet.token_decimals(w3, token, chain)
             symbol = wallet.token_symbol(w3, token, chain)
-        except Exception:  # pylint: disable=broad-exception-caught
-            logger.warning("could not read token %s on %s", token, chain, exc_info=True)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.warning(
+                "could not read token %s on %s: %s", token, chain, cause_of(e)
+            )
             return f"{amount} base units of {short_address(token)}"
         return display_amount(Decimal(amount).scaleb(-decimals), symbol)
 
@@ -140,9 +203,11 @@ class FeedCards:
                 self._settled(chain, fields, tx_hash, result["status"] == "mined")
             else:  # unknown is not failed: no card rather than a wrong one
                 logger.warning("transfer %s on %s unsettled; no card", tx_hash, chain)
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as e:  # pylint: disable=broad-exception-caught
             # a pool thread: nothing else would ever report this
-            logger.exception("could not card transfer %s on %s", tx_hash, chain)
+            logger.error(
+                "could not card transfer %s on %s: %s", tx_hash, chain, logged_cause(e)
+            )
 
     def _settled(
         self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool
@@ -154,13 +219,36 @@ class FeedCards:
         self._feed.note(
             TITLE_SENT,
             [*fields, link],
-            key=f"tx:{tx_hash.lower()}",
+            key=tx_key(tx_hash),
             failure=None if mined else REVERTED,
         )
 
     def send_failed(self, fields: list[FeedEventField], reason: str) -> None:
         """Card a transfer refused or failed before it reached the chain."""
         self._feed.note(TITLE_SENT, fields, failure=reason)
+
+    def track_offchain_request(
+        self,
+        tool: str,
+        chain: str | None,
+        mech: str | None,
+        request: t.Callable[[], dict],
+    ) -> dict:
+        """Run a session's mech request; card it, or a failure that surely paid nothing."""
+        carded = tool != CHAT_TOOL  # OCB's model turns are not requests the user made
+        try:
+            report = request()
+        except (MechNotSent, MechRefused) as e:
+            if carded:
+                self.offchain_request_failed(mech, str(e))
+            raise
+        except SignerError as e:
+            if carded and not isinstance(e, ReplayRefused):
+                self.offchain_request_failed(mech, str(e))
+            raise
+        if carded and not report.get("replayed"):
+            self.offchain_request(report.get("chain") or chain, mech, report)
+        return report
 
     def offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
@@ -182,11 +270,13 @@ class FeedCards:
             if isinstance(info, dict) and chain
             else None
         )
-        if asset is None:
+        if asset is None or chain is None:
             return f"{amount} base units"
         if asset == "native":
-            return display_amount(Decimal(amount).scaleb(-18), _native_symbol(chain))
-        return self._token_amount(t.cast(str, chain), asset, amount)
+            return display_amount(
+                Decimal(amount).scaleb(-NATIVE_DECIMALS), _native_symbol(chain)
+            )
+        return self._token_amount(chain, asset, amount)
 
     def offchain_request_failed(self, mech: str | None, reason: str) -> None:
         """Card a session's mech request that failed."""

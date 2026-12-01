@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 from web3 import Web3
 
-from connect.chain_read import MULTICALL3
+from connect.chain_read import MULTICALL3, selector_of
 from connect.chains import chain_info
 from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
@@ -70,8 +70,10 @@ SAFE_NONCE_ABI = [
         "outputs": [{"name": "", "type": "uint256"}],
     }
 ]
-BALANCE_OF_SELECTOR = bytes.fromhex("70a08231")
-UI_MULTIPLIER_SELECTOR = Web3.keccak(text="uiMultiplier()")[:4]
+BALANCE_OF_SELECTOR = bytes.fromhex(selector_of("balanceOf(address)")[2:])
+UI_MULTIPLIER_SELECTOR = bytes.fromhex(selector_of("uiMultiplier()")[2:])
+# a native coin's decimals on every chain Connect runs on
+NATIVE_DECIMALS = 18
 MULTIPLIER_SCALE = 10**18
 MULTICALL3_ABI = [
     {
@@ -130,7 +132,7 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
     """Return (balance, decimals) for a native or ERC-20 asset."""
     address = Web3.to_checksum_address(address)
     if asset.lower() == NATIVE_ASSET:
-        return w3.eth.get_balance(address), 18
+        return w3.eth.get_balance(address), NATIVE_DECIMALS
     decimals = token_decimals(w3, asset, chain)
     return _token(w3, asset).functions.balanceOf(address).call(), decimals
 

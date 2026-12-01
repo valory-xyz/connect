@@ -40,6 +40,7 @@ from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
+    ReplayRefused,
     SEND_FAILED,
     SEND_UNKNOWN,
     SendUnknown,
@@ -249,6 +250,19 @@ class TestSignerGate:
         send = test_signer.send_via_safe if via_safe else test_signer.send
         with pytest.raises(SignerError, match="needs the request id"):
             send("testchain", TOKEN, data=TOKEN_CALL, replay_only=True)
+        assert not fake_w3.eth.sent
+
+    def test_a_replay_with_no_completed_send_is_refused_as_a_replay(
+        self, test_signer: Signer, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both refusals of a spared retry are ReplayRefused: nothing was sent for it."""
+        with pytest.raises(ReplayRefused, match="since failed"):
+            test_signer.send("testchain", EOA, request_id="gone", replay_only=True)
+        monkeypatch.setattr(
+            test_signer._requests, "holds", lambda key: True
+        )  # pylint: disable=protected-access
+        with pytest.raises(ReplayRefused, match="already in flight"):
+            test_signer.send("testchain", EOA, request_id="busy", replay_only=True)
         assert not fake_w3.eth.sent
 
     def test_holds_request_keeps_the_two_paths_apart(
@@ -845,7 +859,9 @@ def test_a_retry_of_a_possibly_sent_broadcast_replays_its_hash(
     assert str(replayed.value) == str(failed.value)
     # a different call under the held id is refused as one, never handed the
     # possibly-sent hash of a transaction it did not ask for
-    with pytest.raises(SignerError, match="already used for a different call") as other:
+    with pytest.raises(
+        ReplayRefused, match="already used for a different call"
+    ) as other:
         send("testchain", target, value=2, intent=pay(target, 2), request_id="x")
     assert not isinstance(other.value, SendUnknown)
     assert len(taken) == 1

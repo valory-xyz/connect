@@ -439,10 +439,8 @@ _SHORTFALL = re.compile(
 
 def _names_a_shortfall(error: BaseException) -> bool:
     """Whether the failed top-up's cause chain says the balance was too small."""
-    return any(
-        _SHORTFALL.search(str(link)) or _SHORTFALL.search(repr(link.args))
-        for link in cause_chain(error)
-    )
+    # str() of a node's error carries its JSON-RPC dict, message included
+    return any(_SHORTFALL.search(str(link)) for link in cause_chain(error))
 
 
 def lost_answer(  # pylint: disable=too-many-arguments
