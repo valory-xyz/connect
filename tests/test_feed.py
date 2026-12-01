@@ -168,7 +168,7 @@ def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> N
 def test_an_unwritable_card_is_not_remembered_or_counted(
     store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """event raises; the key stays free and nothing is counted, so a retry writes it."""
+    """Raise on event; the key stays free and nothing is counted, so a retry writes it."""
     count = seeded(store_path, nonce=1)
     feed = Feed(store_path, count)
     (store_path / FEED_FILE).mkdir()
