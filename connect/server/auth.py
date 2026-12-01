@@ -93,8 +93,8 @@ ACTION_SCOPES: dict[str, Scope] = {
     "sign_message": "tx",
     "feed_event": "tx",
 }
-# `tx` actions that move no value, so no cap or intent applies to them: a
-# feed_event (a skill's trade card) needs a token that may trade, nothing more
+# `tx` actions no value cap applies to: sign_message has its own rule below, and
+# a feed_event (a skill's trade card) needs a token that may trade, nothing more
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
 
 

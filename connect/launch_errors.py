@@ -23,34 +23,34 @@
 class LaunchError(Exception):
     """An agent session could not be opened in the requested harness."""
 
-    # POST /session's `reason` for a launch that failed this way
+    # POST /session's `reason` and fixed `message` for a launch that failed this way
     reason = "not_installed"
+    message = (
+        "Could not open the coding tool. Is it installed? If you use another "
+        "one, change the coding tool in the agent UI."
+    )
 
 
 class InstallError(LaunchError):
     """OCB could not be installed, so no OCB session could be opened."""
 
     reason = "install_failed"
+    message = "OCB could not be installed (the cause is in Connect's log)."
+
+
+class InstallPending(InstallError):
+    """OCB is still being installed: a launch retried in a minute may open."""
+
+    reason = "install_pending"
+    message = "OCB is still being installed; retry in a minute."
 
 
 class OcbLaunchError(LaunchError):
     """OCB is installed, but no terminal would open running it."""
 
     reason = "launch_failed"
+    message = "Could not open a terminal running OCB (the cause is in Connect's log)."
 
 
 class WorkspaceNotReady(Exception):
     """The workspace a session would open into is not populated yet."""
-
-
-# what a caller is told of each failed launch, by `reason`
-LAUNCH_ERRORS = {
-    LaunchError.reason: (
-        "Could not open the coding tool. Is it installed? If you use another "
-        "one, change the coding tool in the agent UI."
-    ),
-    InstallError.reason: "OCB could not be installed (the cause is in Connect's log).",
-    OcbLaunchError.reason: (
-        "Could not open a terminal running OCB (the cause is in Connect's log)."
-    ),
-}

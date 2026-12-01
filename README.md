@@ -51,9 +51,10 @@ other non-aea agent. It:
      `claude://code/new?folder=…`, see [Codex](#codex) and [OCB](#ocb)) and
      answers `{launched, harness, requested, reason?, error?}` — `harness` is
      the one that opened, `requested` the one it aimed for, and `reason`
-     (only when nothing opened) is `not_installed`, or `install_failed` /
+     (only when nothing opened) is `not_installed`, or `install_failed`,
+     `install_pending` (OCB still installing: retry in a minute) or
      `launch_failed` for OCB; `error` is then fixed words for that reason
-     (`launch_errors.LAUNCH_ERRORS`), the failure itself only in the log and
+     (each `LaunchError` class's `message`), the failure itself only in the log and
      the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
      rewriting what the operator chose, and an optional `{"prompt": …}`
@@ -185,9 +186,12 @@ anything else is logged and overwritten with the current target. The file
 sits in `STORE_PATH`, so the user's value survives restarts. The first read of
 a process that finds a value other than the configured one is audited as
 `minutes_per_run_restored`: it may be the value from before the restart, or
-an edit the session made while Connect was stopped. The user changes it from Pearl (`PATCH /settings {"minutes_per_run"}`, from
-the Profile or the chat), which adopts any session edit first, applies at
-once and is audited as `minutes_per_run_changed` with `by: "pearl"`. When the session may
+an edit the session made while Connect was stopped. The user changes it from Pearl, on the Profile
+(`PATCH /settings {"minutes_per_run"}`) or by confirming the chat's proposal,
+both through `pearl_actions.change_minutes_per_run`: any session edit is
+adopted first, the change applies at once, and it is audited as
+`minutes_per_run_changed` with `by: "pearl"`. Until it reaches the disk, no
+write reads the file back over it. When the session may
 change it is the brief's to say
 ([`connect/assets/CLAUDE.md`](connect/assets/CLAUDE.md), "Minutes per run");
 that is instruction, not enforcement, which is why every change is audited.
@@ -211,7 +215,7 @@ dropped across a restart too.
 
 | Card | Written by | Fields |
 |---|---|---|
-| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry) | the skill's, e.g. Market (url), Side, Amount |
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market and shares for a redeem; Token and USDG spent, or shares sold, for a Stock Token |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
 | Off-chain request | the server, for each session `mech_request`: not a `chat`-tool one (OCB's model turns), not a replay, and not a retry refused before sending (`MechReplayRefused`) | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
@@ -235,20 +239,30 @@ successful trade or Sent funds card; it never goes down — and `Agent Wallet`,
 the USD value of the Agent Safe and Agent Signer (`connect/wallet_value.py`):
 native coins, the service's ERC-20s and, on Robinhood Chain, every Stock
 Token the Robinhood registry lists; stablecoins at $1, POL/ETH/CELO from
-CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the listing's
-multiplier, all cached. A failed read or price keeps the last value. Both are
-refreshed each time the server rewrites the file on its own (see
-[Run window](#run-window)).
+CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
+on-chain `uiMultiplier()` (read only for held tokens), prices cached. A
+failed read or price keeps the last value; a Stock Token whose balance cannot
+be read is left out and logged. Both are refreshed on their own task every
+`FIGURES_REFRESH_SECONDS` (one refresh at a time), so a slow RPC never holds
+back the file's own 15-second rewrite.
 
 ## Pearl chat
 
 `POST /api/v1/chat` (origin-gated, no token) is the middleware's chat route:
-it forwards `{text, client_id}` and passes the answer through. Connect
+it forwards `{text, client_id}` with no Origin and no token, and passes the
+answer through. Nothing Pearl's forward carries can tell it from another local
+process, so the gate is a budget no caller can reset: `ChatBudget` admits
+`CHAT_MESSAGES_PER_WINDOW` messages a day and draws each top-up on as many
+capped prices, both over a rolling window, refusing past it with a 502. A
+request carrying a bearer token is a session's, and is refused with a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
 `402 {error: "Not enough funds to send this message."}` when the mech's
 top-up failed and its cause names a balance shortfall (`MechTopUpFailed`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
-`502`, or `504` past 55 seconds, on any other failure, always in fixed words
+`503` when the feed cannot save the exchange (its proposal is then not held),
+and `502`, or `504` past 55 seconds or when the mech's own 45-second delivery
+wait ends with the request still pending, on any other failure, always in
+fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past 55
 seconds the work runs on and the chat stays busy (409) until it ends; a paid
 request keeps its watch, a confirmed action completes, and how it ended is
@@ -437,7 +451,7 @@ Without both, every install fails with `install_failed`. Selecting `ocb_cli`
 in `PATCH /settings` starts the install in the background and returns.
 `POST /session` with `ocb_cli` joins an install already running, or starts
 one, and waits for it at most `OCB_SESSION_WAIT_SECONDS` (240 s, inside
-Pearl's ~300 s request): past that it answers `install_failed` ("still being
+Pearl's ~300 s request): past that it answers `install_pending` ("still being
 installed") while the install goes on, so a Retry finds it done. The script
 runs as `sh install.sh <VERSION>` in STORE_PATH, in its own session, with
 stdin closed, `harness_env()` without `OCB_AGENT_SPEC` or uv's index and

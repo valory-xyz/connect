@@ -45,10 +45,13 @@ ACTIVITY_GOAL_KEY = "activity_goal"
 MINUTES_CHANGED_KIND = "minutes_per_run_changed"
 MINUTES_RESTORED_KIND = "minutes_per_run_restored"
 # what the Pearl chat may mention that the feed does not show, as it names it
+TRANSACTION_KIND = "transaction"
+SESSION_LAUNCHED_KIND = "session_launched"
+MECH_REQUEST_KIND = "mech_request"
 CHAT_VISIBLE_KINDS = {
-    "session_launched": "session started",
-    "transaction": "on-chain transaction",
-    "mech_request": "request to a specialized agent",
+    SESSION_LAUNCHED_KIND: "session started",
+    TRANSACTION_KIND: "on-chain transaction",
+    MECH_REQUEST_KIND: "request to a specialized agent",
 }
 RECENT_ACTIONS = 20
 # how the chat is told when something happened
@@ -160,7 +163,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
 
     @property
     def minutes_per_run(self) -> int:
-        """Return the minutes per run in effect, as the session last left it."""
+        """Return the minutes per run in effect: Pearl's unsaved change, else the file's."""
         with self._lock:
             if not self._unsaved_target:
                 self._adopt_stored_target()

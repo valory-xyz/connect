@@ -216,6 +216,12 @@ FIRST_PROMPT = "hi, what can you do?"
 MAX_PROMPT_CHARS = 2000
 
 
+def typed_prompt(prompt: str | None) -> str | None:
+    """Return the request to type into a session, or None for the opening question."""
+    stripped = (prompt or "").strip()
+    return stripped or None
+
+
 def desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Claude Code desktop-app deep link, opening prompt pre-filled."""
     return f"claude://code/new?folder={quote(str(store_path))}&q={quote(prompt)}"
@@ -439,7 +445,7 @@ class Workspace:
                 opened = _resolves(command) and _open_terminal(self.path, command)
             else:
                 # only order[0] can be unknown
-                url = self.deep_link(candidate, prompt or FIRST_PROMPT)
+                url = self.deep_link(candidate, typed_prompt(prompt) or FIRST_PROMPT)
                 via = url.split("?", maxsplit=1)[0]
                 opened = _open_url(url, self.path)
             if not opened:

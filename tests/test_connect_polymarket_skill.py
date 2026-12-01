@@ -42,7 +42,6 @@ import re
 import subprocess  # nosec B404 - runs the skill's own bootstrap script
 import sys
 import time
-import types
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path

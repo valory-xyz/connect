@@ -43,7 +43,7 @@ from connect import settings as settings_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.launch_errors import InstallError, LAUNCH_ERRORS, OcbLaunchError
+from connect.launch_errors import InstallError, InstallPending, OcbLaunchError
 from connect.ocb import OcbInstaller
 from connect.settings import (
     DEFAULT_HARNESS,
@@ -1220,11 +1220,21 @@ def test_selecting_ocb_starts_its_install(
     assert started == [True]  # another harness installs nothing
 
 
+WORDS = {
+    "install_failed": "OCB could not be installed (the cause is in Connect's log).",
+    "launch_failed": (
+        "Could not open a terminal running OCB (the cause is in Connect's log)."
+    ),
+    "install_pending": "OCB is still being installed; retry in a minute.",
+}
+
+
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
         (InstallError("uv download failed"), "install_failed"),
         (OcbLaunchError("no terminal"), "launch_failed"),
+        (InstallPending("still installing"), "install_pending"),
     ],
 )
 def test_ocb_session_failures_carry_their_reason(
@@ -1248,7 +1258,7 @@ def test_ocb_session_failures_carry_their_reason(
         "harness": "ocb_cli",
         "requested": "ocb_cli",
         "reason": reason,
-        "error": LAUNCH_ERRORS[reason],
+        "error": WORDS[reason],
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)

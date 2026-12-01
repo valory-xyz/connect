@@ -17,11 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""What Pearl does to this agent: open a session, change how long it runs.
-
-Shared by the HTTP routes and the Pearl chat, so both act, audit and card one
-way. `state` is the app's state.
-"""
+"""What Pearl does to the agent, shared by its routes and the chat; `state` is the app's."""
 
 import logging
 import typing as t
@@ -29,8 +25,9 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from connect import staking, workspace
+from connect.activity import SESSION_LAUNCHED_KIND
 from connect.feed import Feed, TITLE_SETTING
-from connect.launch_errors import LAUNCH_ERRORS, WorkspaceNotReady
+from connect.launch_errors import WorkspaceNotReady
 from connect.settings import HARNESS_LABELS, validate_harness
 
 logger = logging.getLogger("agent")
@@ -79,6 +76,7 @@ def launch_session(
     """
     if not state.workspace.ensure():
         raise WorkspaceNotReady(state.workspace.reason)
+    prompt = workspace.typed_prompt(prompt)
     requested = (
         validate_harness(override)
         if override is not None
@@ -87,10 +85,7 @@ def launch_session(
     state.settings_store.require_available(requested)
     _write_session_notice(state)
     try:
-        # a harness the operator may choose but nobody can open is a bug, not a
-        # server fault to 500 over: answer the caller the same way as any other
-        # unusable harness (test_every_choosable_harness_can_be_opened pins
-        # every launcher table against HARNESSES)
+        # a choosable harness nobody can open is answered like any other unusable one
         harness = state.workspace.open_session(
             requested, fallback=override is None, prompt=prompt
         )
@@ -114,12 +109,15 @@ def launch_session(
             "requested": requested,
             "reason": reason,
             # fixed words: the failure's own text, paths included, stays in the log
-            "error": LAUNCH_ERRORS[reason],
+            "error": e.message,
         }
     # both: a trail naming only the harness that opened cannot show the
     # preference the operator has silently stopped getting
     state.activity.record(
-        "session_launched", harness=harness, requested=requested, prompted=bool(prompt)
+        SESSION_LAUNCHED_KIND,
+        harness=harness,
+        requested=requested,
+        prompted=prompt is not None,
     )
     return {"launched": True, "harness": harness, "requested": requested}
 
