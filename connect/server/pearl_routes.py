@@ -35,14 +35,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from connect import staking, wallet, workspace
 from connect.server.auth import require_local_origin
 from connect.settings import validate_harness
+from connect.workspace import MAX_PROMPT_CHARS
 
 logger = logging.getLogger("agent")
 
 router = APIRouter()
 
 FUNDS_STATUS_CACHE_SECONDS = 30
-# a request handed to a session through a deep link's query string
-MAX_PROMPT_CHARS = 2000
 # how long a session launch waits on the staking reads for its reminder
 REMINDER_READ_SECONDS = 5.0
 # one worker for every launch: a read the launch gave up on keeps it, so a hung

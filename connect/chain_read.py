@@ -81,6 +81,8 @@ OTHER_SIGNATURES = (
 
 # the calls Connect's own skills make, named per contract
 MULTICALL3_SIGNATURES = ("aggregate3((address,bool,bytes)[])",)
+# deployed at the same address on every chain
+MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
 PERMIT2_SIGNATURES = (
     "permit(address,((address,uint160,uint48,uint48),address,uint256),bytes)",
     "approve(address,address,uint160,uint48)",
@@ -126,9 +128,7 @@ class KnownContract(t.NamedTuple):
 # tests/test_chain_read.py reads those files to keep the two in step.
 KNOWN_CONTRACTS: dict[str, "KnownContract"] = {
     # the same address on every chain these are deployed to
-    "0xca11bde05977b3631167028862be2a173976ca11": KnownContract(
-        "Multicall3", MULTICALL3_SIGNATURES, None
-    ),
+    MULTICALL3: KnownContract("Multicall3", MULTICALL3_SIGNATURES, None),
     "0x000000000022d473030f116ddee9f6b43ac78ba3": KnownContract(
         "Permit2", PERMIT2_SIGNATURES, None
     ),

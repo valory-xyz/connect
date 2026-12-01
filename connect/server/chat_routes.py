@@ -29,10 +29,11 @@ import logging
 import time
 import typing as t
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 
+from connect.activity import TIME_FORMAT
 from connect.chat import (
     MAX_FEED_CARDS,
     MAX_HISTORY_MESSAGES,
@@ -45,7 +46,7 @@ from connect.chat import (
     parse_completion,
     proposal_question,
 )
-from connect.feed import TRADE_TITLES
+from connect.feed import FeedWriteError, TRADE_TITLES
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.pearl_routes import WorkspaceNotReady, launch_session
@@ -109,10 +110,10 @@ def chat_context(state: t.Any) -> dict:
             for h in state.valuer.holdings()
             if h.amount
         ],
-        "now": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+        "now": time.strftime(TIME_FORMAT, time.gmtime()),
         "feed": [
             {
-                "at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(card["ts"])),
+                "at": time.strftime(TIME_FORMAT, time.gmtime(card["ts"])),
                 "card": card.get("title"),
                 "fields": {
                     f.get("label"): f.get("value") for f in card.get("fields", [])
@@ -286,11 +287,15 @@ def feed_event(body: FeedEventReport, request: Request) -> dict:
     """Write one trade card; a repeated `action_id` writes nothing."""
     state = request.app.state
     authorize_route(request, state.activity, "feed_event", {})
-    entry = state.feed.event(
-        body.title,
-        [field.model_dump(exclude_none=True) for field in body.fields],
-        key=f"action:{body.action_id}",
-        failed=body.failed,
-        reason=body.reason,
-    )
+    try:
+        entry = state.feed.event(
+            body.title,
+            [field.model_dump(exclude_none=True) for field in body.fields],
+            key=f"action:{body.action_id}",
+            failed=body.failed,
+            reason=body.reason,
+        )
+    except FeedWriteError as e:
+        # not remembered: the skill may report it again
+        raise HTTPException(status_code=503, detail=str(e)) from e
     return {"written": entry is not None}

@@ -583,6 +583,30 @@ class TestAuth:
         assert response.json()["tx_hash"].startswith("0x")
         assert len(fake_w3.eth.sent) == 1
 
+    def test_a_safe_transfer_is_one_sent_funds_card_unless_under_an_action(
+        self, client: TestClient, fake_w3: FakeW3, app_config: AppConfig
+    ) -> None:
+        """Exactly one card and +1 on the count; a skill's own move makes none."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        count = client.app.state.feed.count  # type: ignore[attr-defined]
+        count.seed(lambda: 4)
+        body = {
+            "chain": "testchain",
+            "target": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "wait_for_receipt": True,
+        }
+        for extra in ({}, {"action_id": "trade-1", "request_id": "other"}):
+            response = client.post(
+                "/safe-transaction", json={**body, **extra}, headers=auth()
+            )
+            assert response.status_code == 200
+        lines = (app_config.store_path / "feed.jsonl").read_text().splitlines()
+        (card,) = [json.loads(line) for line in lines]
+        assert card["title"] == "Sent funds"
+        assert count.value == 5
+
     def test_safe_transaction(self, client: TestClient, fake_w3: FakeW3) -> None:
         """The route names the inner call; the server composes the safe's tx."""
         response = client.post(

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from web3 import Web3
 
+from connect.chain_read import MULTICALL3
 from connect.chains import chain_info
 from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
@@ -70,7 +71,6 @@ SAFE_NONCE_ABI = [
     }
 ]
 BALANCE_OF_SELECTOR = bytes.fromhex("70a08231")
-MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
 MULTICALL3_ABI = [
     {
         "name": "aggregate3",

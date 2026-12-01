@@ -49,6 +49,8 @@ CHAT_VISIBLE_KINDS = {
     "mech_request": "request to a specialized agent",
 }
 RECENT_ACTIONS = 20
+# how the chat is told when something happened
+TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
 RECENT_SCAN_LINES = 2000
 # the agent top-up's audit kinds (README, "Agent top-up")
 AGENT_TOPUP_KIND = "agent_topup"
@@ -116,7 +118,10 @@ class ActivityLog:
         try:
             with self._path.open("r", encoding="utf-8") as f:
                 lines.extend(f)
+        except FileNotFoundError:
+            return []
         except OSError:
+            logger.exception("could not read %s", ACTIVITY_LOG_FILE)
             return []
         actions: deque[dict] = deque(maxlen=limit)
         for line in lines:
@@ -129,7 +134,7 @@ class ActivityLog:
                 continue
             action = {
                 "at": time.strftime(
-                    "%Y-%m-%d %H:%M UTC", time.gmtime(int(entry.get("timestamp", 0)))
+                    TIME_FORMAT, time.gmtime(int(entry.get("timestamp", 0)))
                 ),
                 "what": CHAT_VISIBLE_KINDS[kind],
             }

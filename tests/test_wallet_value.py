@@ -324,7 +324,7 @@ def test_a_failed_price_keeps_the_last_figure(
     prices: dict,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The figure written before stays; the log names only the error class."""
+    """The figure written before stays, and the failure is logged."""
     signer, config = make_signer(account, store_path, {"base": ChainW3({})})
     fetch = Fetch(PRICES)
     clock = iter([0.0, 1000.0])

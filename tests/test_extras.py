@@ -318,6 +318,30 @@ class TestMain:
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
 
+    def test_main_wires_the_chat_and_the_header_figures(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        served: list[StubServer],
+    ) -> None:
+        """The chat pays the instance chain's mech at its cap; the figures are written."""
+        monkeypatch.setenv(
+            "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
+        )
+        monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
+        (boot_env / "transactions.json").write_text('{"count": 3}')
+        assert main_module.main(["--password", TEST_PASSWORD]) == 0
+        state = served[0].config.app.state
+        assert (state.chat.chain, state.chat.mech, state.chat.max_payment) == (
+            "gnosis",
+            settings_module.OCB_CHAT_MECHS["gnosis"],
+            settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"],
+        )
+        performance = json.loads((boot_env / "agent_performance.json").read_text())
+        assert {"name": "Transactions", "value": "3"}.items() <= performance["metrics"][
+            0
+        ].items()
+
     @pytest.mark.usefixtures("tty_stdin")
     def test_main_password_tty_happy_path(
         self,
@@ -1340,6 +1364,15 @@ class TestMcpTools:
             return answer
 
         monkeypatch.setattr(mech_service, "request", request)
+        chat_turns: list[dict | Exception] = [
+            {"chain": "testchain", "completion": "hi"},
+            MechError("refused"),
+        ]
+        reports[:0] = chat_turns
+        await tools["mech_request"]("[]", "chat", "testchain")  # OCB's model turn
+        with pytest.raises(MechError):
+            await tools["mech_request"]("[]", "chat", "testchain")
+        assert not (store_path / "feed.jsonl").exists()
         await tools["mech_request"]("q", "prediction", "testchain")
         await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
         with pytest.raises(MechError):
@@ -2151,6 +2184,17 @@ class TestRecentActions:
     def test_a_missing_log_has_no_actions(self, activity: ActivityLog) -> None:
         """Nothing recorded yet, nothing to tell."""
         assert not activity.recent_actions()
+
+    def test_an_unreadable_log_is_logged_and_empty(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A log the chat cannot read is reported, not hidden."""
+        (store_path / "activity_log.jsonl").mkdir()
+        assert not activity.recent_actions()
+        assert "could not read activity_log.jsonl" in caplog.text
 
     def test_only_sessions_transactions_and_session_requests_are_kept(
         self, store_path: Path, activity: ActivityLog

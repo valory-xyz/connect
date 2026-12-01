@@ -108,7 +108,7 @@ def minutes_label(minutes: int) -> str:
 
 
 def _setting_card(state: t.Any, setting: str, value: str) -> None:
-    state.feed.event(
+    state.feed.note(
         TITLE_SETTING,
         [
             {"label": "Setting", "value": setting},

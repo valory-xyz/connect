@@ -32,11 +32,10 @@ import threading
 import typing as t
 
 from connect.run_goal import check_target
+from connect.workspace import MAX_PROMPT_CHARS
 
 MINUTES_PER_RUN = "minutes_per_run"
 OPEN_SESSION = "open_session"
-# what a hand-off may type into a session: the deep link's query string bounds it
-MAX_HANDOFF_PROMPT_CHARS = 2000
 MAX_HISTORY_MESSAGES = 12
 MAX_FEED_CARDS = 30
 
@@ -169,7 +168,7 @@ def _proposal(action: t.Any) -> Proposal | None:
             return None
     prompt = action.get("prompt")
     if action.get("type") == OPEN_SESSION and isinstance(prompt, str):
-        prompt = prompt.strip()[:MAX_HANDOFF_PROMPT_CHARS]
+        prompt = prompt.strip()[:MAX_PROMPT_CHARS]
         return Proposal(OPEN_SESSION, prompt=prompt) if prompt else None
     return None
 

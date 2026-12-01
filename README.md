@@ -207,7 +207,7 @@ shows an empty feed.
 
 | Card | Written by | Fields |
 |---|---|---|
-| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat is ignored) | the skill's, e.g. Market (url), Side, Amount |
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat within the same run is ignored) | the skill's, e.g. Market (url), Side, Amount |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
 | Off-chain request | the server, for each session `mech_request` (not a replay) | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
@@ -233,7 +233,8 @@ native coins, the service's ERC-20s and, on Robinhood Chain, every Stock
 Token the Robinhood registry lists; stablecoins at $1, POL/ETH/CELO from
 CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the listing's
 multiplier, all cached. A failed read or price keeps the last value. Both are
-refreshed every 15 seconds with the file.
+refreshed each time the server rewrites the file on its own (see
+[Run window](#run-window)).
 
 ## Pearl chat
 
@@ -246,9 +247,9 @@ Wallet cannot pay the mech's top-up, `409` while a reply is pending, and
 which the middleware reads as "no chat". Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
 paid from the Agent Safe and capped per message at `CHAT_MECH_MAX_PAYMENT`
-(10x the mech's price); a chain with no chat mech answers 502. The pinned
-mech-client names no marketplace on arbitrum_one or celo yet, so a chat
-request there fails until a release that does.
+(10x the mech's price); a chain with no chat mech answers 502, and so does a
+chain on which the pinned mech-client names no marketplace, since the request
+cannot be sent there.
 
 The chat's context is this instance only: chain, coding tool, minutes per
 run, both figures, wallet holdings, recent cards and recent sessions,
@@ -593,9 +594,8 @@ never move. An EOA that cannot pay the gas fails the send at estimation, which
 costs nothing. A top-up that is mined successfully is audited as
 `agent_topup`; one that is refused, fails to send, reverts or is not mined in
 time, as `agent_topup_failed`. Those two entries are the top-up's whole audit:
-it is not a `transaction`, `send_failed` or `blocked` entry, it does not count
-towards the `transactions` metric in `agent_performance.json`, and it never
-becomes its `last_activity`. In restricted mode the send passes through a
+it is not a `transaction`, `send_failed` or `blocked` entry, and it never
+becomes `last_activity` in `agent_performance.json`. In restricted mode the send passes through a
 one-shot allowance for exactly that transfer, capped at the amount sent.
 
 `GET /funds-status` reports each entry's deficit as funds-manager does:

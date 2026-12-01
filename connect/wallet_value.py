@@ -41,6 +41,7 @@ from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
+from connect.signer_errors import cause_of
 
 logger = logging.getLogger("agent")
 
@@ -48,7 +49,6 @@ STABLE_SYMBOLS = frozenset({"USDC", "USDC.E", "USDCE", "PUSD", "USDG", "XDAI", "
 COINGECKO_IDS = {"POL": "polygon-ecosystem-token", "ETH": "ethereum", "CELO": "celo"}
 COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
 ROBINHOOD_CHAIN = "robinhood"
-ROBINHOOD_CHAIN_ID = 4663
 ROBINHOOD_ASSETS_URL = "https://api.robinhood.com/rhj/assets"
 ROBINHOOD_PRICES_URL = "https://api.robinhood.com/rhj/prices/{symbol}"
 PRICE_TTL_SECONDS = 300.0
@@ -143,10 +143,12 @@ class WalletValuer:
                 (h.amount * self._price(h) for h in holdings if h.amount),
                 Decimal(0),
             )
+        except PriceUnavailable as e:
+            logger.warning("Agent Wallet value kept as it was: no price for %s", e)
+            return
         except Exception as e:  # pylint: disable=broad-exception-caught
-            # balances and prices come from RPCs and HTTP APIs, whose errors
-            # may carry a URL with a key: their class is enough here
-            logger.warning("Agent Wallet value kept as it was: %s", type(e).__name__)
+            # an RPC's or an HTTP API's error may carry a URL with a key
+            logger.warning("Agent Wallet value kept as it was: %s", cause_of(e))
             return
         with self._lock:
             self._usd = total
@@ -286,7 +288,7 @@ def _registry_tokens(document: t.Any) -> list[StockToken]:
         for deployment in asset.get("deployments") or []:
             if (
                 isinstance(deployment, dict)
-                and deployment.get("chainId") == ROBINHOOD_CHAIN_ID
+                and deployment.get("chainId") == _robinhood_chain_id()
                 and isinstance(deployment.get("contractAddress"), str)
                 and isinstance(asset.get("tokenSymbol"), str)
             ):
@@ -303,6 +305,12 @@ def _registry_tokens(document: t.Any) -> list[StockToken]:
                     )
                 )
     return tokens
+
+
+def _robinhood_chain_id() -> int:
+    info = chain_info(ROBINHOOD_CHAIN)
+    assert info is not None  # nosec B101 - Connect's own chain table lists it
+    return info["chain_id"]
 
 
 def _multiplier(raw: t.Any) -> Decimal:

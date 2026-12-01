@@ -392,3 +392,18 @@ def test_a_failed_offchain_request_is_a_failed_card(
         {"label": "Agent", "value": "Any"},
         {"label": "Reason", "value": "price above max_payment"},
     ]
+
+
+def test_a_watched_transfer_that_cannot_be_carded_is_logged(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure on the watcher's thread is reported, never lost."""
+    fake_w3.eth.receipt = {}  # no status to read
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    assert not cards_on_disk(store_path)
+    assert "could not card transfer" in caplog.text

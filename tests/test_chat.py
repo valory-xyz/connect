@@ -407,11 +407,19 @@ def test_a_slow_mech_answers_before_the_middleware_gives_up(
         release.wait(5)
         return answer("late", {"type": "minutes_per_run", "minutes": 1})
 
-    fake_mech.answers.append(slow)
+    answered = threading.Event()
+
+    def slow_then_done() -> dict:
+        try:
+            return slow()
+        finally:
+            answered.set()
+
+    fake_mech.answers.append(slow_then_done)
     response = say(client, "hi")
     release.set()
     assert response.status_code == 504
-    time.sleep(0.1)
+    assert answered.wait(5)
     assert client.app.state.chat.pending is None  # type: ignore[attr-defined]
 
 
@@ -473,6 +481,17 @@ def test_a_trade_card_may_link_its_market(client: TestClient, store_path: Path) 
     )
     (card,) = feed(store_path)
     assert card["fields"] == [link]
+
+
+def test_a_report_the_feed_cannot_take_is_503_and_can_be_retried(
+    client: TestClient, store_path: Path
+) -> None:
+    """Not remembered and not counted: the skill's retry writes it."""
+    (store_path / FEED_FILE).mkdir()
+    assert client.post("/feed-event", json=report(), headers=AUTH).status_code == 503
+    (store_path / FEED_FILE).rmdir()
+    retried = client.post("/feed-event", json=report(), headers=AUTH)
+    assert retried.json() == {"written": True}
 
 
 def test_a_failed_trade_is_a_failed_card(client: TestClient, store_path: Path) -> None:

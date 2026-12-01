@@ -212,6 +212,8 @@ def load_ui_bundle() -> dict[str, bytes] | None:
 # operator's own opening question, not something we sent. The brief tells the
 # agent how to answer it: with a short, concrete tour of what it can be asked.
 FIRST_PROMPT = "hi, what can you do?"
+# the most a caller may type into a session: a deep link carries it in its URL
+MAX_PROMPT_CHARS = 2000
 
 
 def desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:

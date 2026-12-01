@@ -39,7 +39,7 @@ from connect.chains import chain_info, explorer_tx_url
 from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT
 from connect.safe import calldata_hex
 from connect.signer import Signer
-from connect.signer_errors import SendUnknown, SignerError
+from connect.signer_errors import SendUnknown, SignerError, cause_of
 
 logger = logging.getLogger("agent")
 
@@ -161,11 +161,17 @@ class FeedCards:
             receipt = self._signer.w3(chain).eth.wait_for_transaction_receipt(
                 HexBytes(tx_hash), timeout=RECEIPT_WAIT_SECONDS
             )
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as e:  # pylint: disable=broad-exception-caught
             # unknown is not failed: no card rather than a wrong one
-            logger.warning("no receipt for transfer %s; no card written", tx_hash)
+            logger.warning(
+                "no receipt for transfer %s; no card written: %s", tx_hash, cause_of(e)
+            )
             return
-        self._settled(chain, fields, tx_hash, receipt["status"] == 1)
+        try:
+            self._settled(chain, fields, tx_hash, receipt["status"] == 1)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # a pool thread: nothing else would ever report this
+            logger.exception("could not card transfer %s", tx_hash)
 
     def _settled(
         self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool
@@ -174,7 +180,7 @@ class FeedCards:
         url = explorer_tx_url(chain, tx_hash)
         if url is not None:
             link["url"] = url
-        self._feed.event(
+        self._feed.note(
             TITLE_SENT,
             [*fields, link],
             key=f"tx:{tx_hash.lower()}",
@@ -184,20 +190,20 @@ class FeedCards:
 
     def send_failed(self, fields: list[FeedEventField], reason: str) -> None:
         """Card a transfer refused or failed before it reached the chain."""
-        self._feed.event(TITLE_SENT, fields, failed=True, reason=reason)
+        self._feed.note(TITLE_SENT, fields, failed=True, reason=reason)
 
     def offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request from the report it was answered with."""
-        self._feed.event(TITLE_OFFCHAIN, _request_fields(chain, mech, report))
+        self._feed.note(TITLE_OFFCHAIN, _request_fields(chain, mech, report))
 
     def offchain_request_failed(self, mech: str | None, reason: str) -> None:
         """Card a session's mech request that failed."""
         fields: list[FeedEventField] = [
             {"label": "Agent", "value": short_address(mech) if mech else "Any"}
         ]
-        self._feed.event(
+        self._feed.note(
             TITLE_OFFCHAIN, fields, failed=True, reason=reason[:MAX_ANSWER_CHARS]
         )
 

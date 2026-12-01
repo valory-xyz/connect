@@ -34,6 +34,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 
 from connect.private_files import write_private
+from connect.signer_errors import cause_of
 
 logger = logging.getLogger("agent")
 
@@ -67,6 +68,10 @@ FAILED_TITLES = {
 REASON_LABEL = "Reason"
 # how many action keys a restart-free run remembers, to drop a repeated report
 MAX_SEEN_KEYS = 4096
+
+
+class FeedWriteError(Exception):
+    """A card could not be written to feed.jsonl."""
 
 
 class FeedEventField(t.TypedDict, total=False):
@@ -111,7 +116,7 @@ class LifetimeCount:
         with self._lock:
             return None if self._state is None else int(self._state["count"])
 
-    def seed(self, read_nonce: t.Callable[[], int]) -> None:
+    def seed(self, read_nonce: t.Callable[[], int], chains: str = "its chains") -> None:
         """Seed the count from `read_nonce()` unless it holds one; retried by the caller.
 
         A failed read leaves the count unseeded, so no figure is written until
@@ -123,7 +128,11 @@ class LifetimeCount:
         try:
             nonce = int(read_nonce())
         except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.warning("could not read the safe's nonce to seed the count: %s", e)
+            logger.warning(
+                "could not read the Agent Safe's nonce on %s to seed the count: %s",
+                chains,
+                cause_of(e),
+            )
             return
         with self._lock:
             if self._state is not None:
@@ -183,13 +192,15 @@ class Feed:
             last = int(time.time())
         return last
 
-    def _append(self, *entries: dict) -> None:
+    def _append(self, *entries: dict) -> bool:
+        """Append `entries`; return False, logged, when the disk refused them."""
         try:
             with self._path.open("a", encoding="utf-8") as f:
                 f.write("".join(json.dumps(e) + "\n" for e in entries))
         except OSError:
-            # what happened stands; Pearl just does not see it
             logger.exception("could not write to %s", FEED_FILE)
+            return False
+        return True
 
     def _entry(self, kind: str, **fields: t.Any) -> dict:
         entry = {"id": self._next_id, "ts": int(time.time()), "kind": kind, **fields}
@@ -209,14 +220,13 @@ class Feed:
 
         A failed card takes the action's "failed" title and a Reason field. A
         successful card whose title counts adds one to the Transactions count.
+
+        :raises FeedWriteError: when the card could not be written; its key
+            is not remembered and nothing is counted, so a retry can write it.
         """
         with self._lock:
-            if key is not None:
-                if key in self._seen:
-                    return None
-                self._seen[key] = None
-                if len(self._seen) > MAX_SEEN_KEYS:
-                    self._seen.popitem(last=False)
+            if key is not None and key in self._seen:
+                return None
             shown = list(fields)
             if failed:
                 shown.append({"label": REASON_LABEL, "value": reason or "Unknown"})
@@ -225,10 +235,31 @@ class Feed:
                 title=FAILED_TITLES.get(title, f"{title} failed") if failed else title,
                 fields=shown,
             )
-            self._append(entry)
+            if not self._append(entry):
+                raise FeedWriteError(f"could not write to {FEED_FILE}")
+            if key is not None:
+                self._seen[key] = None
+                if len(self._seen) > MAX_SEEN_KEYS:
+                    self._seen.popitem(last=False)
         if not failed and title in COUNTED_TITLES:
             self._count.add_one()
         return entry
+
+    def note(
+        self,
+        title: str,
+        fields: list[FeedEventField],
+        **kwargs: t.Any,
+    ) -> dict | None:
+        """Write one card as `event` does, for an action that already stands.
+
+        A write failure is logged and the card dropped: what happened is not
+        undone because Pearl cannot be shown it.
+        """
+        try:
+            return self.event(title, fields, **kwargs)
+        except FeedWriteError:
+            return None
 
     def exchange(
         self, text: str, client_id: str, reply: str, **reply_fields: t.Any
@@ -256,7 +287,10 @@ class Feed:
                         continue
                     if isinstance(entry, dict):
                         lines.append(entry)
+        except FileNotFoundError:
+            return []
         except OSError:
+            logger.exception("could not read %s", FEED_FILE)
             return []
         return list(lines)
 

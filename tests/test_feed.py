@@ -29,6 +29,7 @@ from connect.feed import (
     FEED_FILE,
     Feed,
     FeedEventField,
+    FeedWriteError,
     LIFETIME_COUNT_FILE,
     LifetimeCount,
     TITLE_BOUGHT,
@@ -164,14 +165,31 @@ def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> N
     assert reply["id"] == message["id"] + 1
 
 
-def test_an_unwritable_feed_never_fails_the_action(
+def test_an_unwritable_card_is_not_remembered_or_counted(
     store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """What happened stands; the failure is logged."""
+    """event raises; the key stays free and nothing is counted, so a retry writes it."""
+    count = seeded(store_path, nonce=1)
+    feed = Feed(store_path, count)
+    (store_path / FEED_FILE).mkdir()
+    with pytest.raises(FeedWriteError):
+        feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
+    assert count.value == 1
+    assert feed.note(TITLE_BOUGHT, AMOUNT, key="a1") is None  # logged, not raised
+    assert "could not write" in caplog.text
+    (store_path / FEED_FILE).rmdir()
+    assert feed.event(TITLE_BOUGHT, AMOUNT, key="a1") is not None
+    assert count.value == 2
+
+
+def test_an_unreadable_feed_is_logged_when_read(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """recent() reports a feed it cannot read instead of hiding it."""
     feed = Feed(store_path, seeded(store_path))
     (store_path / FEED_FILE).mkdir()
-    assert feed.event(TITLE_SETTING, []) is not None
-    assert "could not write" in caplog.text
+    assert not feed.recent(3)
+    assert "could not read feed.jsonl" in caplog.text
 
 
 def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> None:
@@ -208,9 +226,9 @@ def test_a_failed_nonce_read_leaves_the_count_unseeded(
     def fails() -> int:
         raise ConnectionError("rpc down")
 
-    count.seed(fails)
+    count.seed(fails, "gnosis")
     assert count.value is None
-    assert "could not read the safe's nonce" in caplog.text
+    assert "Agent Safe's nonce on gnosis" in caplog.text
     count.seed(lambda: 2)
     assert count.value == 2
 
