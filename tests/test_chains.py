@@ -86,3 +86,12 @@ def test_wallet_overview_reports_chain_info(
     assert entry["native_symbol"] == "CELO"
     assert entry["marketplace"] is False
     assert entry["facilitator"] is False
+
+
+def test_every_supported_chain_links_its_explorer() -> None:
+    """A transaction link exists for every chain Connect lists, in any case."""
+    assert set(chains.EXPLORERS) == set(chains.SUPPORTED_CHAINS)
+    assert (
+        chains.explorer_tx_url("Celo", "0xabc") == "https://celoscan.io/tx/0xabc"
+    )
+    assert chains.explorer_tx_url("unknown", "0xabc") is None

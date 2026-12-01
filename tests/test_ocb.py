@@ -177,11 +177,22 @@ def test_the_deployed_chat_mechs_ship() -> None:
         "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
         "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
         "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
+        "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+        "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
     }
     for mech in settings_module.OCB_CHAT_MECHS.values():
         assert Web3.is_checksum_address(mech)
     assert settings_module.HARNESSES[-1] == HARNESS_OCB_CLI
     assert DEFAULT_HARNESS != HARNESS_OCB_CLI
+
+
+def test_every_chat_mech_carries_a_per_message_cap() -> None:
+    """The Pearl chat pays each chain's chat mech at most 10x its price."""
+    assert set(settings_module.CHAT_MECH_MAX_PAYMENT) == set(
+        settings_module.OCB_CHAT_MECHS
+    )
+    assert settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"] == 10 * 2 * 10**16
+    assert settings_module.CHAT_MECH_MAX_PAYMENT["celo"] == 10 * 20_000
 
 
 @pytest.mark.parametrize(

@@ -60,6 +60,19 @@ _CHAINS: dict[str, tuple[int, str]] = {
     "robinhood": (4663, "ETH"),
 }
 
+# chain -> block explorer, for the transaction link on a feed card
+EXPLORERS: dict[str, str] = {
+    "arbitrum_one": "https://arbiscan.io",
+    "base": "https://basescan.org",
+    "celo": "https://celoscan.io",
+    "ethereum": "https://etherscan.io",
+    "gnosis": "https://gnosis.blockscout.com",
+    "mode": "https://explorer.mode.network",
+    "optimism": "https://optimistic.etherscan.io",
+    "polygon": "https://polygonscan.com",
+    "robinhood": "https://robinhoodchain.blockscout.com",
+}
+
 # Chains whose native coin also has an ERC-20 face (Celo's CELO): a transfer
 # through the face logs its own Transfer, while a plain native send logs only
 # the synthetic one eth_simulateV1 emits, so the gate counts both as native.
@@ -117,6 +130,12 @@ def supported_chains() -> dict[str, ChainInfo]:
 
 
 SUPPORTED_CHAINS: dict[str, ChainInfo] = supported_chains()
+
+
+def explorer_tx_url(chain: str, tx_hash: str) -> str | None:
+    """Return the explorer page of `tx_hash` on `chain`, or None for an unknown chain."""
+    base = EXPLORERS.get(chain.lower())
+    return None if base is None else f"{base}/tx/{tx_hash}"
 
 
 def chain_info(chain: str) -> ChainInfo | None:

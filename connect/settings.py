@@ -118,6 +118,20 @@ OCB_CHAT_MECHS: dict[str, str | None] = {
     "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
     "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
     "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
+    "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+    "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+}
+# chain -> the most one Pearl chat message may pay its chat mech, in the mech's
+# payment asset base units: 10x each mech's price (0.02 xDAI on gnosis, 0.02
+# USDC elsewhere), so a repriced mech is refused before it is paid
+CHAT_MECH_MAX_PAYMENT: dict[str, int] = {
+    "gnosis": 200_000_000_000_000_000,
+    "polygon": 200_000,
+    "robinhood": 200_000,
+    "base": 200_000,
+    "optimism": 200_000,
+    "arbitrum_one": 200_000,
+    "celo": 200_000,
 }
 # the only reasons GET /settings may give; connect-ui renders each one
 UnavailableReason = t.Literal["windows_unsupported", "model_unavailable"]

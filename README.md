@@ -332,7 +332,7 @@ safe) has a chat mech: `OCB_CHAT_MECH_<CHAIN>` if set (e.g.
 `OCB_CHAT_MECH_GNOSIS=0x...`, a QA override Pearl never sets; anything but an
 address is a configuration error), else that chain's entry in
 `OCB_CHAT_MECHS` (`connect/settings.py`), which ships the deployed chat mech
-for gnosis, polygon, robinhood, base and optimism (a `None` entry would mean
+for gnosis, polygon, robinhood, base, optimism, arbitrum_one and celo (a `None` entry would mean
 no confirmed chat mech on that chain). `__main__.resolve_ocb_mech` resolves it once at boot, and both
 this rule and the launch line read that value. When it finds none it logs
 why: no single chain carries a safe, or the instance chain has no confirmed
