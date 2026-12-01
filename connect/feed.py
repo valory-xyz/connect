@@ -62,7 +62,7 @@ FAILED_TITLES = {
 REASON_LABEL = "Reason"
 # the card's action key, kept on its line so a restart still drops a repeat
 KEY_FIELD = "action_key"
-# how many action keys a restart-free run remembers, to drop a repeated report
+# how many of the newest action keys are kept, and read back at start
 MAX_SEEN_KEYS = 4096
 
 
@@ -79,7 +79,7 @@ class FeedEventField(t.TypedDict, total=False):
 
 
 class LifetimeCount:
-    """Successful trade and transfer cards since the instance was first started."""
+    """The Agent Safe's nonce when first seeded, plus one per successful trade or transfer card."""
 
     def __init__(self, store_path: Path) -> None:
         """Load the saved count, if any."""
@@ -247,18 +247,23 @@ class Feed:
         self,
         title: str,
         fields: list[FeedEventField],
-        **kwargs: t.Any,
+        *,
+        key: str | None = None,
+        failure: str | None = None,
     ) -> dict | None:
         """Write one card as `event` does; a write failure is logged, not raised."""
         try:
-            return self.event(title, fields, **kwargs)
+            return self.event(title, fields, key=key, failure=failure)
         except FeedWriteError:
             return None
 
     def exchange(
         self, text: str, client_id: str, reply: str, *, launch: dict | None = None
     ) -> tuple[dict, dict]:
-        """Write a user message and the agent's reply to it, together."""
+        """Write a user message and the agent's reply to it, together.
+
+        :raises FeedWriteError: neither line was written.
+        """
         answer_fields: dict[str, t.Any] = {
             "role": "agent",
             "text": reply,
@@ -271,7 +276,8 @@ class Feed:
                 "message", {"role": "user", "text": text, "client_id": client_id}
             )
             answer = self._entry("message", answer_fields)
-            self._append(message, answer)
+            if not self._append(message, answer):
+                raise FeedWriteError(f"could not write to {FEED_FILE}")
         return message, answer
 
     def recent(self, limit: int) -> list[dict]:

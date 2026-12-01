@@ -27,19 +27,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 
-from connect.chat import (
-    ChatFailed,
-    ChatFailure,
-    DECLINED,
-    TIMED_OUT,
-    ask,
-    carry_out,
-    is_confirm,
-    is_decline,
-)
+from connect.chat import BUSY, ChatFailed, ChatFailure, TIMED_OUT, TOKENED, respond
 from connect.feed import FeedWriteError, TRADE_TITLES
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.strict import StrictBody
+from connect.signer_errors import logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -48,8 +40,10 @@ feed_router = APIRouter()
 
 # the middleware gives up at 60 s: answer before it does
 CHAT_TIMEOUT_SECONDS = 55.0
-CHAT_BUSY = "A reply to your last message is still pending."
 MAX_MESSAGE_CHARS = 4000
+UNRECORDED = ChatFailure(503, "The answer could not be saved. Try again.")
+
+T = t.TypeVar("T")
 
 
 class ChatMessage(StrictBody):
@@ -63,70 +57,61 @@ def _error(failure: ChatFailure) -> JSONResponse:
     return JSONResponse(status_code=failure.status, content={"error": failure.words})
 
 
-async def _answer(
-    agent: t.Any, client_id: str, what: str, work: t.Callable[[], t.Any]
-) -> t.Any:
-    """Run `work` off the loop; the chat stays busy until it really finishes.
+def _runner(
+    agent: t.Any, client_id: str
+) -> t.Callable[[t.Callable[[], T]], t.Awaitable[T]]:
+    """Return the bounded runner for one message; the chat stays busy until its work ends."""
 
-    Past the bound the caller gets TIMED_OUT, while the work runs on: a paid
-    request keeps its watch and a confirmed action completes, logged then.
-    """
-    task = asyncio.ensure_future(asyncio.to_thread(work))
+    async def run(work: t.Callable[[], T]) -> T:
+        task = asyncio.ensure_future(asyncio.to_thread(work))
+        late = False
 
-    def finished(done: asyncio.Future) -> None:
-        agent.end()
-        if late and not done.cancelled():
+        def finished(done: asyncio.Future) -> None:
+            agent.end()
+            if not late or done.cancelled():
+                return
             error = done.exception()
-            if error is not None:
-                logger.warning("late chat %s for %s failed: %s", what, client_id, error)
-            else:
-                logger.info(
-                    "late chat %s for %s finished: %s", what, client_id, done.result()
+            if isinstance(error, ChatFailed):
+                logger.warning("late chat for %s failed: %s", client_id, error)
+            elif error is not None:
+                logger.error(
+                    "late chat for %s failed: %s", client_id, logged_cause(error)
                 )
+            else:
+                logger.info("late chat for %s finished: %s", client_id, done.result())
 
-    late = False
-    task.add_done_callback(finished)
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), CHAT_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        late = True
-        logger.warning(
-            "chat %s for %s passed %ss", what, client_id, CHAT_TIMEOUT_SECONDS
-        )
-        raise ChatFailed(TIMED_OUT) from None
+        task.add_done_callback(finished)
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), CHAT_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            late = True
+            logger.warning("chat for %s passed %ss", client_id, CHAT_TIMEOUT_SECONDS)
+            raise ChatFailed(TIMED_OUT) from None
+
+    return run
 
 
 @chat_router.post("/api/v1/chat", dependencies=[Depends(require_local_origin)])
 async def chat(body: ChatMessage, request: Request) -> t.Any:
     """Answer one Pearl chat message; both lines reach the feed once it is answered."""
+    if request.headers.get("authorization"):  # a session's token: the chat is Pearl's
+        return _error(TOKENED)
     state = request.app.state
     agent = state.chat
     if not agent.begin():
-        return JSONResponse(status_code=409, content={"error": CHAT_BUSY})
-    launch: dict | None = None
-    pending = agent.pending
+        return _error(BUSY)
     try:
-        if pending is not None and is_decline(body.text):
-            agent.hold(None)
-            agent.end()
-            reply = DECLINED
-        elif pending is not None and is_confirm(body.text):
-            agent.hold(None)
-            reply, launch = await _answer(
-                agent, body.client_id, "confirm", lambda: carry_out(state, pending)
-            )
-        else:
-            answer = await _answer(
-                agent, body.client_id, "answer", lambda: ask(state, body.text)
-            )
-            # held only once the user is shown it: a late answer proposes nothing
-            agent.hold(answer.proposal)
-            reply = answer.text
+        turn = await respond(state, body.text, _runner(agent, body.client_id))
     except ChatFailed as e:
         return _error(e.failure)
-    message, answer_line = state.feed.exchange(
-        body.text, body.client_id, reply, launch=launch
-    )
+    try:
+        message, answer_line = state.feed.exchange(
+            body.text, body.client_id, turn.reply, launch=turn.launch
+        )
+    except FeedWriteError:
+        return _error(UNRECORDED)
+    # held only once the user is shown it: a late or unsaved answer proposes nothing
+    agent.hold(turn.proposal)
     return {"message": message, "reply": answer_line}
 
 
@@ -162,9 +147,9 @@ class FeedEventReport(StrictBody):
         return value
 
     @model_validator(mode="after")
-    def _failure_has_a_reason(self) -> "FeedEventReport":
-        if self.failed and not self.reason:
-            raise ValueError("a failed action needs its reason")
+    def _reason_exactly_when_failed(self) -> "FeedEventReport":
+        if self.failed != bool(self.reason):
+            raise ValueError("reason is set exactly when failed is true")
         return self
 
 

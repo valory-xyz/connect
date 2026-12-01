@@ -17,11 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""The Pearl chat: answers about this instance; acts only on a confirmed proposal.
-
-The confirm is recognised here, never by the model, so no model output can
-carry anything out (README, "Pearl chat").
-"""
+"""The Pearl chat: it answers through the chat mech and acts only on a confirm it reads itself."""
 
 import json
 import logging
@@ -29,25 +25,28 @@ import re
 import threading
 import time
 import typing as t
+from collections import deque
 
 from connect.activity import TIME_FORMAT
 from connect.launch_errors import WorkspaceNotReady
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.pearl_actions import change_minutes_per_run, launch_session, minutes_label
 from connect.run_goal import check_target
-from connect.settings import HARNESS_CODEX_CLI, HARNESS_LABELS, HARNESS_OCB_CLI
+from connect.settings import HARNESS_LABELS
 from connect.signer_errors import SignerError
-from connect.workspace import MAX_PROMPT_CHARS
+from connect.workspace import DEEP_LINKS, MAX_PROMPT_CHARS
 
 logger = logging.getLogger("agent")
 
 MINUTES_PER_RUN = "minutes_per_run"
 OPEN_SESSION = "open_session"
-# the chat mech's own delivery wait, inside the route's 55 s bound
+# the chat mech's own delivery wait, inside the route's bound
 CHAT_DELIVERY_SECONDS = 45.0
 DECLINED = "OK, nothing changed."
-# terminal harnesses open without a typed request
-BLANK_HARNESSES = frozenset({HARNESS_CODEX_CLI, HARNESS_OCB_CLI})
+# what any local process may make the chat spend: the route cannot tell Pearl
+# from the session, so the bound is a budget nobody can reset but a restart
+CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
+CHAT_MESSAGES_PER_WINDOW = 200
 MAX_HISTORY_MESSAGES = 12
 MAX_FEED_CARDS = 30
 
@@ -146,6 +145,9 @@ UNAVAILABLE = ChatFailure(502, "Chat is not available on this chain yet.")
 FAILED = ChatFailure(502, "The agent could not answer this message. Try again.")
 TIMED_OUT = ChatFailure(504, "The agent did not answer in time. Try again.")
 UNPAID = ChatFailure(402, "Not enough funds to send this message.")
+BUSY = ChatFailure(409, "A reply to your last message is still pending.")
+LIMITED = ChatFailure(502, "The chat has reached its daily limit. Try again tomorrow.")
+TOKENED = ChatFailure(403, "The chat is Pearl's: it takes no bearer token.")
 
 
 class ChatFailed(Exception):
@@ -228,12 +230,59 @@ def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> str:
     )
 
 
+class ChatBudget:
+    """The messages and top-ups the chat may pay for in a rolling window."""
+
+    def __init__(
+        self,
+        max_payment: int,
+        messages: int = CHAT_MESSAGES_PER_WINDOW,
+        window: float = CHAT_BUDGET_WINDOW_SECONDS,
+        clock: t.Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Allow `messages` per `window`, and top-ups up to as many capped prices."""
+        self._messages = messages
+        self._top_ups = messages * max_payment
+        self._window = window
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._sent: deque[float] = deque()
+        self._drawn: deque[tuple[float, int]] = deque()
+
+    def _prune(self, now: float) -> None:
+        while self._sent and now - self._sent[0] >= self._window:
+            self._sent.popleft()
+        while self._drawn and now - self._drawn[0][0] >= self._window:
+            self._drawn.popleft()
+
+    def admit(self) -> bool:
+        """Count one more message; False once the window's messages are spent."""
+        with self._lock:
+            now = self._clock()
+            self._prune(now)
+            if len(self._sent) >= self._messages:
+                return False
+            self._sent.append(now)
+            return True
+
+    def top_up(self, amount: int) -> str | None:
+        """Draw a top-up on the window's budget, or say why it is refused."""
+        with self._lock:
+            now = self._clock()
+            self._prune(now)
+            if sum(drawn for _, drawn in self._drawn) + amount > self._top_ups:
+                return "the chat's top-up budget for today is spent"
+            self._drawn.append((now, amount))
+            return None
+
+
 class ChatAgent:
     """One instance's chat state: whether a reply is pending, and a held proposal."""
 
     def __init__(self, mech: ChatMech | None) -> None:
         """Initialize with the chat mech the instance chain pays, if it has one."""
         self.mech = mech
+        self.budget = None if mech is None else ChatBudget(mech.max_payment)
         self._busy = threading.Lock()
         self._lock = threading.Lock()
         self._pending: Proposal | None = None
@@ -258,6 +307,29 @@ class ChatAgent:
             self._pending = proposal
 
 
+def _card_view(card: dict) -> dict | None:
+    """Return a feed card as the chat sees it; None for a line it cannot read."""
+    stamp = card.get("ts")
+    fields = card.get("fields")
+    if (
+        isinstance(stamp, bool)
+        or not isinstance(stamp, int)
+        or not isinstance(fields, list)
+    ):
+        return None
+    try:
+        at = time.strftime(TIME_FORMAT, time.gmtime(stamp))
+    except (OverflowError, OSError, ValueError):
+        return None
+    return {
+        "at": at,
+        "card": card.get("title"),
+        "fields": {
+            f.get("label"): f.get("value") for f in fields if isinstance(f, dict)
+        },
+    }
+
+
 def chat_context(state: t.Any) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
@@ -275,28 +347,19 @@ def chat_context(state: t.Any) -> dict:
             if h.amount
         ],
         "now": time.strftime(TIME_FORMAT, time.gmtime()),
-        "feed": [
-            {
-                "at": time.strftime(TIME_FORMAT, time.gmtime(card["ts"])),
-                "card": card.get("title"),
-                "fields": {
-                    f.get("label"): f.get("value") for f in card.get("fields", [])
-                },
-            }
-            for card in cards
-        ],
+        "feed": [view for view in map(_card_view, cards) if view is not None],
         "other_activity": state.activity.recent_actions(exclude_tool=CHAT_TOOL),
     }
 
 
 def ask(state: t.Any, text: str) -> Reply:
-    """Ask the instance chain's chat mech; return what to say and what is proposed.
-
-    :raises ChatFailed: the message went unanswered.
-    """
-    mech = state.chat.mech
-    if mech is None:
+    """Ask the chat mech; return what to say and what is proposed, or raise ChatFailed."""
+    mech, budget = state.chat.mech, state.chat.budget
+    if mech is None or budget is None:
         raise ChatFailed(UNAVAILABLE)
+    if not budget.admit():
+        logger.warning("chat message refused: the daily message budget is spent")
+        raise ChatFailed(LIMITED)
     history = [
         e
         for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES)
@@ -311,8 +374,7 @@ def ask(state: t.Any, text: str) -> Reply:
             priority_mech=mech.mech,
             max_payment=mech.max_payment,
             timeout=CHAT_DELIVERY_SECONDS,
-            # Connect's own request: no session token, so no session budget
-            top_up_budget=None,
+            top_up_budget=budget.top_up,
         )
     except MechTopUpFailed as e:
         logger.warning("chat message not paid: %s", e)
@@ -322,7 +384,16 @@ def ask(state: t.Any, text: str) -> Reply:
         raise ChatFailed(FAILED) from e
     completion = payload.get("completion")
     if not isinstance(completion, str) or not completion.strip():
-        raise ChatFailed(TIMED_OUT if payload.get("pending_request_ids") else FAILED)
+        pending = payload.get("pending_request_ids")
+        logger.warning(
+            "chat answer unusable on %s from %s: pending %s, delivered %s, %s",
+            mech.chain,
+            mech.mech,
+            pending,
+            sorted(payload.get("delivery_results") or {}),
+            payload.get("chat_error"),
+        )
+        raise ChatFailed(TIMED_OUT if pending else FAILED)
     answer = parse_completion(completion)
     if answer.proposal is None:
         return answer
@@ -347,7 +418,7 @@ def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
     if not launch["launched"]:
         return "I couldn't open a coding tool, so nothing was started.", launch
     tool = HARNESS_LABELS[launch["harness"]]
-    if launch["harness"] in BLANK_HARNESSES:
+    if launch["harness"] not in DEEP_LINKS:  # a terminal opens without the request
         return (
             f"Opened {tool}. It can't take a typed request, so send it this: "
             f'"{proposal.prompt}"',
@@ -357,3 +428,33 @@ def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
         f"Opened {tool} with your request typed in. Send it there to go ahead.",
         launch,
     )
+
+
+T = t.TypeVar("T")
+Runner = t.Callable[[t.Callable[[], T]], t.Awaitable[T]]
+
+
+class Turn(t.NamedTuple):
+    """One answered message: the reply, a hand-off's launch, and what to hold next."""
+
+    reply: str
+    launch: dict | None = None
+    proposal: Proposal | None = None
+
+
+async def respond(state: t.Any, text: str, run: Runner) -> Turn:
+    """Answer one message, its work run by `run`; the caller holds `proposal` once shown.
+
+    :raises ChatFailed: the message went unanswered.
+    """
+    agent = state.chat
+    pending = agent.pending
+    if pending is not None and is_decline(text):
+        agent.hold(None)
+        return Turn(await run(lambda: DECLINED))
+    if pending is not None and is_confirm(text):
+        agent.hold(None)
+        reply, launch = await run(lambda: carry_out(state, pending))
+        return Turn(reply, launch)
+    answer = await run(lambda: ask(state, text))
+    return Turn(answer.text, proposal=answer.proposal)

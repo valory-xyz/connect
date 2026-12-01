@@ -33,8 +33,10 @@ from connect import workspace as workspace_module
 from connect.activity import ActivityLog
 from connect.chat import (
     ChatAgent,
+    ChatBudget,
     ChatMech,
     FAILED,
+    LIMITED,
     MinutesProposal,
     Proposal,
     SessionProposal,
@@ -218,7 +220,7 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["tool"] == CHAT_TOOL
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
     assert request["max_payment"] == CAP
-    assert request["top_up_budget"] is None
+    assert request["top_up_budget"](1) is None  # the chat's own budget, not a session's
     context = json.loads(request["prompt"])[0]["content"]
     assert '"minutes_per_run": 15' in context
     assert '"coding_tool": "Claude Code CLI"' in context
@@ -635,4 +637,151 @@ def test_a_late_failure_is_logged_and_frees_the_chat_only_then(
         threading.Event().wait(0.05)
     else:
         pytest.fail("the chat stayed busy after the worker ended")
-    assert "late chat answer for c1 failed" in caplog.text
+    assert "late chat for c1 failed" in caplog.text
+
+
+def test_a_request_with_a_bearer_token_is_refused(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """A session's token marks a session, and the chat is Pearl's."""
+    response = client.post(
+        "/api/v1/chat",
+        json={"text": "hi", "client_id": "c1"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 403
+    assert not fake_mech.requests
+
+
+def test_the_chat_spends_at_most_its_daily_budget(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """Past the window's messages the chat refuses before paying anything."""
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    agent.budget = ChatBudget(CAP, messages=1)
+    fake_mech.answers.append(answer("first"))
+    assert say(client, "hi").status_code == 200
+    refused = say(client, "again", "c2")
+    assert (refused.status_code, refused.json()["error"]) == (502, LIMITED.words)
+    assert len(fake_mech.requests) == 1
+
+
+def test_the_budget_rolls_and_bounds_top_ups() -> None:
+    """Messages and top-ups free up only once the window has passed."""
+    now = [0.0]
+    budget = ChatBudget(10, messages=2, window=100, clock=lambda: now[0])
+    assert budget.admit()
+    assert budget.admit()
+    assert not budget.admit()
+    assert budget.top_up(15) is None
+    assert budget.top_up(6) is not None  # 21 > 2 x 10
+    now[0] = 100.0
+    assert budget.admit()
+    assert budget.top_up(20) is None
+
+
+def test_an_answer_the_feed_cannot_save_is_503_and_proposes_nothing(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """The user never saw it, so its proposal is not held."""
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 1}))
+    (store_path / FEED_FILE).mkdir()
+    assert say(client, "one minute").status_code == 503
+    assert client.app.state.chat.pending is None  # type: ignore[attr-defined]
+
+
+def test_a_decline_clears_the_proposal_and_frees_the_chat(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """After "no", a "yes" is a new message, answered, and changes nothing."""
+    fake_mech.answers += [
+        answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
+        answer("Yes to what?"),
+    ]
+    say(client, "one minute")
+    say(client, "no", "c2")
+    after = say(client, "yes", "c3")
+    assert after.status_code == 200
+    assert len(fake_mech.requests) == 2
+    assert client.get("/settings").json()["minutes_per_run"] == 15
+
+
+def test_the_context_skips_cards_it_cannot_read_and_holds_no_usd(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """A malformed line in the session's folder is not a 500; history is messages only."""
+    lines = [
+        {"id": 1, "kind": "event", "title": "no ts", "fields": []},
+        {"id": 2, "kind": "event", "ts": 10**20, "title": "far", "fields": []},
+        {"id": 3, "kind": "event", "ts": 1, "title": "odd", "fields": ["x"]},
+        {"id": 4, "kind": "event", "ts": True, "title": "bool", "fields": []},
+        {"id": 5, "kind": "event", "ts": 1, "title": "bad", "fields": "x"},
+        {
+            "id": 6,
+            "kind": "message",
+            "role": "user",
+            "text": "earlier",
+            "client_id": "c0",
+        },
+    ]
+    (store_path / FEED_FILE).write_text(
+        "".join(json.dumps(line) + "\n" for line in lines)
+    )
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, "hi").status_code == 200
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert [card["card"] for card in context["feed"]] == ["odd"]
+    assert context["feed"][0]["fields"] == {}
+    assert "agent_wallet_usd" not in context
+    assert [m["content"] for m in messages[1:]] == ["earlier", "hi"]
+
+
+def test_an_unusable_answer_is_logged_with_its_request(
+    client: TestClient, fake_mech: FakeMech, caplog: pytest.LogCaptureFixture
+) -> None:
+    """What the user paid for stays traceable."""
+    fake_mech.answers.append({"pending_request_ids": ["r1"], "chat_error": "bad"})
+    say(client, "hi")
+    assert "pending ['r1']" in caplog.text
+    assert "bad" in caplog.text
+
+
+def test_a_late_unexpected_error_is_logged_with_its_cause(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not ChatFailed: an error-level line that says where it was raised."""
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    def broken() -> dict:
+        release.wait(5)
+        raise RuntimeError("bug")
+
+    fake_mech.answers.append(broken)
+    monkeypatch.setattr(chat_module, "ask", lambda state, text: fake_mech(text, "chat"))
+    assert say(client, "hi").status_code == 504
+    release.set()
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    for _ in range(100):
+        if agent.begin():
+            agent.end()
+            break
+        threading.Event().wait(0.05)
+    assert any(
+        r.levelname == "ERROR" and "RuntimeError" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"reason": "reverted"}, {"failed": False, "reason": "x"}],
+)
+def test_a_reason_without_failed_is_refused(client: TestClient, body: dict) -> None:
+    """A reason belongs to a failed card alone: anything else is a 422."""
+    response = client.post("/feed-event", json=report(**body), headers=AUTH)
+    assert response.status_code == 422
