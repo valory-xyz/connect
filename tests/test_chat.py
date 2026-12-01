@@ -910,3 +910,21 @@ def test_a_shortfall_in_a_node_s_structured_error_is_found() -> None:
         {"code": -32000, "message": "insufficient funds for gas * price + value"},
     )
     assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Opened a position",
+        "Closed a position",
+        "Redeemed a position",
+        "Bought a Stock Token",
+        "Sold a Stock Token",
+    ],
+)
+def test_each_trade_title_is_taken(client: TestClient, title: str) -> None:
+    """Every card a skill writes is one the route accepts."""
+    response = client.post(
+        "/feed-event", json=report(action_id=title, title=title), headers=AUTH
+    )
+    assert response.json() == {"written": True}

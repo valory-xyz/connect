@@ -44,7 +44,7 @@ import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 
 CHAIN = stocktokens.CHAIN
 USDG = stocktokens.USDG
-# Pearl's feed titles for a trade, matched exactly by the server's count
+# Pearl's feed titles: the server takes, and counts, only these
 TITLE_BOUGHT = "Bought a Stock Token"
 TITLE_SOLD = "Sold a Stock Token"
 FAILURE_REASONS = {

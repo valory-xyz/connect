@@ -205,6 +205,7 @@ def labelled(addresses: t.Iterable[str]) -> dict:
 # --- API hosts -----------------------------------------------------------------
 CLOB_HOST = "https://clob.polymarket.com"
 GAMMA_API = "https://gamma-api.polymarket.com"
+MARKET_URL = "https://polymarket.com/market/{slug}"
 DATA_API = "https://data-api.polymarket.com"
 # A paginated data-API read needing more pages than this is refused.
 DATA_API_MAX_PAGES = 200
@@ -1043,6 +1044,13 @@ def position_contract(token_id: t.Any) -> str:
     return POSITION_MANAGER if v2_module(token_id) else CTF
 
 
+def gamma_token_params(token_id: t.Any) -> dict:
+    """Return Gamma's query for the market that trades `token_id`."""
+    if v2_module(token_id):
+        return {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
+    return {"clob_token_ids": str(token_id)}
+
+
 def require_supported_market(token_id: str) -> None:
     """Refuse an outcome token unless an open market this skill trades lists it.
 
@@ -1051,12 +1059,7 @@ def require_supported_market(token_id: str) -> None:
     token no open market lists is refused as well.
     """
     module = v2_module(token_id)
-    params = (
-        {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
-        if module
-        else {"clob_token_ids": str(token_id)}
-    )
-    markets = http_get_json(f"{GAMMA_API}/markets", params=params)
+    markets = http_get_json(f"{GAMMA_API}/markets", params=gamma_token_params(token_id))
     listed = markets if isinstance(markets, list) else []
     versions = {market.get("version") for market in listed if isinstance(market, dict)}
     if module > 1 or versions != {"v2" if module else "v1"}:
@@ -1087,14 +1090,7 @@ def constants_report() -> dict:
     }
 
 
-if __name__ == "__main__":
-    # Reference only — no network, no signer, no workspace. Run it before
-    # quoting an address anywhere.
-    print_json(constants_report())
-
-
-# Pearl's feed: one card per trade (README of the connect server, "Pearl feed")
-MARKET_URL = "https://polymarket.com/market/{slug}"
+# Pearl's feed titles: the server takes, and counts, only these
 TITLE_OPENED = "Opened a position"
 TITLE_CLOSED = "Closed a position"
 TITLE_REDEEMED = "Redeemed a position"
@@ -1122,11 +1118,7 @@ def market_fields(
 ) -> list[dict]:
     """Return a card's Market (linked when Gamma knows it) and, for a token, Side."""
     if token_id is not None:
-        params: dict = (
-            {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
-            if v2_module(token_id)
-            else {"clob_token_ids": str(token_id)}
-        )
+        params = gamma_token_params(token_id)
     else:
         params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
     try:
@@ -1158,3 +1150,9 @@ def market_fields(
         )
         fields.append({"label": "Side", "value": str(side)})
     return fields
+
+
+if __name__ == "__main__":
+    # Reference only — no network, no signer, no workspace. Run it before
+    # quoting an address anywhere.
+    print_json(constants_report())

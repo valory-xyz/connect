@@ -30,6 +30,7 @@ answered from a table, and the signer's own HTTP surface is stubbed.
 # as bundled assets, not an installed package), which mypy cannot follow.
 # mypy: ignore-errors
 
+import http.client
 import io
 import json
 import sys
@@ -638,3 +639,77 @@ def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
     assert "t9" in capsys.readouterr().err
     assert len(posted[0]["reason"]) == 500
     FeedEventReport.model_validate(posted[0])  # what the server takes
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        http.client.IncompleteRead(b"partial"),  # an HTTPException, not an OSError
+    ],
+)
+def test_an_unreadable_or_dropped_report_answer_is_a_warning(
+    monkeypatch, capsys, error
+) -> None:
+    """A trade that landed is never failed by its card's delivery."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+
+    def broken(path: str, payload: dict) -> dict:
+        raise error
+
+    monkeypatch.setattr(client, "_post", broken)
+    assert client.report_action("t1", "Sold a Stock Token", []) is False
+    assert "t1" in capsys.readouterr().err
+
+
+def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None:
+    """A 503 leaves the id retryable; the server drops a repeat."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    answers: list = [
+        signer_client.SignerRequestError("signer returned HTTP 503: x", status=503),
+        {"written": True},
+    ]
+
+    def post(path: str, payload: dict) -> dict:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(client, "_post", post)
+    assert client.report_action("t1", "Sold a Stock Token", []) is True
+    always = signer_client.SignerRequestError("signer returned HTTP 503: x", status=503)
+    calls = []
+
+    def down(path: str, payload: dict) -> dict:
+        calls.append(path)
+        raise always
+
+    monkeypatch.setattr(client, "_post", down)
+    assert client.report_action("t2", "Sold a Stock Token", []) is False
+    assert len(calls) == signer_client.REPORT_ATTEMPTS
+
+
+def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
+    """A 400-character market name still makes a card the server accepts."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
+    posted: list = []
+    monkeypatch.setattr(
+        client,
+        "_post",
+        lambda path, payload: posted.append(payload) or {"written": True},
+    )
+    field = {"label": "M" * 70, "value": "q" * 400, "url": "https://polymarket.com/x"}
+    client.report_action("t1", "Opened a position", [field])
+    FeedEventReport.model_validate(posted[0])
+    assert posted[0]["fields"][0]["value"] == "q" * signer_client.VALUE_LIMIT
+
+
+def test_the_client_s_limits_are_the_server_s() -> None:
+    """A copy that drifts would have every long report refused."""
+    shape = FeedEventReport.model_json_schema()
+    field = shape["$defs"]["FeedField"]["properties"]
+    assert field["label"]["maxLength"] == signer_client.LABEL_LIMIT
+    assert field["value"]["maxLength"] == signer_client.VALUE_LIMIT
+    reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
+    assert reason == signer_client.REASON_LIMIT

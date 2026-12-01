@@ -4320,6 +4320,11 @@ def test_only_a_refusal_code_proves_an_order_was_not_placed(
     assert not re.search(r"positions --wallet dw(?! --token-ids)", told)
     if kept is not None:
         assert pm.dw_pending_buy_tokens(clob.cs) == ([int(_V1_TOKEN)] if kept else [])
+    if told_of is _UNCERTAIN or kept is True or command[0] == "limit":
+        assert not clob.reports  # may have been placed, or a limit order: no card
+    else:  # a refusal the CLOB names: one failed card
+        (card,) = clob.reports
+        assert card["failed"] is True
 
 
 _IDS = ["0x" + f"{n:02x}" * 32 for n in range(1, 7)]

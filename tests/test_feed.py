@@ -20,6 +20,7 @@
 """Tests for Pearl's feed and the lifetime Transactions count."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ from connect.feed import (
     TITLE_OFFCHAIN,
     TITLE_SENT,
     TITLE_SETTING,
+    TRADE_TITLES,
 )
 
 AMOUNT: list[FeedEventField] = [{"label": "Amount", "value": "25.00 USDG"}]
@@ -123,7 +125,15 @@ def test_only_recent_keys_are_remembered(
 
 @pytest.mark.parametrize(
     ("title", "counted"),
-    [(TITLE_BOUGHT, True), (TITLE_SENT, True), (TITLE_OFFCHAIN, False)],
+    [
+        ("Opened a position", True),
+        ("Closed a position", True),
+        ("Redeemed a position", True),
+        ("Bought a Stock Token", True),
+        ("Sold a Stock Token", True),
+        ("Sent funds", True),
+        ("Off-chain request", False),
+    ],
 )
 def test_only_successful_trades_and_transfers_count(
     store_path: Path, title: str, counted: bool
@@ -317,3 +327,35 @@ def test_a_reply_field_cannot_replace_the_server_s_keys(store_path: Path) -> Non
     _, reply = feed.exchange("hi", "c1", "ok", launch={"id": 99})
     assert reply["id"] == 2
     assert reply["launch"] == {"id": 99}
+
+
+@pytest.mark.parametrize(
+    ("title", "failed"),
+    [
+        ("Opened a position", "Opening a position failed"),
+        ("Closed a position", "Closing a position failed"),
+        ("Redeemed a position", "Redeeming a position failed"),
+        ("Bought a Stock Token", "Buying a Stock Token failed"),
+        ("Sold a Stock Token", "Selling a Stock Token failed"),
+        ("Sent funds", "Sending funds failed"),
+        ("Off-chain request", "Off-chain request failed"),
+    ],
+)
+def test_each_action_has_its_failed_title(
+    store_path: Path, title: str, failed: str
+) -> None:
+    """The user-facing copy of each failed card."""
+    feed = Feed(store_path, seeded(store_path))
+    card = feed.event(title, [], failure="x")
+    assert card is not None
+    assert card["title"] == failed
+
+
+def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
+    """A skill's reworded title would have every report refused."""
+    skills = Path(feed_module.__file__).parent / "assets" / "skills"
+    texts = (skills / "connect-polymarket/scripts/pm_common.py").read_text() + (
+        skills / "connect-stocktokens/scripts/swap.py"
+    ).read_text()
+    titles = set(re.findall(r'^TITLE_[A-Z]+ = "([^"]+)"$', texts, re.MULTILINE))
+    assert titles == TRADE_TITLES

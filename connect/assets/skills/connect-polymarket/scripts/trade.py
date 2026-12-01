@@ -152,14 +152,14 @@ def _post(client, order, token_id: str):
     """Post a signed order; refuse when its reply leaves placement uncertain.
 
     Uncertain: a refusal code not in `_REFUSED_CODES`, no reply, an unreadable
-    one, or a 5xx.
+    one, a 408 or a 5xx.
     """
     try:
         response = client.post_order(order)
     except (TransportError, UnexpectedResponseError) as e:
         raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
     except RequestRejectedError as e:
-        if e.status >= 500:
+        if e.status >= 500 or e.status == 408:  # a timeout may have placed it
             raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
         raise
     if not response.ok and response.code not in _REFUSED_CODES:

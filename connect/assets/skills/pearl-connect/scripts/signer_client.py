@@ -56,8 +56,12 @@ from web3 import HTTPProvider, Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
-# the longest failure reason Pearl's feed takes (POST /feed-event)
+# the longest label, value and failure reason Pearl's feed takes (POST /feed-event)
+LABEL_LIMIT = 60
+VALUE_LIMIT = 300
 REASON_LIMIT = 500
+# a 503 from /feed-event leaves the action retryable: the server drops a repeat
+REPORT_ATTEMPTS = 3
 # hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
@@ -81,6 +85,11 @@ class SignerRequestError(RuntimeError):
     an opaque "HTTP Error 400".
     """
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        """Keep the HTTP status beside the message."""
+        super().__init__(message)
+        self.status = status
+
 
 def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
     try:
@@ -88,7 +97,9 @@ def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
         detail = body.get("detail") or body.get("error")
     except Exception:  # pylint: disable=broad-exception-caught
         detail = None
-    raise SignerRequestError(f"signer returned HTTP {e.code}: {detail or e.reason}")
+    raise SignerRequestError(
+        f"signer returned HTTP {e.code}: {detail or e.reason}", status=e.code
+    )
 
 
 def _to_int(value: object) -> int:
@@ -123,6 +134,25 @@ def _exact_amounts(intent: dict) -> dict:
             for a in sent["approvals"]
         ]
     return sent
+
+
+class FeedField(t.TypedDict, total=False):
+    """One label: value line of a reported card."""
+
+    label: t.Required[str]
+    value: t.Required[str]
+    url: str
+
+
+def _clipped(field: FeedField) -> FeedField:
+    """Cut a field to what the feed takes, so a long market name is never refused."""
+    clipped: FeedField = {
+        "label": field["label"][:LABEL_LIMIT],
+        "value": field["value"][:VALUE_LIMIT],
+    }
+    if "url" in field:
+        clipped["url"] = field["url"]
+    return clipped
 
 
 class SignerClient:
@@ -212,24 +242,31 @@ class SignerClient:
         self,
         action_id: str,
         title: str,
-        fields: list[dict],
+        fields: list[FeedField],
         failed: bool = False,
         reason: str | None = None,
     ) -> bool:
-        """Report one trade's card to Pearl's feed; a failed delivery is a warning, not an error."""
-        payload: dict = {"action_id": action_id, "title": title, "fields": fields}
+        """Report one trade's card to Pearl's feed; a failed delivery is a warning."""
+        payload: dict = {
+            "action_id": action_id,
+            "title": title,
+            "fields": [_clipped(field) for field in fields],
+        }
         if failed:
             payload.update(failed=True, reason=(reason or "unknown")[:REASON_LIMIT])
-        try:
-            return bool(self._post("/feed-event", payload).get("written"))
-        except (
-            OSError,
-            ValueError,
-            http.client.HTTPException,
-            SignerRequestError,
-        ) as e:
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return bool(self._post("/feed-event", payload).get("written"))
+            except SignerRequestError as e:
+                if e.status == 503 and attempt < REPORT_ATTEMPTS:
+                    continue
+                problem: Exception = e
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                problem = e
             print(
-                f"warning: could not report {title!r} ({action_id}) to Pearl: {e}",
+                f"warning: could not report {title!r} ({action_id}) to Pearl: {problem}",
                 file=sys.stderr,
             )
             return False
