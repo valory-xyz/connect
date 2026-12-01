@@ -636,7 +636,13 @@ def test_a_token_read_for_one_holder_only_keeps_the_last_figure(
         return {} if holder.lower() == SAFE else real(w3, tokens, holder)
 
     monkeypatch.setattr(wallet, "token_balances", one_holder)
-    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA))})
+    # priced, so only the partial read keeps the figure back
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "1", "1"),
+        }
+    )
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd is None
