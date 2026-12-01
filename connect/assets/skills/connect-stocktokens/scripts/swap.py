@@ -30,6 +30,7 @@ import argparse
 import json
 import sys
 import typing as t
+import uuid
 
 from web3 import Web3
 
@@ -242,7 +243,26 @@ def _run_plan(
     if args.dry_run:
         evm.print_dry_run(plan["calls"])
         return 0
-    evm.send_calls(w3, signer, plan["calls"])
+    buying = token_in == USDG
+    title = "Bought a Stock Token" if buying else "Sold a Stock Token"
+    usdg = amount if buying else plan["quoted_out"]
+    fields = [
+        {"label": "Token", "value": args.symbol},
+        {
+            "label": "Amount",
+            "value": f"{usdg / 10 ** evm.token_decimals(w3, USDG):,.2f} USDG",
+        },
+    ]
+    # the approvals and the swap are one trade: one card, and no Sent funds
+    action_id = f"stocktokens-{uuid.uuid4()}"
+    signer.action_id = action_id
+    try:
+        evm.send_calls(w3, signer, plan["calls"])
+    except evm.SendError as exc:
+        if exc.inert:  # a send that may have landed is neither done nor failed
+            signer.report_action(action_id, title, fields, failed=True, reason=str(exc))
+        raise
+    signer.report_action(action_id, title, fields)
     return 0
 
 

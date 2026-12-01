@@ -220,7 +220,12 @@ class SignerClient:
             payload.update(failed=True, reason=reason or "unknown")
         try:
             return bool(self._post("/feed-event", payload).get("written"))
-        except (OSError, http.client.HTTPException, SignerRequestError) as e:
+        except (
+            OSError,
+            ValueError,
+            http.client.HTTPException,
+            SignerRequestError,
+        ) as e:
             print(f"warning: could not report {title!r} to Pearl: {e}", file=sys.stderr)
             return False
 

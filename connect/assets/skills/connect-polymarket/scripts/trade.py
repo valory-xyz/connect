@@ -44,6 +44,7 @@ shares ("--shares").
 import argparse
 import sys
 import time
+import typing as t
 from decimal import Decimal
 
 import pm_common as pm
@@ -198,6 +199,45 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
     return response
 
 
+def _reported(
+    cs: pm.ConnectSigner,
+    title: str,
+    fields: t.Callable[[], list],
+    op: t.Callable,
+) -> None:
+    """Place one market order and report it to Pearl's feed as one card.
+
+    A placement the CLOB's reply leaves uncertain gets no card: it is neither
+    done nor failed.
+    """
+    action_id = pm.new_action(cs, "trade")
+    placed: list = []
+
+    def placing(client, dw):
+        response = op(client, dw)
+        placed.append(response)
+        return response
+
+    try:
+        _run_client(cs, placing, retry_auth=False)
+    except SystemExit as e:
+        if not str(e.code).startswith("placement uncertain"):
+            cs.report_action(
+                action_id,
+                title,
+                fields(),
+                failed=True,
+                reason="the order was not placed",
+            )
+        raise
+    response = placed[-1] if placed else None
+    if getattr(response, "ok", False):
+        cs.report_action(action_id, title, fields())
+    else:
+        reason = str(getattr(response, "message", "") or "the order was refused")
+        cs.report_action(action_id, title, fields(), failed=True, reason=reason)
+
+
 def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) -> None:
     """Market buy: spend `usd` pUSD on an outcome token (default FOK).
 
@@ -248,7 +288,15 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
         )
         return _post_buy_with_recovery_hint(client, cs, token_id, order)
 
-    _run_client(cs, op, retry_auth=False)
+    _reported(
+        cs,
+        pm.TITLE_OPENED,
+        lambda: [
+            *pm.market_fields(token_id=token_id),
+            {"label": "Amount", "value": f"{usd:,.2f} pUSD"},
+        ],
+        op,
+    )
 
 
 def cmd_quote(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) -> None:
@@ -288,7 +336,15 @@ def cmd_sell(
         )
         return _post(client, order, token_id)
 
-    _run_client(cs, op, retry_auth=False)
+    _reported(
+        cs,
+        pm.TITLE_CLOSED,
+        lambda: [
+            pm.market_fields(token_id=token_id)[0],
+            {"label": "Amount", "value": f"{shares:,.2f} shares"},
+        ],
+        op,
+    )
 
 
 def cmd_limit(  # pylint: disable=too-many-arguments

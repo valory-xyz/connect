@@ -42,6 +42,7 @@ import re
 import subprocess  # nosec B404 - runs the skill's own bootstrap script
 import sys
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -3769,9 +3770,13 @@ class _Clob:
         self.orders, self.book, self.fee = [], _BOOK, (Decimal(0), Decimal(1))
         self.placed, self.order = _PLACED, _OPEN_ORDER
         self.pages, self.refused_key, self.refusal = {}, None, None
+        self.reports: list = []  # the trade cards posted to Pearl's feed
 
     def sign(self, path: str, payload: dict) -> dict:
-        """Answer the Connect signer's ``POST /sign-message``: a digest, nothing else."""
+        """Answer the Connect signer: ``/sign-message`` digests and ``/feed-event`` cards."""
+        if path == "/feed-event":
+            self.reports.append(payload)
+            return {"written": True}
         assert path == "/sign-message"
         assert set(payload) == {"digest"}
         digest = bytes.fromhex(str(payload["digest"]).removeprefix("0x"))
@@ -4636,6 +4641,8 @@ class _SafeChain:
     def __init__(self, monkeypatch, balances: dict, approved=()) -> None:
         """Hold `balances`, (contract, owner, id) -> units, and `approved` pairs."""
         self.intents: list = []  # the intent each safe call carried
+        self.action_id: str | None = None
+        self.reports: list = []  # the trade cards posted to Pearl's feed
         self.balances = {_key(*k): units for k, units in balances.items()}
         self.approved = {_key(*pair) for pair in approved}
         self.sent: list = []
@@ -4644,6 +4651,11 @@ class _SafeChain:
             ("is_approved_for_all", lambda w3, t, _, op: _key(t, op) in self.approved),
         ):
             monkeypatch.setattr(pm, name, read)
+
+    def report_action(self, action_id, title, fields, failed=False, reason=None):
+        """Record a trade card."""
+        self.reports.append((action_id, title, fields, failed, reason))
+        return True
 
     def safe_transaction(  # pylint: disable=too-many-arguments
         self, to, data, value=0, request_id=None, intent=None
@@ -4911,6 +4923,11 @@ def test_v2_position_claim_by_position_id(monkeypatch, capsys) -> None:
     condition = bytes.fromhex(_V2_RESOLVED[2:])[:31]
     claim = _calldata("redeem(bytes31,uint256,uint256)", condition, 1, 2_000_000)
     assert cs.sent == [_ROUTER_APPROVAL, (_ROUTER, claim)]
+    # one Redeemed a position card, its claim sent under the card's action
+    ((action_id, title, fields, failed, _),) = cs.reports
+    assert (title, failed) == ("Redeemed a position", False)
+    assert fields[-1] == {"label": "Amount", "value": "2.00 shares"}
+    assert action_id.startswith("polymarket-redeem-")
 
 
 @pytest.mark.parametrize(
@@ -4973,3 +4990,92 @@ def test_redeem_claims_by_condition_id_through_main(
     claim = _calldata("redeem(bytes31,uint256,uint256)", condition, 0, 10**6)
     v2 = [_ROUTER_APPROVAL, (_ROUTER, claim)]
     assert cs.sent == (v2 if condition_id == _V2_RESOLVED else [_adapter_claim(1)])
+
+
+_MARKET = {
+    "version": "v1",
+    "question": "Will it rain?",
+    "slug": "will-it-rain",
+    "clobTokenIds": json.dumps(["1", _V1_TOKEN]),
+    "outcomes": json.dumps(["Yes", "No"]),
+}
+
+
+@pytest.mark.parametrize(
+    ("command", "title", "amount"),
+    [
+        (_BUY, "Opened a position", "10.00 pUSD"),
+        (_SELL, "Closed a position", "12.50 shares"),
+    ],
+    ids=["buy", "sell"],
+)
+def test_a_placed_order_is_one_trade_card(
+    clob, monkeypatch, capsys, command, title, amount
+) -> None:
+    """Market (linked), Side for an opened position, and the amount only."""
+    _dw_holds(clob, monkeypatch, 100.0)
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [_MARKET])
+    assert _run(clob, capsys, command)[0] is None
+    (card,) = clob.reports
+    assert card["title"] == title
+    assert "failed" not in card
+    market = {
+        "label": "Market",
+        "value": "Will it rain?",
+        "url": "https://polymarket.com/market/will-it-rain",
+    }
+    side = [{"label": "Side", "value": "No"}] if title == "Opened a position" else []
+    assert card["fields"] == [market, *side, {"label": "Amount", "value": amount}]
+
+
+@pytest.mark.parametrize(
+    ("reply", "carded"),
+    [(_REFUSED, True), (httpx.ReadTimeout("read timed out"), False)],
+    ids=["refused", "uncertain"],
+)
+def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
+    clob, monkeypatch, capsys, reply, carded
+) -> None:
+    """A refusal proves no order; an uncertain placement is neither done nor failed."""
+    _dw_holds(clob, monkeypatch, 100.0)
+    clob.placed = reply
+    _run(clob, capsys, _BUY)
+    if carded:
+        (card,) = clob.reports
+        assert card["failed"] is True
+        assert card["reason"]
+    else:
+        assert not clob.reports
+
+
+def test_market_fields_fall_back_when_gamma_cannot_say(monkeypatch) -> None:
+    """A lookup that fails or finds nothing still names a market, unlinked."""
+
+    def down(url, params=None):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(pm, "http_get_json", down)
+    assert pm.market_fields(token_id=_V1_TOKEN) == [
+        {"label": "Market", "value": "Polymarket market"},
+        {"label": "Side", "value": "Unknown"},
+    ]
+    monkeypatch.setattr(
+        pm, "http_get_json", lambda url, params=None: [{"outcomes": "x"}]
+    )
+    assert pm.market_fields(condition_id="0x01") == [
+        {"label": "Market", "value": "Polymarket market"}
+    ]
+
+
+def test_funds_moves_carry_an_action_so_they_make_no_sent_funds_card(
+    monkeypatch,
+) -> None:
+    """Wrap, top-up, sweep and return run under one funds action."""
+    funds = _script("funds")
+    cs = types.SimpleNamespace(action_id=None)
+    seen = []
+    monkeypatch.setattr(pm.ConnectSigner, "from_workspace", lambda: cs)
+    monkeypatch.setattr(funds, "cmd_balances", lambda c: seen.append(c.action_id))
+    monkeypatch.setattr(sys, "argv", ["funds.py", "balances"])
+    funds.main()
+    assert seen[0].startswith("polymarket-funds-")

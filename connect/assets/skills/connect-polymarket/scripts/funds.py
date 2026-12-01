@@ -429,6 +429,8 @@ def main() -> None:
     ret.add_argument("--shares", type=float, default=None, help="default: all")
     args = parser.parse_args()
     cs = pm.ConnectSigner.from_workspace()
+    # moves around a trade belong to its card: none makes a Sent funds card
+    pm.new_action(cs, "funds")
     if args.command == "balances":
         cmd_balances(cs)
     elif args.command == "wrap":

@@ -106,13 +106,16 @@ def _redeem_one(
     # The deployed adapters ignore the index-set argument (they read both
     # position balances themselves); [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
+    action_id = pm.new_action(cs, "redeem")
     # positions are burned for collateral; nothing else may leave the safe
     tx_hash = cs.safe_transaction(adapter, data, intent={})
-    return {
+    result = {
         "condition_id": condition_id,
         "adapter": adapter,
         **cs.wait_receipt(tx_hash),
     }
+    _report_redeemed(cs, action_id, result, [])
+    return result
 
 
 def _ensure_router_approval(cs: pm.ConnectSigner) -> list:
@@ -136,12 +139,29 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
+    action_id = pm.new_action(cs, "redeem")
     tx_hash = cs.safe_transaction(call.to, call.data, intent={})
-    return {
+    result = {
         "condition_id": condition_id,
         "adapter": pm.ROUTER,
         **cs.wait_receipt(tx_hash),
     }
+    shares = {"label": "Amount", "value": f"{pm.units_to_usd(amount):,.2f} shares"}
+    _report_redeemed(cs, action_id, result, [shares])
+    return result
+
+
+def _report_redeemed(
+    cs: pm.ConnectSigner, action_id: str, result: dict, amount: list
+) -> None:
+    """Report one redemption to Pearl's feed once its receipt says how it went."""
+    fields = [pm.market_fields(condition_id=result["condition_id"])[0], *amount]
+    if result.get("status") == 1:
+        cs.report_action(action_id, pm.TITLE_REDEEMED, fields)
+    elif result.get("status") == 0:
+        cs.report_action(
+            action_id, pm.TITLE_REDEEMED, fields, failed=True, reason="reverted"
+        )
 
 
 def cmd_list(cs: pm.ConnectSigner) -> None:

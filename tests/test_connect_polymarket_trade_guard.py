@@ -72,10 +72,25 @@ def trade() -> types.ModuleType:
     return module
 
 
+class _Signer:
+    """A signer client that records the trade cards it is asked to report."""
+
+    action_id = None
+
+    def __init__(self) -> None:
+        """Nothing reported yet."""
+        self.reports: list = []
+
+    def report_action(self, *args, **kwargs) -> bool:
+        """Record one card."""
+        self.reports.append((args, kwargs))
+        return True
+
+
 _COMMANDS = {
     "quote": lambda trade: trade.cmd_quote(object(), TOKEN_ID, 1.0, "fok"),
-    "buy": lambda trade: trade.cmd_buy(object(), TOKEN_ID, 1.0, "fok"),
-    "sell": lambda trade: trade.cmd_sell(object(), TOKEN_ID, 1.0, "fak"),
+    "buy": lambda trade: trade.cmd_buy(_Signer(), TOKEN_ID, 1.0, "fok"),
+    "sell": lambda trade: trade.cmd_sell(_Signer(), TOKEN_ID, 1.0, "fak"),
     "limit-buy": lambda trade: trade.cmd_limit(
         object(), TOKEN_ID, "buy", 0.5, 10.0, "gtc", None
     ),
@@ -114,7 +129,8 @@ def test_order_commands_proceed_on_a_v1_market(monkeypatch, trade, command) -> N
     monkeypatch.setattr(trade, "_run_client", lambda *a, **k: runs.append(k))
 
     _COMMANDS[command](trade)
-    assert lookups == [{"clob_token_ids": TOKEN_ID}]
+    # the first lookup is the guard; a trade's card may look the market up again
+    assert lookups[0] == {"clob_token_ids": TOKEN_ID}
     assert len(runs) == 1
     # only the quote, which places nothing, may retry after an auth failure
     assert runs[0].get("retry_auth", True) is (command == "quote")

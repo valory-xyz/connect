@@ -32,6 +32,7 @@ import json
 import os
 import sys
 import typing as t
+import uuid
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 
@@ -1091,3 +1092,64 @@ if __name__ == "__main__":
     # Reference only — no network, no signer, no workspace. Run it before
     # quoting an address anywhere.
     print_json(constants_report())
+
+
+# Pearl's feed: one card per trade (README of the connect server, "Pearl feed")
+MARKET_URL = "https://polymarket.com/market/{slug}"
+TITLE_OPENED = "Opened a position"
+TITLE_CLOSED = "Closed a position"
+TITLE_REDEEMED = "Redeemed a position"
+
+
+def new_action(cs: ConnectSigner, kind: str) -> str:
+    """Start a trade: its sends carry this id, so they make no Sent funds card."""
+    action_id = f"polymarket-{kind}-{uuid.uuid4()}"
+    cs.action_id = action_id
+    return action_id
+
+
+def _listed(value: t.Any) -> list:
+    """Read one of Gamma's JSON-in-a-string lists; [] for anything else."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    return value if isinstance(value, list) else []
+
+
+def market_fields(
+    token_id: str | None = None, condition_id: str | None = None
+) -> list[dict]:
+    """Return a card's Market (linked) and, for a token, Side; best effort."""
+    if token_id is not None:
+        params: dict = (
+            {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
+            if v2_module(token_id)
+            else {"clob_token_ids": str(token_id)}
+        )
+    else:
+        params = {"condition_ids": str(condition_id)}
+    try:
+        markets = http_get_json(f"{GAMMA_API}/markets", params=params)
+        market = markets[0] if isinstance(markets, list) and markets else {}
+    except Exception:  # noqa: BLE001  pylint: disable=broad-except
+        market = {}
+    market = market if isinstance(market, dict) else {}
+    field: dict = {
+        "label": "Market",
+        "value": str(market.get("question") or "Polymarket market"),
+    }
+    if isinstance(market.get("slug"), str) and market["slug"]:
+        field["url"] = MARKET_URL.format(slug=market["slug"])
+    fields = [field]
+    if token_id is not None:
+        tokens = [str(x) for x in _listed(market.get("clobTokenIds"))]
+        outcomes = _listed(market.get("outcomes"))
+        side = (
+            outcomes[tokens.index(str(token_id))]
+            if str(token_id) in tokens and len(outcomes) == len(tokens)
+            else "Unknown"
+        )
+        fields.append({"label": "Side", "value": str(side)})
+    return fields

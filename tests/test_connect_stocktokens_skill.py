@@ -1242,7 +1242,30 @@ class _FakeSigner:
         """Answer chain_info with this safe."""
         self.sent: list[dict] = []
         self.signed: list[bytes] = []
+        self.reports: list[dict] = []
+        self.action_id: str | None = None
+        self.sent_under: list[str | None] = []
         self._safe = safe
+
+    def report_action(  # pylint: disable=too-many-arguments
+        self,
+        action_id: str,
+        title: str,
+        fields: list[dict],
+        failed: bool = False,
+        reason: str | None = None,
+    ) -> bool:
+        """Record the trade card the skill reports."""
+        self.reports.append(
+            {
+                "action_id": action_id,
+                "title": title,
+                "fields": fields,
+                "failed": failed,
+                "reason": reason,
+            }
+        )
+        return True
 
     def sign_digest(self, digest: bytes) -> str:
         """Sign the way the connect signer does: raw digest, 65-byte answer."""
@@ -1256,6 +1279,7 @@ class _FakeSigner:
     def send_transaction(self, tx: dict) -> str:
         """Record and return a hash."""
         self.sent.append(tx)
+        self.sent_under.append(self.action_id)
         return "0x" + f"{len(self.sent):064x}"
 
 
@@ -1333,6 +1357,15 @@ def test_a_real_run_confirms_every_call_and_pays_the_safe(
     printed = capsys.readouterr().out.splitlines()
     for index, tx in enumerate(signer.sent, start=1):
         assert printed.count(f"{tx['what']}: 0x{index:064x}") == 1
+    # one card for the whole trade, and every send under its action
+    (card,) = signer.reports
+    assert card["title"] == "Bought a Stock Token"
+    assert card["fields"] == [
+        {"label": "Token", "value": "NVDA"},
+        {"label": "Amount", "value": "1,000.00 USDG"},
+    ]
+    assert not card["failed"]
+    assert signer.sent_under == [card["action_id"]] * 2
     swap_data = signer.sent[-1]["data"]
     assert uniswap.permit_action_in(swap_data) is not None
     recipient = uniswap._decode_execute(  # pylint: disable=protected-access
@@ -1400,6 +1433,30 @@ def test_a_reverted_call_stops_the_sequence_and_says_what_landed(
     with pytest.raises(evm.SwapError, match="reverted; confirmed so far"):
         swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
     assert len(signer.sent) == 1
+    (card,) = signer.reports
+    assert card["failed"]
+    assert "reverted" in card["reason"]
+
+
+def test_a_trade_whose_fate_is_unknown_reports_no_card(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A send that may have landed is neither done nor failed."""
+    del traded
+    signer = _FakeSigner()
+
+    def lost(tx: dict) -> str:
+        raise ConnectionError("timed out")
+
+    monkeypatch.setattr(signer, "send_transaction", lost)
+    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(evm, "send_outcome", lambda exc: evm.MAY_HAVE_BROADCAST)
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    with pytest.raises(evm.SendError):
+        swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
+    assert not signer.reports
 
 
 def _quote_payload(
@@ -2153,6 +2210,24 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
     plan = json.loads(printed[: printed.index("\ndry-run ")])
     assert plan["amount_in"] == 5 * 10**18
     assert signer.sent == []
+
+
+def test_a_sell_reports_the_usdg_it_was_quoted(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sold a Stock Token, with the amount in USDG and never a profit."""
+    traded["quoted"] = int(5 * 249.9 * 10**6)
+    signer = _FakeSigner()
+    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    assert (
+        swap._cmd_sell(_plan_args(shares=5.0)) == 0
+    )  # pylint: disable=protected-access
+    (card,) = signer.reports
+    assert card["title"] == "Sold a Stock Token"
+    assert card["fields"][1] == {"label": "Amount", "value": "1,249.50 USDG"}
 
 
 class _QuoterW3:
