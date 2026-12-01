@@ -4643,6 +4643,7 @@ class _SafeChain:
         """Hold `balances`, (contract, owner, id) -> units, and `approved` pairs."""
         self.intents: list = []  # the intent each safe call carried
         self.action_id: str | None = None
+        self.sent_under: list = []  # the action each safe call was sent under
         self.reports: list = []  # the trade cards posted to Pearl's feed
         self.balances = {_key(*k): units for k, units in balances.items()}
         self.approved = {_key(*pair) for pair in approved}
@@ -4673,6 +4674,7 @@ class _SafeChain:
         """Record one safe call and apply it as the chain would."""
         target, data = _call(to, data)
         self.sent.append((target, data))
+        self.sent_under.append(self.action_id)
         self.intents.append(intent)
         args = bytes.fromhex(data[10:])
         if data.startswith(_APPROVAL):
@@ -4939,6 +4941,7 @@ def test_v2_position_claim_by_position_id(monkeypatch, capsys) -> None:
     assert fields[0]["label"] == "Market"
     assert fields[-1] == {"label": "Amount", "value": "2.00 shares"}
     assert action_id.startswith("polymarket-redeem-")
+    assert cs.sent_under[-1] == action_id  # the claim went out under the card's action
 
 
 @pytest.mark.parametrize(
@@ -5022,13 +5025,13 @@ _MARKET = {
 }
 
 
-_MATCHED = dict(_PLACED, status="matched", makingAmount="10", takingAmount="5.5")
+_MATCHED = dict(_PLACED, status="matched", makingAmount="9.75", takingAmount="5.5")
 
 
 @pytest.mark.parametrize(
     ("command", "title", "amount"),
     [
-        (_BUY, "Opened a position", "10.00 pUSD"),  # what the fill spent
+        (_BUY, "Opened a position", "9.75 pUSD"),  # what the fill spent, not the ask
         (_SELL, "Closed a position", "5.50 pUSD"),  # what the close received
     ],
     ids=["buy", "sell"],
@@ -5083,13 +5086,16 @@ def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
     clob, monkeypatch, capsys, command, reply, carded
 ) -> None:
     """A refusal proves no order; an uncertain placement is neither done nor failed."""
+    trade = _script("trade")
+    reasons = {"buy": trade.NOT_PLACED, "sell": trade.REFUSED}
     _dw_holds(clob, monkeypatch, 100.0)
     clob.placed = reply
     _run(clob, capsys, command)
     if carded:
         (card,) = clob.reports
         assert card["failed"] is True
-        assert card["reason"]
+        assert card["reason"] in (trade.NOT_PLACED, trade.REFUSED)
+        assert card["reason"] == reasons[command[0]]
     else:
         assert not clob.reports
 
@@ -5165,3 +5171,19 @@ def test_a_redemption_reports_only_what_its_receipt_says(
     else:
         ((_, _, _, was_failed, reason),) = cs.reports
         assert (was_failed, reason) == (True, "reverted")
+
+
+def test_a_v2_open_reads_its_side_from_the_position_ids(
+    clob, monkeypatch, capsys
+) -> None:
+    """A V2 market trades by positionIds, so its Side is found there."""
+    v2 = str(int(_V2_RESOLVED, 16) + 1)
+    market = dict(
+        _MARKET,
+        version="v2",
+        positionIds=json.dumps([v2, "9"]),
+        clobTokenIds=json.dumps(["1", "2"]),
+    )
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [market])
+    fields = pm.market_fields(token_id=v2)
+    assert fields[1] == {"label": "Side", "value": "Yes"}

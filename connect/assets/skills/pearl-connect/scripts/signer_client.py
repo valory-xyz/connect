@@ -56,9 +56,9 @@ from web3 import HTTPProvider, Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
-# hands a script a narrower token than .mcp.json's; see _signing_token
 # the longest failure reason Pearl's feed takes (POST /feed-event)
 REASON_LIMIT = 500
+# hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
 
@@ -128,7 +128,6 @@ def _exact_amounts(intent: dict) -> dict:
 class SignerClient:
     """SignerClient."""
 
-    # the trade the next sends belong to: they make no Sent funds card
     action_id: str | None = None
 
     def __init__(self, base_url: str, token: str, chain: str) -> None:
@@ -229,7 +228,10 @@ class SignerClient:
             http.client.HTTPException,
             SignerRequestError,
         ) as e:
-            print(f"warning: could not report {title!r} to Pearl: {e}", file=sys.stderr)
+            print(
+                f"warning: could not report {title!r} ({action_id}) to Pearl: {e}",
+                file=sys.stderr,
+            )
             return False
 
     def mint_token(self, grant: dict) -> str:

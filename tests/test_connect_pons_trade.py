@@ -650,7 +650,9 @@ def test_a_v1_buy_whose_wrap_fails_has_nothing_to_unwrap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no wrap landed, the send's own error stands."""
-    error = evm.SendError("wrap ETH reverted", [], inert=True)
+    error = evm.SendError(
+        "wrap ETH reverted", [], inert=True, outcome=evm.REVERTED_ON_CHAIN
+    )
     sent = _failing_send(monkeypatch, [error])
     with pytest.raises(evm.SendError) as caught:
         trade.execute(t.cast(t.Any, None), object(), SAFE, V1_BUY)
@@ -663,7 +665,13 @@ def test_a_v1_buy_that_surely_failed_unwraps_the_wrap(
 ) -> None:
     """A swap that moved nothing gives back exactly the WETH the wrap made."""
     sent = _failing_send(
-        monkeypatch, [evm.SendError("swap reverted.", WRAPPED, inert=True), None]
+        monkeypatch,
+        [
+            evm.SendError(
+                "swap reverted.", WRAPPED, inert=True, outcome=evm.REVERTED_ON_CHAIN
+            ),
+            None,
+        ],
     )
     with pytest.raises(
         evm.SwapError, match="swap reverted. The 0.01 WETH it wrapped was unwrapped"
@@ -679,8 +687,12 @@ def test_a_v1_buy_whose_unwrap_fails_says_the_weth_is_left(
     _failing_send(
         monkeypatch,
         [
-            evm.SendError("swap reverted.", WRAPPED, inert=True),
-            evm.SendError("unwrap down", [], inert=True),
+            evm.SendError(
+                "swap reverted.", WRAPPED, inert=True, outcome=evm.REVERTED_ON_CHAIN
+            ),
+            evm.SendError(
+                "unwrap down", [], inert=True, outcome=evm.REFUSED_BEFORE_SIGNING
+            ),
         ],
     )
     with pytest.raises(
@@ -696,7 +708,15 @@ def test_a_v1_buy_of_unknown_fate_is_not_unwrapped(
 ) -> None:
     """A swap that may still land leaves the WETH alone, and says so."""
     sent = _failing_send(
-        monkeypatch, [evm.SendError("swap has not confirmed.", WRAPPED, inert=False)]
+        monkeypatch,
+        [
+            evm.SendError(
+                "swap has not confirmed.",
+                WRAPPED,
+                inert=False,
+                outcome=evm.MAY_HAVE_BROADCAST,
+            )
+        ],
     )
     with pytest.raises(
         evm.SwapError,

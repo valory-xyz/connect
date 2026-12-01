@@ -1100,14 +1100,21 @@ TITLE_CLOSED = "Closed a position"
 TITLE_REDEEMED = "Redeemed a position"
 
 
-def _listed(value: t.Any) -> list:
-    """Read one of Gamma's JSON-in-a-string lists; [] for anything else."""
+def json_field(market: dict, key: str) -> t.Any:
+    """Read a Gamma field that may be a JSON-encoded string (list) or native."""
+    value = market.get(key)
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            return json.loads(value)
         except ValueError:
-            return []
-    return value if isinstance(value, list) else []
+            return value
+    return value
+
+
+def trading_ids(market: dict) -> t.Any:
+    """Return the ids a market trades by: V2 position ids, else CLOB token ids."""
+    v2 = market.get("version") == "v2"
+    return json_field(market, "positionIds" if v2 else "clobTokenIds")
 
 
 def market_fields(
@@ -1140,8 +1147,10 @@ def market_fields(
         field["url"] = MARKET_URL.format(slug=market["slug"])
     fields = [field]
     if token_id is not None:
-        tokens = [str(x) for x in _listed(market.get("clobTokenIds"))]
-        outcomes = _listed(market.get("outcomes"))
+        ids = trading_ids(market)
+        tokens = [str(x) for x in ids] if isinstance(ids, list) else []
+        outcomes = json_field(market, "outcomes")
+        outcomes = outcomes if isinstance(outcomes, list) else []
         side = (
             outcomes[tokens.index(str(token_id))]
             if str(token_id) in tokens and len(outcomes) == len(tokens)

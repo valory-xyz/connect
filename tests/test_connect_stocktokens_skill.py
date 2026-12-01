@@ -2621,3 +2621,19 @@ def test_a_refused_trade_reports_a_short_reason(
         swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
     (card,) = signer.reports
     assert card["reason"] == "The trade was refused before it was signed."
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ("REVERTED_BEFORE_SIGNING", "The trade would revert, so it was not sent."),
+        ("REFUSED_BEFORE_SIGNING", "The trade was refused before it was signed."),
+        ("REVERTED_ON_CHAIN", "A transaction of the trade reverted."),
+    ],
+)
+def test_a_failed_trade_s_reason_follows_how_it_failed(
+    outcome: str, reason: str
+) -> None:
+    """The send's outcome, not its message text, names the reason."""
+    error = evm.SendError("reverted? refused?", [], True, getattr(evm, outcome))
+    assert swap._failure_reason(error) == reason  # pylint: disable=protected-access

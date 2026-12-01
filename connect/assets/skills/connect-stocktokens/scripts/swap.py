@@ -47,13 +47,16 @@ USDG = stocktokens.USDG
 # Pearl's feed titles for a trade, matched exactly by the server's count
 TITLE_BOUGHT = "Bought a Stock Token"
 TITLE_SOLD = "Sold a Stock Token"
+FAILURE_REASONS = {
+    evm.REVERTED_ON_CHAIN: "A transaction of the trade reverted.",
+    evm.REVERTED_BEFORE_SIGNING: "The trade would revert, so it was not sent.",
+    evm.REFUSED_BEFORE_SIGNING: "The trade was refused before it was signed.",
+}
 
 
-def _failure_reason(exc: Exception) -> str:
-    """Return the short reason a failed trade's card shows."""
-    if "reverted" in str(exc):
-        return "A transaction of the trade reverted."
-    return "The trade was refused before it was signed."
+def _failure_reason(exc: evm.SendError) -> str:
+    """Return the short reason a failed trade's card shows, from how its send failed."""
+    return FAILURE_REASONS.get(exc.outcome, "The trade was not sent.")
 
 
 MAX_GAP_CEILING_BPS = 1000.0

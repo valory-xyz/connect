@@ -67,6 +67,8 @@ sys.path.insert(0, str(_SCRIPTS))
 
 import signer_client  # noqa: E402
 
+from connect.server.chat_routes import FeedEventReport  # noqa: E402
+
 ADDR_A = to_checksum_address("0x" + "11" * 20)
 ADDR_B = to_checksum_address("0x" + "22" * 20)
 SAFE_ADDR = to_checksum_address("0x" + "5a" * 20)
@@ -616,3 +618,23 @@ def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
     client.send_transaction({"to": "0x" + "11" * 20})
     assert "action_id" not in posted[0]
     assert posted[1]["action_id"] == "trade-1"
+
+
+def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
+    monkeypatch, capsys
+) -> None:
+    """A 4xx from /feed-event never fails a trade that already landed."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    posted: list = []
+
+    def refused(path: str, payload: dict) -> dict:
+        posted.append(payload)
+        raise signer_client.SignerRequestError("signer returned HTTP 422: bad")
+
+    monkeypatch.setattr(client, "_post", refused)
+    assert (
+        client.report_action("t9", "Sold a Stock Token", [], True, "x" * 600) is False
+    )
+    assert "t9" in capsys.readouterr().err
+    assert len(posted[0]["reason"]) == 500
+    FeedEventReport.model_validate(posted[0])  # what the server takes

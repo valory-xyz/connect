@@ -525,11 +525,14 @@ def summary(sent: list[Sent]) -> list[str]:
 class SendError(SwapError):
     """A send_calls failure: what landed, and whether the failed call surely did nothing."""
 
-    def __init__(self, message: str, landed: list[Sent], inert: bool) -> None:
-        """Keep what landed and whether the failing call is known to be inert."""
+    def __init__(
+        self, message: str, landed: list[Sent], inert: bool, outcome: str
+    ) -> None:
+        """Keep what landed, whether the failing call surely did nothing, and how it failed."""
         super().__init__(message, landed, inert)
         self.landed = landed
         self.inert = inert
+        self.outcome = outcome
 
     def __str__(self) -> str:
         """Return the message alone."""
@@ -537,6 +540,7 @@ class SendError(SwapError):
 
 
 MAY_HAVE_BROADCAST = "It may still have broadcast - check before resending."
+REVERTED_ON_CHAIN = "It was mined and reverted."
 REFUSED_BEFORE_SIGNING = "The signer refused it before signing; nothing was broadcast."
 REVERTED_BEFORE_SIGNING = (
     "It reverted in simulation before signing; nothing was broadcast."
@@ -594,6 +598,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 f"{summary(landed)}. {outcome}",
                 landed,
                 inert=outcome != MAY_HAVE_BROADCAST,
+                outcome=outcome,
             ) from exc
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
@@ -607,12 +612,14 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 f"Confirmed so far: {summary(landed)}",
                 landed,
                 inert=False,
+                outcome=MAY_HAVE_BROADCAST,
             ) from exc
         if receipt["status"] != 1:
             raise SendError(
                 f"{call['what']} ({tx_hash}) reverted; confirmed so far: {summary(landed)}",
                 landed,
                 inert=True,
+                outcome=REVERTED_ON_CHAIN,
             )
         print(f"{call['what']}: {tx_hash}")
         landed.append(Sent(call["what"], tx_hash, receipt))

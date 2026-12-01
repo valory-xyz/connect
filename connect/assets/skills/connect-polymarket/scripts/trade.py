@@ -98,6 +98,10 @@ def _definitive_auth_rejection(e: Exception) -> bool:
     return getattr(e, "status", None) == 401
 
 
+NOT_PLACED = "The order was not placed."
+REFUSED = "The order was refused."
+
+
 class Ambiguous(SystemExit):
     """An exit after which the order may or may not have been placed."""
 
@@ -153,13 +157,13 @@ def _post(client, order, token_id: str):
     try:
         response = client.post_order(order)
     except (TransportError, UnexpectedResponseError) as e:
-        raise SystemExit(_UNCERTAIN.format(e, token_id)) from e
+        raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
     except RequestRejectedError as e:
         if e.status >= 500:
-            raise SystemExit(_UNCERTAIN.format(e, token_id)) from e
+            raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
         raise
     if not response.ok and response.code not in _REFUSED_CODES:
-        raise SystemExit(_UNCERTAIN.format(response.message, token_id))
+        raise Ambiguous(_UNCERTAIN.format(response.message, token_id))
     return response
 
 
@@ -224,22 +228,14 @@ def _reported(
         _run_client(cs, placing, retry_auth=False)
     except Ambiguous:
         raise
-    except SystemExit as e:
-        if not str(e.code).startswith("placement uncertain"):
-            cs.report_action(
-                action_id,
-                title,
-                fields(None),
-                failed=True,
-                reason="the order was not placed",
-            )
+    except SystemExit:
+        cs.report_action(action_id, title, fields(None), failed=True, reason=NOT_PLACED)
         raise
     response = placed[-1] if placed else None
     if getattr(response, "status", None) == "matched":
         cs.report_action(action_id, title, fields(response))
     elif not getattr(response, "ok", True):
-        reason = str(getattr(response, "message", "") or "the order was refused")
-        cs.report_action(action_id, title, fields(None), failed=True, reason=reason)
+        cs.report_action(action_id, title, fields(None), failed=True, reason=REFUSED)
     # live or delayed: accepted, not filled, and may still be killed: no card
 
 
