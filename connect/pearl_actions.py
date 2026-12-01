@@ -24,6 +24,9 @@ import typing as t
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
+# pydantic reads these as the route's response model; on Python < 3.12 it needs this TypedDict
+from typing_extensions import TypedDict
+
 from connect import staking, workspace
 from connect.activity import SESSION_LAUNCHED_KIND, SESSION_LAUNCH_FAILED_KIND
 from connect.feed import Feed, TITLE_SETTING
@@ -65,7 +68,7 @@ def _write_session_notice(state: t.Any) -> None:
         logger.exception("could not write the session notice")
 
 
-class Launched(t.TypedDict):
+class Launched(TypedDict):
     """A session that opened: in `harness`, aiming for `requested`."""
 
     launched: t.Literal[True]
@@ -73,7 +76,7 @@ class Launched(t.TypedDict):
     requested: str
 
 
-class NotLaunched(t.TypedDict):
+class NotLaunched(TypedDict):
     """No session opened: why, in fixed words."""
 
     launched: t.Literal[False]
