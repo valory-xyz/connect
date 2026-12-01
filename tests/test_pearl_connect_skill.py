@@ -568,3 +568,51 @@ def test_send_transaction_passes_its_intent_amounts_as_exact_decimal_strings(
         ],
     }
     assert intent["spend"] == {"native": exact}  # the caller's own dict is untouched
+
+
+def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
+    """report_action posts the card; a delivery failure is only a warning."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    posted: list = []
+
+    def post(path: str, payload: dict) -> dict:
+        posted.append((path, payload))
+        return {"written": True}
+
+    monkeypatch.setattr(client, "_post", post)
+    assert client.report_action("t1", "Sold a Stock Token", [], failed=True)
+    assert posted == [
+        (
+            "/feed-event",
+            {
+                "action_id": "t1",
+                "title": "Sold a Stock Token",
+                "fields": [],
+                "failed": True,
+                "reason": "unknown",
+            },
+        )
+    ]
+
+    def down(path: str, payload: dict) -> dict:
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(client, "_post", down)
+    assert client.report_action("t2", "Sold a Stock Token", []) is False
+    assert "could not report" in capsys.readouterr().err
+
+
+def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
+    """A send made under a trade names it, so the server writes no Sent funds card."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
+    posted: list = []
+    monkeypatch.setattr(
+        client,
+        "_post",
+        lambda path, payload: posted.append(payload) or {"tx_hash": "0x1"},
+    )
+    client.send_transaction({"to": "0x" + "11" * 20})
+    client.action_id = "trade-1"
+    client.send_transaction({"to": "0x" + "11" * 20})
+    assert "action_id" not in posted[0]
+    assert posted[1]["action_id"] == "trade-1"

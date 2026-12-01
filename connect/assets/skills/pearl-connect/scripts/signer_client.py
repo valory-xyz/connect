@@ -131,6 +131,8 @@ class SignerClient:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self.chain = chain
+        # the trade the next sends belong to: they make no Sent funds card
+        self.action_id: str | None = None
 
     def _post(self, path: str, payload: dict) -> dict:
         request = urllib.request.Request(
@@ -173,6 +175,8 @@ class SignerClient:
             "data": tx.get("data", "0x"),
             "request_id": request_id,
         }
+        if self.action_id is not None:
+            payload["action_id"] = self.action_id
         # what the call may do; the server refuses a value-moving call without
         # one, after simulating it (see "Intents" in SKILL.md)
         intent = intent if intent is not None else tx.get("intent")
@@ -196,6 +200,28 @@ class SignerClient:
             f"send not confirmed after {SEND_ATTEMPTS} attempts ({last_error}); "
             f"retry with request_id='{request_id}' to avoid double-spending"
         ) from last_error
+
+    def report_action(  # pylint: disable=too-many-arguments
+        self,
+        action_id: str,
+        title: str,
+        fields: list[dict],
+        failed: bool = False,
+        reason: str | None = None,
+    ) -> bool:
+        """Report one completed or failed trade as a card in Pearl's feed.
+
+        Never raises: the trade already happened, so a report that cannot be
+        delivered is a warning, not a failure of the trade.
+        """
+        payload: dict = {"action_id": action_id, "title": title, "fields": fields}
+        if failed:
+            payload.update(failed=True, reason=reason or "unknown")
+        try:
+            return bool(self._post("/feed-event", payload).get("written"))
+        except (OSError, http.client.HTTPException, SignerRequestError) as e:
+            print(f"warning: could not report {title!r} to Pearl: {e}", file=sys.stderr)
+            return False
 
     def mint_token(self, grant: dict) -> str:
         """Mint a token no wider than this client's, and return it.
