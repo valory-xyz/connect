@@ -32,6 +32,7 @@ import pytest
 from connect import wallet
 from connect.config import AppConfig
 from connect.feed import FEED_FILE, Feed, LifetimeCount
+from connect.safe import decode_transfer
 from connect.server import receipts
 from connect.server.feed_cards import FeedCards, display_amount
 from connect.signer import Signer
@@ -512,3 +513,9 @@ def test_a_signer_replay_refusal_is_not_a_failed_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=in_flight
         )
     assert not cards_on_disk(store_path)
+
+
+def test_a_transfer_with_dirty_address_padding_is_not_a_transfer() -> None:
+    """Calldata the ABI does not decode is no transfer, never a guessed one."""
+    assert decode_transfer("0xa9059cbb" + "ff" * 32 + "00" * 32) is None
+    assert decode_transfer(transfer_calldata(RECIPIENT, 5)) == (RECIPIENT, 5)
