@@ -27,8 +27,18 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 
-from connect.chat import BUSY, ChatFailed, ChatFailure, TIMED_OUT, TOKENED, respond
-from connect.feed import FeedWriteError, TRADE_TITLES
+from connect.chat import (
+    APPLIED_UNSAVED,
+    BUSY,
+    ChatFailed,
+    ChatFailure,
+    Runner,
+    TIMED_OUT,
+    TOKENED,
+    UNRECORDED,
+    respond,
+)
+from connect.feed import FeedWriteError, TRADE_TITLES, action_key
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.strict import StrictBody
 from connect.signer_errors import logged_cause
@@ -41,7 +51,6 @@ feed_router = APIRouter()
 # the middleware gives up at 60 s: answer before it does
 CHAT_TIMEOUT_SECONDS = 55.0
 MAX_MESSAGE_CHARS = 4000
-UNRECORDED = ChatFailure(503, "The answer could not be saved. Try again.")
 
 T = t.TypeVar("T")
 
@@ -57,9 +66,7 @@ def _error(failure: ChatFailure) -> JSONResponse:
     return JSONResponse(status_code=failure.status, content={"error": failure.words})
 
 
-def _runner(
-    agent: t.Any, client_id: str
-) -> t.Callable[[t.Callable[[], T]], t.Awaitable[T]]:
+def _runner(agent: t.Any, client_id: str) -> Runner:
     """Return the bounded runner for one message; the chat stays busy until its work ends."""
 
     async def run(work: t.Callable[[], T]) -> T:
@@ -67,18 +74,19 @@ def _runner(
         late = False
 
         def finished(done: asyncio.Future) -> None:
+            if late and not done.cancelled():  # logged before the chat frees up
+                error = done.exception()
+                if isinstance(error, ChatFailed):
+                    logger.warning("late chat for %s failed: %s", client_id, error)
+                elif error is not None:
+                    logger.error(
+                        "late chat for %s failed: %s", client_id, logged_cause(error)
+                    )
+                else:
+                    logger.info(
+                        "late chat for %s finished: %s", client_id, done.result()
+                    )
             agent.end()
-            if not late or done.cancelled():
-                return
-            error = done.exception()
-            if isinstance(error, ChatFailed):
-                logger.warning("late chat for %s failed: %s", client_id, error)
-            elif error is not None:
-                logger.error(
-                    "late chat for %s failed: %s", client_id, logged_cause(error)
-                )
-            else:
-                logger.info("late chat for %s finished: %s", client_id, done.result())
 
         task.add_done_callback(finished)
         try:
@@ -94,7 +102,7 @@ def _runner(
 @chat_router.post("/api/v1/chat", dependencies=[Depends(require_local_origin)])
 async def chat(body: ChatMessage, request: Request) -> t.Any:
     """Answer one Pearl chat message; both lines reach the feed once it is answered."""
-    if request.headers.get("authorization"):  # a session's token: the chat is Pearl's
+    if request.headers.get("authorization"):
         return _error(TOKENED)
     state = request.app.state
     agent = state.chat
@@ -109,7 +117,16 @@ async def chat(body: ChatMessage, request: Request) -> t.Any:
             body.text, body.client_id, turn.reply, launch=turn.launch
         )
     except FeedWriteError:
-        return _error(UNRECORDED)
+        if not turn.acted:
+            return _error(UNRECORDED)
+        # the action stands: say so, and give Pearl the launch it alerts on
+        logger.error(
+            "chat for %s did %r; its lines were not saved", body.client_id, turn.reply
+        )
+        return JSONResponse(
+            status_code=APPLIED_UNSAVED.status,
+            content={"error": APPLIED_UNSAVED.words, "launch": turn.launch},
+        )
     # held only once the user is shown it: a late or unsaved answer proposes nothing
     agent.hold(turn.proposal)
     return {"message": message, "reply": answer_line}
@@ -162,7 +179,7 @@ def feed_event(body: FeedEventReport, request: Request) -> dict:
         entry = state.feed.event(
             body.title,
             [field.model_dump(exclude_none=True) for field in body.fields],
-            key=f"action:{body.action_id}",
+            key=action_key(body.action_id),
             failure=body.reason if body.failed else None,
         )
     except FeedWriteError as e:

@@ -19,6 +19,7 @@
 
 """The Pearl chat: it answers through the chat mech and acts only on a confirm it reads itself."""
 
+import functools
 import json
 import logging
 import re
@@ -28,9 +29,16 @@ import typing as t
 from collections import deque
 
 from connect.activity import TIME_FORMAT
+from connect.feed import EVENT_KIND, MESSAGE_KIND, USER_ROLE
 from connect.launch_errors import WorkspaceNotReady
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
-from connect.pearl_actions import change_minutes_per_run, launch_session, minutes_label
+from connect.pearl_actions import (
+    Launch,
+    NotLaunched,
+    change_minutes_per_run,
+    launch_session,
+    minutes_label,
+)
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
 from connect.signer_errors import SignerError
@@ -43,8 +51,7 @@ OPEN_SESSION = "open_session"
 # the chat mech's own delivery wait, inside the route's bound
 CHAT_DELIVERY_SECONDS = 45.0
 DECLINED = "OK, nothing changed."
-# what any local process may make the chat spend: the route cannot tell Pearl
-# from the session, so the bound is a budget nobody can reset but a restart
+# the chat's daily spend bound: the route cannot tell Pearl from the session
 CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
 CHAT_MESSAGES_PER_WINDOW = 200
 MAX_HISTORY_MESSAGES = 12
@@ -148,6 +155,12 @@ UNPAID = ChatFailure(402, "Not enough funds to send this message.")
 BUSY = ChatFailure(409, "A reply to your last message is still pending.")
 LIMITED = ChatFailure(502, "The chat has reached its daily limit. Try again tomorrow.")
 TOKENED = ChatFailure(403, "The chat is Pearl's: it takes no bearer token.")
+UNRECORDED = ChatFailure(503, "The answer could not be saved. Try again.")
+APPLIED_UNSAVED = ChatFailure(
+    503, "Done, but this answer could not be saved to the feed."
+)
+NOT_OPENED_REASON = "not_opened"
+NOT_OPENED = "Could not open a coding tool on this agent right now."
 
 
 class ChatFailed(Exception):
@@ -179,7 +192,7 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
         {"role": "system", "content": SYSTEM_PROMPT + json.dumps(context, indent=1)}
     ]
     for line in history[-MAX_HISTORY_MESSAGES:]:
-        role = "user" if line.get("role") == "user" else "assistant"
+        role = "user" if line.get("role") == USER_ROLE else "assistant"
         messages.append({"role": role, "content": str(line.get("text", ""))})
     messages.append({"role": "user", "content": text})
     return json.dumps(messages)
@@ -325,7 +338,9 @@ def _card_view(card: dict) -> dict | None:
         "at": at,
         "card": card.get("title"),
         "fields": {
-            f.get("label"): f.get("value") for f in fields if isinstance(f, dict)
+            f["label"]: f.get("value")
+            for f in fields
+            if isinstance(f, dict) and isinstance(f.get("label"), str)
         },
     }
 
@@ -333,7 +348,9 @@ def _card_view(card: dict) -> dict | None:
 def chat_context(state: t.Any) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
-    cards = [e for e in state.feed.recent(MAX_FEED_CARDS) if e.get("kind") == "event"]
+    cards = [
+        e for e in state.feed.recent(MAX_FEED_CARDS) if e.get("kind") == EVENT_KIND
+    ]
     mech = state.chat.mech
     return {
         "chain": mech.chain if mech is not None else None,
@@ -363,7 +380,7 @@ def ask(state: t.Any, text: str) -> Reply:
     history = [
         e
         for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES)
-        if e.get("kind") == "message"
+        if e.get("kind") == MESSAGE_KIND
     ]
     prompt = build_prompt(chat_context(state), history, text)
     try:
@@ -405,16 +422,24 @@ def ask(state: t.Any, text: str) -> Reply:
     return Reply(question, answer.proposal)
 
 
-def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
+def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, Launch | None]:
     """Do what the user confirmed; return the reply and, for a hand-off, its launch."""
     if isinstance(proposal, MinutesProposal):
         change_minutes_per_run(state, proposal.minutes)
         return f"Done. Minutes per run is now {minutes_label(proposal.minutes)}.", None
+    launch: Launch
     try:
         launch = launch_session(state, prompt=proposal.prompt)
     except (WorkspaceNotReady, ValueError) as e:
         logger.warning("hand-off not opened: %s", e)
-        launch = {"launched": False}
+        harness = state.settings_store.load().harness
+        launch = NotLaunched(
+            launched=False,
+            harness=harness,
+            requested=harness,
+            reason=NOT_OPENED_REASON,
+            error=NOT_OPENED,
+        )
     if not launch["launched"]:
         return "I couldn't open a coding tool, so nothing was started.", launch
     tool = HARNESS_LABELS[launch["harness"]]
@@ -431,15 +456,23 @@ def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
 
 
 T = t.TypeVar("T")
-Runner = t.Callable[[t.Callable[[], T]], t.Awaitable[T]]
+
+
+class Runner(t.Protocol):  # pylint: disable=too-few-public-methods
+    """Runs one turn's work off the loop, within the route's bound."""
+
+    def __call__(self, work: t.Callable[[], T]) -> t.Awaitable[T]:
+        """Return `work()`'s result."""
 
 
 class Turn(t.NamedTuple):
     """One answered message: the reply, a hand-off's launch, and what to hold next."""
 
     reply: str
-    launch: dict | None = None
+    launch: Launch | None = None
     proposal: Proposal | None = None
+    # an action ran: the reply says what happened even if the feed refuses it
+    acted: bool = False
 
 
 async def respond(state: t.Any, text: str, run: Runner) -> Turn:
@@ -454,7 +487,7 @@ async def respond(state: t.Any, text: str, run: Runner) -> Turn:
         return Turn(await run(lambda: DECLINED))
     if pending is not None and is_confirm(text):
         agent.hold(None)
-        reply, launch = await run(lambda: carry_out(state, pending))
-        return Turn(reply, launch)
+        reply, launch = await run(functools.partial(carry_out, state, pending))
+        return Turn(reply, launch, acted=True)
     answer = await run(lambda: ask(state, text))
     return Turn(answer.text, proposal=answer.proposal)

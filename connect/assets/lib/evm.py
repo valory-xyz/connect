@@ -529,7 +529,7 @@ class SendError(SwapError):
         self, message: str, landed: list[Sent], inert: bool, outcome: str
     ) -> None:
         """Keep what landed, whether the failing call surely did nothing, and how it failed."""
-        super().__init__(message, landed, inert)
+        super().__init__(message, landed, inert, outcome)
         self.landed = landed
         self.inert = inert
         self.outcome = outcome

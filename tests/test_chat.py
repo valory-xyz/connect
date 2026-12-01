@@ -27,8 +27,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from web3.exceptions import Web3RPCError
 
 from connect import chat as chat_module
+from connect import pearl_actions
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog
 from connect.chat import (
@@ -220,7 +222,10 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["tool"] == CHAT_TOOL
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
     assert request["max_payment"] == CAP
-    assert request["top_up_budget"](1) is None  # the chat's own budget, not a session's
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    assert request["top_up_budget"] == agent.budget.top_up  # the chat's own budget
+    limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
+    assert agent.budget.top_up(limit + 1) is not None
     context = json.loads(request["prompt"])[0]["content"]
     assert '"minutes_per_run": 15' in context
     assert '"coding_tool": "Claude Code CLI"' in context
@@ -560,6 +565,13 @@ def test_the_system_prompt_forbids_figures_and_actions() -> None:
     ("cause", "shortfall"),
     [
         (SignerError("send failed: execution reverted: insufficient balance"), True),
+        # OpenZeppelin's ERC-20 revert, what a USDC-paid chat mech's top-up hits
+        (
+            SignerError(
+                "send failed: execution reverted: ERC20: transfer amount exceeds balance"
+            ),
+            True,
+        ),
         (SignerError("send failed"), False),
         (SignerError("rule 'over-cap': past the cap"), False),
     ],
@@ -637,7 +649,8 @@ def test_a_late_failure_is_logged_and_frees_the_chat_only_then(
         threading.Event().wait(0.05)
     else:
         pytest.fail("the chat stayed busy after the worker ended")
-    assert "late chat for c1 failed" in caplog.text
+    (late,) = [r for r in caplog.records if "late chat for c1 failed" in r.getMessage()]
+    assert late.levelname == "WARNING"  # a ChatFailed: its words are already fixed
 
 
 def test_a_request_with_a_bearer_token_is_refused(
@@ -771,6 +784,8 @@ def test_a_late_unexpected_error_is_logged_with_its_cause(
             agent.end()
             break
         threading.Event().wait(0.05)
+    else:
+        pytest.fail("the chat stayed busy after the worker ended")
     assert any(
         r.levelname == "ERROR" and "RuntimeError" in r.getMessage()
         for r in caplog.records
@@ -785,3 +800,113 @@ def test_a_reason_without_failed_is_refused(client: TestClient, body: dict) -> N
     """A reason belongs to a failed card alone: anything else is a 422."""
     response = client.post("/feed-event", json=report(**body), headers=AUTH)
     assert response.status_code == 422
+
+
+def test_a_confirm_past_the_bound_is_not_held_again(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow confirm answers 504, holds nothing, and the next "yes" is a message."""
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 3}))
+    say(client, "three minutes")
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+    real = chat_module.change_minutes_per_run
+
+    def slow(state: t.Any, minutes: int) -> int:
+        release.wait(5)
+        return real(state, minutes)
+
+    monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
+    assert say(client, "yes", "c2").status_code == 504
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    assert agent.pending is None
+    release.set()
+    for _ in range(100):
+        if agent.begin():
+            agent.end()
+            break
+        threading.Event().wait(0.05)
+    else:
+        pytest.fail("the chat stayed busy after the worker ended")
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 55.0)
+    fake_mech.answers.append(answer("Yes to what?"))
+    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
+
+
+def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The hand-off happened: its launch reaches Pearl and the miss is logged."""
+    monkeypatch.setattr(
+        workspace_module.Workspace, "open_session", lambda self, harness, **kw: harness
+    )
+    fake_mech.answers.append(
+        answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
+    )
+    say(client, "buy")
+    (store_path / FEED_FILE).rename(store_path / "feed.saved")
+    (store_path / FEED_FILE).mkdir()
+    response = say(client, "yes", "c2")
+    assert response.status_code == 503
+    assert response.json()["error"] == chat_module.APPLIED_UNSAVED.words
+    assert response.json()["launch"]["launched"] is True
+    assert "its lines were not saved" in caplog.text
+
+
+def test_a_card_with_a_non_string_label_is_read_without_it(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """A label the session made a list is dropped, not a 500."""
+    line = {
+        "id": 1,
+        "kind": "event",
+        "ts": 1,
+        "title": "x",
+        "fields": [{"label": [1], "value": "v"}],
+    }
+    (store_path / FEED_FILE).write_text(json.dumps(line) + "\n")
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, "hi").status_code == 200
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert context["feed"][0]["fields"] == {}
+
+
+def test_a_hand_off_that_cannot_start_answers_a_whole_launch(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every launch field is there for Pearl's alert, in fixed words."""
+    monkeypatch.setattr(workspace_module.Workspace, "ensure", lambda self: False)
+    fake_mech.answers.append(answer("Ok.", {"type": "open_session", "prompt": "go"}))
+    say(client, "go")
+    launch = say(client, "yes", "c2").json()["reply"]["launch"]
+    assert launch == {
+        "launched": False,
+        "harness": "claude_code_cli",
+        "requested": "claude_code_cli",
+        "reason": chat_module.NOT_OPENED_REASON,
+        "error": chat_module.NOT_OPENED,
+    }
+
+
+def test_one_minute_reads_as_one() -> None:
+    """The label the setting card and the reply share."""
+    assert pearl_actions.minutes_label(1) == "1 minute"
+    assert pearl_actions.minutes_label(0) == "0 minutes"
+
+
+def test_a_shortfall_in_a_node_s_structured_error_is_found() -> None:
+    """A node's JSON-RPC error dict, under Connect's fixed words, names the shortfall."""
+    error = SignerError("send failed")
+    error.__cause__ = Web3RPCError(
+        "{'code': -32000}",
+        rpc_response={"error": {"code": -32000, "message": "x"}},
+    )
+    error.__cause__.args = (
+        {"code": -32000, "message": "insufficient funds for gas * price + value"},
+    )
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)

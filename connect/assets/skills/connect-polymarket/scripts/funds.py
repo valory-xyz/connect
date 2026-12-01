@@ -429,7 +429,7 @@ def main() -> None:
     ret.add_argument("--shares", type=float, default=None, help="default: all")
     args = parser.parse_args()
     cs = pm.ConnectSigner.from_workspace()
-    # fund moves around a trade are not transfers the user made: no Sent funds card
+    # moves around a trade, not transfers the user made: no Sent funds card
     cs.begin_action("polymarket-funds")
     if args.command == "balances":
         cmd_balances(cs)

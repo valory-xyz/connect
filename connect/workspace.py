@@ -217,8 +217,13 @@ MAX_PROMPT_CHARS = 2000
 
 
 def typed_prompt(prompt: str | None) -> str | None:
-    """Return the request to type into a session, or None for the opening question."""
+    """Return the request to type into a session, or None for the opening question.
+
+    :raises ValueError: for a request longer than MAX_PROMPT_CHARS.
+    """
     stripped = (prompt or "").strip()
+    if len(stripped) > MAX_PROMPT_CHARS:
+        raise ValueError(f"prompt is longer than {MAX_PROMPT_CHARS} characters")
     return stripped or None
 
 

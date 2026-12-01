@@ -9386,7 +9386,7 @@ class TestSettingsEndpoints:
         assert prompts == ["Buy 10 USDG of TSLA"]
         assert audit_entries(store_path)[-1]["prompted"] is True
         too_long = client.post("/session", json={"prompt": "x" * 2001})
-        assert too_long.status_code == 422
+        assert too_long.status_code == 400
         longest = client.post("/session", json={"prompt": "x" * 2000})
         assert longest.status_code == 200
         client.post("/session", json={"prompt": "   "})

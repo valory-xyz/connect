@@ -27,13 +27,12 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from connect import wallet
 from connect.launch_errors import WorkspaceNotReady
-from connect.pearl_actions import launch_session
+from connect.pearl_actions import Launch, launch_session
 from connect.server.auth import require_local_origin
-from connect.workspace import MAX_PROMPT_CHARS
 
 logger = logging.getLogger("agent")
 
@@ -84,11 +83,11 @@ class SessionRequest(BaseModel):
 
     # open in this harness instead of the saved preference, just this once
     harness: str | None = None
-    prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
+    prompt: str | None = None
 
 
 @router.post("/session", dependencies=[Depends(require_local_origin)])
-def start_session(request: Request, body: SessionRequest | None = None) -> dict:
+def start_session(request: Request, body: SessionRequest | None = None) -> Launch:
     """Open an agent session in the configured harness, on demand.
 
     Pearl calls this once /healthcheck reports healthy; nothing is launched at
@@ -97,7 +96,7 @@ def start_session(request: Request, body: SessionRequest | None = None) -> dict:
 
     A deep link that will not open is the operator's environment, not a server
     fault, so it answers 200 with {launched: false, harness, requested, error}
-    for the UI to show, with a `reason`: `install_failed` and `launch_failed`
+    for the UI to show, with a `reason`: `install_failed`, `install_pending` and `launch_failed`
     for OCB, `not_installed` for the rest. A bad request does not: 503 before
     the workspace is ready, 400 on an unknown harness or one this instance
     cannot use, 403 cross-origin.

@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from connect import staking, workspace
-from connect.activity import SESSION_LAUNCHED_KIND
+from connect.activity import SESSION_LAUNCHED_KIND, SESSION_LAUNCH_FAILED_KIND
 from connect.feed import Feed, TITLE_SETTING
 from connect.launch_errors import WorkspaceNotReady
 from connect.settings import HARNESS_LABELS, validate_harness
@@ -34,8 +34,7 @@ logger = logging.getLogger("agent")
 
 # how long a session launch waits on the staking reads for its reminder
 REMINDER_READ_SECONDS = 5.0
-# one worker for every launch: a read the launch gave up on keeps it, so a hung
-# RPC leaves one thread behind, not one per launch, for shutdown to join
+# one worker for every launch, so a hung RPC strands one thread, not one per launch
 _REMINDER_READER = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="staking-reminder"
 )
@@ -66,13 +65,34 @@ def _write_session_notice(state: t.Any) -> None:
         logger.exception("could not write the session notice")
 
 
+class Launched(t.TypedDict):
+    """A session that opened: in `harness`, aiming for `requested`."""
+
+    launched: t.Literal[True]
+    harness: str
+    requested: str
+
+
+class NotLaunched(t.TypedDict):
+    """No session opened: why, in fixed words."""
+
+    launched: t.Literal[False]
+    harness: str
+    requested: str
+    reason: str
+    error: str
+
+
+Launch = Launched | NotLaunched
+
+
 def launch_session(
     state: t.Any, override: str | None = None, prompt: str | None = None
-) -> dict:
-    """Open a session as POST /session does; return its answer.
+) -> Launch:
+    """Open a session in `override`, else the saved harness, typing `prompt` in.
 
     :raises WorkspaceNotReady: before the workspace is populated;
-    :raises ValueError: on an unknown harness or one this instance cannot use.
+    :raises ValueError: on an unknown or unusable harness, or a prompt too long.
     """
     if not state.workspace.ensure():
         raise WorkspaceNotReady(state.workspace.reason)
@@ -85,41 +105,35 @@ def launch_session(
     state.settings_store.require_available(requested)
     _write_session_notice(state)
     try:
-        # a choosable harness nobody can open is answered like any other unusable one
         harness = state.workspace.open_session(
             requested, fallback=override is None, prompt=prompt
         )
     except workspace.LaunchError as e:
         logger.warning("session launch failed: %s", e)
-        # the reason, not just the harness: log.txt rotates, and "not
-        # installed" and "no handler for the deep link" need different answers
+        # the reason, not just the harness: each needs a different answer
         state.activity.record(
-            "session_launch_failed",
+            SESSION_LAUNCH_FAILED_KIND,
             harness=requested,
             requested=requested,
             reason=e.reason,
             error=str(e),
         )
-        # the same harness under both names: nothing opened, and a caller
-        # should not have to branch on `launched` to know which fields exist
-        reason = e.reason
-        return {
-            "launched": False,
-            "harness": requested,
-            "requested": requested,
-            "reason": reason,
-            # fixed words: the failure's own text, paths included, stays in the log
-            "error": e.message,
-        }
-    # both: a trail naming only the harness that opened cannot show the
-    # preference the operator has silently stopped getting
+        # nothing opened: the same harness under both names, and fixed words
+        return NotLaunched(
+            launched=False,
+            harness=requested,
+            requested=requested,
+            reason=e.reason,
+            error=e.message,
+        )
+    # both: the trail shows the preference a fallback stopped honouring
     state.activity.record(
         SESSION_LAUNCHED_KIND,
         harness=harness,
         requested=requested,
         prompted=prompt is not None,
     )
-    return {"launched": True, "harness": harness, "requested": requested}
+    return Launched(launched=True, harness=harness, requested=requested)
 
 
 SETTING_CODING_TOOL = "Coding tool"

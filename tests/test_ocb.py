@@ -846,8 +846,9 @@ def test_a_session_waits_a_bounded_time_and_the_install_goes_on(
 
     monkeypatch.setattr(OcbInstaller, "_install", slow)
     monkeypatch.setattr(OcbInstaller, "path", lambda self: agent if done else None)
-    with pytest.raises(InstallError, match="still being installed"):
+    with pytest.raises(InstallPending, match="still being installed") as pending:
         installer.ensure(0.05)
+    assert pending.value.reason == "install_pending"
     assert started.wait(5)
     release.set()
     installer.start().join(5)

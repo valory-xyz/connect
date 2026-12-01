@@ -44,10 +44,11 @@ MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate to .1 beyond this
 ACTIVITY_GOAL_KEY = "activity_goal"
 MINUTES_CHANGED_KIND = "minutes_per_run_changed"
 MINUTES_RESTORED_KIND = "minutes_per_run_restored"
-# what the Pearl chat may mention that the feed does not show, as it names it
 TRANSACTION_KIND = "transaction"
 SESSION_LAUNCHED_KIND = "session_launched"
+SESSION_LAUNCH_FAILED_KIND = "session_launch_failed"
 MECH_REQUEST_KIND = "mech_request"
+# what the Pearl chat may mention that the feed does not show, as it names it
 CHAT_VISIBLE_KINDS = {
     SESSION_LAUNCHED_KIND: "session started",
     TRANSACTION_KIND: "on-chain transaction",
