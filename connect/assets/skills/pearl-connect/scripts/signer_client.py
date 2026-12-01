@@ -126,13 +126,14 @@ def _exact_amounts(intent: dict) -> dict:
 class SignerClient:
     """SignerClient."""
 
+    # the trade the next sends belong to: they make no Sent funds card
+    action_id: str | None = None
+
     def __init__(self, base_url: str, token: str, chain: str) -> None:
         """Initialize."""
         self.base_url = base_url.rstrip("/")
         self._token = token
         self.chain = chain
-        # the trade the next sends belong to: they make no Sent funds card
-        self.action_id: str | None = None
 
     def _post(self, path: str, payload: dict) -> dict:
         request = urllib.request.Request(
