@@ -71,6 +71,8 @@ SAFE_NONCE_ABI = [
     }
 ]
 BALANCE_OF_SELECTOR = bytes.fromhex("70a08231")
+UI_MULTIPLIER_SELECTOR = Web3.keccak(text="uiMultiplier()")[:4]
+MULTIPLIER_SCALE = 10**18
 MULTICALL3_ABI = [
     {
         "name": "aggregate3",
@@ -133,19 +135,29 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
     return _token(w3, asset).functions.balanceOf(address).call(), decimals
 
 
-def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
-    """Return `holder`'s balance of each token in one Multicall3 read, failed reads left out."""
-    data = BALANCE_OF_SELECTOR + bytes.fromhex(holder.removeprefix("0x").rjust(64, "0"))
+def _uint_calls(w3: Web3, tokens: t.Sequence[str], data: bytes) -> dict[str, int]:
+    """Make one uint256 call on each token in one Multicall3 read; failed reads left out."""
     calls = [(Web3.to_checksum_address(token), True, data) for token in tokens]
     multicall = w3.eth.contract(
         address=Web3.to_checksum_address(MULTICALL3), abi=MULTICALL3_ABI
     )
     answers = multicall.functions.aggregate3(calls).call()
     return {
-        token: int.from_bytes(bytes(data)[:32], "big")
-        for token, (ok, data) in zip(tokens, answers)
-        if ok and len(data) >= 32
+        token: int.from_bytes(bytes(answer)[:32], "big")
+        for token, (ok, answer) in zip(tokens, answers)
+        if ok and len(answer) >= 32
     }
+
+
+def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
+    """Return `holder`'s balance of each token, failed reads left out."""
+    holder_word = bytes.fromhex(holder.removeprefix("0x").rjust(64, "0"))
+    return _uint_calls(w3, tokens, BALANCE_OF_SELECTOR + holder_word)
+
+
+def ui_multipliers(w3: Web3, tokens: t.Sequence[str]) -> dict[str, int]:
+    """Return each Stock Token's `uiMultiplier()`, 1e18-scaled; failed reads left out."""
+    return _uint_calls(w3, tokens, UI_MULTIPLIER_SELECTOR)
 
 
 def agent_safe_nonce(config: AppConfig, signer: Signer) -> int:

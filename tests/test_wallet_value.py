@@ -94,12 +94,21 @@ class Token:
 
 
 class Multicall:
-    """Multicall3 answering balanceOf for the tokens it knows."""
+    """Multicall3 answering balanceOf and uiMultiplier for the tokens it knows."""
 
-    def __init__(self, balances: dict[str, int], holders: dict[str, int] | None = None):
-        """Initialize; `holders` scales each holder's balance, keyed by address."""
+    def __init__(
+        self,
+        balances: dict[str, int],
+        holders: dict[str, int] | None = None,
+        multipliers: dict[str, int] | None = None,
+    ):
+        """Initialize; `holders` scales each holder's balance, keyed by address.
+
+        A token's uiMultiplier is 1e18 unless `multipliers` says otherwise.
+        """
         self.balances = balances
         self.holders = holders
+        self.multipliers = multipliers or {}
         self.functions = self
         self.calls: list = []
 
@@ -109,6 +118,10 @@ class Multicall:
         answers = []
         for target, allow_failure, data in calls:
             assert allow_failure is True
+            if data[:4] == wallet.UI_MULTIPLIER_SELECTOR:
+                multiplier = self.multipliers.get(target.lower(), 10**18)
+                answers.append((True, multiplier.to_bytes(32, "big")))
+                continue
             assert data[:4] == wallet.BALANCE_OF_SELECTOR
             balance = self.balances.get(target.lower())
             holder = "0x" + bytes(data[4:]).hex()[-40:]
@@ -239,8 +252,8 @@ def test_celo_is_not_counted_twice_through_its_erc20_face(
 def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """Held listings only, priced at the mid; one failed balanceOf is skipped."""
-    multicall = Multicall({TSLA: 2 * ETHER})
+    """Held listings only, priced at the mid times the on-chain multiplier."""
+    multicall = Multicall({TSLA: 2 * ETHER, NVDA: 0}, multipliers={TSLA: 15 * 10**17})
     w3 = ChainW3(
         {
             wallet.MULTICALL3.lower(): multicall,
@@ -251,9 +264,7 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(
-                ("TSLA", TSLA, "1.5"), ("NVDA", NVDA, ""), ("BAD", USDC, "x")
-            ),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None), ("NVDA", NVDA, None)),
             "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "99", "101"),
         }
     )
@@ -437,7 +448,7 @@ def test_each_holder_s_stock_tokens_are_read_for_that_holder(
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd == Decimal("40")
-    assert len(multicall.calls) == 2
+    assert len(multicall.calls) == 3  # each holder's balances, then the multipliers
 
 
 def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
@@ -508,3 +519,103 @@ def test_the_safe_nonce_sums_every_chain_carrying_the_safe(
     )
     config.chains["celo"] = ChainConfig(rpc_url="http://127.0.0.1:9", safe_address=None)
     assert wallet.agent_safe_nonce(config, signer) == 7
+
+
+@pytest.mark.parametrize("multiplier", [0, None])
+def test_a_held_stock_token_without_a_multiplier_keeps_the_last_figure(
+    account: LocalAccount, store_path: Path, multiplier: int | None
+) -> None:
+    """A zero or unread uiMultiplier is never priced at 1."""
+
+    class NoMultiplier(Multicall):
+        def aggregate3(self, calls: list) -> Call:
+            if calls and calls[0][2][:4] == wallet.UI_MULTIPLIER_SELECTOR:
+                if multiplier is None:
+                    return Call([(False, b"") for _ in calls])
+                return Call([(True, (0).to_bytes(32, "big")) for _ in calls])
+            return super().aggregate3(calls)
+
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): NoMultiplier({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None))})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd is None
+
+
+def test_an_unread_stock_token_balance_is_logged(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A balance the batch could not read is left out, and said so."""
+    w3 = ChainW3({wallet.MULTICALL3.lower(): Multicall({})}, balance=0)
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None))})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("0")
+    assert "Stock Token balances unread, not valued: ['TSLA']" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("chain", "expected"),
+    [
+        ("gnosis", Decimal("2")),
+        ("polygon", Decimal("1")),
+    ],  # 2 xDAI at $1; 2 POL at $0.5
+)
+def test_native_coins_are_priced_by_their_chain(
+    account: LocalAccount, store_path: Path, chain: str, expected: Decimal
+) -> None:
+    """Price xDAI as a stablecoin, and POL from CoinGecko asked for every id at once."""
+    fetch = Fetch({COINGECKO_URL: {"polygon-ecosystem-token": {"usd": "0.5"}}})
+    seen: list = []
+    original = fetch.__call__
+
+    def recorded(url: str, params: dict | None = None) -> t.Any:
+        seen.append(params)
+        return original(url, params)
+
+    signer, config = make_signer(account, store_path, {chain: ChainW3({})})
+    valuer = WalletValuer(config, signer, fetch=recorded)
+    valuer.refresh()
+    assert valuer.usd == expected
+    if chain == "polygon":
+        assert seen == [
+            {"ids": "celo,ethereum,polygon-ecosystem-token", "vs_currencies": "usd"}
+        ]
+
+
+def test_a_stock_price_is_fetched_again_only_after_its_ttl(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Within PRICE_TTL_SECONDS the cached price is used."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    price_url = "https://api.robinhood.com/rhj/prices/TSLA"
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None)),
+            price_url: quote("TSLA", "1", "1"),
+        }
+    )
+    now = [0.0]
+    valuer = WalletValuer(config, signer, fetch=fetch, clock=lambda: now[0])
+    valuer.refresh()
+    now[0] = wallet_value.PRICE_TTL_SECONDS - 1
+    valuer.refresh()
+    assert fetch.calls.count(price_url) == 1
+    now[0] = wallet_value.PRICE_TTL_SECONDS + 1
+    valuer.refresh()
+    assert fetch.calls.count(price_url) == 2

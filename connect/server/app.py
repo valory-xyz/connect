@@ -74,6 +74,8 @@ logger = logging.getLogger("agent")
 # it bounds both how stale the activity goal Pearl sees can be and how long a
 # session's edit of activity_goal.target waits to take effect
 PERFORMANCE_REFRESH_SECONDS = 15.0
+# how often the header figures read the chain and the price APIs
+FIGURES_REFRESH_SECONDS = 60.0
 
 # how often the agent EOA's native balance is checked against its funding
 # requirement
@@ -94,16 +96,10 @@ def refresh_figures(
     valuer.refresh()
 
 
-async def refresh_performance(
-    activity: ActivityLog, figures: t.Callable[[], None] = lambda: None
-) -> None:
-    """Refresh the header figures and rewrite agent_performance.json, until cancelled."""
+async def refresh_performance(activity: ActivityLog) -> None:
+    """Rewrite agent_performance.json periodically, until cancelled."""
     while True:
         await asyncio.sleep(PERFORMANCE_REFRESH_SECONDS)
-        try:
-            await asyncio.to_thread(figures)
-        except Exception:  # pylint: disable=broad-exception-caught
-            logger.exception("could not refresh the header figures")
         try:
             await asyncio.to_thread(activity.write_performance)
         except Exception:  # pylint: disable=broad-exception-caught
@@ -292,9 +288,17 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     @asynccontextmanager
     async def lifespan(running: FastAPI) -> t.AsyncIterator[None]:
         tasks = (
+            asyncio.create_task(refresh_performance(activity)),
+            # on its own cadence: a slow RPC must not hold back the run window
             asyncio.create_task(
-                refresh_performance(
-                    activity, lambda: refresh_figures(config, signer, feed, valuer)
+                _every(
+                    lambda: FIGURES_REFRESH_SECONDS,
+                    "could not refresh the header figures",
+                    refresh_figures,
+                    config,
+                    signer,
+                    feed,
+                    valuer,
                 )
             ),
             asyncio.create_task(

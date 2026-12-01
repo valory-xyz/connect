@@ -66,8 +66,8 @@ class Holding(t.NamedTuple):
     chain: str
     symbol: str
     amount: Decimal
-    stock_token: bool = False
-    multiplier: Decimal = Decimal(1)
+    # a Stock Token's on-chain uiMultiplier; None for any other token
+    multiplier: Decimal | None = None
 
 
 class StockToken(t.NamedTuple):
@@ -75,7 +75,6 @@ class StockToken(t.NamedTuple):
 
     address: str
     symbol: str
-    multiplier: Decimal
 
 
 def get_json(url: str, params: dict | None = None) -> t.Any:
@@ -184,7 +183,9 @@ class WalletValuer:
         }
         return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
 
-    def _stock_holdings(self, chain: str, holders: tuple[str, str]) -> list[Holding]:
+    def _stock_holdings(  # pylint: disable=too-many-locals
+        self, chain: str, holders: tuple[str, str]
+    ) -> list[Holding]:
         tokens = self._stock_tokens()
         if not tokens:
             return []
@@ -196,21 +197,26 @@ class WalletValuer:
                 w3, addresses, holder
             ).items():
                 totals[address] = totals.get(address, 0) + balance
-        held = []
-        for token in tokens:
-            balance = totals.get(token.address, 0)
-            if balance:
-                decimals = wallet.token_decimals(w3, token.address, chain)
-                held.append(
-                    Holding(
-                        chain,
-                        token.symbol,
-                        _scaled(balance, decimals),
-                        stock_token=True,
-                        multiplier=token.multiplier,
-                    )
+        unread = [token.symbol for token in tokens if token.address not in totals]
+        if unread:
+            logger.warning("Stock Token balances unread, not valued: %s", unread)
+        held = [token for token in tokens if totals.get(token.address)]
+        multipliers = wallet.ui_multipliers(w3, [token.address for token in held])
+        holdings = []
+        for token in held:
+            multiplier = multipliers.get(token.address)
+            if not multiplier:  # a held token priced without it would be wrong
+                raise PriceUnavailable(token.symbol)
+            decimals = wallet.token_decimals(w3, token.address, chain)
+            holdings.append(
+                Holding(
+                    chain,
+                    token.symbol,
+                    _scaled(totals[token.address], decimals),
+                    Decimal(multiplier) / wallet.MULTIPLIER_SCALE,
                 )
-        return held
+            )
+        return holdings
 
     def _cached(self, key: str, ttl: float, load: t.Callable[[], t.Any]) -> t.Any:
         now = self._clock()
@@ -230,7 +236,7 @@ class WalletValuer:
 
     def _price(self, holding: Holding) -> Decimal:
         symbol = holding.symbol.upper()
-        if holding.stock_token:
+        if holding.multiplier is not None:
             return holding.multiplier * self._cached(
                 f"stock:{symbol}",
                 PRICE_TTL_SECONDS,
@@ -271,10 +277,7 @@ def _positive(raw: t.Any, what: str) -> Decimal:
 
 
 def _registry_tokens(document: t.Any) -> list[StockToken]:
-    """Return each Stock Token the registry deploys on Robinhood Chain, once per address.
-
-    :raises PriceUnavailable: for a document that is not the registry.
-    """
+    """Return each Stock Token listed on Robinhood Chain once per address; raise for no registry."""
     assets = document.get("assets") if isinstance(document, dict) else None
     if not isinstance(assets, list):
         raise PriceUnavailable("the Stock Token registry")
@@ -290,17 +293,9 @@ def _registry_tokens(document: t.Any) -> list[StockToken]:
                 and isinstance(deployment.get("contractAddress"), str)
             ):
                 continue
-            try:
-                multiplier = _positive(asset.get("currentMultiplier"), "multiplier")
-            except PriceUnavailable:
-                # never 1 by default: a split would misprice the holding
-                logger.warning(
-                    "%s has no usable multiplier; not valued", asset["tokenSymbol"]
-                )
-                continue
             address = deployment["contractAddress"]
             tokens.setdefault(
-                address.lower(), StockToken(address, asset["tokenSymbol"], multiplier)
+                address.lower(), StockToken(address, asset["tokenSymbol"])
             )
     return list(tokens.values())
 
