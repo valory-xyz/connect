@@ -26,6 +26,7 @@ that also serves the Pearl endpoints.
 """
 
 import asyncio
+import functools
 import typing as t
 
 from hexbytes import HexBytes
@@ -40,9 +41,10 @@ from connect import settings as settings_config
 from connect import wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.feed_cards import FeedCards
 from connect.guard import Guard
 from connect.intent import AgentIntent, parse_amount, parse_tool_amount
-from connect.mech import DEFAULT_RESULT_TIMEOUT, MechService
+from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.server.auth import (
     GrantRefused,
@@ -53,7 +55,7 @@ from connect.server.auth import (
 from connect.server.receipts import mined_result, settled
 from connect.server.strict import make_tools_strict
 from connect.settings import SettingsStore
-from connect.signer import Signer
+from connect.signer import Signer, SignerError
 
 # tools that read and never sign, broadcast or pay: harnesses may run them
 # without asking the operator
@@ -138,6 +140,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     mech: MechService,
     settings_store: SettingsStore,
     grants: GrantStore,
+    cards: FeedCards,
 ) -> FastMCP:
     """Build mcp."""
     # Read once per build: tool registration happens here while wallet_info's
@@ -183,6 +186,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
+        action_id: str | None = None,
         wait_for_receipt: bool = False,
         timeout: int = 60,
     ) -> dict:
@@ -201,6 +205,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         in base units as decimal or 0x-hex strings, like `value`. The call is
         simulated before it is signed and refused, naming the rule, if it would
         do more than the intent allows.
+        A plain transfer shows in Pearl's feed as Sent funds; pass the
+        `action_id` of the trade it belongs to (reported with
+        feed-event) to keep it off the feed.
         """
         return await _dispatch(
             signer.send_via_safe,
@@ -214,6 +221,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
             wait_for_receipt=wait_for_receipt,
             timeout=timeout,
+            cards=cards,
+            action_id=action_id,
         )
 
     @mcp.tool()
@@ -226,6 +235,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
+        action_id: str | None = None,
         wait_for_receipt: bool = False,
         timeout: int = 60,
     ) -> dict:
@@ -233,8 +243,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
 
         `to` is the EOA's own recipient, not a call the safe makes, and the
         EOA's funds are for gas: to spend or act on-chain use safe_transaction.
-        Returns, request_id and `intent` semantics are safe_transaction's.
+        Returns, request_id, action_id and `intent` semantics are
+        safe_transaction's; an EOA send never shows in Pearl's feed.
         """
+        del action_id  # taken for symmetry: the EOA's sends make no card
         return await _dispatch(
             signer.send,
             signer,
@@ -449,20 +461,34 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
-        return await asyncio.to_thread(
-            mech.request,
-            prompt,
-            tool,
-            chain=chain,
-            legacy_on_chain=legacy_on_chain,
-            priority_mech=priority_mech,
-            auto_deposit=auto_deposit,
-            timeout=timeout,
-            max_payment=None if max_payment is None else parse_amount(max_payment),
-            request_id=request_id,
-            request_context=request_context,
-            top_up_budget=_top_up_budget(grants, ctx),
-        )
+        try:
+            report = await asyncio.to_thread(
+                mech.request,
+                prompt,
+                tool,
+                chain=chain,
+                legacy_on_chain=legacy_on_chain,
+                priority_mech=priority_mech,
+                auto_deposit=auto_deposit,
+                timeout=timeout,
+                max_payment=None if max_payment is None else parse_amount(max_payment),
+                request_id=request_id,
+                request_context=request_context,
+                top_up_budget=_top_up_budget(grants, ctx),
+            )
+        except (MechError, SignerError) as e:
+            await asyncio.to_thread(
+                cards.offchain_request_failed, priority_mech, str(e)
+            )
+            raise
+        if not report.get("replayed"):  # a retry already has its card
+            await asyncio.to_thread(
+                cards.offchain_request,
+                report.get("chain") or chain,
+                priority_mech,
+                report,
+            )
+        return report
 
     @mcp.tool(annotations=READ_ONLY)
     async def mech_result(
@@ -581,7 +607,7 @@ def _token_refusal(
     return None
 
 
-async def _dispatch(  # pylint: disable=too-many-arguments
+async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     method: t.Callable[..., str],
     signer: Signer,
     *,
@@ -594,12 +620,15 @@ async def _dispatch(  # pylint: disable=too-many-arguments
     replay_only: bool,
     wait_for_receipt: bool,
     timeout: int,
+    cards: FeedCards | None = None,
+    action_id: str | None = None,
 ) -> dict:
     """Validate, run one signer method off the event loop, and settle it.
 
     The two send tools differ only in which signer method acts and what its
     address means (EOA recipient vs. the safe's call target); everything else —
     the value guard, the worker-thread offload, the settle — is shared here.
+    With `cards` (the safe's sends), a plain transfer is carded in the feed.
     """
     try:
         amount = parse_amount(value)
@@ -618,4 +647,16 @@ async def _dispatch(  # pylint: disable=too-many-arguments
         )
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
-    return await asyncio.to_thread(_run)
+    if cards is None:
+        return await asyncio.to_thread(_run)
+    return await asyncio.to_thread(
+        functools.partial(
+            cards.track_transfer,
+            chain,
+            address,
+            amount,
+            data,
+            action_id=action_id,
+            send=_run,
+        )
+    )

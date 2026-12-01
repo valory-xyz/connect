@@ -214,21 +214,21 @@ def load_ui_bundle() -> dict[str, bytes] | None:
 FIRST_PROMPT = "hi, what can you do?"
 
 
-def desktop_deep_link(store_path: Path) -> str:
+def desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Claude Code desktop-app deep link, opening prompt pre-filled."""
-    return f"claude://code/new?folder={quote(str(store_path))}&q={quote(FIRST_PROMPT)}"
+    return f"claude://code/new?folder={quote(str(store_path))}&q={quote(prompt)}"
 
 
-def cli_deep_link(store_path: Path) -> str:
+def cli_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Claude Code CLI deep link, opening prompt pre-filled."""
-    return f"claude-cli://open?cwd={quote(str(store_path))}&q={quote(FIRST_PROMPT)}"
+    return f"claude-cli://open?cwd={quote(str(store_path))}&q={quote(prompt)}"
 
 
-def codex_desktop_deep_link(store_path: Path) -> str:
+def codex_desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Codex desktop-app deep link, opening prompt pre-filled."""
     return (
         f"codex://threads/new?path={quote(str(store_path))}"
-        f"&prompt={quote(FIRST_PROMPT)}&mode=codex"
+        f"&prompt={quote(prompt)}&mode=codex"
     )
 
 
@@ -242,7 +242,7 @@ def codex_desktop_deep_link(store_path: Path) -> str:
 # product behaviour rather than a listing: the CLI first because it is
 # DEFAULT_HARNESS, and Claude Code desktop deliberately last of the three.
 # Do not re-sort this dict — a test pins the order for that reason.
-DEEP_LINKS: dict[str, t.Callable[[Path], str]] = {
+DEEP_LINKS: dict[str, t.Callable[[Path, str], str]] = {
     HARNESS_CLAUDE_CODE_CLI: cli_deep_link,
     HARNESS_CODEX_DESKTOP: codex_desktop_deep_link,
     HARNESS_CLAUDE_CODE_DESKTOP: desktop_deep_link,
@@ -376,7 +376,9 @@ class Workspace:
             logger.info("workspace provisioned at %s", self.path)
             return True
 
-    def deep_link(self, harness: str = DEFAULT_HARNESS) -> str:
+    def deep_link(
+        self, harness: str = DEFAULT_HARNESS, prompt: str = FIRST_PROMPT
+    ) -> str:
         """Return the deep link that opens this workspace in the given harness.
 
         :raises ValueError: on a harness with no deep link.
@@ -385,10 +387,14 @@ class Workspace:
             build = DEEP_LINKS[harness]
         except KeyError as e:
             raise ValueError(f"no deep link for harness {harness!r}") from e
-        return build(self.path)
+        return build(self.path, prompt)
 
     def open_session(
-        self, harness: str = DEFAULT_HARNESS, *, fallback: bool = False
+        self,
+        harness: str = DEFAULT_HARNESS,
+        *,
+        fallback: bool = False,
+        prompt: str | None = None,
     ) -> str:
         """Open an agent session here; return the harness it opened in.
 
@@ -410,6 +416,9 @@ class Workspace:
         OCB never falls back: it was chosen for its own spending guardrails,
         and opening another harness instead would drop them unnoticed.
 
+        `prompt` is typed into a deep link's prompt box in place of the opening
+        question; a terminal harness (Codex CLI, OCB) opens without it.
+
         :raises ValueError: on an unknown harness, or OCB on a chain without
             a chat mech;
         :raises LaunchError: when none of the harnesses tried would open —
@@ -428,7 +437,8 @@ class Workspace:
                 command = TERMINAL_COMMANDS[candidate]
                 opened = _resolves(command) and _open_terminal(self.path, command)
             else:
-                url = self.deep_link(candidate)  # only order[0] can be unknown
+                # only order[0] can be unknown
+                url = self.deep_link(candidate, prompt or FIRST_PROMPT)
                 via = url.split("?", maxsplit=1)[0]
                 opened = _open_url(url, self.path)
             if not opened:

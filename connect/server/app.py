@@ -39,10 +39,19 @@ from connect.activity import (
     ActivityLog,
     PERFORMANCE_FILE,
 )
+from connect.chat import ChatAgent
 from connect.config import AppConfig
+from connect.feed import Feed
+from connect.feed_cards import FeedCards
 from connect.guard import Guard
 from connect.mech import MechService
-from connect.server import pearl_routes, settings_routes, signer_routes, strict
+from connect.server import (
+    chat_routes,
+    pearl_routes,
+    settings_routes,
+    signer_routes,
+    strict,
+)
 from connect.server.auth import (
     ALLOWED_HOSTS,
     AuthFailureLimiter,
@@ -56,6 +65,7 @@ from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
 from connect.signer_errors import logged_cause
+from connect.wallet_value import WalletValuer
 from connect.workspace import UI_INDEX, Workspace, load_ui_bundle
 
 logger = logging.getLogger("agent")
@@ -73,10 +83,24 @@ AGENT_TOPUP_INTERVAL_SECONDS = 3600.0
 STAKING_CHECKPOINT_INTERVAL_SECONDS = 600.0
 
 
-async def refresh_performance(activity: ActivityLog) -> None:
-    """Rewrite agent_performance.json periodically, until cancelled."""
+def refresh_figures(
+    config: AppConfig, signer: Signer, feed: Feed, valuer: WalletValuer
+) -> None:
+    """Seed the Transactions count until it holds one, then value the Agent Wallet."""
+    feed.count.seed(lambda: wallet.agent_safe_nonce(config, signer))
+    valuer.refresh()
+
+
+async def refresh_performance(
+    activity: ActivityLog, figures: t.Callable[[], None] = lambda: None
+) -> None:
+    """Refresh the header figures and rewrite agent_performance.json, until cancelled."""
     while True:
         await asyncio.sleep(PERFORMANCE_REFRESH_SECONDS)
+        try:
+            await asyncio.to_thread(figures)
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception("could not refresh the header figures")
         try:
             await asyncio.to_thread(activity.write_performance)
         except Exception:  # pylint: disable=broad-exception-caught
@@ -242,11 +266,15 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     settings_store: SettingsStore,
     mech: MechService,
     workspace: Workspace,
+    feed: Feed,
+    valuer: WalletValuer,
+    chat: ChatAgent,
 ) -> FastAPI:
     """Create app."""
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
     grants = GrantStore(token, held=signer.holds_request)
+    cards = FeedCards(feed, signer)
     mcp = build_mcp(
         signer,
         config,
@@ -255,12 +283,17 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         mech=mech,
         settings_store=settings_store,
         grants=grants,
+        cards=cards,
     )
 
     @asynccontextmanager
     async def lifespan(running: FastAPI) -> t.AsyncIterator[None]:
         tasks = (
-            asyncio.create_task(refresh_performance(activity)),
+            asyncio.create_task(
+                refresh_performance(
+                    activity, lambda: refresh_figures(config, signer, feed, valuer)
+                )
+            ),
             asyncio.create_task(
                 top_up_agent(config, signer, guard, activity, running.state.topped_up)
             ),
@@ -293,6 +326,10 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.mech = mech
     app.state.auth_limiter = limiter
     app.state.workspace = workspace
+    app.state.feed = feed
+    app.state.cards = cards
+    app.state.valuer = valuer
+    app.state.chat = chat
     # stale from the start: the monotonic clock can begin near 0 after a boot
     app.state.funds_cache = {
         "at": float("-inf"),
@@ -309,11 +346,16 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         return await request_validation_exception_handler(request, exc)
 
     app.include_router(pearl_routes.router)
+    app.include_router(chat_routes.chat_router)
     app.include_router(
         settings_routes.router, dependencies=[Depends(require_local_origin)]
     )
     app.include_router(
         signer_routes.router,
+        dependencies=[Depends(RequireAuth(grants, activity, limiter))],
+    )
+    app.include_router(
+        chat_routes.feed_router,
         dependencies=[Depends(RequireAuth(grants, activity, limiter))],
     )
     app.mount(

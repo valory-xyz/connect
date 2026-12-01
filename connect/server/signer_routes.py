@@ -55,6 +55,8 @@ class _SendBody(StrictBody):
     value: int = Field(default=0, ge=0)
     data: str = "0x"
     request_id: str | None = None
+    # the skill action a send belongs to: it then makes no Sent funds card
+    action_id: str | None = Field(default=None, max_length=200)
     gas: int | None = Field(default=None, ge=0)
     # what the call may do; required when it moves value
     intent: dict | None = None
@@ -100,6 +102,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
     address: str,
     *,
     replay_only: bool,
+    carded: bool = False,
 ) -> dict:
     """Run one signer method and map its input errors to a 400.
 
@@ -108,9 +111,12 @@ def _dispatch(  # pylint: disable=too-many-arguments
     meaning the two endpoints deliberately keep distinct. A value-capped
     token's intent is `intent.Capped`: no position may leave under it.
     `replay_only` is set for a retry whose draw was spared (`_authorize`).
+    `carded` (the safe's sends) cards a plain transfer in Pearl's feed.
     """
-    intent = request.app.state.grants.intent_for(request_token(request), body.intent)
-    try:
+    state = request.app.state
+    intent = state.grants.intent_for(request_token(request), body.intent)
+
+    def send() -> dict:
         tx_hash = method(
             body.chain,
             address,
@@ -121,15 +127,23 @@ def _dispatch(  # pylint: disable=too-many-arguments
             intent=intent,
             replay_only=replay_only,
         )
+        return settled(
+            state.signer, body.chain, tx_hash, body.wait_for_receipt, body.timeout
+        )
+
+    try:
+        if not carded:
+            return send()
+        return state.cards.track_transfer(
+            body.chain,
+            address,
+            body.value,
+            body.data,
+            action_id=body.action_id,
+            send=send,
+        )
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return settled(
-        request.app.state.signer,
-        body.chain,
-        tx_hash,
-        body.wait_for_receipt,
-        body.timeout,
-    )
 
 
 def _authorize(request: Request, action: str, body: _SendBody | None = None) -> bool:
@@ -161,6 +175,7 @@ def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
         body,
         body.target,
         replay_only=replay_only,
+        carded=True,
     )
 
 

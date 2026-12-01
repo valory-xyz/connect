@@ -1236,7 +1236,7 @@ def test_ocb_session_failures_carry_their_reason(
 ) -> None:
     """Pearl tells a failed install from a failed launch by `reason`."""
 
-    def refuse(self: Workspace, harness: str, *, fallback: bool = False) -> str:
+    def refuse(self: Workspace, harness: str, **_: object) -> str:
         raise error
 
     monkeypatch.setattr(OcbInstaller, "start", lambda self: None)

@@ -91,7 +91,12 @@ ACTION_SCOPES: dict[str, Scope] = {
     "safe_transaction": "tx",
     "send_transaction": "tx",
     "sign_message": "tx",
+    # a bundled skill's trade report: a feed card, which moves nothing, so
+    # it is held to no value cap, but only a token that may trade sends one
+    "feed_event": "tx",
 }
+# `tx` actions that move no value, so no cap or intent applies to them
+UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
 
 
 # the base-unit amounts each MCP tool takes, declared as strings in its schema
@@ -461,7 +466,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 "a value-capped token may not sign raw digests: a digest can "
                 "authorize a safe transaction that no cap or intent sees",
             )
-        if scope == "tx" and action != "sign_message":
+        if scope == "tx" and action not in UNVALUED_TX_ACTIONS:
             return self._check_value(
                 _key(token), grant, action=action, arguments=arguments, draw=draw
             )

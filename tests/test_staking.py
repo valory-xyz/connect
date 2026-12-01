@@ -970,7 +970,13 @@ class TestSessionNotice:
     ) -> t.Iterator[TestClient]:
         """Yield a client whose launches open nothing, noting the notice they see."""
 
-        def opened(self: t.Any, harness: str, *, fallback: bool = False) -> str:
+        def opened(
+            self: t.Any,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
+        ) -> str:
             """Record what the session would find, then open nothing."""
             notice = app_config.store_path / SESSION_NOTICE_FILE
             self.seen_notices.append(

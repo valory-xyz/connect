@@ -35,7 +35,12 @@ other non-aea agent. It:
    - Settings: `GET /settings` (open) and `PATCH /settings` (merge-patch of
      the canonical shape; the keystore password gates the `protected`
      object — currently the mode; the whitelist is read-only until its
-     editing semantics are specced — while the `harness` preference needs none).
+     editing semantics are specced — while the `harness` preference and
+     `minutes_per_run`, a whole number >= 0 applied at once, need none; `GET`
+     reports `minutes_per_run` too).
+   - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
+     skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
+     [Pearl chat](#pearl-chat)
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
@@ -49,7 +54,9 @@ other non-aea agent. It:
      (only when nothing opened) is `not_installed`, or `install_failed` /
      `launch_failed` for OCB. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
-     rewriting what the operator chose
+     rewriting what the operator chose, and an optional `{"prompt": …}`
+     (at most 2000 characters) is typed into the session's prompt box in
+     place of the opening question (a terminal harness opens without it)
    - a bearer-authed signing surface: `POST /safe-transaction` (the safe's call:
      `target`, `value`, `data`), `POST /sign-and-send` (the EOA's: `to`,
      `value`, `data`; both also take `request_id`, `intent`, and
@@ -176,7 +183,9 @@ anything else is logged and overwritten with the current target. The file
 sits in `STORE_PATH`, so the user's value survives restarts. The first read of
 a process that finds a value other than the configured one is audited as
 `minutes_per_run_restored`: it may be the value from before the restart, or
-an edit the session made while Connect was stopped. When the session may
+an edit the session made while Connect was stopped. The user changes it from Pearl (`PATCH /settings {"minutes_per_run"}`, from
+the Profile or the chat), which adopts any session edit first, applies at
+once and is audited as `minutes_per_run_changed` with `by: "pearl"`. When the session may
 change it is the brief's to say
 ([`connect/assets/CLAUDE.md`](connect/assets/CLAUDE.md), "Minutes per run");
 that is instruction, not enforcement, which is why every change is audited.
@@ -184,6 +193,75 @@ The target starts as `CONNECTION_CONFIGS_CONFIG_MINUTES_PER_RUN` (default
 15). The first write stores it in the file, and the file's value wins from
 then on, so a later change to the env var doesn't reach an existing install.
 A value that is not a whole number >= 0 is a configuration error.
+
+## Pearl feed
+
+Pearl's modern Overview reads `STORE_PATH/feed.jsonl` through the
+middleware's `GET /api/v2/service/{id}/feed`, line by line and as-is. The
+server is its only writer (`connect/feed.py`); ids increase strictly across
+restarts. A card is `{id, ts, kind: "event", title, fields: [{label, value,
+url?}]}`, values display-ready; a chat line is `{id, ts, kind: "message",
+role, text, client_id}`. The feed starts empty when an instance updates to
+this version: nothing older is backfilled, and an older Connect with no file
+shows an empty feed.
+
+| Card | Written by | Fields |
+|---|---|---|
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill, through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat is ignored) | the skill's, e.g. Market (url), Side, Amount |
+| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
+| Off-chain request | the server, for each session `mech_request` (not a replay) | Agent, Answer or "No answer", Paid |
+| Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
+| `<Action>` failed | whoever writes the action | its fields, Reason |
+
+A send carrying an `action_id` (both send tools and both send routes take
+one; `SignerClient.action_id` sets it for a skill's sends) belongs to that
+trade's card and makes no Sent funds card of its own. A Sent funds card is
+written once the transaction settles: from the receipt when the caller
+waited, else from a background receipt wait; a send that may have landed
+(`SendUnknown`) or never settles gets no card, and a refused send or a revert
+gets "Sending funds failed". Cards show amounts only, never a value, profit
+or result.
+
+**Header figures.** `agent_performance.json` `metrics` carries two figures,
+each written only once known, which Pearl renders as-is:
+`Transactions` — a lifetime count in `STORE_PATH/transactions.json`, seeded
+once from the Agent Safe's nonce (summed over the chains carrying it; a
+failed read is retried every refresh with no figure meanwhile), then +1 per
+successful trade or Sent funds card; it never goes down — and `Agent Wallet`,
+the USD value of the Agent Safe and Agent Signer (`connect/wallet_value.py`):
+native coins, the service's ERC-20s and, on Robinhood Chain, every Stock
+Token the Robinhood registry lists; stablecoins at $1, POL/ETH/CELO from
+CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the listing's
+multiplier, all cached. A failed read or price keeps the last value. Both are
+refreshed every 15 seconds with the file.
+
+## Pearl chat
+
+`POST /api/v1/chat` (origin-gated, no token) is the middleware's chat route:
+it forwards `{text, client_id}` and passes the answer through. Connect
+answers `200 {message, reply}` (both feed lines, also written to the feed),
+`402 {error: "Not enough funds to send this message."}` when the Agent
+Wallet cannot pay the mech's top-up, `409` while a reply is pending, and
+`502`/`504` on any other failure, within 55 seconds — never 400/404/405,
+which the middleware reads as "no chat". Each message is a `chat` request to
+the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
+paid from the Agent Safe and capped per message at `CHAT_MECH_MAX_PAYMENT`
+(10x the mech's price); a chain with no chat mech answers 502. The pinned
+mech-client names no marketplace on arbitrum_one or celo yet, so a chat
+request there fails until a release that does.
+
+The chat's context is this instance only: chain, coding tool, minutes per
+run, both figures, wallet holdings, recent cards and recent sessions,
+transactions and session mech requests (no amounts). It never acts on its
+own. The model may propose one of two actions: a new minutes per run, or
+opening a session with a request typed in. The server holds the proposal and
+asks the user to confirm; a short "yes" (or "no") is recognised by the
+server without the model, and only then is the action carried out: minutes
+per run through the same code as `PATCH /settings`, a hand-off through the
+same code as `POST /session` with `prompt`. The hand-off reply names the tool
+that actually opened (Codex CLI and OCB open blank, so the reply carries the
+request) and its `launch` field is the `POST /session` answer, so Pearl can
+raise its launch-failure alert.
 
 ## Codex
 

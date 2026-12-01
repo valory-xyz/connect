@@ -106,6 +106,14 @@ HARNESSES = (
     HARNESS_OCB_CLI,
 )
 DEFAULT_HARNESS = HARNESS_CLAUDE_CODE_CLI
+# how Pearl names each harness to the user, in the chat and on feed cards
+HARNESS_LABELS = {
+    HARNESS_CLAUDE_CODE_DESKTOP: "Claude Desktop",
+    HARNESS_CLAUDE_CODE_CLI: "Claude Code CLI",
+    HARNESS_CODEX_DESKTOP: "Codex Desktop",
+    HARNESS_CODEX_CLI: "Codex CLI",
+    HARNESS_OCB_CLI: "OCB CLI",
+}
 
 # OCB's model is a chat mech paid per request through mech_request; the
 # budget matches OCB's own per-session cap on mech spending

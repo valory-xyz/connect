@@ -112,6 +112,7 @@ from connect.mech_types import (
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
+    MechTopUpFailed,
     Prefunded,
     PricedMech,
     RequestPlan,
@@ -161,6 +162,7 @@ from tests.conftest import (
     TOKEN_EXPIRES_AT,
     audit_entries,
     audit_kinds,
+    feed_cards,
     grant_store,
     pay,
 )
@@ -4714,10 +4716,11 @@ class TestMech:
         patched_mech.raises_after_signing = (
             _executor_wrapped(refusal) if wrapped else refusal
         )
-        with pytest.raises(MechRefused, match="guardrail") as refused:
+        with pytest.raises(MechTopUpFailed, match="guardrail") as refused:
             service.request(
                 "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
+        assert isinstance(refused.value, MechRefused)
         assert "nonce stays held" in str(refused.value)
         assert "mech_request_rejected" in audit_kinds(app_config.store_path)
         assert not service._pending  # pylint: disable=protected-access
@@ -9199,6 +9202,15 @@ class TestMech:
         assert held == [False]
 
 
+def feed_events(store_path: Path) -> list[dict]:
+    """Read the cards in feed.jsonl, as Pearl shows them."""
+    path = store_path / "feed.jsonl"
+    if not path.exists():
+        return []
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    return [line for line in lines if line["kind"] == "event"]
+
+
 class TestSettingsEndpoints:
     """GET/POST /settings and the UI wiring."""
 
@@ -9233,6 +9245,7 @@ class TestSettingsEndpoints:
                 {"id": "codex_cli", "available": True},
                 {"id": "ocb_cli", "available": True},
             ],
+            "minutes_per_run": 15,
         }
 
     def test_wrong_password_is_throttled_401(
@@ -9321,7 +9334,11 @@ class TestSettingsEndpoints:
         opened: list[tuple[str, bool]] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -9341,6 +9358,34 @@ class TestSettingsEndpoints:
         assert opened == [("codex_desktop", True)]
         assert "session_launched" in audit_kinds(store_path)
 
+    def test_session_types_the_prompt_it_is_given(
+        self,
+        client: TestClient,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An optional prompt reaches the launcher and the answer keeps its shape."""
+        prompts: list[str | None] = []
+
+        def record(
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
+        ) -> str:
+            prompts.append(prompt)
+            return harness
+
+        monkeypatch.setattr(workspace_module.Workspace, "open_session", record)
+        response = client.post("/session", json={"prompt": "Buy 10 USDG of TSLA"})
+        assert response.status_code == 200
+        assert set(response.json()) == {"launched", "harness", "requested"}
+        assert prompts == ["Buy 10 USDG of TSLA"]
+        assert audit_entries(store_path)[-1]["prompted"] is True
+        too_long = client.post("/session", json={"prompt": "x" * 2001})
+        assert too_long.status_code == 422
+
     def test_session_reports_the_harness_it_opened(
         self,
         client: TestClient,
@@ -9357,7 +9402,7 @@ class TestSettingsEndpoints:
         monkeypatch.setattr(
             workspace_module.Workspace,
             "open_session",
-            lambda self, harness, *, fallback=False: "claude_code_desktop",
+            lambda self, harness, *, fallback=False, prompt=None: "claude_code_desktop",
         )
         response = client.post("/session")
         assert response.status_code == 200
@@ -9386,7 +9431,11 @@ class TestSettingsEndpoints:
         """
 
         def refuse(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             raise workspace_module.LaunchError(f"could not open {harness}")
 
@@ -9422,7 +9471,11 @@ class TestSettingsEndpoints:
         opened: list[tuple[str, bool]] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -9455,7 +9508,11 @@ class TestSettingsEndpoints:
         opened: list[str] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append(harness)
             return harness
@@ -9782,10 +9839,60 @@ class TestSettingsEndpoints:
         to the matching patch model (or freeze it deliberately, as the
         whitelist is).
         """
-        assert set(SettingsPatch.model_fields) - {"password"} == {
+        # minutes_per_run lives in agent_performance.json, not the settings file
+        assert set(SettingsPatch.model_fields) - {"password", "minutes_per_run"} == {
             f.name for f in fields(Settings)
         }
         assert set(ProtectedPatch.model_fields) == {f.name for f in fields(Protected)}
+
+    def test_minutes_per_run_is_patched_with_no_password(
+        self, client: TestClient, store_path: Path
+    ) -> None:
+        """A change applies at once, reads back, and writes one card."""
+        response = client.patch("/settings", json={"minutes_per_run": 0})
+        assert response.status_code == 200
+        assert response.json()["minutes_per_run"] == 0
+        assert client.get("/settings").json()["minutes_per_run"] == 0
+        performance = json.loads((store_path / "agent_performance.json").read_text())
+        assert performance["activity_goal"]["target"] == 0
+        client.patch("/settings", json={"minutes_per_run": 0})  # no change, no card
+        cards = feed_events(store_path)
+        assert [c["fields"] for c in cards] == [
+            [
+                {"label": "Setting", "value": "Minutes per run"},
+                {"label": "New value", "value": "0 minutes"},
+            ]
+        ]
+        assert cards[0]["title"] == "Changed a setting"
+
+    @pytest.mark.parametrize("minutes", [-1, 1.5, True, "15", None])
+    def test_invalid_minutes_per_run_changes_nothing(
+        self, client: TestClient, minutes: t.Any
+    ) -> None:
+        """Only a whole number >= 0 is taken; anything else is a 422 or a no-op 400."""
+        response = client.patch("/settings", json={"minutes_per_run": minutes})
+        assert response.status_code == (400 if minutes is None else 422)
+        assert client.get("/settings").json()["minutes_per_run"] == 15
+
+    def test_a_coding_tool_change_writes_one_card(
+        self, client: TestClient, store_path: Path
+    ) -> None:
+        """The harness change is carded with the tool's name, a restatement is not."""
+        client.patch("/settings", json={"harness": "codex_desktop"})
+        client.patch("/settings", json={"harness": "codex_desktop"})
+        (card,) = feed_events(store_path)
+        assert card["fields"] == [
+            {"label": "Setting", "value": "Coding tool"},
+            {"label": "New value", "value": "Codex Desktop"},
+        ]
+
+    def test_a_refused_harness_leaves_minutes_alone(self, client: TestClient) -> None:
+        """One request, one outcome: a 400 on the harness changes nothing else."""
+        response = client.patch(
+            "/settings", json={"harness": "cursor", "minutes_per_run": 3}
+        )
+        assert response.status_code == 400
+        assert client.get("/settings").json()["minutes_per_run"] == 15
 
     def test_failed_patch_changes_nothing(self, client: TestClient) -> None:
         """A patch is atomic: an invalid protected half also drops the harness half."""
@@ -9888,6 +9995,7 @@ def _build_tools(  # pylint: disable=too-many-arguments
         mech=mech_service,
         settings_store=settings_store,
         grants=grant_store("workspace-token"),
+        cards=feed_cards(app_config, test_signer),
     )
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}

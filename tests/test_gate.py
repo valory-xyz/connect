@@ -47,7 +47,7 @@ from connect.signer_errors import (
     logged_cause,
 )
 
-from tests.conftest import FakeW3, audit_entries, grant_store, pay
+from tests.conftest import FakeW3, audit_entries, feed_cards, grant_store, pay
 
 SAFE = "0x" + "22" * 20
 EOA = "0x" + "aa" * 20
@@ -88,6 +88,7 @@ def tools(  # pylint: disable=too-many-arguments
         mech=mech_service,
         settings_store=settings_store,
         grants=grant_store("workspace-token"),
+        cards=feed_cards(app_config, test_signer),
     )
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}

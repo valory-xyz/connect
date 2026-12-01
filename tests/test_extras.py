@@ -60,7 +60,7 @@ from connect.config import (
 )
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
-from connect.mech import MechService
+from connect.mech import MechError, MechService
 from connect.run_goal import RunGoal
 from connect.server import receipts
 from connect.server.auth import AuthFailureLimiter, AuthMiddleware
@@ -73,6 +73,7 @@ from tests.conftest import (
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
+    feed_cards,
     grant_store,
     pay,
 )
@@ -780,18 +781,16 @@ class TestActivityExtras:
             "activity_goal",
         }
 
-    def test_transactions_metric_counts_only_transactions(
-        self, store_path: Path, activity: ActivityLog
-    ) -> None:
-        """Non-transaction signer actions do not inflate the transactions metric."""
-        activity.record("sign_message", digest="0x" + "ab" * 32)
-        activity.record("send_failed", chain="testchain", error="nonce too low")
+    def test_metrics_are_the_provider_s_figures(self, store_path: Path) -> None:
+        """The header figures are written as the provider returns them."""
+        figures = [{"name": "Transactions", "value": "3"}]
+        activity = ActivityLog(store_path)
+        activity.set_metrics(lambda: figures)
         activity.record("transaction", chain="testchain", tx_hash="0x" + "11" * 32)
         payload = json.loads((store_path / "agent_performance.json").read_text())
-        (metric,) = payload["metrics"]
-        assert metric["name"] == "transactions"
-        assert metric["value"] == 1
-        assert activity.count == 3  # the all-actions counter still sees everything
+        assert payload["metrics"] == figures
+        ActivityLog(store_path).write_performance()
+        assert not _performance(store_path)["metrics"]  # no provider, no figures
 
 
 def _performance(store_path: Path) -> dict:
@@ -839,7 +838,7 @@ class TestActivityGoal:
         activity.record("transaction", chain="testchain")
         payload = _performance(store_path)
         assert payload["activity_goal"]["target"] == 15
-        assert payload["metrics"][0]["value"] == 1
+        assert payload["last_activity"] == "transaction"
 
     def test_session_target_is_adopted_and_audited_once(
         self, store_path: Path, activity: ActivityLog
@@ -1183,6 +1182,7 @@ class TestMcpTools:
             mech=mech_service,
             settings_store=settings_store,
             grants=grant_store("workspace-token"),
+            cards=feed_cards(app_config, test_signer),
         )
         manager = mcp._tool_manager  # pylint: disable=protected-access
         return {tool.name: tool.fn for tool in manager.list_tools()}
@@ -1293,6 +1293,60 @@ class TestMcpTools:
         assert result["status"] == "pending"
         assert result["tx_hash"].startswith("0x")
         assert result["receipt_error"] == receipts.RECEIPT_ERROR  # not the RPC's text
+
+    async def test_a_plain_transfer_lands_in_the_feed_unless_under_an_action(
+        self,
+        tools: dict[str, t.Callable],
+        fake_w3: FakeW3,
+        store_path: Path,
+    ) -> None:
+        """Sent funds for a session's transfer; none for a skill's own fund move."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        recipient = "0x" + "aa" * 20
+        await tools["safe_transaction"](
+            "testchain", recipient, value=10**18, intent=pay(recipient, 10**18)
+        )
+        await tools["safe_transaction"](
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            action_id="trade-1",
+        )
+        await tools["send_transaction"]("testchain", recipient, action_id="trade-1")
+        feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
+        (card,) = [json.loads(line) for line in feed_lines]
+        assert card["title"] == "Sent funds"
+        assert card["fields"][1] == {"label": "Amount", "value": "1.00 native"}
+
+    async def test_a_session_mech_request_lands_in_the_feed(
+        self,
+        tools: dict[str, t.Callable],
+        mech_service: MechService,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One Off-chain request card per request; a replay or a failure as such."""
+        reports: list[dict | Exception] = [
+            {"chain": "testchain", "completion": "42", "payment": 0},
+            {"chain": "testchain", "replayed": True},
+            MechError("over max_payment"),
+        ]
+
+        def request(*args: t.Any, **kwargs: t.Any) -> dict:
+            answer = reports.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(mech_service, "request", request)
+        await tools["mech_request"]("q", "prediction", "testchain")
+        await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
+        with pytest.raises(MechError):
+            await tools["mech_request"]("q", "prediction", "testchain")
+        feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
+        titles = [json.loads(line)["title"] for line in feed_lines]
+        assert titles == ["Off-chain request", "Off-chain request failed"]
 
     async def test_safe_transaction_rejects_a_negative_value(
         self, tools: dict[str, t.Callable]
@@ -2026,3 +2080,93 @@ class TestWorkspaceExtras:
                 "claude://x", Path("/ws")
             )
         assert "no handler" in caplog.text
+
+
+class TestMinutesPerRunFromPearl:
+    """Pearl sets minutes per run through ActivityLog.set_minutes_per_run."""
+
+    def test_a_change_applies_at_once_and_is_audited(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """The target is written for the session and Auto-run alike."""
+        activity.write_performance()
+        assert activity.set_minutes_per_run(0) == 15
+        assert _performance(store_path)["activity_goal"]["target"] == 0
+        assert _performance(store_path)["activity_goal"]["is_met"] is True
+        assert activity.minutes_per_run == 0
+        (change,) = [
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == "minutes_per_run_changed"
+        ]
+        assert (change["old"], change["new"], change["by"]) == (15, 0, "pearl")
+
+    def test_restating_the_value_is_not_audited(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """A no-op is written but leaves no change in the trail."""
+        assert activity.set_minutes_per_run(15) == 15
+        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert _performance(store_path)["activity_goal"]["target"] == 15
+
+    def test_the_session_s_edit_is_adopted_first(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """Pearl's change replaces what the session last wrote, not an older value."""
+        activity.write_performance()
+        _session_sets_target(store_path, 40)
+        assert activity.minutes_per_run == 40
+        assert activity.set_minutes_per_run(20) == 40
+        assert _performance(store_path)["activity_goal"]["target"] == 20
+
+    @pytest.mark.parametrize("minutes", [-1, True, 1.5, "15"])
+    def test_an_invalid_value_changes_nothing(
+        self, store_path: Path, activity: ActivityLog, minutes: t.Any
+    ) -> None:
+        """Only whole numbers >= 0 are taken."""
+        with pytest.raises(ValueError, match="whole number"):
+            activity.set_minutes_per_run(minutes)
+        assert activity.minutes_per_run == 15
+
+    def test_an_unwritable_disk_keeps_the_change_in_effect(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The target applies in memory and the failure is logged."""
+        monkeypatch.setattr(
+            ActivityLog,
+            "_append",
+            lambda self, entry: (_ for _ in ()).throw(OSError("read-only fs")),
+        )
+        assert activity.set_minutes_per_run(5) == 15
+        assert "could not persist minutes per run" in caplog.text
+
+
+class TestRecentActions:
+    """What the chat may mention beyond the feed."""
+
+    def test_a_missing_log_has_no_actions(self, activity: ActivityLog) -> None:
+        """Nothing recorded yet, nothing to tell."""
+        assert not activity.recent_actions()
+
+    def test_only_sessions_transactions_and_session_requests_are_kept(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """No amounts, no chat requests, no junk lines; newest last, bounded."""
+        activity.record("transaction", chain="testchain", value="5")
+        activity.record("sign_message", digest="0x")
+        activity.record("mech_request", chain="testchain", tool="chat")
+        with (store_path / "activity_log.jsonl").open("a") as f:
+            f.write("junk\n[1]\n")
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        actions = activity.recent_actions(limit=2)
+        assert [a["what"] for a in actions] == [
+            "on-chain transaction",
+            "session started",
+        ]
+        assert actions[0]["chain"] == "testchain"
+        assert "value" not in actions[0]
+        assert actions[1]["harness"] == "codex_cli"

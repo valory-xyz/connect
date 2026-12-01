@@ -133,9 +133,7 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
     return _token(w3, asset).functions.balanceOf(address).call(), decimals
 
 
-def token_balances(
-    w3: Web3, tokens: t.Sequence[str], holder: str
-) -> dict[str, int]:
+def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
     """Return `holder`'s balance of each token in one Multicall3 read.
 
     A token whose balanceOf fails is left out, so one broken contract does not
@@ -152,6 +150,15 @@ def token_balances(
         for token, (ok, data) in zip(tokens, answers)
         if ok and len(data) >= 32
     }
+
+
+def agent_safe_nonce(config: AppConfig, signer: Signer) -> int:
+    """Return the transactions the Agent Safe executed, over every chain carrying it."""
+    return sum(
+        safe_nonce(signer.w3(chain), chain_config.safe_address)
+        for chain, chain_config in config.chains.items()
+        if chain_config.safe_address
+    )
 
 
 def safe_nonce(w3: Web3, safe: str) -> int:

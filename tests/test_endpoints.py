@@ -25,6 +25,7 @@ import mimetypes
 import time
 import typing as t
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from eth_account.signers.local import LocalAccount
@@ -37,10 +38,12 @@ from connect import wallet as wallet_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.feed import Feed, LifetimeCount
 from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES
 from connect.signer import Signer
+from connect.wallet_value import WalletValuer
 
 from tests.conftest import FakeW3, audit_entries, audit_kinds, pay
 
@@ -255,7 +258,8 @@ class TestOpenEndpoints:
             )
         # the canonical shape it renders, exactly as GET /settings returns it
         served = client.get("/settings").json()
-        assert set(served) == {"protected", "harness", "harnesses"}
+        # minutes_per_run is newer than the bundle: an older UI ignores it
+        assert set(served) == {"protected", "harness", "harnesses", "minutes_per_run"}
         assert set(served["protected"]) == {"mode", "whitelist"}
 
     def test_api_survives_a_bundle_without_a_ui(
@@ -449,6 +453,52 @@ class TestPerformanceRefresh:
             with TestClient(app, base_url="http://127.0.0.1:8716"):
                 assert _wait_for(lambda: len(attempts) >= 2)
         assert "agent_performance.json" in caplog.text
+
+
+class TestHeaderFigures:
+    """The refresh that seeds the Transactions count and values the wallet."""
+
+    def test_a_failed_refresh_still_writes_the_file(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The figures are best effort; agent_performance.json is not."""
+        monkeypatch.setattr(app_module, "PERFORMANCE_REFRESH_SECONDS", 0.01)
+
+        def broken(*args: t.Any) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(app_module, "refresh_figures", broken)
+        performance = app_config.store_path / "agent_performance.json"
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        with caplog.at_level(logging.ERROR, logger="agent"):
+            with TestClient(app, base_url="http://127.0.0.1:8716"):
+                assert _wait_for(performance.exists)
+                assert _wait_for(lambda: "header figures" in caplog.text)
+
+    def test_the_count_is_seeded_from_every_safe_s_nonce(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Seeded once from the safes' nonces; the wallet is valued every time."""
+        nonces = iter([7])
+        refreshed: list[int] = []
+        monkeypatch.setattr(wallet_module, "safe_nonce", lambda w3, safe: next(nonces))
+        feed = Feed(app_config.store_path, LifetimeCount(app_config.store_path))
+        valuer = t.cast(
+            WalletValuer, SimpleNamespace(refresh=lambda: refreshed.append(1))
+        )
+        app_module.refresh_figures(app_config, test_signer, feed, valuer)
+        app_module.refresh_figures(app_config, test_signer, feed, valuer)
+        assert feed.count.value == 7
+        assert refreshed == [1, 1]
 
 
 class TestAuth:

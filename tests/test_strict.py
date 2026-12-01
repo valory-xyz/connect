@@ -41,7 +41,7 @@ from connect.server.strict import (
 from connect.settings import SettingsStore
 from connect.signer import Signer
 
-from tests.conftest import FakeW3, audit_entries, grant_store
+from tests.conftest import FakeW3, audit_entries, feed_cards, grant_store
 
 TOKEN = "strict-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
@@ -65,6 +65,7 @@ def mcp(  # pylint: disable=too-many-arguments
         mech=mech_service,
         settings_store=settings_store,
         grants=grant_store("workspace-token"),
+        cards=feed_cards(app_config, test_signer),
     )
 
 

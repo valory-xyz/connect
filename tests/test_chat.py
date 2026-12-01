@@ -1,0 +1,531 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for the Pearl chat and the skills' trade reports."""
+
+import json
+import threading
+import time
+import typing as t
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from connect import chat as chat_module
+from connect import workspace as workspace_module
+from connect.activity import ActivityLog
+from connect.chat import (
+    ChatAgent,
+    MINUTES_PER_RUN,
+    OPEN_SESSION,
+    Proposal,
+    build_prompt,
+    is_confirm,
+    is_decline,
+    parse_completion,
+)
+from connect.config import AppConfig
+from connect.feed import FEED_FILE
+from connect.mech import MechService
+from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed
+from connect.server import chat_routes
+from connect.signer import Signer, SignerError
+
+from tests.conftest import audit_entries
+
+TOKEN = "tok"  # nosec B105
+MECH = "0x" + "4a" * 20
+CAP = 200_000
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def answer(reply: str, action: dict | None = None) -> dict:
+    """Return a chat mech report whose completion is the model's JSON answer."""
+    return {"completion": json.dumps({"reply": reply, "action": action})}
+
+
+class FakeMech:
+    """The chat mech: records each request and answers from a queue."""
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self.requests: list[dict] = []
+        self.answers: list[t.Any] = []
+
+    def __call__(self, prompt: str, tool: str, **kwargs: t.Any) -> dict:
+        """Answer the next queued report, or raise the next queued error."""
+        self.requests.append({"prompt": prompt, "tool": tool, **kwargs})
+        reply = self.answers.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if callable(reply):
+            return reply()
+        return reply
+
+
+@pytest.fixture(name="fake_mech")
+def fake_mech_fixture(
+    mech_service: MechService, monkeypatch: pytest.MonkeyPatch
+) -> FakeMech:
+    """Stand in for MechService.request."""
+    fake = FakeMech()
+    monkeypatch.setattr(mech_service, "request", fake)
+    return fake
+
+
+@pytest.fixture(name="client")
+def client_fixture(
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    fake_mech: FakeMech,
+) -> t.Iterator[TestClient]:
+    """App with a chat mech on its chain."""
+    app = make_app(test_signer, app_config, activity, token=TOKEN)
+    app.state.chat = ChatAgent("testchain", MECH, CAP)
+    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+        yield client
+
+
+def say(client: TestClient, text: str, client_id: str = "c1") -> t.Any:
+    """Send one chat message as the middleware does."""
+    return client.post("/api/v1/chat", json={"text": text, "client_id": client_id})
+
+
+def feed(store_path: Path) -> list[dict]:
+    """Read feed.jsonl."""
+    path = store_path / FEED_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("text", ["yes", "Yes!", "  ok. ", "Go ahead", "do it"])
+def test_confirmations_are_recognised(text: str) -> None:
+    """Short affirmatives confirm; nothing else does."""
+    assert is_confirm(text)
+    assert not is_decline(text)
+
+
+@pytest.mark.parametrize("text", ["yes, but make it 20", "sure thing buddy", "what?"])
+def test_anything_longer_is_not_a_confirm(text: str) -> None:
+    """A message that says more goes to the model."""
+    assert not is_confirm(text)
+
+
+def test_declines_are_recognised() -> None:
+    """No, cancel and friends."""
+    assert all(is_decline(t) for t in ("no", "Cancel.", "never mind"))
+
+
+def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
+    """System instructions with the context, then history, then the message."""
+    history = [
+        {"role": "user", "text": "hi"},
+        {"role": "agent", "text": "hello"},
+    ]
+    messages = json.loads(build_prompt({"chain": "base"}, history, "what now?"))
+    assert messages[0]["role"] == "system"
+    assert '"chain": "base"' in messages[0]["content"]
+    assert [m["role"] for m in messages[1:]] == ["user", "assistant", "user"]
+    assert messages[-1]["content"] == "what now?"
+
+
+@pytest.mark.parametrize(
+    ("completion", "text", "proposal"),
+    [
+        (json.dumps({"reply": "Hi", "action": None}), "Hi", None),
+        ("```json\n" + json.dumps({"reply": "Hi"}) + "\n```", "Hi", None),
+        ("just text", "just text", None),
+        (json.dumps(["a"]), '["a"]', None),
+        (
+            json.dumps(
+                {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": 30}}
+            ),
+            "Ok",
+            Proposal(MINUTES_PER_RUN, minutes=30),
+        ),
+        (
+            json.dumps(
+                {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": -1}}
+            ),
+            "Ok",
+            None,
+        ),
+        (
+            json.dumps(
+                {"reply": "Ok", "action": {"type": "open_session", "prompt": " buy "}}
+            ),
+            "Ok",
+            Proposal(OPEN_SESSION, prompt="buy"),
+        ),
+        (
+            json.dumps(
+                {"reply": "Ok", "action": {"type": "open_session", "prompt": " "}}
+            ),
+            "Ok",
+            None,
+        ),
+        (json.dumps({"reply": "Ok", "action": {"type": "transfer"}}), "Ok", None),
+        (json.dumps({"reply": "Ok", "action": "yes"}), "Ok", None),
+    ],
+)
+def test_the_model_s_answer_is_parsed_and_bad_actions_dropped(
+    completion: str, text: str, proposal: Proposal | None
+) -> None:
+    """Only the two known actions, well formed, are ever proposed."""
+    reply = parse_completion(completion)
+    assert reply.text == text
+    assert reply.proposal == proposal
+
+
+def test_a_question_is_answered_and_both_lines_reach_the_feed(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """200 {message, reply}; the request is the chat tool, capped, on the instance chain."""
+    fake_mech.answers.append(answer("I run for 15 minutes."))
+    response = say(client, "How long do you run?")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["message"]["role"] == "user"
+    assert body["message"]["client_id"] == "c1"
+    assert body["reply"]["text"] == "I run for 15 minutes."
+    assert body["reply"]["client_id"] == "c1"
+    assert feed(store_path) == [body["message"], body["reply"]]
+    (request,) = fake_mech.requests
+    assert request["tool"] == CHAT_TOOL
+    assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
+    assert request["max_payment"] == CAP
+    assert request["top_up_budget"] is None
+    context = json.loads(request["prompt"])[0]["content"]
+    assert '"minutes_per_run": 15' in context
+    assert '"coding_tool": "Claude Code CLI"' in context
+
+
+def test_the_chat_knows_the_cards_and_other_activity(
+    client: TestClient, fake_mech: FakeMech, activity: ActivityLog
+) -> None:
+    """Cards and hidden actions reach the context; the chat's own requests do not."""
+    client.patch("/settings", json={"minutes_per_run": 20})
+    activity.record("session_launched", harness="codex_cli")
+    activity.record("mech_request", chain="testchain", tool="chat")
+    activity.record("mech_request", chain="testchain", tool="prediction")
+    fake_mech.answers.append(answer("Done today: one change."))
+    say(client, "What did you do today?")
+    context = json.loads(fake_mech.requests[0]["prompt"])[0]["content"]
+    assert "Changed a setting" in context
+    assert "session started" in context
+    assert context.count("request to a specialized agent") == 1
+
+
+def test_minutes_per_run_needs_a_confirm(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """The agent proposes, the user confirms, the agent acknowledges, a card lands."""
+    fake_mech.answers.append(
+        answer("Sure.", {"type": "minutes_per_run", "minutes": 30})
+    )
+    proposed = say(client, "Run for 30 minutes")
+    assert proposed.json()["reply"]["text"] == (
+        'Change minutes per run from 15 to 30? Reply "yes" to confirm.'
+    )
+    assert client.get("/settings").json()["minutes_per_run"] == 15
+    done = say(client, "yes", "c2")
+    assert done.json()["reply"]["text"] == "Done. Minutes per run is now 30 minutes."
+    assert client.get("/settings").json()["minutes_per_run"] == 30
+    assert len(fake_mech.requests) == 1  # the confirm costs nothing
+    titles = [e.get("title") for e in feed(store_path) if e["kind"] == "event"]
+    assert titles == ["Changed a setting"]
+    # the proposal is spent: another yes is just a message
+    fake_mech.answers.append(answer("Nothing to confirm."))
+    assert say(client, "yes", "c3").json()["reply"]["text"] == "Nothing to confirm."
+
+
+def test_a_declined_proposal_changes_nothing(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """No is answered without the mech and drops the proposal."""
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 1}))
+    say(client, "one minute please")
+    assert say(client, "no", "c2").json()["reply"]["text"] == "OK, nothing changed."
+    assert client.get("/settings").json()["minutes_per_run"] == 15
+    assert len(fake_mech.requests) == 1
+
+
+def handoff(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    opened: t.Any,
+) -> t.Any:
+    """Propose a hand-off, then confirm it with `opened` as the launcher."""
+    monkeypatch.setattr(workspace_module.Workspace, "open_session", opened)
+    fake_mech.answers.append(
+        answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
+    )
+    asked = say(client, "Start a session to buy 10 USDG of TSLA")
+    assert asked.json()["reply"]["text"] == (
+        "That needs your coding tool. Open Claude Code CLI with this request typed "
+        'in: "Buy 10 USDG of TSLA"? Reply "yes" to confirm.'
+    )
+    return say(client, "yes", "c2")
+
+
+def test_a_confirmed_handoff_opens_the_tool_with_the_request(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reply names the tool that actually opened and carries the launch."""
+    prompts: list[str | None] = []
+
+    def opened(self: t.Any, harness: str, **kwargs: t.Any) -> str:
+        prompts.append(kwargs.get("prompt"))
+        return "codex_desktop"  # a fallback, not the saved tool
+
+    reply = handoff(client, fake_mech, monkeypatch, opened).json()["reply"]
+    assert prompts == ["Buy 10 USDG of TSLA"]
+    assert reply["text"] == (
+        "Opened Codex Desktop with your request typed in. Send it there to go ahead."
+    )
+    assert reply["launch"] == {
+        "launched": True,
+        "harness": "codex_desktop",
+        "requested": "claude_code_cli",
+    }
+
+
+def test_a_handoff_to_codex_cli_shows_the_request(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex CLI opens blank, so the chat gives the request to send."""
+    reply = handoff(
+        client, fake_mech, monkeypatch, lambda self, harness, **kw: "codex_cli"
+    ).json()["reply"]
+    assert reply["text"] == (
+        "Opened Codex CLI. It can't take a typed request, so send it this: "
+        '"Buy 10 USDG of TSLA"'
+    )
+
+
+def test_a_handoff_that_opens_nothing_says_so(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reply carries the failed launch for Pearl's alert."""
+
+    def refuse(self: t.Any, harness: str, **kwargs: t.Any) -> str:
+        raise workspace_module.LaunchError("Could not open an agent session")
+
+    reply = handoff(client, fake_mech, monkeypatch, refuse).json()["reply"]
+    assert reply["text"] == "I couldn't open a coding tool, so nothing was started."
+    assert reply["launch"]["launched"] is False
+    assert reply["launch"]["reason"] == "not_installed"
+
+
+def test_a_handoff_before_the_workspace_is_ready_says_so(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unready workspace is a launch that did not happen, not a server error."""
+    monkeypatch.setattr(workspace_module.Workspace, "ensure", lambda self: False)
+    reply = handoff(
+        client, fake_mech, monkeypatch, lambda self, harness, **kw: harness
+    ).json()["reply"]
+    assert reply["launch"]["launched"] is False
+    assert "not ready" not in reply["text"]
+
+
+def test_an_unpaid_message_is_402_and_writes_nothing(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """The Agent Wallet could not pay: Pearl shows its no-funds message."""
+    fake_mech.answers.append(MechTopUpFailed("the mech asked for a top-up (HTTP 402)"))
+    response = say(client, "hi")
+    assert response.status_code == 402
+    assert response.json() == {"error": "Not enough funds to send this message."}
+    assert not feed(store_path)
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "error"),
+    [
+        (MechNotSent("over max_payment"), 502, chat_routes.CHAT_FAILED),
+        (SignerError("refused"), 502, chat_routes.CHAT_FAILED),
+        ({"completion": " "}, 502, chat_routes.CHAT_FAILED),
+        ({"pending_request_ids": ["1"]}, 502, chat_routes.CHAT_TIMED_OUT),
+    ],
+)
+def test_a_failed_message_is_a_5xx(
+    client: TestClient,
+    fake_mech: FakeMech,
+    failure: t.Any,
+    status: int,
+    error: str,
+) -> None:
+    """Never 400/404/405, which the middleware reads as no chat at all."""
+    fake_mech.answers.append(failure)
+    response = say(client, "hi")
+    assert (response.status_code, response.json()["error"]) == (status, error)
+
+
+def test_a_chain_without_a_chat_mech_refuses_the_chat(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """No request is made, and the answer is a 5xx."""
+    client.app.state.chat = ChatAgent("ethereum", None, None)  # type: ignore[attr-defined]
+    response = say(client, "hi")
+    assert (response.status_code, response.json()["error"]) == (
+        502,
+        chat_routes.CHAT_UNAVAILABLE,
+    )
+    assert not fake_mech.requests
+
+
+def test_a_slow_mech_answers_before_the_middleware_gives_up(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the bound the chat answers 504; a late answer proposes nothing."""
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    def slow() -> dict:
+        release.wait(5)
+        return answer("late", {"type": "minutes_per_run", "minutes": 1})
+
+    fake_mech.answers.append(slow)
+    response = say(client, "hi")
+    release.set()
+    assert response.status_code == 504
+    time.sleep(0.1)
+    assert client.app.state.chat.pending is None  # type: ignore[attr-defined]
+
+
+def test_a_second_message_while_one_is_pending_is_409(client: TestClient) -> None:
+    """One reply at a time."""
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    assert agent.begin()
+    try:
+        response = say(client, "hi")
+    finally:
+        agent.end()
+    assert response.status_code == 409
+
+
+def test_a_cross_origin_page_cannot_chat(client: TestClient) -> None:
+    """The chat pays from the Agent Wallet: a web page may not send one."""
+    response = client.post(
+        "/api/v1/chat",
+        json={"text": "hi", "client_id": "c1"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+
+
+def report(**overrides: t.Any) -> dict:
+    """Return a skill's trade report."""
+    return {
+        "action_id": "trade-1",
+        "title": "Bought a Stock Token",
+        "fields": [
+            {"label": "Token", "value": "TSLA"},
+            {"label": "Amount", "value": "10.00 USDG"},
+        ],
+        **overrides,
+    }
+
+
+def test_a_skill_reports_a_trade_once(client: TestClient, store_path: Path) -> None:
+    """One card per action id; the count goes up once."""
+    first = client.post("/feed-event", json=report(), headers=AUTH)
+    again = client.post("/feed-event", json=report(), headers=AUTH)
+    assert (first.json(), again.json()) == ({"written": True}, {"written": False})
+    (card,) = feed(store_path)
+    assert card["title"] == "Bought a Stock Token"
+    assert card["fields"][1] == {"label": "Amount", "value": "10.00 USDG"}
+
+
+def test_a_trade_card_may_link_its_market(client: TestClient, store_path: Path) -> None:
+    """An https link rides along on its field."""
+    link = {
+        "label": "Market",
+        "value": "Will it rain?",
+        "url": "https://polymarket.com/x",
+    }
+    client.post(
+        "/feed-event",
+        json=report(title="Opened a position", fields=[link]),
+        headers=AUTH,
+    )
+    (card,) = feed(store_path)
+    assert card["fields"] == [link]
+
+
+def test_a_failed_trade_is_a_failed_card(client: TestClient, store_path: Path) -> None:
+    """The reason is required and shown."""
+    missing = client.post("/feed-event", json=report(failed=True), headers=AUTH)
+    assert missing.status_code == 422
+    response = client.post(
+        "/feed-event",
+        json=report(action_id="t2", failed=True, reason="slippage"),
+        headers=AUTH,
+    )
+    assert response.status_code == 200
+    (card,) = feed(store_path)
+    assert card["title"] == "Buying a Stock Token failed"
+    assert card["fields"][-1] == {"label": "Reason", "value": "slippage"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"title": "Changed a setting"},
+        {"title": "Sent funds"},
+        {"fields": [{"label": "Market", "value": "x", "url": "javascript:alert(1)"}]},
+        {"extra": 1},
+    ],
+)
+def test_a_skill_may_report_only_trades_with_safe_links(
+    client: TestClient, bad: dict
+) -> None:
+    """Server-written cards and non-https links are refused."""
+    response = client.post("/feed-event", json=report(**bad), headers=AUTH)
+    assert response.status_code == 422
+
+
+def test_a_trade_report_needs_a_trading_token(
+    client: TestClient, store_path: Path
+) -> None:
+    """No token is a 401; a read-only token is refused by scope."""
+    assert client.post("/feed-event", json=report()).status_code == 401
+    minted = client.post(
+        "/tokens",
+        json={"scopes": ["read"], "expires_at": int(time.time()) + 3600},
+        headers=AUTH,
+    ).json()["token"]
+    refused = client.post(
+        "/feed-event", json=report(), headers={"Authorization": f"Bearer {minted}"}
+    )
+    assert refused.status_code == 403
+    assert not feed(store_path)
+    assert any(e["kind"] == "refusal" for e in audit_entries(store_path))
+
+
+def test_the_system_prompt_forbids_figures_and_actions() -> None:
+    """The compliance rules travel with every message."""
+    assert "never a value, profit, loss or result figure" in chat_module.SYSTEM_PROMPT
+    assert "never trade" in chat_module.SYSTEM_PROMPT

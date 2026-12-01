@@ -162,6 +162,11 @@ class Feed:
         self._next_id = self._last_id() + 1
         self._seen: OrderedDict[str, None] = OrderedDict()
 
+    @property
+    def count(self) -> LifetimeCount:
+        """Return the Transactions count this feed's cards add to."""
+        return self._count
+
     def _last_id(self) -> int:
         last = 0
         try:

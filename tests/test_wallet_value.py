@@ -33,12 +33,14 @@ from connect import wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chains import NATIVE_ERC20_FACES
 from connect.config import AppConfig, ChainConfig
+from connect.feed import LifetimeCount
 from connect.signer import Signer, _ChainState
 from connect.wallet_value import (
     COINGECKO_URL,
     Holding,
     ROBINHOOD_ASSETS_URL,
     WalletValuer,
+    header_metrics,
 )
 
 from tests.conftest import FakeW3
@@ -87,7 +89,7 @@ class Token:
         return Call(self.balance)
 
     def nonce(self) -> Call:
-        """A safe's nonce, when this stands in for a safe."""
+        """Answer a safe's nonce, when this stands in for a safe."""
         return Call(self.balance)
 
 
@@ -224,9 +226,7 @@ def test_celo_is_not_counted_twice_through_its_erc20_face(
     """The native coin's ERC-20 face is the same money as the native balance."""
     face = NATIVE_ERC20_FACES["celo"]
     signer, config = make_signer(account, store_path, {"celo": ChainW3({})})
-    config.fund_requirements = {
-        "celo": {"safe": {face: {"threshold": 0, "topup": 0}}}
-    }
+    config.fund_requirements = {"celo": {"safe": {face: {"threshold": 0, "topup": 0}}}}
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     valuer.refresh()
     assert valuer.usd == Decimal("1")  # 2 CELO at $0.50
@@ -341,13 +341,14 @@ def test_an_unknown_token_or_chain_is_never_priced(
     account: LocalAccount, store_path: Path
 ) -> None:
     """Nothing is guessed: a token with no price source leaves no figure."""
-    assert wallet_value.WalletValuer  # the module under test
     signer, config = make_signer(account, store_path, {"testchain": ChainW3({})})
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     valuer.refresh()
     assert valuer.usd is None
     with pytest.raises(wallet_value.PriceUnavailable):
-        valuer._price(Holding("base", "DOGE", Decimal(1)))  # pylint: disable=protected-access
+        valuer._price(
+            Holding("base", "DOGE", Decimal(1))
+        )  # pylint: disable=protected-access
 
 
 def test_chains_without_a_safe_are_not_valued(
@@ -355,7 +356,9 @@ def test_chains_without_a_safe_are_not_valued(
 ) -> None:
     """Only the chains carrying the Agent Safe hold the Agent Wallet."""
     signer, config = make_signer(account, store_path, {"base": ChainW3({})})
-    config.chains["gnosis"] = ChainConfig(rpc_url="http://127.0.0.1:9", safe_address=None)
+    config.chains["gnosis"] = ChainConfig(
+        rpc_url="http://127.0.0.1:9", safe_address=None
+    )
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     valuer.refresh()
     assert valuer.usd == Decimal("4000")
@@ -388,3 +391,23 @@ def test_get_json_raises_on_an_http_error(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(httpx.HTTPStatusError):
         wallet_value.get_json("https://x.test")
     assert real_get is not None
+
+
+def test_the_header_shows_each_figure_once_it_is_known(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """No figure before its first value; then both, display-ready."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    count = LifetimeCount(store_path)
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    assert not header_metrics(count, valuer)
+    count.seed(lambda: 42)
+    valuer.refresh()
+    transactions, agent_wallet = header_metrics(count, valuer)
+    assert (transactions["name"], transactions["value"]) == ("Transactions", "42")
+    assert (agent_wallet["name"], agent_wallet["value"]) == (
+        "Agent Wallet",
+        "$4,000.00",
+    )
+    assert transactions["description"]
+    assert agent_wallet["description"]

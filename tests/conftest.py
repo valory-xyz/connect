@@ -27,6 +27,7 @@ import threading
 import time
 import typing as t
 import urllib.request
+from concurrent.futures import Executor, Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,7 +42,10 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
+from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
+from connect.feed import Feed, LifetimeCount
+from connect.feed_cards import FeedCards
 from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import app as app_module
@@ -58,6 +62,7 @@ from connect.settings import (
     derive_mac_key,
 )
 from connect.signer import Signer, _ChainState
+from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
 TEST_PASSWORD = "test-password"  # nosec B105
@@ -658,9 +663,38 @@ def make_app(
             # populates it — so a test that needs it broken breaks populate(),
             # rather than reaching into the app's state to fake a flag
             workspace=Workspace(config.store_path, token, record_key=b"k" * 32),
+            feed=Feed(config.store_path, LifetimeCount(config.store_path)),
+            valuer=WalletValuer(config, signer, fetch=_no_prices),
+            chat=ChatAgent(None, None, None),
         )
 
     return _make
+
+
+class InlineExecutor(Executor):
+    """Runs what is submitted at once, so a test reads its effect straight after."""
+
+    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
+    ) -> Future:
+        """Run `fn` now and return its settled future."""
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            future.set_exception(e)
+        return future
+
+
+def feed_cards(config: AppConfig, signer: Signer) -> FeedCards:
+    """Return the server's card writer over a fresh feed, watching receipts inline."""
+    store = config.store_path
+    return FeedCards(Feed(store, LifetimeCount(store)), signer, InlineExecutor())
+
+
+def _no_prices(url: str, params: dict | None = None) -> t.Any:
+    """Price APIs are never reached from unit tests."""
+    raise ConnectionError(f"no network in tests: {url}")
 
 
 class _Response(io.BytesIO):

@@ -28,6 +28,7 @@ from connect import feed as feed_module
 from connect.feed import (
     FEED_FILE,
     Feed,
+    FeedEventField,
     LIFETIME_COUNT_FILE,
     LifetimeCount,
     TITLE_BOUGHT,
@@ -36,7 +37,7 @@ from connect.feed import (
     TITLE_SETTING,
 )
 
-AMOUNT = [{"label": "Amount", "value": "25.00 USDG"}]
+AMOUNT: list[FeedEventField] = [{"label": "Amount", "value": "25.00 USDG"}]
 
 
 def feed_lines(store_path: Path) -> list[dict]:
@@ -144,7 +145,10 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
     feed.event("Did a thing", [], failed=True)
     first, second = feed_lines(store_path)
     assert first["title"] == "Sending funds failed"
-    assert first["fields"] == [*AMOUNT, {"label": "Reason", "value": "the transaction reverted"}]
+    assert first["fields"] == [
+        *AMOUNT,
+        {"label": "Reason", "value": "the transaction reverted"},
+    ]
     assert second["title"] == "Did a thing failed"
     assert second["fields"] == [{"label": "Reason", "value": "Unknown"}]
 
@@ -154,8 +158,8 @@ def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> N
     feed = Feed(store_path, seeded(store_path))
     message, reply = feed.exchange("hi", "c1", "hello", launch={"launched": True})
     assert feed_lines(store_path) == [message, reply]
-    assert message["role"] == "user" and message["client_id"] == "c1"
-    assert reply["role"] == "agent" and reply["client_id"] == "c1"
+    assert (message["role"], message["client_id"]) == ("user", "c1")
+    assert (reply["role"], reply["client_id"]) == ("agent", "c1")
     assert reply["launch"] == {"launched": True}
     assert reply["id"] == message["id"] + 1
 
@@ -189,7 +193,7 @@ def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> N
     count.seed(lambda: 42)
     count.add_one()
     saved = json.loads((store_path / LIFETIME_COUNT_FILE).read_text())
-    assert saved["count"] == 43 and saved["seeded_from_nonce"] == 42
+    assert (saved["count"], saved["seeded_from_nonce"]) == (43, 42)
     again = LifetimeCount(store_path)
     again.seed(lambda: 0)
     assert again.value == 43

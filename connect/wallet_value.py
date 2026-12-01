@@ -39,6 +39,7 @@ from web3 import Web3
 from connect import wallet
 from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
+from connect.feed import LifetimeCount
 from connect.signer import Signer
 
 logger = logging.getLogger("agent")
@@ -53,6 +54,14 @@ ROBINHOOD_PRICES_URL = "https://api.robinhood.com/rhj/prices/{symbol}"
 PRICE_TTL_SECONDS = 300.0
 REGISTRY_TTL_SECONDS = 3600.0
 HTTP_TIMEOUT_SECONDS = 10.0
+
+
+TRANSACTIONS_METRIC = "Transactions"
+AGENT_WALLET_METRIC = "Agent Wallet"
+TRANSACTIONS_DESCRIPTION = (
+    "Every trade and transfer your agent made since it was first started."
+)
+AGENT_WALLET_DESCRIPTION = "The USD value of the tokens in your Agent Wallet."
 
 
 class PriceUnavailable(Exception):
@@ -137,9 +146,7 @@ class WalletValuer:
         except Exception as e:  # pylint: disable=broad-exception-caught
             # balances and prices come from RPCs and HTTP APIs, whose errors
             # may carry a URL with a key: their class is enough here
-            logger.warning(
-                "Agent Wallet value kept as it was: %s", type(e).__name__
-            )
+            logger.warning("Agent Wallet value kept as it was: %s", type(e).__name__)
             return
         with self._lock:
             self._usd = total
@@ -191,7 +198,9 @@ class WalletValuer:
         addresses = [token.address for token in tokens]
         totals: dict[str, int] = {}
         for holder in holders:
-            for address, balance in wallet.token_balances(w3, addresses, holder).items():
+            for address, balance in wallet.token_balances(
+                w3, addresses, holder
+            ).items():
                 totals[address] = totals.get(address, 0) + balance
         held = []
         for token in tokens:
@@ -312,3 +321,27 @@ def _reference_mid(symbol: str, document: t.Any) -> Decimal:
     bid = _positive(quote.get("bid"), symbol)
     ask = _positive(quote.get("ask"), symbol)
     return (bid + ask) / 2
+
+
+def header_metrics(count: LifetimeCount, valuer: WalletValuer) -> list[dict]:
+    """Return the header's two figures, each only once it is known."""
+    metrics = []
+    transactions = count.value
+    if transactions is not None:
+        metrics.append(
+            {
+                "name": TRANSACTIONS_METRIC,
+                "value": str(transactions),
+                "description": TRANSACTIONS_DESCRIPTION,
+            }
+        )
+    usd = valuer.figure()
+    if usd is not None:
+        metrics.append(
+            {
+                "name": AGENT_WALLET_METRIC,
+                "value": usd,
+                "description": AGENT_WALLET_DESCRIPTION,
+            }
+        )
+    return metrics

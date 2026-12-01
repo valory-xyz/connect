@@ -1,0 +1,394 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for the cards the server writes: Sent funds and Off-chain request."""
+
+import json
+import typing as t
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from connect import wallet
+from connect.config import AppConfig
+from connect.feed import FEED_FILE
+from connect.feed_cards import FeedCards, display_amount
+from connect.signer import Signer
+from connect.signer_errors import SendUnknown, SignerError
+
+from tests.conftest import FakeW3, feed_cards
+
+RECIPIENT = "0x" + "ab" * 20
+TOKEN = "0x" + "33" * 20
+TX = "0x" + "12" * 32
+
+
+def transfer_calldata(to: str, amount: int) -> str:
+    """Return ERC-20 transfer(to, amount) calldata."""
+    return (
+        "0xa9059cbb"
+        + to.lower().removeprefix("0x").rjust(64, "0")
+        + hex(amount)[2:].rjust(64, "0")
+    )
+
+
+class Token:
+    """An ERC-20 answering its symbol and decimals, or failing them."""
+
+    def __init__(self, fail: bool = False) -> None:
+        """Initialize."""
+        self.fail = fail
+        self.functions = self
+
+    def symbol(self) -> "Token":
+        """Answer the token's symbol."""
+        self._value: t.Any = "USDG"
+        return self
+
+    def decimals(self) -> "Token":
+        """Answer the token's decimals."""
+        self._value = 6
+        return self
+
+    def call(self) -> t.Any:
+        """Answer the last function asked for."""
+        if self.fail:
+            raise ConnectionError("rpc down")
+        return self._value
+
+
+@pytest.fixture(name="cards")
+def cards_fixture(
+    app_config: AppConfig,
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+) -> FeedCards:
+    """Card writer over the fake chain, with fresh token metadata."""
+    monkeypatch.setattr(wallet, "_decimals_cache", {})
+    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
+    return feed_cards(app_config, test_signer)
+
+
+def cards_on_disk(store_path: Path) -> list[dict]:
+    """Read the cards as the middleware serves them."""
+    path = store_path / FEED_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def sends(result: dict) -> t.Callable[[], dict]:
+    """Return a send that answers `result`."""
+    return lambda: result
+
+
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [
+        (Decimal("25"), "25.00 USDG"),
+        (Decimal("1234.5"), "1,234.50 USDG"),
+        (Decimal(0), "0.00 USDG"),
+        (Decimal("0.0005"), "0.0005 USDG"),
+        (Decimal("1e-12"), "<0.00000001 USDG"),
+    ],
+)
+def test_amounts_are_display_ready(amount: Decimal, shown: str) -> None:
+    """Whole amounts get two decimals; small ones keep their digits."""
+    assert display_amount(amount, "USDG") == shown
+
+
+def test_a_native_transfer_is_one_sent_funds_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """To, Amount and the linked transaction, counted once."""
+    result = cards.track_transfer(
+        "testchain",
+        RECIPIENT,
+        5 * 10**17,
+        "0x",
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    assert result["tx_hash"] == TX
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sent funds"
+    assert card["fields"][:2] == [
+        {"label": "To", "value": "0xabab...abab"},
+        {"label": "Amount", "value": "0.5 native"},
+    ]
+    assert card["fields"][2]["label"] == "Transaction"
+    assert "url" not in card["fields"][2]  # testchain has no explorer
+
+
+def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
+    cards: FeedCards, store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The amount is in the token's units; the transaction links its explorer."""
+    monkeypatch.setattr(
+        "connect.feed_cards.explorer_tx_url", lambda chain, tx: f"https://x/tx/{tx}"
+    )
+    data = transfer_calldata(RECIPIENT, 25_000_000)
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        data,
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][1] == {"label": "Amount", "value": "25.00 USDG"}
+    assert card["fields"][2]["url"] == f"https://x/tx/{TX}"
+
+
+def test_an_unreadable_token_still_cards_the_transfer(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3
+) -> None:
+    """The amount falls back to base units of the token."""
+    fake_w3.eth.contract = lambda address, abi: Token(fail=True)  # type: ignore[attr-defined]
+    data = transfer_calldata(RECIPIENT, 7)
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        data,
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][1]["value"] == "7 base units of 0x3333...3333"
+
+
+@pytest.mark.parametrize(
+    ("value", "data"),
+    [
+        (0, "0x"),  # nothing moves
+        (1, transfer_calldata(RECIPIENT, 1)),  # value and a transfer: a contract call
+        (0, "0x095ea7b3" + "00" * 64),  # an approval
+        (0, transfer_calldata(RECIPIENT, 1) + "00"),  # extra bytes
+    ],
+)
+def test_other_calls_get_no_card(
+    cards: FeedCards, store_path: Path, value: int, data: str
+) -> None:
+    """Approvals, contract calls and anything else are not Sent funds."""
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        value,
+        data,
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    assert not cards_on_disk(store_path)
+
+
+def test_a_transfer_under_a_skill_action_gets_no_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """A Polymarket top-up belongs to its trade's card."""
+    cards.track_transfer(
+        "testchain",
+        RECIPIENT,
+        1,
+        "0x",
+        action_id="trade-1",
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    assert not cards_on_disk(store_path)
+
+
+def test_a_reverted_transfer_is_a_failed_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Sending funds failed, with the reason."""
+    cards.track_transfer(
+        "testchain",
+        RECIPIENT,
+        1,
+        "0x",
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "reverted"}),
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sending funds failed"
+    assert card["fields"][-1] == {
+        "label": "Reason",
+        "value": "The transaction reverted.",
+    }
+
+
+def test_a_retry_of_the_same_transaction_writes_one_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """A replayed request id answers the same hash: no second card."""
+    for _ in range(2):
+        cards.track_transfer(
+            "testchain",
+            RECIPIENT,
+            1,
+            "0x",
+            action_id=None,
+            send=sends({"tx_hash": TX, "status": "mined"}),
+        )
+    assert len(cards_on_disk(store_path)) == 1
+
+
+def test_an_unwaited_transfer_is_carded_once_mined(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3
+) -> None:
+    """The receipt is waited for off the caller's path."""
+    fake_w3.eth.receipt = {"status": 1}
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sent funds"
+
+
+def test_an_unwaited_transfer_with_no_receipt_gets_no_card(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unknown is not failed: nothing is written."""
+    fake_w3.eth.receipt = None
+    cards.track_transfer(
+        "testchain",
+        RECIPIENT,
+        1,
+        "0x",
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "pending"}),
+    )
+    assert not cards_on_disk(store_path)
+    assert "no card written" in caplog.text
+
+
+def test_a_refused_transfer_is_a_failed_card_and_still_raises(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The caller sees the refusal; the feed shows the failed action."""
+
+    def refuse() -> dict:
+        raise SignerError("rule 'x': refused")
+
+    with pytest.raises(SignerError):
+        cards.track_transfer(
+            "testchain", RECIPIENT, 1, "0x", action_id=None, send=refuse
+        )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][-1]["value"] == "rule 'x': refused"
+
+
+def test_a_send_that_may_have_landed_gets_no_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Neither sent nor failed can be shown as fact."""
+
+    def unknown() -> dict:
+        raise SendUnknown(TX, held=False)
+
+    with pytest.raises(SendUnknown):
+        cards.track_transfer(
+            "testchain", RECIPIENT, 1, "0x", action_id=None, send=unknown
+        )
+    assert not cards_on_disk(store_path)
+
+
+@pytest.mark.parametrize(
+    ("report", "answer", "paid"),
+    [
+        (
+            {
+                "completion": "  Yes,  it will. ",
+                "payment": 20000,
+                "payment_info": {"type": "usdc"},
+            },
+            "Yes, it will.",
+            "0.02 USDC",
+        ),
+        (
+            {
+                "delivery_results": {"1": json.dumps({"result": "42"})},
+                "payment": 10**16,
+                "payment_info": {"type": "native"},
+            },
+            "42",
+            "0.01 native",
+        ),
+        (
+            {"delivery_results": {"1": "plain text"}, "payment": 5},
+            "plain text",
+            "5 base units",
+        ),
+        (
+            {"delivery_results": {"1": {"result": 3}, "2": [1]}, "payment_info": "x"},
+            "No answer",
+            "0 base units",
+        ),
+        (
+            {"delivery_results": {"1": "x" * 400}, "payment_info": {"type": "olas"}},
+            "x" * 277 + "...",
+            "0.00 OLAS",
+        ),
+        ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
+    ],
+)
+def test_an_offchain_request_card_shows_agent_answer_and_paid(
+    cards: FeedCards, store_path: Path, report: dict, answer: str, paid: str
+) -> None:
+    """The answer or "No answer", and what the mech charged in its asset."""
+    cards.offchain_request("testchain", RECIPIENT, report)
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Off-chain request"
+    assert card["fields"] == [
+        {"label": "Agent", "value": "0xabab...abab"},
+        {"label": "Answer", "value": answer},
+        {"label": "Paid", "value": paid},
+    ]
+
+
+def test_a_paid_native_request_names_the_chain_s_coin(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """On a known chain the native asset is shown by its symbol."""
+    cards.offchain_request(
+        "gnosis", None, {"payment": 2 * 10**16, "payment_info": {"type": "native"}}
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][0]["value"] == "Any"
+    assert card["fields"][2]["value"] == "0.02 xDAI"
+
+
+def test_a_failed_offchain_request_is_a_failed_card(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Off-chain request failed, with the reason."""
+    cards.offchain_request_failed(None, "price above max_payment")
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Off-chain request failed"
+    assert card["fields"] == [
+        {"label": "Agent", "value": "Any"},
+        {"label": "Reason", "value": "price above max_payment"},
+    ]

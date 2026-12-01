@@ -534,6 +534,34 @@ def test_an_unnamed_harness_falls_back_through_the_others(
     assert len(tried) == len(workspace.DEEP_LINKS) + len(workspace.TERMINAL_COMMANDS)
 
 
+def test_a_prompt_is_typed_into_every_deep_link_it_falls_back_to(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand-off's request replaces the opening question; a terminal takes none."""
+    agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
+    tried: list[str] = []
+    commands: list[str] = []
+
+    def refuse(url: str, _cwd: Path) -> bool:
+        tried.append(url)
+        return False
+
+    def terminal(path: Path, command: str) -> bool:
+        commands.append(command)
+        return True
+
+    monkeypatch.setattr(workspace, "_open_url", refuse)
+    monkeypatch.setattr(workspace, "_resolves", lambda command: True)
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
+    request = "Buy 10 USDG of TSLA"
+    opened = agent_workspace.open_session(fallback=True, prompt=request)
+    assert opened == "codex_cli"
+    assert commands == ["codex"]
+    for url in tried:
+        query = parse_qs(urlparse(url).query)
+        assert request in (query.get("q") or query["prompt"])
+
+
 def codex_config(store_path: Path) -> dict:
     """Return the workspace's parsed Codex config."""
     return tomllib.loads((store_path / ".codex" / "config.toml").read_text())

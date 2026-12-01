@@ -34,15 +34,17 @@ read by the operator's UI.
 
 import logging
 import time
+import typing as t
 
 from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
+from connect.feed import TITLE_SETTING
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
 from connect.server.strict import StrictBody
-from connect.settings import SettingsPersistError, SettingsStore
+from connect.settings import HARNESS_LABELS, SettingsPersistError
 from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
@@ -92,17 +94,56 @@ class SettingsPatch(BaseModel):
     password: str | None = None  # required iff `protected` is present
     protected: ProtectedPatch | None = None
     harness: str | None = None
+    # whole minutes >= 0; a bool, a float or a string is refused (422)
+    minutes_per_run: StrictInt | None = Field(default=None, ge=0)
 
 
-def _settings_view(store: SettingsStore) -> dict:
-    """Return the enforced settings, plus which harnesses this instance can use."""
-    return {**store.load().to_dict(), "harnesses": store.harnesses()}
+SETTING_CODING_TOOL = "Coding tool"
+SETTING_MINUTES_PER_RUN = "Minutes per run"
+
+
+def minutes_label(minutes: int) -> str:
+    """Return minutes as the user reads them, e.g. "15 minutes"."""
+    return f"{minutes} minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _setting_card(state: t.Any, setting: str, value: str) -> None:
+    state.feed.event(
+        TITLE_SETTING,
+        [
+            {"label": "Setting", "value": setting},
+            {"label": "New value", "value": value},
+        ],
+    )
+
+
+def change_minutes_per_run(state: t.Any, minutes: int) -> int:
+    """Set minutes per run from Pearl; return the value it replaced.
+
+    The one change both PATCH /settings and the Pearl chat make: it applies
+    at once and, when it is a change, writes a "Changed a setting" card.
+    """
+    previous = state.activity.set_minutes_per_run(minutes)
+    if minutes != previous:
+        _setting_card(state, SETTING_MINUTES_PER_RUN, minutes_label(minutes))
+        logger.info("minutes per run updated: %d", minutes)
+    return previous
+
+
+def _settings_view(state: t.Any) -> dict:
+    """Return the enforced settings, which harnesses this instance can use, and minutes per run."""
+    store = state.settings_store
+    return {
+        **store.load().to_dict(),
+        "harnesses": store.harnesses(),
+        "minutes_per_run": state.activity.minutes_per_run,
+    }
 
 
 @router.get("/settings")
 def get_settings(request: Request) -> dict:
     """Return the enforced settings (post-verification)."""
-    return _settings_view(request.app.state.settings_store)
+    return _settings_view(request.app.state)
 
 
 def _reject_password(request: Request) -> HTTPException:
@@ -158,23 +199,33 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict:
     `harness` preference needs no password — the file's MAC guards it
     against edits on disk, and this route stays open to a local origin: the
     worst a change can do is open the workspace in another harness (ocb_cli
-    included, which installs OCB on first use). Origin locality applies to
-    everything via the router dependency.
+    included, which installs OCB on first use). `minutes_per_run` needs none
+    either: it is the run window the user sets in Pearl (README, "Run
+    window"). Origin locality applies to everything via the router dependency.
     """
     state = request.app.state
-    if body.protected is None and body.harness is None:
+    if body.protected is None and body.harness is None and body.minutes_per_run is None:
         raise HTTPException(status_code=400, detail="nothing to update")
 
     if body.protected is not None:
         require_password(request, body.password, "protected settings")
+    if body.protected is not None or body.harness is not None:
+        _patch_store(state, body)
+    # after the stored settings, so a refused harness changes no minutes either
+    if body.minutes_per_run is not None:
+        change_minutes_per_run(state, body.minutes_per_run)
+    return _settings_view(state)
 
+
+def _patch_store(state: t.Any, body: SettingsPatch) -> None:
+    """Patch the settings file's fields; audit and card what moved."""
     try:
         # the store's patch holds one lock across read-merge-write, so two
         # concurrent PATCHes (the UI's two forms) cannot lose an update. The
         # None-means-keep rule lives there alone: dumping the body as-is keeps
         # HTTP callers and direct store callers on one merge semantics.
         previous, settings = state.settings_store.patch(
-            body.model_dump(exclude={"password"})
+            body.model_dump(exclude={"password", "minutes_per_run"})
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -190,11 +241,11 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict:
         logger.info("settings updated: mode=%s", settings.protected.mode)
     if settings.harness != previous.harness:
         state.activity.record("harness_changed", harness=settings.harness)
+        _setting_card(state, SETTING_CODING_TOOL, HARNESS_LABELS[settings.harness])
         logger.info("harness updated: %s", settings.harness)
     if body.harness is not None:
         # installed on selection, so the next session need not wait for it
         state.workspace.prepare(body.harness)
-    return _settings_view(state.settings_store)
 
 
 class HardCancelRequest(StrictBody):

@@ -87,6 +87,13 @@ class MechRefused(MechError):
     """
 
 
+class MechTopUpFailed(MechRefused):
+    """The mech asked for a top-up (HTTP 402) and the safe could not pay it.
+
+    Nothing was deposited or bought: the Agent Wallet could not cover it.
+    """
+
+
 class MechDepositUnknown(MechError):
     """The 402 top-up's deposit was broadcast and never answered: it may have landed.
 
@@ -414,7 +421,7 @@ def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechE
     """
     if not posted:
         return MechNotSent(f"mech request not sent: {said(error, what)}")
-    return MechRefused(
+    return MechTopUpFailed(
         "the mech asked for a top-up (HTTP 402), which failed: "
         f"{said(error, what)}; the nonce stays held until it settles{note}"
     )

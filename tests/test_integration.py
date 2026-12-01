@@ -49,6 +49,7 @@ from safe_eth.safe.safe_deployments import safe_deployments
 from web3 import Web3
 
 from connect.activity import ActivityLog
+from connect.chat import ChatAgent
 from connect.config import (
     AGENT_HTTP_PORT,
     AppConfig,
@@ -56,6 +57,7 @@ from connect.config import (
     MECH_NONCE_MODES,
     MechNonceMode,
 )
+from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechError, MechService
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
@@ -69,6 +71,7 @@ from connect.settings import (
     derive_mac_key,
 )
 from connect.signer import Signer
+from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
 from tests.conftest import TEST_PASSWORD, audit_entries, audit_kinds
@@ -183,6 +186,9 @@ def _fork_app(
         settings_store=store,
         mech=MechService(signer, config, activity, guard),
         workspace=Workspace(store_path, token, record_key=b"k" * 32),
+        feed=Feed(store_path, LifetimeCount(store_path)),
+        valuer=WalletValuer(config, signer),
+        chat=ChatAgent(None, None, None),
     )
 
 

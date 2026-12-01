@@ -30,6 +30,7 @@ import logging
 import threading
 import time
 import typing as t
+from collections import deque
 from pathlib import Path
 
 from connect.config import DEFAULT_MINUTES_PER_RUN
@@ -41,14 +42,22 @@ ACTIVITY_LOG_FILE = "activity_log.jsonl"
 PERFORMANCE_FILE = "agent_performance.json"
 MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate to .1 beyond this
 ACTIVITY_GOAL_KEY = "activity_goal"
+# what the Pearl chat may mention that the feed does not show, as it names it
+CHAT_VISIBLE_KINDS = {
+    "session_launched": "session started",
+    "transaction": "on-chain transaction",
+    "mech_request": "request to a specialized agent",
+}
+RECENT_ACTIONS = 20
+RECENT_SCAN_LINES = 2000
 # the agent top-up's audit kinds (README, "Agent top-up")
 AGENT_TOPUP_KIND = "agent_topup"
 AGENT_TOPUP_FAILED_KIND = "agent_topup_failed"
 # the staking checkpoint's audit kinds (README, "Staking")
 STAKING_CHECKPOINT_KIND = "staking_checkpoint"
 STAKING_CHECKPOINT_FAILED_KIND = "staking_checkpoint_failed"
-# Connect's own housekeeping: audited, but not the agent's activity on Pearl's
-# performance card (README, "Agent top-up", "Staking")
+# Connect's own housekeeping: audited, but not the agent's last activity on
+# Pearl's performance card (README, "Agent top-up", "Staking")
 HOUSEKEEPING_KINDS = frozenset(
     {
         AGENT_TOPUP_KIND,
@@ -67,10 +76,10 @@ class ActivityLog:
         self._path = store_path / ACTIVITY_LOG_FILE
         self._performance_path = store_path / PERFORMANCE_FILE
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
+        self._metrics: t.Callable[[], list[dict]] = list
         self._first_read_back = True
         self._lock = threading.Lock()
         self._count = 0
-        self._tx_count = 0
         self._last_activity: str | None = None
 
     def record(self, kind: str, **fields: object) -> None:
@@ -84,8 +93,6 @@ class ActivityLog:
         entry = {"timestamp": int(time.time()), "kind": kind, **fields}
         with self._lock:
             self._count += 1
-            if kind == "transaction":
-                self._tx_count += 1
             if kind not in HOUSEKEEPING_KINDS:
                 self._last_activity = kind
             try:
@@ -99,11 +106,49 @@ class ActivityLog:
         """Count."""
         return self._count
 
+    def recent_actions(self, limit: int = RECENT_ACTIONS) -> list[dict]:
+        """Return the newest sessions, transactions and mech requests, oldest first.
+
+        What the chat may mention beyond the feed's cards: when, what and on
+        which chain, never an amount. The chat's own requests are left out.
+        """
+        lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
+        try:
+            with self._path.open("r", encoding="utf-8") as f:
+                lines.extend(f)
+        except OSError:
+            return []
+        actions: deque[dict] = deque(maxlen=limit)
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            kind = entry.get("kind") if isinstance(entry, dict) else None
+            if kind not in CHAT_VISIBLE_KINDS or entry.get("tool") == "chat":
+                continue
+            action = {
+                "at": time.strftime(
+                    "%Y-%m-%d %H:%M UTC", time.gmtime(int(entry.get("timestamp", 0)))
+                ),
+                "what": CHAT_VISIBLE_KINDS[kind],
+            }
+            for key in ("chain", "harness", "tool"):
+                if entry.get(key):
+                    action[key] = entry[key]
+            actions.append(action)
+        return list(actions)
+
     def _append(self, entry: dict) -> None:
         if self._path.exists() and self._path.stat().st_size > MAX_LOG_BYTES:
             self._path.replace(self._path.with_suffix(".jsonl.1"))
         with self._path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
+
+    def set_metrics(self, metrics: t.Callable[[], list[dict]]) -> None:
+        """Have every write carry `metrics()`: the header figures Pearl shows as-is."""
+        with self._lock:
+            self._metrics = metrics
 
     def write_performance(self) -> None:
         """Write the SDK contract file; a failing disk is loud, never fatal.
@@ -118,6 +163,43 @@ class ActivityLog:
                 self._write_performance()
             except OSError:
                 logger.exception("could not write %s", PERFORMANCE_FILE)
+
+    @property
+    def minutes_per_run(self) -> int:
+        """Return the minutes per run in effect, as the session last left it."""
+        with self._lock:
+            self._adopt_stored_target()
+            return self._run_goal.target
+
+    def set_minutes_per_run(self, minutes: int) -> int:
+        """Set minutes per run from Pearl; return the value it replaced.
+
+        The session's own edit of the file is adopted first, so it is neither
+        lost nor read back over this change. Audited as a change when it is one.
+
+        :raises ValueError: unless `minutes` is a whole number >= 0.
+        """
+        check_target(minutes)
+        with self._lock:
+            self._adopt_stored_target()
+            previous = self._run_goal.target
+            self._run_goal.set_target(minutes)
+            try:
+                if minutes != previous:
+                    self._append(
+                        {
+                            "timestamp": int(time.time()),
+                            "kind": "minutes_per_run_changed",
+                            "old": previous,
+                            "new": minutes,
+                            "by": "pearl",
+                        }
+                    )
+                self._write_performance(adopt=False)
+            except OSError:
+                # the new target is in effect; the next write persists it
+                logger.exception("could not persist minutes per run %d", minutes)
+            return previous
 
     def _stored_target(self) -> int | None:
         """Return the activity_goal.target on disk, or None if it is unusable.
@@ -171,18 +253,12 @@ class ActivityLog:
                 "could not audit minutes per run %d -> %d", current, stored
             )
 
-    def _write_performance(self) -> None:
-        self._adopt_stored_target()
+    def _write_performance(self, adopt: bool = True) -> None:
+        if adopt:
+            self._adopt_stored_target()
         payload = {
             "timestamp": int(time.time()),
-            "metrics": [
-                {
-                    "name": "transactions",
-                    "value": self._tx_count,
-                    "is_primary": True,
-                    "description": "Transactions broadcast this run",
-                }
-            ],
+            "metrics": self._metrics(),
             "agent_behavior": None,
             "last_activity": self._last_activity,
             "last_chat_message": None,

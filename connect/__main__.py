@@ -42,6 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
+from connect.chat import ChatAgent
 from connect.config import (
     AGENT_HTTP_PORT,
     AppConfig,
@@ -49,12 +50,14 @@ from connect.config import (
     configure_mech_indexers,
     load_config,
 )
+from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechService
 from connect.run_goal import RunGoal
 from connect.server.app import create_app
 from connect.settings import (
+    CHAT_MECH_MAX_PAYMENT,
     SETTINGS_FILE,
     SettingsStore,
     derive_mac_key,
@@ -62,6 +65,7 @@ from connect.settings import (
     ocb_chat_mech,
 )
 from connect.signer import Signer
+from connect.wallet_value import WalletValuer, header_metrics
 
 LOG_FORMAT = "[%(asctime)s] [%(levelname)s] [agent] %(message)s"
 
@@ -239,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     logger.info("configured chains: %s", sorted(config.chains) or "none")
 
     activity = ActivityLog(config.store_path, RunGoal(config.minutes_per_run))
+    feed = Feed(config.store_path, LifetimeCount(config.store_path))
     ocb_mech = resolve_ocb_mech(config)
     settings_store = SettingsStore(
         config.store_path / SETTINGS_FILE,
@@ -250,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     )
     guard = Guard(settings_store, config, agent_signer=account.address)
     signer = Signer(account=account, config=config, activity=activity, guard=guard)
+    valuer = WalletValuer(config, signer)
+    activity.set_metrics(lambda: header_metrics(feed.count, valuer))
     try:
         mech = MechService(signer, config, activity, guard)
     except NonceRefused as e:  # another Connect holds STORE_PATH's mech queue
@@ -285,6 +292,13 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         settings_store=settings_store,
         mech=mech,
         workspace=agent_workspace,
+        feed=feed,
+        valuer=valuer,
+        chat=ChatAgent(
+            config.instance_chain,
+            ocb_mech,
+            CHAT_MECH_MAX_PAYMENT.get(config.instance_chain or ""),
+        ),
     )
 
     server = uvicorn.Server(
