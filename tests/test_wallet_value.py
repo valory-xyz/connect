@@ -454,6 +454,12 @@ def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
         ("TSLA", TSLA, "1"), ("TSLA", TSLA.upper().replace("0X", "0x"), "1")
     )
     listed["assets"].insert(0, "junk")
+    listed["assets"].append(
+        {
+            "tokenSymbol": "NVDA",
+            "deployments": [{"chainId": 1, "contractAddress": NVDA}],
+        }
+    )
     fetch = Fetch(
         {
             ROBINHOOD_ASSETS_URL: listed,
