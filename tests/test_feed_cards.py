@@ -594,6 +594,11 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     assert later.cancelled()
     with pytest.raises(RuntimeError):
         pool.submit(done.set)
+    joined = DaemonPool(1)
+    joined.shutdown(wait=True)  # returns once its worker has ended
+    assert not any(
+        thread.is_alive() for thread in joined._threads
+    )  # pylint: disable=protected-access
 
 
 def test_a_transient_read_error_keeps_the_watch_going(

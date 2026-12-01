@@ -19,6 +19,7 @@
 
 """Tests for the Pearl chat and the skills' trade reports."""
 
+import asyncio
 import json
 import logging
 import threading
@@ -979,7 +980,8 @@ def test_the_wallet_context_holds_amounts_only(
     say(client, "what's in my wallet?")
     messages = json.loads(fake_mech.requests[0]["prompt"])
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
-    assert context["wallet"] == [{"chain": "base", "token": "USDC", "amount": "12.5"}]
+    held = {"chain": "base", "token": "USDC", "amount": "12.5"}  # nosec B105
+    assert context["wallet"] == [held]
 
 
 def test_only_the_newest_messages_are_history() -> None:
@@ -1025,3 +1027,30 @@ def test_a_late_confirm_is_logged_as_done(
         pytest.fail("the chat stayed busy after the worker ended")
     assert "late chat for c2 finished" in caplog.text
     assert "4 minutes" in caplog.text
+
+
+def test_work_that_ends_as_the_bound_passes_frees_the_chat_at_once(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its done-callback ran before the timeout was seen: the route frees the chat."""
+
+    async def finished_then_timed_out(awaitable: t.Any, timeout: float) -> t.Any:
+        await awaitable
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(chat_routes.asyncio, "wait_for", finished_then_timed_out)
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, "hi").status_code == 504
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    assert agent.begin()
+    agent.end()
+
+
+def test_a_cancelled_late_turn_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    """A worker cancelled at shutdown has no outcome to report."""
+    future: asyncio.Future = asyncio.new_event_loop().create_future()
+    future.cancel()
+    chat_routes._Bounded(None, "c1")._log_late(
+        future
+    )  # pylint: disable=protected-access
+    assert "late chat" not in caplog.text
