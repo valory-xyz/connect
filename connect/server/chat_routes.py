@@ -17,43 +17,29 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Pearl's chat (`POST /api/v1/chat`) and the skills' trade reports (`POST /feed-event`).
-
-The chat is the middleware's route: it forwards `{text, client_id}` and passes
-the answer through, reading 400/404/405 as "this agent has no chat", so this
-route never answers those (README, "Pearl chat").
-"""
+"""Pearl's chat (`POST /api/v1/chat`) and the skills' trade reports (`POST /feed-event`)."""
 
 import asyncio
 import logging
-import time
 import typing as t
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 
-from connect.activity import TIME_FORMAT
 from connect.chat import (
-    MAX_FEED_CARDS,
-    MAX_HISTORY_MESSAGES,
-    MINUTES_PER_RUN,
-    Proposal,
-    Reply,
-    build_prompt,
+    ChatFailed,
+    ChatFailure,
+    DECLINED,
+    TIMED_OUT,
+    ask,
+    carry_out,
     is_confirm,
     is_decline,
-    parse_completion,
-    proposal_question,
 )
 from connect.feed import FeedWriteError, TRADE_TITLES
-from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.server.auth import authorize_route, require_local_origin
-from connect.server.pearl_routes import WorkspaceNotReady, launch_session
-from connect.server.settings_routes import change_minutes_per_run, minutes_label
 from connect.server.strict import StrictBody
-from connect.settings import HARNESS_CODEX_CLI, HARNESS_LABELS, HARNESS_OCB_CLI
-from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
 
@@ -62,25 +48,8 @@ feed_router = APIRouter()
 
 # the middleware gives up at 60 s: answer before it does
 CHAT_TIMEOUT_SECONDS = 55.0
-# how long the chat mech's delivery is waited for, inside that bound
-CHAT_DELIVERY_SECONDS = 45.0
-NO_FUNDS = "Not enough funds to send this message."
 CHAT_BUSY = "A reply to your last message is still pending."
-CHAT_FAILED = "The agent could not answer this message. Try again."
-CHAT_TIMED_OUT = "The agent did not answer in time. Try again."
-CHAT_UNAVAILABLE = "Chat is not available on this chain yet."
-DECLINED = "OK, nothing changed."
-# terminal harnesses open without a typed request
-BLANK_HARNESSES = frozenset({HARNESS_CODEX_CLI, HARNESS_OCB_CLI})
 MAX_MESSAGE_CHARS = 4000
-
-
-class ChatUnpaid(Exception):
-    """The Agent Wallet could not pay for the message."""
-
-
-class ChatFailed(Exception):
-    """The message could not be answered; the text is the user's."""
 
 
 class ChatMessage(StrictBody):
@@ -90,156 +59,73 @@ class ChatMessage(StrictBody):
     client_id: str = Field(min_length=1, max_length=200)
 
 
-def _error(status: int, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"error": message})
+def _error(failure: ChatFailure) -> JSONResponse:
+    return JSONResponse(status_code=failure.status, content={"error": failure.words})
 
 
-def chat_context(state: t.Any) -> dict:
-    """Return what the chat knows about this instance, and nothing else."""
-    harness = state.settings_store.load().harness
-    cards = [e for e in state.feed.recent(MAX_FEED_CARDS) if e.get("kind") == "event"]
-    return {
-        "chain": state.chat.chain,
-        "coding_tool": HARNESS_LABELS[harness],
-        "mcp_server": "running",
-        "minutes_per_run": state.activity.minutes_per_run,
-        "transactions": state.feed.count.value,
-        "agent_wallet_usd": state.valuer.figure(),
-        "wallet": [
-            {"chain": h.chain, "token": h.symbol, "amount": f"{h.amount.normalize():f}"}
-            for h in state.valuer.holdings()
-            if h.amount
-        ],
-        "now": time.strftime(TIME_FORMAT, time.gmtime()),
-        "feed": [
-            {
-                "at": time.strftime(TIME_FORMAT, time.gmtime(card["ts"])),
-                "card": card.get("title"),
-                "fields": {
-                    f.get("label"): f.get("value") for f in card.get("fields", [])
-                },
-            }
-            for card in cards
-        ],
-        "other_activity": state.activity.recent_actions(),
-    }
+async def _answer(
+    agent: t.Any, client_id: str, what: str, work: t.Callable[[], t.Any]
+) -> t.Any:
+    """Run `work` off the loop; the chat stays busy until it really finishes.
 
-
-def ask(state: t.Any, text: str) -> Reply:
-    """Ask the instance chain's chat mech; return what to say and what is proposed.
-
-    :raises ChatUnpaid: the Agent Wallet could not pay the mech;
-    :raises ChatFailed: anything else that left the message unanswered.
+    Past the bound the caller gets TIMED_OUT, while the work runs on: a paid
+    request keeps its watch and a confirmed action completes, logged then.
     """
-    agent = state.chat
-    if agent.mech is None or agent.max_payment is None:
-        raise ChatFailed(CHAT_UNAVAILABLE)
-    history = [
-        e
-        for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES)
-        if e.get("kind") == "message"
-    ]
-    prompt = build_prompt(chat_context(state), history, text)
-    try:
-        payload = state.mech.request(
-            prompt,
-            CHAT_TOOL,
-            chain=agent.chain,
-            priority_mech=agent.mech,
-            max_payment=agent.max_payment,
-            timeout=CHAT_DELIVERY_SECONDS,
-            # Connect's own request: no session token, so no session budget
-            top_up_budget=None,
-        )
-    except MechTopUpFailed as e:
-        logger.warning("chat message not paid: %s", e)
-        raise ChatUnpaid from e
-    except (MechError, SignerError) as e:
-        logger.warning("chat message not answered: %s", e)
-        raise ChatFailed(CHAT_FAILED) from e
-    completion = payload.get("completion")
-    if not isinstance(completion, str) or not completion.strip():
-        raise ChatFailed(
-            CHAT_TIMED_OUT if payload.get("pending_request_ids") else CHAT_FAILED
-        )
-    answer = parse_completion(completion)
-    if answer.proposal is None:
-        return answer
-    question = proposal_question(
-        answer.proposal,
-        state.activity.minutes_per_run,
-        HARNESS_LABELS[state.settings_store.load().harness],
-    )
-    return Reply(question, answer.proposal)
+    task = asyncio.ensure_future(asyncio.to_thread(work))
 
+    def finished(done: asyncio.Future) -> None:
+        agent.end()
+        if late and not done.cancelled():
+            error = done.exception()
+            if error is not None:
+                logger.warning("late chat %s for %s failed: %s", what, client_id, error)
+            else:
+                logger.info(
+                    "late chat %s for %s finished: %s", what, client_id, done.result()
+                )
 
-def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
-    """Do what the user confirmed; return the reply and, for a hand-off, its launch."""
-    if proposal.kind == MINUTES_PER_RUN:
-        minutes = t.cast(int, proposal.minutes)
-        change_minutes_per_run(state, minutes)
-        return f"Done. Minutes per run is now {minutes_label(minutes)}.", None
-    request = t.cast(str, proposal.prompt)
+    late = False
+    task.add_done_callback(finished)
     try:
-        launch = launch_session(state, prompt=request)
-    except (WorkspaceNotReady, ValueError) as e:
-        launch = {"launched": False, "error": str(e)}
-    if not launch["launched"]:
-        return "I couldn't open a coding tool, so nothing was started.", launch
-    tool = HARNESS_LABELS[launch["harness"]]
-    if launch["harness"] in BLANK_HARNESSES:
-        return (
-            f"Opened {tool}. It can't take a typed request, so send it this: "
-            f'"{request}"',
-            launch,
+        return await asyncio.wait_for(asyncio.shield(task), CHAT_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        late = True
+        logger.warning(
+            "chat %s for %s passed %ss", what, client_id, CHAT_TIMEOUT_SECONDS
         )
-    return (
-        f"Opened {tool} with your request typed in. Send it there to go ahead.",
-        launch,
-    )
+        raise ChatFailed(TIMED_OUT) from None
 
 
 @chat_router.post("/api/v1/chat", dependencies=[Depends(require_local_origin)])
 async def chat(body: ChatMessage, request: Request) -> t.Any:
-    """Answer one Pearl chat message: 200, or 402 / 409 / 5xx.
-
-    A confirm or decline of a held proposal is answered here, without the
-    mech; anything else is a paid chat-mech request. Both lines reach the
-    feed only once the answer is known.
-    """
+    """Answer one Pearl chat message; both lines reach the feed once it is answered."""
     state = request.app.state
     agent = state.chat
     if not agent.begin():
-        return _error(409, CHAT_BUSY)
+        return JSONResponse(status_code=409, content={"error": CHAT_BUSY})
     launch: dict | None = None
+    pending = agent.pending
     try:
-        pending = agent.pending
         if pending is not None and is_decline(body.text):
             agent.hold(None)
+            agent.end()
             reply = DECLINED
         elif pending is not None and is_confirm(body.text):
             agent.hold(None)
-            reply, launch = await asyncio.wait_for(
-                asyncio.to_thread(carry_out, state, pending), CHAT_TIMEOUT_SECONDS
+            reply, launch = await _answer(
+                agent, body.client_id, "confirm", lambda: carry_out(state, pending)
             )
         else:
-            answer = await asyncio.wait_for(
-                asyncio.to_thread(ask, state, body.text), CHAT_TIMEOUT_SECONDS
+            answer = await _answer(
+                agent, body.client_id, "answer", lambda: ask(state, body.text)
             )
             # held only once the user is shown it: a late answer proposes nothing
             agent.hold(answer.proposal)
             reply = answer.text
-    except asyncio.TimeoutError:
-        return _error(504, CHAT_TIMED_OUT)
-    except ChatUnpaid:
-        return _error(402, NO_FUNDS)
     except ChatFailed as e:
-        return _error(502, str(e))
-    finally:
-        agent.end()
-    extra = {} if launch is None else {"launch": launch}
+        return _error(e.failure)
     message, answer_line = state.feed.exchange(
-        body.text, body.client_id, reply, **extra
+        body.text, body.client_id, reply, launch=launch
     )
     return {"message": message, "reply": answer_line}
 
@@ -292,8 +178,7 @@ def feed_event(body: FeedEventReport, request: Request) -> dict:
             body.title,
             [field.model_dump(exclude_none=True) for field in body.fields],
             key=f"action:{body.action_id}",
-            failed=body.failed,
-            reason=body.reason,
+            failure=body.reason if body.failed else None,
         )
     except FeedWriteError as e:
         # not remembered: the skill may report it again

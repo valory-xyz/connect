@@ -17,25 +17,37 @@
 #
 # ------------------------------------------------------------------------------
 
-"""The Pearl chat: questions about this Connect instance, answered by its chat mech.
+"""The Pearl chat: answers about this instance; acts only on a confirmed proposal.
 
-The chat never acts on its own. What it may do is propose one of two things
-(a new minutes per run, or a session opened with a request typed in) and hold
-that proposal until the user confirms it; the confirm is recognised here,
-without asking the model, so no model output can carry anything out (README,
-"Pearl chat").
+The confirm is recognised here, never by the model, so no model output can
+carry anything out (README, "Pearl chat").
 """
 
 import json
+import logging
 import re
 import threading
+import time
 import typing as t
 
+from connect.activity import TIME_FORMAT
+from connect.launch_errors import WorkspaceNotReady
+from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
+from connect.pearl_actions import change_minutes_per_run, launch_session, minutes_label
 from connect.run_goal import check_target
+from connect.settings import HARNESS_CODEX_CLI, HARNESS_LABELS, HARNESS_OCB_CLI
+from connect.signer_errors import SignerError
 from connect.workspace import MAX_PROMPT_CHARS
+
+logger = logging.getLogger("agent")
 
 MINUTES_PER_RUN = "minutes_per_run"
 OPEN_SESSION = "open_session"
+# the chat mech's own delivery wait, inside the route's 55 s bound
+CHAT_DELIVERY_SECONDS = 45.0
+DECLINED = "OK, nothing changed."
+# terminal harnesses open without a typed request
+BLANK_HARNESSES = frozenset({HARNESS_CODEX_CLI, HARNESS_OCB_CLI})
 MAX_HISTORY_MESSAGES = 12
 MAX_FEED_CARDS = 30
 
@@ -93,12 +105,19 @@ Context:
 """
 
 
-class Proposal(t.NamedTuple):
-    """One action the chat proposed, held until the user confirms it."""
+class MinutesProposal(t.NamedTuple):
+    """A new minutes per run, held until the user confirms it."""
 
-    kind: str
-    minutes: int | None = None
-    prompt: str | None = None
+    minutes: int
+
+
+class SessionProposal(t.NamedTuple):
+    """A session to open with `prompt` typed in, held until the user confirms it."""
+
+    prompt: str
+
+
+Proposal = MinutesProposal | SessionProposal
 
 
 class Reply(t.NamedTuple):
@@ -106,6 +125,36 @@ class Reply(t.NamedTuple):
 
     text: str
     proposal: Proposal | None = None
+
+
+class ChatMech(t.NamedTuple):
+    """The mech the instance chain's chat pays, and the most one message may pay it."""
+
+    chain: str
+    mech: str
+    max_payment: int
+
+
+class ChatFailure(t.NamedTuple):
+    """Why a message went unanswered, in the words the user is shown."""
+
+    status: int
+    words: str
+
+
+UNAVAILABLE = ChatFailure(502, "Chat is not available on this chain yet.")
+FAILED = ChatFailure(502, "The agent could not answer this message. Try again.")
+TIMED_OUT = ChatFailure(504, "The agent did not answer in time. Try again.")
+UNPAID = ChatFailure(402, "Not enough funds to send this message.")
+
+
+class ChatFailed(Exception):
+    """A message went unanswered; `failure` is what the user is told."""
+
+    def __init__(self, failure: ChatFailure) -> None:
+        """Initialize."""
+        super().__init__(failure.words)
+        self.failure = failure
 
 
 def _words(text: str) -> str:
@@ -123,10 +172,7 @@ def is_decline(text: str) -> bool:
 
 
 def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str) -> str:
-    """Return the chat tool's prompt: the instructions, the history, the message.
-
-    `history` is the feed's earlier chat lines, oldest first.
-    """
+    """Return the chat tool's prompt from the context, earlier chat lines and the message."""
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT + json.dumps(context, indent=1)}
     ]
@@ -138,11 +184,7 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
 
 
 def parse_completion(completion: str) -> Reply:
-    """Read the model's JSON answer; anything else is a plain reply with no action.
-
-    An action that is malformed is dropped, never repaired: the reply still
-    reaches the user, and nothing is proposed.
-    """
+    """Read the model's JSON answer; anything else is a plain reply proposing nothing."""
     body = completion.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.DOTALL)
     if fenced:
@@ -157,25 +199,25 @@ def parse_completion(completion: str) -> Reply:
 
 
 def _proposal(action: t.Any) -> Proposal | None:
+    """Return a well-formed action as a proposal; a malformed one proposes nothing."""
     if not isinstance(action, dict):
         return None
     if action.get("type") == MINUTES_PER_RUN:
         try:
-            return Proposal(
-                MINUTES_PER_RUN, minutes=check_target(action.get("minutes"))
-            )
+            return MinutesProposal(check_target(action.get("minutes")))
         except ValueError:
             return None
     prompt = action.get("prompt")
     if action.get("type") == OPEN_SESSION and isinstance(prompt, str):
+        # a deep link carries the request, so it is cut to what one may hold
         prompt = prompt.strip()[:MAX_PROMPT_CHARS]
-        return Proposal(OPEN_SESSION, prompt=prompt) if prompt else None
+        return SessionProposal(prompt) if prompt else None
     return None
 
 
 def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> str:
     """Return the question that asks the user to confirm `proposal`."""
-    if proposal.kind == MINUTES_PER_RUN:
+    if isinstance(proposal, MinutesProposal):
         return (
             f"Change minutes per run from {minutes_now} to {proposal.minutes}? "
             'Reply "yes" to confirm.'
@@ -189,11 +231,9 @@ def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> str:
 class ChatAgent:
     """One instance's chat state: whether a reply is pending, and a held proposal."""
 
-    def __init__(self, chain: str | None, mech: str | None, max_payment: int | None):
+    def __init__(self, mech: ChatMech | None) -> None:
         """Initialize with the chat mech the instance chain pays, if it has one."""
-        self.chain = chain
         self.mech = mech
-        self.max_payment = max_payment
         self._busy = threading.Lock()
         self._lock = threading.Lock()
         self._pending: Proposal | None = None
@@ -216,3 +256,104 @@ class ChatAgent:
         """Hold `proposal` for the user's confirm, replacing any earlier one."""
         with self._lock:
             self._pending = proposal
+
+
+def chat_context(state: t.Any) -> dict:
+    """Return what the chat knows about this instance: amounts, never values."""
+    harness = state.settings_store.load().harness
+    cards = [e for e in state.feed.recent(MAX_FEED_CARDS) if e.get("kind") == "event"]
+    mech = state.chat.mech
+    return {
+        "chain": mech.chain if mech is not None else None,
+        "coding_tool": HARNESS_LABELS[harness],
+        "mcp_server": "running",
+        "minutes_per_run": state.activity.minutes_per_run,
+        "transactions": state.feed.count.value,
+        "wallet": [
+            {"chain": h.chain, "token": h.symbol, "amount": f"{h.amount.normalize():f}"}
+            for h in state.valuer.holdings()
+            if h.amount
+        ],
+        "now": time.strftime(TIME_FORMAT, time.gmtime()),
+        "feed": [
+            {
+                "at": time.strftime(TIME_FORMAT, time.gmtime(card["ts"])),
+                "card": card.get("title"),
+                "fields": {
+                    f.get("label"): f.get("value") for f in card.get("fields", [])
+                },
+            }
+            for card in cards
+        ],
+        "other_activity": state.activity.recent_actions(exclude_tool=CHAT_TOOL),
+    }
+
+
+def ask(state: t.Any, text: str) -> Reply:
+    """Ask the instance chain's chat mech; return what to say and what is proposed.
+
+    :raises ChatFailed: the message went unanswered.
+    """
+    mech = state.chat.mech
+    if mech is None:
+        raise ChatFailed(UNAVAILABLE)
+    history = [
+        e
+        for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES)
+        if e.get("kind") == "message"
+    ]
+    prompt = build_prompt(chat_context(state), history, text)
+    try:
+        payload = state.mech.request(
+            prompt,
+            CHAT_TOOL,
+            chain=mech.chain,
+            priority_mech=mech.mech,
+            max_payment=mech.max_payment,
+            timeout=CHAT_DELIVERY_SECONDS,
+            # Connect's own request: no session token, so no session budget
+            top_up_budget=None,
+        )
+    except MechTopUpFailed as e:
+        logger.warning("chat message not paid: %s", e)
+        raise ChatFailed(UNPAID) from e
+    except (MechError, SignerError) as e:
+        logger.warning("chat message not answered: %s", e)
+        raise ChatFailed(FAILED) from e
+    completion = payload.get("completion")
+    if not isinstance(completion, str) or not completion.strip():
+        raise ChatFailed(TIMED_OUT if payload.get("pending_request_ids") else FAILED)
+    answer = parse_completion(completion)
+    if answer.proposal is None:
+        return answer
+    question = proposal_question(
+        answer.proposal,
+        state.activity.minutes_per_run,
+        HARNESS_LABELS[state.settings_store.load().harness],
+    )
+    return Reply(question, answer.proposal)
+
+
+def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, dict | None]:
+    """Do what the user confirmed; return the reply and, for a hand-off, its launch."""
+    if isinstance(proposal, MinutesProposal):
+        change_minutes_per_run(state, proposal.minutes)
+        return f"Done. Minutes per run is now {minutes_label(proposal.minutes)}.", None
+    try:
+        launch = launch_session(state, prompt=proposal.prompt)
+    except (WorkspaceNotReady, ValueError) as e:
+        logger.warning("hand-off not opened: %s", e)
+        launch = {"launched": False}
+    if not launch["launched"]:
+        return "I couldn't open a coding tool, so nothing was started.", launch
+    tool = HARNESS_LABELS[launch["harness"]]
+    if launch["harness"] in BLANK_HARNESSES:
+        return (
+            f"Opened {tool}. It can't take a typed request, so send it this: "
+            f'"{proposal.prompt}"',
+            launch,
+        )
+    return (
+        f"Opened {tool} with your request typed in. Send it there to go ahead.",
+        launch,
+    )

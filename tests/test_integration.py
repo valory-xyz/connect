@@ -188,7 +188,7 @@ def _fork_app(
         workspace=Workspace(store_path, token, record_key=b"k" * 32),
         feed=Feed(store_path, LifetimeCount(store_path)),
         valuer=WalletValuer(config, signer),
-        chat=ChatAgent(None, None, None),
+        chat=ChatAgent(None),
     )
 
 

@@ -45,13 +45,13 @@ from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
 from connect.feed import Feed, LifetimeCount
-from connect.feed_cards import FeedCards
 from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
 from connect.server.auth import GrantStore
+from connect.server.feed_cards import FeedCards
 from connect.settings import (
     MODE_RESTRICTED,
     MODE_UNRESTRICTED,
@@ -665,7 +665,7 @@ def make_app(
             workspace=Workspace(config.store_path, token, record_key=b"k" * 32),
             feed=Feed(config.store_path, LifetimeCount(config.store_path)),
             valuer=WalletValuer(config, signer, fetch=_no_prices),
-            chat=ChatAgent(None, None, None),
+            chat=ChatAgent(None),
         )
 
     return _make

@@ -39,7 +39,7 @@ from fastapi.testclient import TestClient
 from hexbytes import HexBytes
 from web3 import Web3
 
-from connect import staking
+from connect import pearl_actions, staking
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog, PERFORMANCE_FILE
 from connect.config import (
@@ -55,7 +55,6 @@ from connect.config import (
 )
 from connect.guard import Guard
 from connect.server import app as app_module
-from connect.server import pearl_routes
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.workspace import SESSION_NOTICE_FILE
 
@@ -1115,7 +1114,7 @@ class TestSessionNotice:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A read past the time limit: no reminder, an old one cleared, launched."""
-        monkeypatch.setattr(pearl_routes, "REMINDER_READ_SECONDS", 0.01)
+        monkeypatch.setattr(pearl_actions, "REMINDER_READ_SECONDS", 0.01)
         answered = threading.Event()
         read_done = threading.Event()
         held: list[bool] = []
@@ -1150,7 +1149,7 @@ class TestSessionNotice:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Every launch reads on one worker, and a timed-out read is dropped."""
-        monkeypatch.setattr(pearl_routes, "REMINDER_READ_SECONDS", 0.01)
+        monkeypatch.setattr(pearl_actions, "REMINDER_READ_SECONDS", 0.01)
         released = threading.Event()
 
         reads: list[int] = []
@@ -1174,7 +1173,7 @@ class TestSessionNotice:
         finally:
             released.set()
         # the timed-out launches' reads were dropped, not run after the hung one
-        pearl_routes._REMINDER_READER.submit(  # pylint: disable=protected-access
+        pearl_actions._REMINDER_READER.submit(  # pylint: disable=protected-access
             lambda: None
         ).result(timeout=5)
         assert len(reads) == 1

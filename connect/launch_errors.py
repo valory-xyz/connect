@@ -37,3 +37,20 @@ class OcbLaunchError(LaunchError):
     """OCB is installed, but no terminal would open running it."""
 
     reason = "launch_failed"
+
+
+class WorkspaceNotReady(Exception):
+    """The workspace a session would open into is not populated yet."""
+
+
+# what a caller is told of each failed launch, by `reason`
+LAUNCH_ERRORS = {
+    LaunchError.reason: (
+        "Could not open the coding tool. Is it installed? If you use another "
+        "one, change the coding tool in the agent UI."
+    ),
+    InstallError.reason: "OCB could not be installed (the cause is in Connect's log).",
+    OcbLaunchError.reason: (
+        "Could not open a terminal running OCB (the cause is in Connect's log)."
+    ),
+}

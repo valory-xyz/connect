@@ -43,7 +43,7 @@ from connect import settings as settings_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.launch_errors import InstallError, OcbLaunchError
+from connect.launch_errors import InstallError, LAUNCH_ERRORS, OcbLaunchError
 from connect.ocb import OcbInstaller
 from connect.settings import (
     DEFAULT_HARNESS,
@@ -1248,7 +1248,7 @@ def test_ocb_session_failures_carry_their_reason(
         "harness": "ocb_cli",
         "requested": "ocb_cli",
         "reason": reason,
-        "error": str(error),
+        "error": LAUNCH_ERRORS[reason],
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)

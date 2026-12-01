@@ -25,16 +25,14 @@ must never expose the session token.
 
 import logging
 import time
-import typing as t
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from connect import staking, wallet, workspace
+from connect import wallet
+from connect.launch_errors import WorkspaceNotReady
+from connect.pearl_actions import launch_session
 from connect.server.auth import require_local_origin
-from connect.settings import validate_harness
 from connect.workspace import MAX_PROMPT_CHARS
 
 logger = logging.getLogger("agent")
@@ -42,13 +40,6 @@ logger = logging.getLogger("agent")
 router = APIRouter()
 
 FUNDS_STATUS_CACHE_SECONDS = 30
-# how long a session launch waits on the staking reads for its reminder
-REMINDER_READ_SECONDS = 5.0
-# one worker for every launch: a read the launch gave up on keeps it, so a hung
-# RPC leaves one thread behind, not one per launch, for shutdown to join
-_REMINDER_READER = ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="staking-reminder"
-)
 
 
 @router.get("/healthcheck")
@@ -93,93 +84,7 @@ class SessionRequest(BaseModel):
 
     # open in this harness instead of the saved preference, just this once
     harness: str | None = None
-    # typed into the session's prompt box in place of the opening question
     prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
-
-
-class WorkspaceNotReady(Exception):
-    """The workspace a session would open into is not populated yet."""
-
-
-def _staking_reminder(state: t.Any) -> str | None:
-    """Read the reminder within REMINDER_READ_SECONDS; past that, there is none."""
-    reading = _REMINDER_READER.submit(
-        staking.staking_reminder, state.config, state.signer
-    )
-    try:
-        return reading.result(timeout=REMINDER_READ_SECONDS)
-    except FutureTimeout:
-        # queued behind a hung read, it would run before the binary could exit
-        reading.cancel()
-        logger.warning(
-            "staking reminder skipped: the staking state took over %ss to read",
-            REMINDER_READ_SECONDS,
-        )
-        return None
-
-
-def _write_session_notice(state: t.Any) -> None:
-    """Leave the session its staking reminder, or clear an earlier one."""
-    try:
-        state.workspace.write_session_notice(_staking_reminder(state))
-    except OSError:
-        logger.exception("could not write the session notice")
-
-
-def launch_session(
-    state: t.Any, override: str | None = None, prompt: str | None = None
-) -> dict:
-    """Open a session as POST /session does; return its answer.
-
-    Shared with the Pearl chat's hand-off, so both open, fall back, audit and
-    answer one way.
-
-    :raises WorkspaceNotReady: before the workspace is populated;
-    :raises ValueError: on an unknown harness or one this instance cannot use.
-    """
-    if not state.workspace.ensure():
-        raise WorkspaceNotReady(state.workspace.reason)
-    requested = (
-        validate_harness(override)
-        if override is not None
-        else state.settings_store.load().harness
-    )
-    state.settings_store.require_available(requested)
-    _write_session_notice(state)
-    try:
-        # a harness the operator may choose but nobody can open is a bug, not a
-        # server fault to 500 over: answer the caller the same way as any other
-        # unusable harness (test_every_choosable_harness_can_be_opened pins
-        # every launcher table against HARNESSES)
-        harness = state.workspace.open_session(
-            requested, fallback=override is None, prompt=prompt
-        )
-    except workspace.LaunchError as e:
-        logger.warning("session launch failed: %s", e)
-        # the reason, not just the harness: log.txt rotates, and "not
-        # installed" and "no handler for the deep link" need different answers
-        state.activity.record(
-            "session_launch_failed",
-            harness=requested,
-            requested=requested,
-            reason=e.reason,
-            error=str(e),
-        )
-        # the same harness under both names: nothing opened, and a caller
-        # should not have to branch on `launched` to know which fields exist
-        return {
-            "launched": False,
-            "harness": requested,
-            "requested": requested,
-            "reason": e.reason,
-            "error": str(e),
-        }
-    # both: a trail naming only the harness that opened cannot show the
-    # preference the operator has silently stopped getting
-    state.activity.record(
-        "session_launched", harness=harness, requested=requested, prompted=bool(prompt)
-    )
-    return {"launched": True, "harness": harness, "requested": requested}
 
 
 @router.post("/session", dependencies=[Depends(require_local_origin)])
@@ -203,9 +108,7 @@ def start_session(request: Request, body: SessionRequest | None = None) -> dict:
     changes. Naming none falls back instead (see Workspace.open_session), so
     the answer carries both harnesses: `requested` is the one asked for and
     `harness` the one that opened — equal unless a launch fell back, and equal
-    again when nothing opened at all. An optional `prompt` is typed into the
-    session in place of the opening question (a terminal harness opens
-    without it).
+    again when nothing opened at all.
     """
     try:
         return launch_session(
@@ -215,7 +118,8 @@ def start_session(request: Request, body: SessionRequest | None = None) -> dict:
         )
     except WorkspaceNotReady as e:
         raise HTTPException(
-            status_code=503, detail=f"the agent server is not ready: {e}"
+            status_code=503,
+            detail=f"the agent server is not ready: {request.app.state.workspace.reason}",
         ) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

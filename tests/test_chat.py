@@ -33,9 +33,13 @@ from connect import workspace as workspace_module
 from connect.activity import ActivityLog
 from connect.chat import (
     ChatAgent,
-    MINUTES_PER_RUN,
-    OPEN_SESSION,
+    ChatMech,
+    FAILED,
+    MinutesProposal,
     Proposal,
+    SessionProposal,
+    TIMED_OUT,
+    UNAVAILABLE,
     build_prompt,
     is_confirm,
     is_decline,
@@ -44,7 +48,7 @@ from connect.chat import (
 from connect.config import AppConfig
 from connect.feed import FEED_FILE
 from connect.mech import MechService
-from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed
+from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed, not_bought
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
 
@@ -100,7 +104,7 @@ def client_fixture(
 ) -> t.Iterator[TestClient]:
     """App with a chat mech on its chain."""
     app = make_app(test_signer, app_config, activity, token=TOKEN)
-    app.state.chat = ChatAgent("testchain", MECH, CAP)
+    app.state.chat = ChatAgent(ChatMech("testchain", MECH, CAP))
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
         yield client
 
@@ -120,7 +124,7 @@ def feed(store_path: Path) -> list[dict]:
 
 @pytest.mark.parametrize("text", ["yes", "Yes!", "  ok. ", "Go ahead", "do it"])
 def test_confirmations_are_recognised(text: str) -> None:
-    """Short affirmatives confirm; nothing else does."""
+    """Short affirmatives confirm, and are not declines."""
     assert is_confirm(text)
     assert not is_decline(text)
 
@@ -161,7 +165,7 @@ def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
                 {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": 30}}
             ),
             "Ok",
-            Proposal(MINUTES_PER_RUN, minutes=30),
+            MinutesProposal(30),
         ),
         (
             json.dumps(
@@ -175,7 +179,7 @@ def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
                 {"reply": "Ok", "action": {"type": "open_session", "prompt": " buy "}}
             ),
             "Ok",
-            Proposal(OPEN_SESSION, prompt="buy"),
+            SessionProposal("buy"),
         ),
         (
             json.dumps(
@@ -364,10 +368,10 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
 @pytest.mark.parametrize(
     ("failure", "status", "error"),
     [
-        (MechNotSent("over max_payment"), 502, chat_routes.CHAT_FAILED),
-        (SignerError("refused"), 502, chat_routes.CHAT_FAILED),
-        ({"completion": " "}, 502, chat_routes.CHAT_FAILED),
-        ({"pending_request_ids": ["1"]}, 502, chat_routes.CHAT_TIMED_OUT),
+        (MechNotSent("over max_payment"), 502, FAILED.words),
+        (SignerError("refused"), 502, FAILED.words),
+        ({"completion": " "}, 502, FAILED.words),
+        ({"pending_request_ids": ["1"]}, 504, TIMED_OUT.words),
     ],
 )
 def test_a_failed_message_is_a_5xx(
@@ -387,11 +391,11 @@ def test_a_chain_without_a_chat_mech_refuses_the_chat(
     client: TestClient, fake_mech: FakeMech
 ) -> None:
     """No request is made, and the answer is a 5xx."""
-    client.app.state.chat = ChatAgent("ethereum", None, None)  # type: ignore[attr-defined]
+    client.app.state.chat = ChatAgent(None)  # type: ignore[attr-defined]
     response = say(client, "hi")
     assert (response.status_code, response.json()["error"]) == (
         502,
-        chat_routes.CHAT_UNAVAILABLE,
+        UNAVAILABLE.words,
     )
     assert not fake_mech.requests
 
@@ -548,3 +552,87 @@ def test_the_system_prompt_forbids_figures_and_actions() -> None:
     """The compliance rules travel with every message."""
     assert "never a value, profit, loss or result figure" in chat_module.SYSTEM_PROMPT
     assert "never trade" in chat_module.SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize(
+    ("cause", "shortfall"),
+    [
+        (SignerError("send failed: execution reverted: insufficient balance"), True),
+        (SignerError("send failed"), False),
+        (SignerError("rule 'over-cap': past the cap"), False),
+    ],
+)
+def test_only_a_shortfall_is_a_top_up_the_wallet_cannot_pay(
+    cause: Exception, shortfall: bool
+) -> None:
+    """402 is for a balance too small, never a cap refusal or an RPC failure."""
+    refused = not_bought(cause, "x", posted=True, note="")
+    assert isinstance(refused, MechTopUpFailed) is shortfall
+
+
+def test_a_shortfall_named_only_by_the_cause_is_found() -> None:
+    """The node's words sit under Connect's fixed SEND_FAILED."""
+    error = SignerError("send failed")
+    error.__cause__ = ValueError(
+        {"message": "insufficient funds for gas * price + value"}
+    )
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
+
+
+def test_an_answer_without_an_action_drops_the_held_proposal(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """A later "yes" answers the newest question, never a stale proposal."""
+    fake_mech.answers += [
+        answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
+        answer("It is sunny."),
+        answer("Yes to what?"),
+    ]
+    say(client, "one minute")
+    say(client, "weather?", "c2")
+    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
+    assert len(fake_mech.requests) == 3
+    assert client.get("/settings").json()["minutes_per_run"] == 15
+
+
+def test_a_newer_proposal_replaces_the_older_one(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """The confirm applies what was asked last."""
+    fake_mech.answers += [
+        answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
+        answer("Ok.", {"type": "minutes_per_run", "minutes": 40}),
+    ]
+    say(client, "one minute")
+    say(client, "no, forty", "c2")
+    say(client, "yes", "c3")
+    assert client.get("/settings").json()["minutes_per_run"] == 40
+
+
+def test_a_late_failure_is_logged_and_frees_the_chat_only_then(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Busy until the worker ends; what it ended with is logged."""
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    def slow_failure() -> dict:
+        release.wait(5)
+        raise MechNotSent("late refusal")
+
+    fake_mech.answers.append(slow_failure)
+    assert say(client, "hi").status_code == 504
+    assert say(client, "again", "c2").status_code == 409  # still paying
+    release.set()
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    for _ in range(100):
+        if agent.begin():
+            agent.end()
+            break
+        threading.Event().wait(0.05)
+    else:
+        pytest.fail("the chat stayed busy after the worker ended")
+    assert "late chat answer for c1 failed" in caplog.text

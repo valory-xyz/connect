@@ -42,7 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
-from connect.chat import ChatAgent
+from connect.chat import ChatAgent, ChatMech
 from connect.config import (
     AGENT_HTTP_PORT,
     AppConfig,
@@ -218,6 +218,14 @@ def resolve_ocb_mech(config: AppConfig) -> str | None:
     return mech
 
 
+def chat_mech(chain: str | None, mech: str | None) -> ChatMech | None:
+    """Return the chat mech the Pearl chat pays on `chain`, if it has one and a cap."""
+    cap = CHAT_MECH_MAX_PAYMENT.get(chain or "")
+    if chain is None or mech is None or cap is None:
+        return None
+    return ChatMech(chain, mech, cap)
+
+
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals
     """Run the agent server; return the process exit code."""
     password = resolve_password(argv)
@@ -294,11 +302,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         workspace=agent_workspace,
         feed=feed,
         valuer=valuer,
-        chat=ChatAgent(
-            config.instance_chain,
-            ocb_mech,
-            CHAT_MECH_MAX_PAYMENT.get(config.instance_chain or ""),
-        ),
+        chat=ChatAgent(chat_mech(config.instance_chain, ocb_mech)),
     )
 
     server = uvicorn.Server(
