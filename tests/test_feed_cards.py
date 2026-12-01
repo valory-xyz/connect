@@ -20,7 +20,10 @@
 """Tests for the cards the server writes: Sent funds and Off-chain request."""
 
 import json
+import threading
+import time
 import typing as t
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
@@ -28,10 +31,11 @@ import pytest
 
 from connect import wallet
 from connect.config import AppConfig
-from connect.feed import FEED_FILE
+from connect.feed import FEED_FILE, Feed, LifetimeCount
+from connect.server import receipts
 from connect.server.feed_cards import FeedCards, display_amount
 from connect.signer import Signer
-from connect.signer_errors import SendUnknown, SignerError
+from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
 
 from tests.conftest import FakeW3, feed_cards
 
@@ -85,7 +89,7 @@ def cards_fixture(
     monkeypatch.setattr(wallet, "_decimals_cache", {})
     monkeypatch.setattr(wallet, "_symbol_cache", {})
     fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
-    return feed_cards(app_config, test_signer)
+    return feed_cards(app_config, test_signer, watch=True)
 
 
 def cards_on_disk(store_path: Path) -> list[dict]:
@@ -105,6 +109,7 @@ def sends(result: dict) -> t.Callable[[], dict]:
     ("amount", "shown"),
     [
         (Decimal("25"), "25.00 USDG"),
+        (Decimal("1"), "1.00 USDG"),
         (Decimal("1234.5"), "1,234.50 USDG"),
         (Decimal(0), "0.00 USDG"),
         (Decimal("0.0005"), "0.0005 USDG"),
@@ -271,8 +276,11 @@ def test_an_unwaited_transfer_with_no_receipt_gets_no_card(
     store_path: Path,
     fake_w3: FakeW3,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Unknown is not failed: nothing is written."""
+    monkeypatch.setattr(receipts, "MAX_RECEIPT_TIMEOUT", 0.05)
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
     fake_w3.eth.receipt = None
     cards.track_transfer(
         "testchain",
@@ -327,7 +335,7 @@ def test_a_send_that_may_have_landed_gets_no_card(
                 "payment_info": {"type": "usdc"},
             },
             "Yes, it will.",
-            "0.02 USDC",
+            "0.02 USDG",
         ),
         (
             {
@@ -349,17 +357,33 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
         ),
         (
+            {"delivery_results": {"1": "y" * 280}, "payment": 5},
+            "y" * 280,
+            "5 base units",
+        ),
+        (
             {"delivery_results": {"1": "x" * 400}, "payment_info": {"type": "olas"}},
             "x" * 277 + "...",
-            "0.00 OLAS",
+            "0.00 USDG",
         ),
         ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
     ],
 )
-def test_an_offchain_request_card_shows_agent_answer_and_paid(
-    cards: FeedCards, store_path: Path, report: dict, answer: str, paid: str
+def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disable=too-many-arguments
+    cards: FeedCards,
+    store_path: Path,
+    report: dict,
+    answer: str,
+    paid: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer or "No answer", and what the mech charged in its asset."""
+    monkeypatch.setattr(
+        "connect.server.feed_cards.payment_asset",
+        lambda label, chain: {"native": "native", "usdc": TOKEN, "olas": TOKEN}.get(
+            label
+        ),
+    )
     cards.offchain_request("testchain", RECIPIENT, report)
     (card,) = cards_on_disk(store_path)
     assert card["title"] == "Off-chain request"
@@ -387,7 +411,9 @@ def test_a_failed_offchain_request_is_a_failed_card(
 ) -> None:
     """Off-chain request failed, with the reason."""
     cards.offchain_request_failed(None, "price above max_payment")
-    (card,) = cards_on_disk(store_path)
+    cards.offchain_request_failed(None, "z" * 300)
+    card, long_one = cards_on_disk(store_path)
+    assert long_one["fields"][-1]["value"] == "z" * 280
     assert card["title"] == "Off-chain request failed"
     assert card["fields"] == [
         {"label": "Agent", "value": "Any"},
@@ -445,13 +471,44 @@ def test_a_watched_transfer_that_reverts_is_a_failed_card(
     assert card["title"] == "Sending funds failed"
 
 
-def test_closing_drops_the_receipt_waits(
-    app_config: AppConfig, test_signer: Signer
+def test_closing_stops_a_running_watch_and_drops_queued_ones(
+    app_config: AppConfig,
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stop is not held up by a transfer still pending."""
-    cards = FeedCards(
-        feed_cards(app_config, test_signer)._feed, test_signer
-    )  # pylint: disable=protected-access
+    """close() returns at once; the running watch ends and the queued one never runs."""
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
+    fake_w3.eth.receipt = None  # pending for as long as anyone waits
+    feed = Feed(store_path, LifetimeCount(store_path))
+    pool = ThreadPoolExecutor(max_workers=1)
+    cards = FeedCards(feed, test_signer, pool)
+    cards.sent("testchain", [], TX, None)
+    queued = threading.Event()
+    pool.submit(queued.set)
+    began = time.monotonic()
     cards.close()
+    assert time.monotonic() - began < 1
+    pool.shutdown(wait=True)  # the running watch noticed the stop
+    assert time.monotonic() - began < 5
+    assert not queued.is_set()
+    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+    assert not cards_on_disk(store_path)
     with pytest.raises(RuntimeError):
         cards.sent("testchain", [], TX, None)
+
+
+def test_a_signer_replay_refusal_is_not_a_failed_transfer(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """A retry refused before signing: the transfer it names has its own card."""
+
+    def in_flight() -> dict:
+        raise ReplayRefused("request 'r' is already in flight; retry shortly")
+
+    with pytest.raises(ReplayRefused):
+        cards.track_transfer(
+            "testchain", RECIPIENT, 1, "0x", action_id=None, send=in_flight
+        )
+    assert not cards_on_disk(store_path)

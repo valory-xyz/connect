@@ -21,35 +21,25 @@
 
 import json
 import logging
+import threading
 import typing as t
 from concurrent.futures import Executor, ThreadPoolExecutor
 from decimal import Decimal
 
-from web3 import Web3
-
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
 from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT
-from connect.safe import TRANSFER_SELECTOR, calldata_hex
-from connect.server.receipts import MAX_RECEIPT_TIMEOUT, settled
+from connect.mech_budget import payment_asset
+from connect.safe import calldata_hex, decode_transfer
+from connect.server.receipts import poll_settled
 from connect.signer import Signer
-from connect.signer_errors import SendUnknown, SignerError
+from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
 
 logger = logging.getLogger("agent")
 
-# selector + recipient + amount
-TRANSFER_CALLDATA_CHARS = 8 + 64 + 64
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
 MAX_ANSWER_CHARS = 280
-# mech-client's payment labels, as the asset a request was paid in
-PAYMENT_ASSETS: dict[str, tuple[str | None, int]] = {
-    "native": (None, 18),
-    "native_nvm": (None, 18),
-    "olas": ("OLAS", 18),
-    "usdc": ("USDC", 6),
-    "usdc_nvm": ("USDC", 6),
-}
 
 
 def display_amount(amount: Decimal, symbol: str) -> str:
@@ -76,27 +66,24 @@ class FeedCards:
         self._watcher = watcher or ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="feed-receipts"
         )
+        self._stop = threading.Event()
 
     def close(self) -> None:
-        """Drop the receipt waits still queued or running: no card beats a late stop."""
+        """Stop every receipt wait, queued or running: no card beats a late stop."""
+        self._stop.set()
         self._watcher.shutdown(wait=False, cancel_futures=True)
 
     def transfer_fields(
         self, chain: str, target: str, value: int, data: str
     ) -> list[FeedEventField] | None:
         """Return a plain transfer's To and Amount, or None for any other call."""
-        calldata = calldata_hex(data)
-        if not calldata and value > 0:
+        if not calldata_hex(data) and value > 0:
             shown = display_amount(Decimal(value).scaleb(-18), _native_symbol(chain))
             return _transfer(target, shown)
-        if (
-            value
-            or len(calldata) != TRANSFER_CALLDATA_CHARS
-            or not calldata.startswith(TRANSFER_SELECTOR)
-        ):
+        transfer = None if value else decode_transfer(data)
+        if transfer is None:
             return None
-        recipient = Web3.to_checksum_address("0x" + calldata[8 + 24 : 8 + 64])
-        amount = int(calldata[8 + 64 :], 16)
+        recipient, amount = transfer
         return _transfer(recipient, self._token_amount(chain, target, amount))
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
@@ -119,17 +106,14 @@ class FeedCards:
         action_id: str | None,
         send: t.Callable[[], dict],
     ) -> dict:
-        """Run `send`, the safe's settled call; card a plain transfer not under an action.
-
-        A send that may have landed (`SendUnknown`) gets no card: neither outcome is fact.
-        """
+        """Run `send`, the safe's settled call; card a plain transfer not under an action."""
         fields = None if action_id else self.transfer_fields(chain, target, value, data)
         if fields is None:
             return send()
         try:
             result = send()
-        except SendUnknown:
-            raise
+        except (SendUnknown, ReplayRefused):
+            raise  # nothing known failed: no card rather than a wrong one
         except SignerError as e:
             self.send_failed(fields, str(e))
             raise
@@ -151,9 +135,9 @@ class FeedCards:
 
     def _watch(self, chain: str, fields: list[FeedEventField], tx_hash: str) -> None:
         try:
-            status = settled(self._signer, chain, tx_hash, True, MAX_RECEIPT_TIMEOUT)
-            if status.get("status") in ("mined", "reverted"):
-                self._settled(chain, fields, tx_hash, status["status"] == "mined")
+            result = poll_settled(self._signer, chain, tx_hash, self._stop)
+            if result is not None and not self._stop.is_set():
+                self._settled(chain, fields, tx_hash, result["status"] == "mined")
             else:  # unknown is not failed: no card rather than a wrong one
                 logger.warning("transfer %s on %s unsettled; no card", tx_hash, chain)
         except Exception:  # pylint: disable=broad-exception-caught
@@ -182,7 +166,27 @@ class FeedCards:
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request from the report it was answered with."""
-        self._feed.note(TITLE_OFFCHAIN, _request_fields(chain, mech, report))
+        fields: list[FeedEventField] = [
+            {"label": "Agent", "value": short_address(mech) if mech else "Any"},
+            {"label": "Answer", "value": _answer(report)},
+            {"label": "Paid", "value": self._paid(chain, report)},
+        ]
+        self._feed.note(TITLE_OFFCHAIN, fields)
+
+    def _paid(self, chain: str | None, report: t.Mapping[str, t.Any]) -> str:
+        """Return what the request was charged, in its payment asset."""
+        amount = int(report.get("payment") or 0)
+        info = report.get("payment_info")
+        asset = (
+            payment_asset(info.get("type"), chain)
+            if isinstance(info, dict) and chain
+            else None
+        )
+        if asset is None:
+            return f"{amount} base units"
+        if asset == "native":
+            return display_amount(Decimal(amount).scaleb(-18), _native_symbol(chain))
+        return self._token_amount(t.cast(str, chain), asset, amount)
 
     def offchain_request_failed(self, mech: str | None, reason: str) -> None:
         """Card a session's mech request that failed."""
@@ -196,16 +200,6 @@ def _transfer(to: str, amount: str) -> list[FeedEventField]:
     return [
         {"label": "To", "value": short_address(to)},
         {"label": "Amount", "value": amount},
-    ]
-
-
-def _request_fields(
-    chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
-) -> list[FeedEventField]:
-    return [
-        {"label": "Agent", "value": short_address(mech) if mech else "Any"},
-        {"label": "Answer", "value": _answer(report)},
-        {"label": "Paid", "value": _paid(chain, report)},
     ]
 
 
@@ -239,20 +233,6 @@ def _cut(text: str) -> str:
     return (
         text if len(text) <= MAX_ANSWER_CHARS else text[: MAX_ANSWER_CHARS - 3] + "..."
     )
-
-
-def _paid(chain: str | None, report: t.Mapping[str, t.Any]) -> str:
-    """Return what the request was charged, in its payment asset."""
-    amount = int(report.get("payment") or 0)
-    info = report.get("payment_info")
-    label = info.get("type") if isinstance(info, dict) else None
-    asset = PAYMENT_ASSETS.get(label) if isinstance(label, str) else None
-    if asset is None:
-        return f"{amount} base units"
-    symbol, decimals = asset
-    if symbol is None:
-        symbol = _native_symbol(chain)
-    return display_amount(Decimal(amount).scaleb(-decimals), symbol)
 
 
 def _native_symbol(chain: str | None) -> str:

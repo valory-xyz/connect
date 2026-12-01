@@ -45,7 +45,12 @@ from connect.guard import Guard
 from connect.intent import AgentIntent, parse_amount, parse_tool_amount
 from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
-from connect.mech_types import CHAT_TOOL, MechReplayRefused
+from connect.mech_types import (
+    CHAT_TOOL,
+    MechAnswerUnknown,
+    MechDepositUnknown,
+    MechReplayRefused,
+)
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
@@ -477,16 +482,14 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 request_context=request_context,
                 top_up_budget=_top_up_budget(grants, ctx),
             )
-        except MechReplayRefused:
-            raise  # nothing was sent: the request it names has, or will get, its card
+        except (MechReplayRefused, MechAnswerUnknown, MechDepositUnknown):
+            raise  # nothing failed that is known: no card rather than a wrong one
         except (MechError, SignerError) as e:
             if tool != CHAT_TOOL:
                 await asyncio.to_thread(
                     cards.offchain_request_failed, priority_mech, str(e)
                 )
             raise
-        # OCB's model turns are chat-mech calls, not a request the user made;
-        # a replay already has its card
         if tool != CHAT_TOOL and not report.get("replayed"):
             await asyncio.to_thread(
                 cards.offchain_request,

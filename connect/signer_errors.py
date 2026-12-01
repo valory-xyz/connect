@@ -36,6 +36,10 @@ class SignerError(Exception):
     """Signing or broadcast failure."""
 
 
+class ReplayRefused(SignerError):
+    """A request id refused before anything was signed: in flight, reused or lost."""
+
+
 class SendUnknown(SignerError):
     """A broadcast the RPC never answered: it may have landed, as `tx_hash`.
 
@@ -81,7 +85,7 @@ def _send_unknown_words(tx_hash: str, *, held: bool) -> str:
     )
 
 
-def _cause_chain(error: BaseException) -> list[BaseException]:
+def cause_chain(error: BaseException) -> list[BaseException]:
     """Return `error` and what caused it, link by link, at most MAX_CAUSES."""
     links: list[BaseException] = []
     link: BaseException | None = error
@@ -102,7 +106,7 @@ def cause_of(error: BaseException) -> str:
     every URL cut to scheme and host, so no URL path or query, where an RPC
     key rides, is kept.
     """
-    return " <- ".join(redacted_cause(link) for link in _cause_chain(error))
+    return " <- ".join(redacted_cause(link) for link in cause_chain(error))
 
 
 def logged_cause(error: BaseException) -> str:
@@ -114,7 +118,7 @@ def logged_cause(error: BaseException) -> str:
     frames = [
         f"{type(link).__name__} raised at:\n"
         + "".join(traceback.format_tb(link.__traceback__))
-        for link in _cause_chain(error)
+        for link in cause_chain(error)
     ]
     return "\n".join([cause_of(error), *frames]).rstrip("\n")
 

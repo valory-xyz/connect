@@ -61,7 +61,7 @@ from connect.config import (
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechError, MechService
-from connect.mech_types import MechReplayRefused
+from connect.mech_types import MechAnswerUnknown, MechReplayRefused
 from connect.run_goal import RunGoal
 from connect.server import receipts
 from connect.server.auth import AuthFailureLimiter, AuthMiddleware
@@ -318,6 +318,30 @@ class TestMain:
         app = served[0].config.app
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
+        assert app.state.chat.mech is None  # no instance chain, no chat mech
+
+    @pytest.mark.parametrize(
+        ("chain", "mech", "cap_listed"),
+        [(None, "0xm", True), ("gnosis", None, True), ("ethereum", "0xm", False)],
+    )
+    def test_the_chat_needs_a_chain_a_mech_and_a_cap(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        chain: str | None,
+        mech: str | None,
+        cap_listed: bool,
+    ) -> None:
+        """Any part missing is no chat, never a request at another cap."""
+        if not cap_listed:
+            monkeypatch.delitem(
+                settings_module.CHAT_MECH_MAX_PAYMENT, "ethereum", raising=False
+            )
+        assert main_module.chat_mech(chain, mech) is None
+        assert main_module.chat_mech("gnosis", "0xm") == (
+            "gnosis",
+            "0xm",
+            settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"],
+        )
 
     def test_main_wires_the_chat_and_the_header_figures(
         self,
@@ -1329,7 +1353,11 @@ class TestMcpTools:
         fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
         recipient = "0x" + "aa" * 20
         await tools["safe_transaction"](
-            "testchain", recipient, value=10**18, intent=pay(recipient, 10**18)
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            wait_for_receipt=True,
         )
         await tools["safe_transaction"](
             "testchain",
@@ -1371,6 +1399,8 @@ class TestMcpTools:
         ]
         reports[:0] = chat_turns
         reports.append(MechReplayRefused("already in flight"))
+        reports.append(MechAnswerUnknown("lost", ["1"]))
+        reports.append(SignerError("refused"))
         await tools["mech_request"]("[]", "chat", "testchain")  # OCB's model turn
         with pytest.raises(MechError):
             await tools["mech_request"]("[]", "chat", "testchain")
@@ -1381,9 +1411,17 @@ class TestMcpTools:
             await tools["mech_request"]("q", "prediction", "testchain")
         with pytest.raises(MechReplayRefused):  # a refused retry gets no card
             await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
+        with pytest.raises(MechAnswerUnknown):  # maybe paid: neither done nor failed
+            await tools["mech_request"]("q", "prediction", "testchain")
+        with pytest.raises(SignerError):  # a signer refusal is a failure
+            await tools["mech_request"]("q", "prediction", "testchain")
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         titles = [json.loads(line)["title"] for line in feed_lines]
-        assert titles == ["Off-chain request", "Off-chain request failed"]
+        assert titles == [
+            "Off-chain request",
+            "Off-chain request failed",
+            "Off-chain request failed",
+        ]
 
     async def test_safe_transaction_rejects_a_negative_value(
         self, tools: dict[str, t.Callable]
@@ -2178,10 +2216,11 @@ class TestMinutesPerRunFromPearl:
         assert activity.set_minutes_per_run(5) == 15
         assert "could not persist minutes per run 5" in caplog.text
         assert activity.minutes_per_run == 5  # the stale file is not adopted
+        assert activity.set_minutes_per_run(6) == 5  # a second change, still unsaved
         blocker.rmdir()
         activity.write_performance()
-        assert _performance(store_path)["activity_goal"]["target"] == 5
-        assert activity.minutes_per_run == 5
+        assert _performance(store_path)["activity_goal"]["target"] == 6
+        assert activity.minutes_per_run == 6
 
     def test_a_change_whose_audit_fails_still_stands(
         self,

@@ -24,11 +24,13 @@ signer; neither imports the other, so what they both answer lives here.
 """
 
 import logging
+import threading
+import time
 import typing as t
 
 from hexbytes import HexBytes
 from web3 import Web3
-from web3.exceptions import TimeExhausted
+from web3.exceptions import TimeExhausted, TransactionNotFound
 
 from connect.signer import Signer
 
@@ -76,6 +78,21 @@ def settled(
         # it goes to the log, and the caller gets Connect's own words.
         logger.warning("could not read the receipt of %s", tx_hash, exc_info=True)
         return {"tx_hash": tx_hash, "status": "pending", "receipt_error": RECEIPT_ERROR}
+
+
+def poll_settled(
+    signer: Signer, chain: str, tx_hash: str, stop: threading.Event
+) -> dict | None:
+    """Poll for the receipt until it is mined, MAX_RECEIPT_TIMEOUT passes or `stop` is set."""
+    deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
+    while not stop.is_set() and time.monotonic() < deadline:
+        try:
+            receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
+        except TransactionNotFound:
+            stop.wait(RECEIPT_POLL_SECONDS)
+            continue
+        return mined_result(tx_hash, receipt)
+    return None
 
 
 def wait_mined(w3: Web3, tx_hash: str) -> None:

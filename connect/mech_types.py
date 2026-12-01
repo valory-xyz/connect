@@ -50,7 +50,7 @@ from mech_client.services.marketplace_service import (
 )
 
 from connect.activity import ActivityLog
-from connect.signer_errors import SendUnknown, SignerError, logged_cause
+from connect.signer_errors import SendUnknown, SignerError, cause_chain, logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -439,14 +439,10 @@ _SHORTFALL = re.compile(
 
 def _names_a_shortfall(error: BaseException) -> bool:
     """Whether the failed top-up's cause chain says the balance was too small."""
-    cause: BaseException | None = error
-    seen: set[int] = set()
-    while cause is not None and id(cause) not in seen:  # a chain may loop
-        seen.add(id(cause))
-        if _SHORTFALL.search(str(cause)) or _SHORTFALL.search(repr(cause.args)):
-            return True
-        cause = cause.__cause__ or cause.__context__
-    return False
+    return any(
+        _SHORTFALL.search(str(link)) or _SHORTFALL.search(repr(link.args))
+        for link in cause_chain(error)
+    )
 
 
 def lost_answer(  # pylint: disable=too-many-arguments

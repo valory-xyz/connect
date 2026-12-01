@@ -96,7 +96,6 @@ from connect.config import (
 from connect.guard import ALLOWANCE_TTL, Guard, GuardError
 from connect.idempotency import RequestLedger
 from connect.intent import Capped
-from connect.launch_errors import LAUNCH_ERRORS
 from connect.mech import (
     DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_MECH_CHAIN,
@@ -113,6 +112,7 @@ from connect.mech_types import (
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
+    MechReplayRefused,
     MechTopUpFailed,
     Prefunded,
     PricedMech,
@@ -3969,7 +3969,7 @@ class TestMech:
         with pytest.raises(MechError, match="cause is in Connect's log"):
             self._job(mech_service, "job-7")
         patched_mech.raises = None
-        with pytest.raises(MechError, match="cannot tell whether it was paid"):
+        with pytest.raises(MechReplayRefused, match="cannot tell whether it was paid"):
             self._job(mech_service, "job-7")
         assert len(patched_mech.calls) == 1
         # the operator reconstructs a run of failed retries from the log; an
@@ -3994,7 +3994,7 @@ class TestMech:
         so a stale reply routed to a new market costs real money.
         """
         self._job(mech_service, "job-8", prompt="will it rain")
-        with pytest.raises(MechError, match="different prompt, tool, chain"):
+        with pytest.raises(MechReplayRefused, match="different prompt, tool, chain"):
             self._job(mech_service, "job-8", prompt="will it snow")
         assert len(patched_mech.calls) == 1
         assert [
@@ -4056,7 +4056,7 @@ class TestMech:
         def run() -> None:
             try:
                 done.append(self._job(mech_service, "race"))
-            except MechError as e:
+            except MechReplayRefused as e:
                 refused.append(str(e))
 
         winner = threading.Thread(target=run)
@@ -9387,6 +9387,11 @@ class TestSettingsEndpoints:
         assert audit_entries(store_path)[-1]["prompted"] is True
         too_long = client.post("/session", json={"prompt": "x" * 2001})
         assert too_long.status_code == 422
+        longest = client.post("/session", json={"prompt": "x" * 2000})
+        assert longest.status_code == 200
+        client.post("/session", json={"prompt": "   "})
+        assert prompts[-1] is None  # blank: the opening question, not a request
+        assert audit_entries(store_path)[-1]["prompted"] is False
 
     def test_session_reports_the_harness_it_opened(
         self,
@@ -9452,7 +9457,10 @@ class TestSettingsEndpoints:
             "requested": "claude_code_cli",
             "reason": "not_installed",
             # fixed words; the failure's own text stays in the log and the trail
-            "error": LAUNCH_ERRORS["not_installed"],
+            "error": (
+                "Could not open the coding tool. Is it installed? If you use "
+                "another one, change the coding tool in the agent UI."
+            ),
         }
         # the trail carries both harnesses on this outcome too
         entry = audit_entries(store_path)[-1]
@@ -9888,6 +9896,15 @@ class TestSettingsEndpoints:
             {"label": "Setting", "value": "Coding tool"},
             {"label": "New value", "value": "Codex Desktop"},
         ]
+
+    def test_a_harness_and_minutes_in_one_patch_both_apply(
+        self, client: TestClient
+    ) -> None:
+        """Neither half of a valid patch is dropped."""
+        body = client.patch(
+            "/settings", json={"harness": "codex_desktop", "minutes_per_run": 7}
+        ).json()
+        assert (body["harness"], body["minutes_per_run"]) == ("codex_desktop", 7)
 
     def test_a_refused_harness_leaves_minutes_alone(self, client: TestClient) -> None:
         """One request, one outcome: a 400 on the harness changes nothing else."""

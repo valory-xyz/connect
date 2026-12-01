@@ -686,10 +686,21 @@ class InlineExecutor(Executor):
         return future
 
 
-def feed_cards(config: AppConfig, signer: Signer) -> FeedCards:
-    """Return the server's card writer over a fresh feed, watching receipts inline."""
+class IdleExecutor(Executor):
+    """Takes what is submitted and never runs it: no test waits on a receipt it never set."""
+
+    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
+    ) -> Future:
+        """Drop `fn`."""
+        return Future()
+
+
+def feed_cards(config: AppConfig, signer: Signer, watch: bool = False) -> FeedCards:
+    """Return the server's card writer over a fresh feed; `watch` runs receipt waits inline."""
     store = config.store_path
-    return FeedCards(Feed(store, LifetimeCount(store)), signer, InlineExecutor())
+    watcher = InlineExecutor() if watch else IdleExecutor()
+    return FeedCards(Feed(store, LifetimeCount(store)), signer, watcher)
 
 
 def _no_prices(url: str, params: dict | None = None) -> t.Any:
