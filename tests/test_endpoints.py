@@ -527,9 +527,11 @@ class TestHeaderFigures:
         valuer = t.cast(
             WalletValuer, SimpleNamespace(refresh=lambda: refreshed.append(1))
         )
+        for _ in range(9):  # more counted cards than the nonce: the floor wins
+            feed.event("Opened a position", [])
         app_module.refresh_figures(app_config, test_signer, feed, valuer)
         app_module.refresh_figures(app_config, test_signer, feed, valuer)
-        assert feed.count.value == 7
+        assert feed.count.value == 9
         assert len(reads) == 1  # seeded once, never read again
         assert refreshed == [1, 1]
 

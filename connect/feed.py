@@ -60,7 +60,6 @@ FAILED_TITLES = {
     TITLE_OFFCHAIN: "Off-chain request failed",
 }
 REASON_LABEL = "Reason"
-# a feed line's kind, and a message line's roles
 EVENT_KIND = "event"
 MESSAGE_KIND = "message"
 USER_ROLE = "user"
@@ -84,7 +83,7 @@ class FeedEventField(t.TypedDict, total=False):
 
 
 class LifetimeCount:
-    """The Agent Safe's nonce when first seeded, plus one per successful trade or transfer card."""
+    """max(Safe nonce, the feed's counted cards) when seeded, +1 per successful counted card."""
 
     def __init__(self, store_path: Path) -> None:
         """Load the saved count, or its backup when the file is damaged."""
@@ -137,7 +136,6 @@ class LifetimeCount:
                 return
         try:
             nonce = int(read_nonce())
-            lowest = int(floor())
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(
                 "could not read the Agent Safe's nonce on %s to seed the count: %s",
@@ -148,6 +146,8 @@ class LifetimeCount:
         with self._lock:
             if self._state is not None:
                 return
+            # read under the lock: a card counted meanwhile is already in the feed
+            lowest = int(floor())
             self._state = {
                 "count": max(nonce, lowest),
                 "seeded_from_nonce": nonce,
@@ -219,9 +219,17 @@ class Feed:
 
     def _append(self, *entries: dict) -> bool:
         """Append `entries`; return False, logged, when the disk refused them."""
+        data = "".join(json.dumps(e) + "\n" for e in entries).encode("utf-8")
         try:
-            with self._path.open("a", encoding="utf-8") as f:
-                f.write("".join(json.dumps(e) + "\n" for e in entries))
+            with self._path.open("ab") as f:
+                start = f.tell()
+                try:
+                    f.write(data)
+                    f.flush()
+                except OSError:
+                    # a torn line would swallow the next append's: cut it off
+                    f.truncate(start)
+                    raise
         except OSError:
             logger.exception("could not write to %s", FEED_FILE)
             return False
@@ -247,10 +255,7 @@ class Feed:
         key: str | None = None,
         failure: str | None = None,
     ) -> dict | None:
-        """Write one card, or a failed one with `failure` as its reason; None for a repeat.
-
-        :raises FeedWriteError: nothing was written, remembered or counted.
-        """
+        """Write one card (failed, with `failure`); None for a repeat; raise if unwritten."""
         with self._lock:
             if key is not None and key in self._seen:
                 return None
@@ -294,10 +299,7 @@ class Feed:
     def exchange(
         self, text: str, client_id: str, reply: str, *, launch: dict | None = None
     ) -> tuple[dict, dict]:
-        """Write a user message and the agent's reply to it, together.
-
-        :raises FeedWriteError: neither line was written.
-        """
+        """Write a user message and the agent's reply together; FeedWriteError if unwritten."""
         answer_fields: dict[str, t.Any] = {
             "role": AGENT_ROLE,
             "text": reply,

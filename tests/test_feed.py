@@ -21,6 +21,7 @@
 
 import json
 import re
+import typing as t
 from pathlib import Path
 
 import pytest
@@ -34,11 +35,11 @@ from connect.feed import (
     LIFETIME_COUNT_FILE,
     LifetimeCount,
     TITLE_BOUGHT,
-    TITLE_OFFCHAIN,
     TITLE_SENT,
     TITLE_SETTING,
     TRADE_TITLES,
 )
+from connect.wallet_value import header_metrics
 
 AMOUNT: list[FeedEventField] = [{"label": "Amount", "value": "25.00 USDG"}]
 
@@ -359,3 +360,70 @@ def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
     ).read_text()
     titles = set(re.findall(r'^TITLE_[A-Z]+ = "([^"]+)"$', texts, re.MULTILINE))
     assert titles == TRADE_TITLES
+
+
+def test_a_torn_append_is_cut_off_and_the_next_card_reads_back(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that fails half-way leaves no fragment for the next line to join."""
+    feed = Feed(store_path, seeded(store_path))
+    feed.event(TITLE_SETTING, [])
+    real_open = Path.open
+
+    class Torn:
+        def __init__(self, f: t.Any) -> None:
+            self._f = f
+
+        def __enter__(self) -> "Torn":
+            return self
+
+        def __exit__(self, *exc: t.Any) -> None:
+            self._f.close()
+
+        def tell(self) -> int:
+            return self._f.tell()
+
+        def truncate(self, size: int) -> int:
+            return self._f.truncate(size)
+
+        def flush(self) -> None:
+            self._f.flush()
+
+        def write(self, data: bytes) -> int:
+            self._f.write(data[:10])
+            self._f.flush()
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(
+        Path, "open", lambda self, mode="r", **kw: Torn(real_open(self, mode, **kw))
+    )
+    with pytest.raises(FeedWriteError):
+        feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
+    monkeypatch.setattr(Path, "open", real_open)
+    feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
+    titles = [line["title"] for line in feed_lines(store_path)]
+    assert titles == [TITLE_SETTING, TITLE_BOUGHT]
+
+
+def test_the_floor_is_read_under_the_count_s_lock(store_path: Path) -> None:
+    """No card can land between the floor's read and the seed: it would be lost."""
+    count = LifetimeCount(store_path)
+    held: list[bool] = []
+
+    def floor() -> int:
+        held.append(count._lock.locked())  # pylint: disable=protected-access
+        return 9
+
+    count.seed(lambda: 7, floor=floor)
+    assert held == [True]
+    assert count.value == 9
+
+
+def test_a_fresh_safe_seeds_zero_and_shows_it(store_path: Path) -> None:
+    """A new instance's figure is "0", not hidden."""
+    count = LifetimeCount(store_path)
+    count.seed(lambda: 0)
+    assert count.value == 0
+    valuer = t.cast(t.Any, type("V", (), {"figure": lambda self: None})())
+    (metric,) = header_metrics(count, valuer)
+    assert (metric["name"], metric["value"]) == ("Transactions", "0")

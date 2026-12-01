@@ -75,36 +75,39 @@ class DaemonPool(Executor):
         """Start the workers."""
         self._jobs: queue.Queue = queue.Queue()
         self._closed = False
-        self._workers = workers
-        for index in range(workers):
+        self._threads = [
             threading.Thread(
                 target=self._work, name=f"feed-receipts-{index}", daemon=True
-            ).start()
+            )
+            for index in range(workers)
+        ]
+        for thread in self._threads:
+            thread.start()
 
     def _work(self) -> None:
         while True:
             job = self._jobs.get()
             if job is None:
                 return
-            future, fn, args = job
+            future, fn, args, kwargs = job
             if future.set_running_or_notify_cancel():
                 try:
-                    future.set_result(fn(*args))
+                    future.set_result(fn(*args, **kwargs))
                 except Exception as e:  # pylint: disable=broad-exception-caught
                     future.set_exception(e)
 
     def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
-        self, fn: t.Callable[..., t.Any], /, *args: t.Any
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
     ) -> Future:
-        """Queue `fn(*args)`; refused once shut down."""
+        """Queue `fn(*args, **kwargs)`; refused once shut down."""
         if self._closed:
             raise RuntimeError("the receipt watcher is closed")
         future: Future = Future()
-        self._jobs.put((future, fn, args))
+        self._jobs.put((future, fn, args, kwargs))
         return future
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        """Stop taking jobs, drop the queued ones, and let the workers end."""
+        """Stop taking jobs; with `cancel_futures` drop the queued ones; with `wait` join."""
         self._closed = True
         while cancel_futures:
             try:
@@ -113,8 +116,10 @@ class DaemonPool(Executor):
                 break
             if job is not None:
                 job[0].cancel()
-        for _ in range(self._workers):
+        for _ in self._threads:
             self._jobs.put(None)
+        for thread in self._threads if wait else ():
+            thread.join()
 
 
 class FeedCards:
@@ -138,7 +143,7 @@ class FeedCards:
         """Return a plain transfer's To and Amount, or None for any other call."""
         if not calldata_hex(data) and value > 0:
             shown = display_amount(
-                Decimal(value).scaleb(-NATIVE_DECIMALS), _native_symbol(chain)
+                wallet.scaled(value, NATIVE_DECIMALS), _native_symbol(chain)
             )
             return _transfer(target, shown)
         transfer = None if value else decode_transfer(data)
@@ -157,7 +162,7 @@ class FeedCards:
                 "could not read token %s on %s: %s", token, chain, cause_of(e)
             )
             return f"{amount} base units of {short_address(token)}"
-        return display_amount(Decimal(amount).scaleb(-decimals), symbol)
+        return display_amount(wallet.scaled(amount, decimals), symbol)
 
     def track_transfer(  # pylint: disable=too-many-arguments
         self,
@@ -180,7 +185,12 @@ class FeedCards:
         except SignerError as e:
             self.send_failed(fields, str(e))
             raise
-        self.sent(chain, fields, result["tx_hash"], result.get("status"))
+        try:
+            self.sent(chain, fields, result["tx_hash"], result.get("status"))
+        except RuntimeError:  # closed while the send went out: the send still stands
+            logger.warning(
+                "transfer %s sent during shutdown; no card", result["tx_hash"]
+            )
         return result
 
     def sent(
@@ -274,7 +284,7 @@ class FeedCards:
             return f"{amount} base units"
         if asset == "native":
             return display_amount(
-                Decimal(amount).scaleb(-NATIVE_DECIMALS), _native_symbol(chain)
+                wallet.scaled(amount, NATIVE_DECIMALS), _native_symbol(chain)
             )
         return self._token_amount(chain, asset, amount)
 

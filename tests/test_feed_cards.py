@@ -32,6 +32,7 @@ import pytest
 from connect import wallet
 from connect.config import AppConfig
 from connect.feed import FEED_FILE, Feed, LifetimeCount
+from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
 from connect.server import receipts
 from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
@@ -43,6 +44,7 @@ from tests.conftest import FakeW3, InlineExecutor, feed_cards
 RECIPIENT = "0x" + "ab" * 20
 TOKEN = "0x" + "33" * 20
 TX = "0x" + "12" * 32
+SECRET = "secret" + "-key"  # never whole in a line a traceback may quote
 
 
 def transfer_calldata(to: str, amount: int) -> str:
@@ -507,30 +509,80 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
         cards.sent("testchain", [], TX, None)
 
 
-def test_a_receipt_that_lands_after_the_stop_writes_no_card(
-    test_signer: Signer, fake_w3: FakeW3, store_path: Path
+def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stopped server cards nothing, even a mined transfer."""
-    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+    """The stop comes while the read is in flight: the mined answer is not carded."""
     feed = Feed(store_path, LifetimeCount(store_path))
-    held: list = []
+    cards = FeedCards(feed, test_signer, InlineExecutor())
 
-    class Later(InlineExecutor):
-        def submit(self, fn: t.Any, /, *args: t.Any, **kwargs: t.Any) -> t.Any:
-            held.append((fn, args))
-            return None
+    def read(tx_hash: object) -> dict:
+        cards._stop.set()  # pylint: disable=protected-access
+        return {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
 
-    cards = FeedCards(feed, test_signer, Later())
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
     cards.sent("testchain", [], TX, None)
-    cards._stop.set()  # pylint: disable=protected-access
-    fn, args = held[0]
-    fn(*args)
     assert not cards_on_disk(store_path)
+
+
+def test_a_transfer_sent_during_shutdown_still_answers_its_send(
+    test_signer: Signer, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The card is best effort once the send went out: the caller gets the hash."""
+    cards = FeedCards(Feed(store_path, LifetimeCount(store_path)), test_signer)
+    cards.close()
+    result = cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    assert result == {"tx_hash": TX}
+    assert "sent during shutdown" in caplog.text
+
+
+def test_an_unreadable_token_logs_no_rpc_url(
+    cards: FeedCards, fake_w3: FakeW3, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The token read's error is redacted in the log."""
+
+    class Leaky(Token):
+        def call(self) -> t.Any:
+            raise ConnectionError("https://rpc.example/v2/" + SECRET)
+
+    fake_w3.eth.contract = lambda address, abi: Leaky()  # type: ignore[attr-defined]
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        transfer_calldata(RECIPIENT, 1),
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    assert "could not read token" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) -> None:
+    """A mech's refusal paid nothing: it is carded as failed."""
+
+    def refused() -> dict:
+        raise MechRefused("rule 'mech-request-rejected': 400")
+
+    with pytest.raises(MechRefused):
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=refused
+        )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Off-chain request failed"
 
 
 def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     """Jobs run on daemon threads; after shutdown nothing runs and submits are refused."""
     pool = DaemonPool(1)
+    assert all(
+        thread.daemon for thread in pool._threads
+    )  # pylint: disable=protected-access
     done = threading.Event()
     assert pool.submit(done.set).result(timeout=5) is None
     assert pool.submit(lambda: 1 / 0).exception(timeout=5) is not None
