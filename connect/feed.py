@@ -60,6 +60,11 @@ FAILED_TITLES = {
     TITLE_OFFCHAIN: "Off-chain request failed",
 }
 REASON_LABEL = "Reason"
+# a feed line's kind, and a message line's roles
+EVENT_KIND = "event"
+MESSAGE_KIND = "message"
+USER_ROLE = "user"
+AGENT_ROLE = "agent"
 # the card's action key, kept on its line so a restart still drops a repeat
 KEY_FIELD = "action_key"
 # how many of the newest action keys are kept, and read back at start
@@ -82,22 +87,35 @@ class LifetimeCount:
     """The Agent Safe's nonce when first seeded, plus one per successful trade or transfer card."""
 
     def __init__(self, store_path: Path) -> None:
-        """Load the saved count, if any."""
+        """Load the saved count, or its backup when the file is damaged."""
         self._path = store_path / LIFETIME_COUNT_FILE
+        self._backup = store_path / f"{LIFETIME_COUNT_FILE}.bak"
         self._lock = threading.Lock()
-        self._state = self._load()
+        self._state = self._load(self._path)
+        if self._state is None and self._path.exists():
+            self._state = self._load(self._backup)
+            logger.error(
+                "%s is damaged; %s",
+                self._path.name,
+                (
+                    "its backup holds the count"
+                    if self._state
+                    else "the count is re-seeded no lower than the feed's"
+                ),
+            )
 
-    def _load(self) -> dict | None:
+    @staticmethod
+    def _load(path: Path) -> dict | None:
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, RecursionError) as e:
-            logger.warning("%s is unreadable, re-seeding it: %s", self._path.name, e)
+            logger.warning("%s is unreadable: %s", path.name, e)
             return None
         count = raw.get("count") if isinstance(raw, dict) else None
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            logger.warning("%s holds no count, re-seeding it", self._path.name)
+            logger.warning("%s holds no count", path.name)
             return None
         return raw
 
@@ -107,13 +125,19 @@ class LifetimeCount:
         with self._lock:
             return None if self._state is None else int(self._state["count"])
 
-    def seed(self, read_nonce: t.Callable[[], int], chains: str = "its chains") -> None:
-        """Seed the count from `read_nonce()` unless it holds one; the caller retries."""
+    def seed(
+        self,
+        read_nonce: t.Callable[[], int],
+        chains: str = "its chains",
+        floor: t.Callable[[], int] = lambda: 0,
+    ) -> None:
+        """Seed the count from the nonce, never below `floor()`, unless it holds one."""
         with self._lock:
             if self._state is not None:
                 return
         try:
             nonce = int(read_nonce())
+            lowest = int(floor())
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(
                 "could not read the Agent Safe's nonce on %s to seed the count: %s",
@@ -125,7 +149,7 @@ class LifetimeCount:
             if self._state is not None:
                 return
             self._state = {
-                "count": nonce,
+                "count": max(nonce, lowest),
                 "seeded_from_nonce": nonce,
                 "seeded_at": int(time.time()),
             }
@@ -142,6 +166,8 @@ class LifetimeCount:
     def _save(self) -> None:
         try:
             write_private(self._path, json.dumps(self._state))
+            # read back if the file is ever damaged, so the count never goes down
+            write_private(self._backup, json.dumps(self._state))
         except OSError:
             # the count stands in memory and is saved by the next card
             logger.exception("could not save %s", self._path.name)
@@ -157,6 +183,14 @@ class Feed:
         self._lock = threading.Lock()
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._next_id = self._scan() + 1
+
+    def counted_cards(self) -> int:
+        """Return the successful trade and transfer cards the feed holds."""
+        return sum(
+            1
+            for entry in self.recent(None)
+            if entry.get("kind") == EVENT_KIND and entry.get("title") in COUNTED_TITLES
+        )
 
     @property
     def count(self) -> LifetimeCount:
@@ -234,7 +268,7 @@ class Feed:
             }
             if key is not None:
                 card[KEY_FIELD] = key
-            entry = self._entry("event", card)
+            entry = self._entry(EVENT_KIND, card)
             if not self._append(entry):
                 raise FeedWriteError(f"could not write to {FEED_FILE}")
             if key is not None:
@@ -265,7 +299,7 @@ class Feed:
         :raises FeedWriteError: neither line was written.
         """
         answer_fields: dict[str, t.Any] = {
-            "role": "agent",
+            "role": AGENT_ROLE,
             "text": reply,
             "client_id": client_id,
         }
@@ -273,14 +307,14 @@ class Feed:
             answer_fields["launch"] = launch
         with self._lock:
             message = self._entry(
-                "message", {"role": "user", "text": text, "client_id": client_id}
+                MESSAGE_KIND, {"role": USER_ROLE, "text": text, "client_id": client_id}
             )
-            answer = self._entry("message", answer_fields)
+            answer = self._entry(MESSAGE_KIND, answer_fields)
             if not self._append(message, answer):
                 raise FeedWriteError(f"could not write to {FEED_FILE}")
         return message, answer
 
-    def recent(self, limit: int) -> list[dict]:
+    def recent(self, limit: int | None) -> list[dict]:
         """Return the newest `limit` entries, oldest first; none if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:
@@ -312,3 +346,13 @@ def _parse_line(line: str) -> dict | None:
     if isinstance(entry_id, bool) or not isinstance(entry_id, int):
         return None
     return entry
+
+
+def action_key(action_id: str) -> str:
+    """Return the feed key of a skill's reported action."""
+    return f"action:{action_id}"
+
+
+def tx_key(tx_hash: str) -> str:
+    """Return the feed key of a transaction's card."""
+    return f"tx:{tx_hash.lower()}"

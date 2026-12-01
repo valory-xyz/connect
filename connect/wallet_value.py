@@ -66,7 +66,7 @@ class Holding(t.NamedTuple):
     chain: str
     symbol: str
     amount: Decimal
-    # a Stock Token's on-chain uiMultiplier; None for any other token
+    # a Stock Token's uiMultiplier as a factor (1 before any split); None otherwise
     multiplier: Decimal | None = None
 
 
@@ -160,7 +160,11 @@ class WalletValuer:
             raise PriceUnavailable(chain)
         w3 = self._signer.w3(chain)
         native = sum(w3.eth.get_balance(Web3.to_checksum_address(h)) for h in holders)
-        holdings = [Holding(chain, info["native_symbol"], _scaled(native, 18))]
+        holdings = [
+            Holding(
+                chain, info["native_symbol"], _scaled(native, wallet.NATIVE_DECIMALS)
+            )
+        ]
         for asset in self._erc20_assets(chain):
             total = 0
             decimals = 18
@@ -192,12 +196,22 @@ class WalletValuer:
         w3 = self._signer.w3(chain)
         addresses = [token.address for token in tokens]
         totals: dict[str, int] = {}
+        reads: dict[str, int] = {}
         for holder in holders:
             for address, balance in wallet.token_balances(
                 w3, addresses, holder
             ).items():
                 totals[address] = totals.get(address, 0) + balance
-        unread = [token.symbol for token in tokens if token.address not in totals]
+                reads[address] = reads.get(address, 0) + 1
+        # a token read for only some holders would be valued at a part of its balance
+        partial = [
+            token.symbol
+            for token in tokens
+            if 0 < reads.get(token.address, 0) < len(holders)
+        ]
+        if partial:
+            raise PriceUnavailable(f"the balances of {partial}")
+        unread = [token.symbol for token in tokens if token.address not in reads]
         if unread:
             logger.warning("Stock Token balances unread, not valued: %s", unread)
         held = [token for token in tokens if totals.get(token.address)]
@@ -205,7 +219,7 @@ class WalletValuer:
         holdings = []
         for token in held:
             multiplier = multipliers.get(token.address)
-            if not multiplier:  # a held token priced without it would be wrong
+            if not multiplier:
                 raise PriceUnavailable(token.symbol)
             decimals = wallet.token_decimals(w3, token.address, chain)
             holdings.append(

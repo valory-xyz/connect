@@ -248,13 +248,45 @@ def test_a_seed_that_lost_the_race_keeps_the_first(store_path: Path) -> None:
 @pytest.mark.parametrize(
     "content", ["not json", "[]", '{"count": -1}', '{"count": true}', '{"x": 1}']
 )
-def test_an_unusable_count_file_is_reseeded(store_path: Path, content: str) -> None:
-    """A file holding no whole count is logged and seeded again."""
+def test_a_damaged_count_file_never_lowers_the_count(
+    store_path: Path, content: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The backup holds the count; without one, the feed's cards are its floor."""
+    first = LifetimeCount(store_path)
+    first.seed(lambda: 50)
     (store_path / LIFETIME_COUNT_FILE).write_text(content)
+    assert LifetimeCount(store_path).value == 50  # from the backup
+    assert "damaged" in caplog.text
+    (store_path / f"{LIFETIME_COUNT_FILE}.bak").write_text(content)
     count = LifetimeCount(store_path)
     assert count.value is None
-    count.seed(lambda: 4)
-    assert count.value == 4
+    count.seed(lambda: 10, floor=lambda: 45)
+    assert count.value == 45  # never below the cards the feed holds
+
+
+def test_the_feed_counts_its_successful_trade_and_transfer_cards(
+    store_path: Path,
+) -> None:
+    """Failed cards and other cards are not counted."""
+    feed = Feed(store_path, LifetimeCount(store_path))
+    feed.event(TITLE_BOUGHT, AMOUNT)
+    feed.event(TITLE_SENT, AMOUNT)
+    feed.event(TITLE_SENT, AMOUNT, failure="reverted")
+    feed.event(TITLE_SETTING, [])
+    assert feed.counted_cards() == 2
+
+
+def test_a_failed_nonce_read_logs_no_rpc_url(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A keyed RPC URL in the error never reaches the log."""
+    count = LifetimeCount(store_path)
+
+    def leaky() -> int:
+        raise ConnectionError("failed: https://rpc.example/v2/secret-key")
+
+    count.seed(leaky)
+    assert "secret-key" not in caplog.text
 
 
 def test_an_unsavable_count_stays_in_memory(

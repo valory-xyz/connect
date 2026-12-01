@@ -29,7 +29,7 @@ import pytest
 from eth_account.signers.local import LocalAccount
 from web3 import Web3
 
-from connect import wallet, wallet_value
+from connect import chains, wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chains import NATIVE_ERC20_FACES
 from connect.config import AppConfig, ChainConfig
@@ -192,16 +192,15 @@ class Fetch:
 PRICES = {COINGECKO_URL: {"ethereum": {"usd": 2000}, "celo": {"usd": "0.5"}}}
 
 
-def registry(*listings: tuple[str, str, t.Any]) -> dict:
-    """Return a Robinhood registry listing each (symbol, address, multiplier)."""
+def registry(*listings: tuple[str, str]) -> dict:
+    """Return a Robinhood registry listing each (symbol, address) on Robinhood Chain."""
     return {
         "assets": [
             {
                 "tokenSymbol": symbol,
-                "currentMultiplier": multiplier,
                 "deployments": [{"chainId": 4663, "contractAddress": address}],
             }
-            for symbol, address, multiplier in listings
+            for symbol, address in listings
         ]
     }
 
@@ -264,7 +263,7 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None), ("NVDA", NVDA, None)),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA), ("NVDA", NVDA)),
             "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "99", "101"),
         }
     )
@@ -316,7 +315,7 @@ def test_an_unpriceable_stock_token_keeps_the_last_figure(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, "1")),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
             "https://api.robinhood.com/rhj/prices/TSLA": price,
         }
     )
@@ -441,7 +440,7 @@ def test_each_holder_s_stock_tokens_are_read_for_that_holder(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, "1")),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
             "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "10", "10"),
         }
     )
@@ -461,9 +460,7 @@ def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
         balance=0,
     )
     signer, config = make_signer(account, store_path, {"robinhood": w3})
-    listed = registry(
-        ("TSLA", TSLA, "1"), ("TSLA", TSLA.upper().replace("0X", "0x"), "1")
-    )
+    listed = registry(("TSLA", TSLA), ("TSLA", TSLA.upper().replace("0X", "0x")))
     listed["assets"].insert(0, "junk")
     listed["assets"].append(
         {
@@ -543,7 +540,7 @@ def test_a_held_stock_token_without_a_multiplier_keeps_the_last_figure(
         balance=0,
     )
     signer, config = make_signer(account, store_path, {"robinhood": w3})
-    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None))})
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA))})
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd is None
@@ -555,7 +552,7 @@ def test_an_unread_stock_token_balance_is_logged(
     """A balance the batch could not read is left out, and said so."""
     w3 = ChainW3({wallet.MULTICALL3.lower(): Multicall({})}, balance=0)
     signer, config = make_signer(account, store_path, {"robinhood": w3})
-    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None))})
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA))})
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd == Decimal("0")
@@ -606,7 +603,7 @@ def test_a_stock_price_is_fetched_again_only_after_its_ttl(
     price_url = "https://api.robinhood.com/rhj/prices/TSLA"
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None)),
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
             price_url: quote("TSLA", "1", "1"),
         }
     )
@@ -619,3 +616,78 @@ def test_a_stock_price_is_fetched_again_only_after_its_ttl(
     now[0] = wallet_value.PRICE_TTL_SECONDS + 1
     valuer.refresh()
     assert fetch.calls.count(price_url) == 2
+
+
+def test_a_token_read_for_one_holder_only_keeps_the_last_figure(
+    account: LocalAccount, store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half a balance is no balance to value."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    real = wallet.token_balances
+
+    def one_holder(w3: t.Any, tokens: t.Any, holder: str) -> dict[str, int]:
+        return {} if holder.lower() == SAFE else real(w3, tokens, holder)
+
+    monkeypatch.setattr(wallet, "token_balances", one_holder)
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA))})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd is None
+
+
+def test_only_robinhood_chain_listings_are_valued(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A listing on another chain is not a Stock Token held here."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({NVDA: ETHER}),
+            NVDA.lower(): Token("NVDA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    listed = {
+        "assets": [
+            {
+                "tokenSymbol": "NVDA",
+                "deployments": [{"chainId": 1, "contractAddress": NVDA}],
+            }
+        ]
+    }
+    valuer = WalletValuer(config, signer, fetch=Fetch({ROBINHOOD_ASSETS_URL: listed}))
+    valuer.refresh()
+    assert valuer.usd == Decimal("0")
+
+
+def test_an_empty_successful_answer_is_no_balance() -> None:
+    """A call that succeeds with no 32 bytes is left out, never read as 0."""
+
+    class Empty(Multicall):
+        def aggregate3(self, calls: list) -> Call:
+            return Call([(True, b"")])
+
+    w3 = ChainW3({wallet.MULTICALL3.lower(): Empty({})})
+    assert wallet.token_balances(t.cast(Web3, w3), [TSLA], SAFE) == {}
+
+
+def test_the_robinhood_facts_match_the_stock_token_skill() -> None:
+    """The server cannot import the skill, so its copies are pinned to it."""
+    skill = (
+        Path(wallet_value.__file__).parent
+        / "assets/skills/connect-stocktokens/scripts/stocktokens.py"
+    ).read_text()
+    assert f'ASSETS_URL = "{wallet_value.ROBINHOOD_ASSETS_URL}"' in skill
+    assert f'PRICES_URL = "{wallet_value.ROBINHOOD_PRICES_URL}"' in skill
+    assert "MULTIPLIER_SCALE = Decimal(10**18)" in skill
+    assert wallet.MULTIPLIER_SCALE == 10**18
+    robinhood = chains.chain_info("robinhood")
+    assert robinhood is not None
+    assert f"CHAIN_ID = {robinhood['chain_id']}" in skill

@@ -22,6 +22,7 @@
 import json
 import logging
 import mimetypes
+import threading
 import time
 import typing as t
 from pathlib import Path
@@ -43,6 +44,7 @@ from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES
 from connect.signer import Signer
+from connect.signer_errors import ReplayRefused
 from connect.wallet_value import WalletValuer
 
 from tests.conftest import FakeW3, audit_entries, audit_kinds, pay
@@ -457,6 +459,31 @@ class TestPerformanceRefresh:
 
 class TestHeaderFigures:
     """The refresh that seeds the Transactions count and values the wallet."""
+
+    def test_a_blocked_figures_refresh_never_holds_the_performance_write(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The run window keeps its rewrite while the wallet's RPCs hang."""
+        monkeypatch.setattr(app_module, "PERFORMANCE_REFRESH_SECONDS", 0.01)
+        release = threading.Event()
+        monkeypatch.setattr(app_module, "refresh_figures", lambda *a: release.wait(5))
+        writes: list[int] = []
+        write = activity.write_performance
+
+        def counted() -> None:
+            writes.append(1)
+            write()
+
+        monkeypatch.setattr(activity, "write_performance", counted)
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        with TestClient(app, base_url="http://127.0.0.1:8716"):
+            assert _wait_for(lambda: len(writes) >= 3)
+            release.set()
 
     def test_a_failed_refresh_still_writes_the_file(
         self,
@@ -924,3 +951,50 @@ def test_the_app_holds_the_one_queue_store_and_releases_it_on_shutdown(
             NonceAllocator(app_config.store_path, settle_timeout=1, gap_retries=0)
         assert refused.value.rule == RULE_QUEUE_LOCKED
     NonceAllocator(app_config.store_path, settle_timeout=1, gap_retries=0).close()
+
+
+class TestNoCardWhereNothingIsKnown:
+    """Sends the feed must not show."""
+
+    def test_a_refused_retry_of_a_transfer_writes_no_failed_card(
+        self,
+        client: TestClient,
+        test_signer: Signer,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A retry refused before signing is not a transfer that failed."""
+
+        def in_flight(*args: t.Any, **kwargs: t.Any) -> str:
+            raise ReplayRefused("request 'r' is already in flight; retry shortly")
+
+        monkeypatch.setattr(test_signer, "send_via_safe", in_flight)
+        body = {
+            "chain": "testchain",
+            "target": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "request_id": "r",
+        }
+        assert (
+            client.post("/safe-transaction", json=body, headers=auth()).status_code
+            == 400
+        )
+        assert not (app_config.store_path / "feed.jsonl").exists()
+
+    def test_an_eoa_send_writes_no_card(
+        self, client: TestClient, fake_w3: FakeW3, app_config: AppConfig
+    ) -> None:
+        """The EOA's sends are gas, not the Agent Wallet's transfers."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        body = {
+            "chain": "testchain",
+            "to": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "wait_for_receipt": True,
+        }
+        assert (
+            client.post("/sign-and-send", json=body, headers=auth()).status_code == 200
+        )
+        assert not (app_config.store_path / "feed.jsonl").exists()

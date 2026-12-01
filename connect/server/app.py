@@ -75,7 +75,7 @@ logger = logging.getLogger("agent")
 # session's edit of activity_goal.target waits to take effect
 PERFORMANCE_REFRESH_SECONDS = 15.0
 # how often the header figures read the chain and the price APIs
-FIGURES_REFRESH_SECONDS = 60.0
+FIGURES_REFRESH_SECONDS = 15.0
 
 # how often the agent EOA's native balance is checked against its funding
 # requirement
@@ -92,6 +92,7 @@ def refresh_figures(
     feed.count.seed(
         lambda: wallet.agent_safe_nonce(config, signer),
         ", ".join(config.safe_chains) or "no chain",
+        floor=feed.counted_cards,
     )
     valuer.refresh()
 
