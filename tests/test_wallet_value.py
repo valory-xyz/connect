@@ -1,0 +1,390 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Tests for the Agent Wallet figure and the token reads it shares."""
+
+import threading
+import typing as t
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from eth_account.signers.local import LocalAccount
+from web3 import Web3
+
+from connect import wallet, wallet_value
+from connect.activity import ActivityLog
+from connect.chains import NATIVE_ERC20_FACES
+from connect.config import AppConfig, ChainConfig
+from connect.signer import Signer, _ChainState
+from connect.wallet_value import (
+    COINGECKO_URL,
+    Holding,
+    ROBINHOOD_ASSETS_URL,
+    WalletValuer,
+)
+
+from tests.conftest import FakeW3
+
+SAFE = "0x" + "22" * 20
+USDC = "0x" + "33" * 20
+TSLA = "0x" + "44" * 20
+NVDA = "0x" + "55" * 20
+ETHER = 10**18
+
+
+class Call:
+    """A contract function call returning a fixed value, or raising it."""
+
+    def __init__(self, value: t.Any) -> None:
+        """Initialize."""
+        self._value = value
+
+    def call(self) -> t.Any:
+        """Return or raise the value."""
+        if isinstance(self._value, Exception):
+            raise self._value
+        return self._value
+
+
+class Token:
+    """An ERC-20 with one balance for every holder."""
+
+    def __init__(self, symbol: str, decimals: int, balance: int) -> None:
+        """Initialize."""
+        self.symbol_ = symbol
+        self.decimals_ = decimals
+        self.balance = balance
+        self.functions = self
+
+    def symbol(self) -> Call:
+        """Token symbol."""
+        return Call(self.symbol_)
+
+    def decimals(self) -> Call:
+        """Token decimals."""
+        return Call(self.decimals_)
+
+    def balanceOf(self, _holder: str) -> Call:  # noqa: N802
+        """Token balance."""
+        return Call(self.balance)
+
+    def nonce(self) -> Call:
+        """A safe's nonce, when this stands in for a safe."""
+        return Call(self.balance)
+
+
+class Multicall:
+    """Multicall3 answering balanceOf for the tokens it knows."""
+
+    def __init__(self, balances: dict[str, int]) -> None:
+        """Initialize."""
+        self.balances = balances
+        self.functions = self
+        self.calls: list = []
+
+    def aggregate3(self, calls: list) -> Call:
+        """Answer each call: success and 32 bytes, or a failure."""
+        self.calls.append(calls)
+        answers = []
+        for target, allow_failure, data in calls:
+            assert allow_failure is True
+            assert data[:4] == wallet.BALANCE_OF_SELECTOR
+            balance = self.balances.get(target.lower())
+            if balance is None:
+                answers.append((False, b""))
+            else:
+                answers.append((True, balance.to_bytes(32, "big")))
+        return Call(answers)
+
+
+class ChainW3(FakeW3):
+    """A fake chain whose contracts are looked up by address."""
+
+    def __init__(self, contracts: dict[str, t.Any], balance: int = ETHER) -> None:
+        """Initialize."""
+        super().__init__()
+        self.eth.balance = balance
+        self.eth.contract = (  # type: ignore[attr-defined]
+            lambda address, abi: contracts[address.lower()]
+        )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_token_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test reads its own token metadata."""
+    monkeypatch.setattr(wallet, "_decimals_cache", {})
+    monkeypatch.setattr(wallet, "_symbol_cache", {})
+
+
+def make_signer(
+    account: LocalAccount, store_path: Path, chains: dict[str, FakeW3]
+) -> tuple[Signer, AppConfig]:
+    """Return a signer over fake chains, each carrying the safe."""
+    config = AppConfig(
+        chains={
+            chain: ChainConfig(rpc_url="http://127.0.0.1:9", safe_address=SAFE)
+            for chain in chains
+        },
+        store_path=store_path,
+    )
+    signer = Signer(account=account, config=config, activity=ActivityLog(store_path))
+    for chain, w3 in chains.items():
+        signer._chains._states[chain] = _ChainState(  # pylint: disable=protected-access
+            w3=t.cast(Web3, w3), lock=threading.Lock(), chain_id=1
+        )
+    return signer, config
+
+
+class Fetch:
+    """Answers the price APIs from a table, counting the calls."""
+
+    def __init__(self, answers: dict[str, t.Any]) -> None:
+        """Initialize."""
+        self.answers = answers
+        self.calls: list[str] = []
+
+    def __call__(self, url: str, params: dict | None = None) -> t.Any:
+        """Answer one GET."""
+        self.calls.append(url)
+        answer = self.answers[url]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+PRICES = {COINGECKO_URL: {"ethereum": {"usd": 2000}, "celo": {"usd": "0.5"}}}
+
+
+def registry(*listings: tuple[str, str, t.Any]) -> dict:
+    """Return a Robinhood registry listing each (symbol, address, multiplier)."""
+    return {
+        "assets": [
+            {
+                "tokenSymbol": symbol,
+                "currentMultiplier": multiplier,
+                "deployments": [{"chainId": 4663, "contractAddress": address}],
+            }
+            for symbol, address, multiplier in listings
+        ]
+    }
+
+
+def quote(symbol: str, bid: t.Any, ask: t.Any) -> dict:
+    """Return Robinhood's price document for one ticker."""
+    return {"quotes": [{"tokenSymbol": symbol, "bid": bid, "ask": ask}]}
+
+
+def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Both wallets count; stablecoins are $1 and ETH comes from CoinGecko."""
+    w3 = ChainW3({USDC: Token("USDC", 6, 5_000_000)}, balance=ETHER // 100)
+    signer, config = make_signer(account, store_path, {"base": w3})
+    config.fund_requirements = {
+        "base": {
+            "safe": {
+                "0x" + "00" * 20: {"threshold": 0, "topup": 0},
+                USDC: {"threshold": 0, "topup": 0},
+            }
+        }
+    }
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    assert valuer.figure() is None
+    valuer.refresh()
+    # 0.02 ETH at $2000 plus 10 USDC
+    assert valuer.usd == Decimal("50")
+    assert valuer.figure() == "$50.00"
+    assert {(h.symbol, h.amount) for h in valuer.holdings()} == {
+        ("ETH", Decimal("0.02")),
+        ("USDC", Decimal("10")),
+    }
+
+
+def test_celo_is_not_counted_twice_through_its_erc20_face(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """The native coin's ERC-20 face is the same money as the native balance."""
+    face = NATIVE_ERC20_FACES["celo"]
+    signer, config = make_signer(account, store_path, {"celo": ChainW3({})})
+    config.fund_requirements = {
+        "celo": {"safe": {face: {"threshold": 0, "topup": 0}}}
+    }
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    assert valuer.usd == Decimal("1")  # 2 CELO at $0.50
+
+
+def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Held listings only, priced at the mid; one failed balanceOf is skipped."""
+    multicall = Multicall({TSLA: 2 * ETHER})
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): multicall,
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(
+                ("TSLA", TSLA, "1.5"), ("NVDA", NVDA, ""), ("BAD", USDC, "x")
+            ),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "99", "101"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    # 2 tokens per holder, two holders, at 100 x 1.5
+    assert valuer.usd == Decimal("600")
+    assert [h.symbol for h in valuer.holdings()] == ["ETH", "TSLA"]
+    valuer.refresh()  # registry and price come from the cache
+    assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 1
+
+
+def test_an_empty_registry_holds_no_stock_tokens(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A registry with no Robinhood Chain listing reads no balances."""
+    signer, config = make_signer(
+        account, store_path, {"robinhood": ChainW3({}, balance=0)}
+    )
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: {"assets": ["junk", {"deployments": None}]}})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("0")
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        quote("TSLA", "0", "1"),
+        quote("TSLA", True, "1"),
+        quote("TSLA", "nan", "1"),
+        quote("TSLA", "abc", "1"),
+        quote("AAPL", "1", "1"),
+        {"quotes": []},
+        "not a document",
+    ],
+)
+def test_an_unpriceable_stock_token_keeps_the_last_figure(
+    account: LocalAccount, store_path: Path, price: t.Any
+) -> None:
+    """A held token with no usable reference price leaves the figure as it was."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA, None)),
+            "https://api.robinhood.com/rhj/prices/TSLA": price,
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd is None
+
+
+@pytest.mark.parametrize(
+    "prices",
+    [
+        {COINGECKO_URL: httpx.ConnectError("down")},
+        {COINGECKO_URL: ["not", "a", "dict"]},
+        {COINGECKO_URL: {"ethereum": {}}},
+    ],
+)
+def test_a_failed_price_keeps_the_last_figure(
+    account: LocalAccount,
+    store_path: Path,
+    prices: dict,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The figure written before stays; the log names only the error class."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    fetch = Fetch(PRICES)
+    clock = iter([0.0, 1000.0])
+    valuer = WalletValuer(config, signer, fetch=fetch, clock=lambda: next(clock))
+    valuer.refresh()
+    assert valuer.figure() == "$4,000.00"
+    fetch.answers = prices
+    valuer.refresh()  # the cache has expired: CoinGecko is asked again
+    assert valuer.figure() == "$4,000.00"
+    assert "Agent Wallet value kept as it was" in caplog.text
+
+
+def test_an_unknown_token_or_chain_is_never_priced(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Nothing is guessed: a token with no price source leaves no figure."""
+    assert wallet_value.WalletValuer  # the module under test
+    signer, config = make_signer(account, store_path, {"testchain": ChainW3({})})
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    assert valuer.usd is None
+    with pytest.raises(wallet_value.PriceUnavailable):
+        valuer._price(Holding("base", "DOGE", Decimal(1)))  # pylint: disable=protected-access
+
+
+def test_chains_without_a_safe_are_not_valued(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Only the chains carrying the Agent Safe hold the Agent Wallet."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    config.chains["gnosis"] = ChainConfig(rpc_url="http://127.0.0.1:9", safe_address=None)
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    assert valuer.usd == Decimal("4000")
+
+
+def test_the_safe_nonce_is_read_from_the_safe() -> None:
+    """safe_nonce asks the safe contract."""
+    w3 = ChainW3({SAFE: Token("", 0, 17)})
+    assert wallet.safe_nonce(t.cast(Web3, w3), SAFE) == 17
+
+
+def test_get_json_raises_on_an_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-2xx answer is a failure, never a body to parse."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("ok"):
+            return httpx.Response(200, json={"usd": 1})
+        return httpx.Response(429, json={})
+
+    transport = httpx.MockTransport(handler)
+    real_get = httpx.get
+    monkeypatch.setattr(
+        wallet_value.httpx,
+        "get",
+        lambda url, **kw: httpx.Client(transport=transport).get(
+            url, params=kw.get("params"), timeout=kw.get("timeout")
+        ),
+    )
+    assert wallet_value.get_json("https://x.test", {"ok": "1"}) == {"usd": 1}
+    with pytest.raises(httpx.HTTPStatusError):
+        wallet_value.get_json("https://x.test")
+    assert real_get is not None

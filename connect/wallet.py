@@ -52,9 +52,76 @@ ERC20_ABI = [
         "inputs": [],
         "outputs": [{"name": "", "type": "uint8"}],
     },
+    {
+        "name": "symbol",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [{"name": "", "type": "string"}],
+    },
+]
+SAFE_NONCE_ABI = [
+    {
+        "name": "nonce",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [{"name": "", "type": "uint256"}],
+    }
+]
+BALANCE_OF_SELECTOR = bytes.fromhex("70a08231")
+MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
+MULTICALL3_ABI = [
+    {
+        "name": "aggregate3",
+        "type": "function",
+        "stateMutability": "payable",
+        "inputs": [
+            {
+                "name": "calls",
+                "type": "tuple[]",
+                "components": [
+                    {"name": "target", "type": "address"},
+                    {"name": "allowFailure", "type": "bool"},
+                    {"name": "callData", "type": "bytes"},
+                ],
+            }
+        ],
+        "outputs": [
+            {
+                "name": "returnData",
+                "type": "tuple[]",
+                "components": [
+                    {"name": "success", "type": "bool"},
+                    {"name": "returnData", "type": "bytes"},
+                ],
+            }
+        ],
+    }
 ]
 
 _decimals_cache: dict[tuple[str, str], int] = {}
+_symbol_cache: dict[tuple[str, str], str] = {}
+
+
+def _token(w3: Web3, asset: str) -> t.Any:
+    return w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
+
+
+def token_decimals(w3: Web3, asset: str, chain: str) -> int:
+    """Return an ERC-20's decimals, read once per chain and token."""
+    key = (chain, asset.lower())
+    if key not in _decimals_cache:
+        _decimals_cache[key] = int(_token(w3, asset).functions.decimals().call())
+    return _decimals_cache[key]
+
+
+def token_symbol(w3: Web3, asset: str, chain: str) -> str:
+    """Return an ERC-20's symbol, read once per chain and token."""
+    key = (chain, asset.lower())
+    if key not in _symbol_cache:
+        _symbol_cache[key] = str(_token(w3, asset).functions.symbol().call())
+    return _symbol_cache[key]
 
 
 def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, int]:
@@ -62,11 +129,37 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
     address = Web3.to_checksum_address(address)
     if asset.lower() == NATIVE_ASSET:
         return w3.eth.get_balance(address), 18
-    token = w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
-    key = (chain, asset.lower())
-    if key not in _decimals_cache:
-        _decimals_cache[key] = token.functions.decimals().call()
-    return token.functions.balanceOf(address).call(), _decimals_cache[key]
+    decimals = token_decimals(w3, asset, chain)
+    return _token(w3, asset).functions.balanceOf(address).call(), decimals
+
+
+def token_balances(
+    w3: Web3, tokens: t.Sequence[str], holder: str
+) -> dict[str, int]:
+    """Return `holder`'s balance of each token in one Multicall3 read.
+
+    A token whose balanceOf fails is left out, so one broken contract does not
+    hide the others.
+    """
+    data = BALANCE_OF_SELECTOR + bytes.fromhex(holder.removeprefix("0x").rjust(64, "0"))
+    calls = [(Web3.to_checksum_address(token), True, data) for token in tokens]
+    multicall = w3.eth.contract(
+        address=Web3.to_checksum_address(MULTICALL3), abi=MULTICALL3_ABI
+    )
+    answers = multicall.functions.aggregate3(calls).call()
+    return {
+        token: int.from_bytes(bytes(data)[:32], "big")
+        for token, (ok, data) in zip(tokens, answers)
+        if ok and len(data) >= 32
+    }
+
+
+def safe_nonce(w3: Web3, safe: str) -> int:
+    """Return the safe's nonce: how many transactions it has executed."""
+    contract = w3.eth.contract(
+        address=Web3.to_checksum_address(safe), abi=SAFE_NONCE_ABI
+    )
+    return int(contract.functions.nonce().call())
 
 
 @dataclass(frozen=True)

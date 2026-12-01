@@ -1,0 +1,314 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""The Agent Wallet figure: the USD value of the Agent Safe and Agent Signer.
+
+What is valued: each chain's native coin, the ERC-20s the service funds the
+agent with, and on Robinhood Chain every Stock Token the registry lists.
+Funds a session moved into Polymarket are not in either wallet, so they are
+not counted. Stablecoins are $1; POL, ETH and CELO come from CoinGecko and
+Stock Tokens from Robinhood's reference price, both cached (README, "Pearl
+feed").
+"""
+
+import logging
+import threading
+import time
+import typing as t
+from decimal import Decimal
+
+import httpx
+from web3 import Web3
+
+from connect import wallet
+from connect.chains import NATIVE_ERC20_FACES, chain_info
+from connect.config import AppConfig, NATIVE_ASSET
+from connect.signer import Signer
+
+logger = logging.getLogger("agent")
+
+STABLE_SYMBOLS = frozenset({"USDC", "USDC.E", "USDCE", "PUSD", "USDG", "XDAI", "WXDAI"})
+COINGECKO_IDS = {"POL": "polygon-ecosystem-token", "ETH": "ethereum", "CELO": "celo"}
+COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
+ROBINHOOD_CHAIN = "robinhood"
+ROBINHOOD_CHAIN_ID = 4663
+ROBINHOOD_ASSETS_URL = "https://api.robinhood.com/rhj/assets"
+ROBINHOOD_PRICES_URL = "https://api.robinhood.com/rhj/prices/{symbol}"
+PRICE_TTL_SECONDS = 300.0
+REGISTRY_TTL_SECONDS = 3600.0
+HTTP_TIMEOUT_SECONDS = 10.0
+
+
+class PriceUnavailable(Exception):
+    """A token the wallet holds could not be priced."""
+
+
+class Holding(t.NamedTuple):
+    """One token the Agent Wallet holds on one chain, safe and signer together."""
+
+    chain: str
+    symbol: str
+    amount: Decimal
+    stock_token: bool = False
+    multiplier: Decimal = Decimal(1)
+
+
+class StockToken(t.NamedTuple):
+    """One Robinhood Chain Stock Token from the registry."""
+
+    address: str
+    symbol: str
+    multiplier: Decimal
+
+
+def get_json(url: str, params: dict | None = None) -> t.Any:
+    """GET `url` and return its JSON body; raise on any HTTP failure."""
+    response = httpx.get(url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    return response.json()
+
+
+class _Cached(t.NamedTuple):
+    at: float
+    value: t.Any
+
+
+class WalletValuer:
+    """Values the Agent Wallet on each refresh; keeps the last value on a failure."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        signer: Signer,
+        *,
+        fetch: t.Callable[..., t.Any] = get_json,
+        clock: t.Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Initialize; nothing is read until the first refresh."""
+        self._config = config
+        self._signer = signer
+        self._fetch = fetch
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._usd: Decimal | None = None
+        self._holdings: list[Holding] = []
+        self._cache: dict[str, _Cached] = {}
+
+    @property
+    def usd(self) -> Decimal | None:
+        """Return the last value, or None if the wallet was never valued."""
+        with self._lock:
+            return self._usd
+
+    def figure(self) -> str | None:
+        """Return the value as the header shows it, e.g. "$96.15"."""
+        usd = self.usd
+        return None if usd is None else f"${usd:,.2f}"
+
+    def holdings(self) -> list[Holding]:
+        """Return what the wallet held at the last successful refresh."""
+        with self._lock:
+            return list(self._holdings)
+
+    def refresh(self) -> None:
+        """Read balances and prices; on any failure keep the last value."""
+        try:
+            holdings = self._read_holdings()
+            total = sum(
+                (h.amount * self._price(h) for h in holdings if h.amount),
+                Decimal(0),
+            )
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # balances and prices come from RPCs and HTTP APIs, whose errors
+            # may carry a URL with a key: their class is enough here
+            logger.warning(
+                "Agent Wallet value kept as it was: %s", type(e).__name__
+            )
+            return
+        with self._lock:
+            self._usd = total
+            self._holdings = holdings
+
+    def _read_holdings(self) -> list[Holding]:
+        holdings: list[Holding] = []
+        for chain, chain_config in self._config.chains.items():
+            safe = chain_config.safe_address
+            if not safe:
+                continue
+            holdings.extend(self._chain_holdings(chain, (self._signer.address, safe)))
+        return holdings
+
+    def _chain_holdings(self, chain: str, holders: tuple[str, str]) -> list[Holding]:
+        info = chain_info(chain)
+        if info is None:
+            raise PriceUnavailable(chain)
+        w3 = self._signer.w3(chain)
+        native = sum(w3.eth.get_balance(Web3.to_checksum_address(h)) for h in holders)
+        holdings = [Holding(chain, info["native_symbol"], _scaled(native, 18))]
+        for asset in self._erc20_assets(chain):
+            total = 0
+            decimals = 18
+            for holder in holders:
+                balance, decimals = wallet.asset_balance(w3, asset, holder, chain)
+                total += balance
+            symbol = wallet.token_symbol(w3, asset, chain)
+            holdings.append(Holding(chain, symbol, _scaled(total, decimals)))
+        if chain == ROBINHOOD_CHAIN:
+            holdings.extend(self._stock_holdings(chain, holders))
+        return holdings
+
+    def _erc20_assets(self, chain: str) -> list[str]:
+        """Return the service's ERC-20s on `chain`, without the native coin's face."""
+        face = NATIVE_ERC20_FACES.get(chain)
+        assets = {
+            asset.lower()
+            for role in self._config.fund_requirements.get(chain, {}).values()
+            for asset in role
+        }
+        return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
+
+    def _stock_holdings(self, chain: str, holders: tuple[str, str]) -> list[Holding]:
+        tokens = self._stock_tokens()
+        if not tokens:
+            return []
+        w3 = self._signer.w3(chain)
+        addresses = [token.address for token in tokens]
+        totals: dict[str, int] = {}
+        for holder in holders:
+            for address, balance in wallet.token_balances(w3, addresses, holder).items():
+                totals[address] = totals.get(address, 0) + balance
+        held = []
+        for token in tokens:
+            balance = totals.get(token.address, 0)
+            if balance:
+                decimals = wallet.token_decimals(w3, token.address, chain)
+                held.append(
+                    Holding(
+                        chain,
+                        token.symbol,
+                        _scaled(balance, decimals),
+                        stock_token=True,
+                        multiplier=token.multiplier,
+                    )
+                )
+        return held
+
+    def _cached(self, key: str, ttl: float, load: t.Callable[[], t.Any]) -> t.Any:
+        now = self._clock()
+        hit = self._cache.get(key)
+        if hit is not None and now - hit.at < ttl:
+            return hit.value
+        value = load()
+        self._cache[key] = _Cached(now, value)
+        return value
+
+    def _stock_tokens(self) -> list[StockToken]:
+        return self._cached(
+            "registry",
+            REGISTRY_TTL_SECONDS,
+            lambda: _registry_tokens(self._fetch(ROBINHOOD_ASSETS_URL)),
+        )
+
+    def _price(self, holding: Holding) -> Decimal:
+        symbol = holding.symbol.upper()
+        if holding.stock_token:
+            return holding.multiplier * self._cached(
+                f"stock:{symbol}",
+                PRICE_TTL_SECONDS,
+                lambda: _reference_mid(
+                    symbol, self._fetch(ROBINHOOD_PRICES_URL.format(symbol=symbol))
+                ),
+            )
+        if symbol in STABLE_SYMBOLS:
+            return Decimal(1)
+        if symbol in COINGECKO_IDS:
+            prices = self._cached("coingecko", PRICE_TTL_SECONDS, self._coingecko)
+            return _positive(prices.get(COINGECKO_IDS[symbol], {}).get("usd"), symbol)
+        raise PriceUnavailable(symbol)
+
+    def _coingecko(self) -> dict:
+        prices = self._fetch(
+            COINGECKO_URL,
+            {"ids": ",".join(sorted(COINGECKO_IDS.values())), "vs_currencies": "usd"},
+        )
+        if not isinstance(prices, dict):
+            raise PriceUnavailable("coingecko")
+        return prices
+
+
+def _scaled(amount: int, decimals: int) -> Decimal:
+    return Decimal(amount).scaleb(-decimals)
+
+
+def _positive(raw: t.Any, what: str) -> Decimal:
+    """Parse a positive finite price, or raise PriceUnavailable."""
+    try:
+        value = Decimal(str(raw))
+    except ArithmeticError as e:
+        raise PriceUnavailable(what) from e
+    if isinstance(raw, bool) or not value.is_finite() or value <= 0:
+        raise PriceUnavailable(what)
+    return value
+
+
+def _registry_tokens(document: t.Any) -> list[StockToken]:
+    """Return every Stock Token the registry deploys on Robinhood Chain."""
+    tokens = []
+    assets = document.get("assets") if isinstance(document, dict) else None
+    for asset in assets if isinstance(assets, list) else []:
+        if not isinstance(asset, dict):
+            continue
+        for deployment in asset.get("deployments") or []:
+            if (
+                isinstance(deployment, dict)
+                and deployment.get("chainId") == ROBINHOOD_CHAIN_ID
+                and isinstance(deployment.get("contractAddress"), str)
+                and isinstance(asset.get("tokenSymbol"), str)
+            ):
+                try:
+                    multiplier = _multiplier(asset.get("currentMultiplier"))
+                except PriceUnavailable:
+                    logger.warning(
+                        "%s has no usable multiplier; not valued", asset["tokenSymbol"]
+                    )
+                    continue
+                tokens.append(
+                    StockToken(
+                        deployment["contractAddress"], asset["tokenSymbol"], multiplier
+                    )
+                )
+    return tokens
+
+
+def _multiplier(raw: t.Any) -> Decimal:
+    """Return a listing's multiplier; a missing one is 1, as before any split."""
+    if raw in (None, ""):
+        return Decimal(1)
+    return _positive(raw, "multiplier")
+
+
+def _reference_mid(symbol: str, document: t.Any) -> Decimal:
+    """Return the middle of Robinhood's bid and ask for `symbol`."""
+    quotes = document.get("quotes") if isinstance(document, dict) else None
+    quote = quotes[0] if isinstance(quotes, list) and quotes else None
+    if not isinstance(quote, dict) or quote.get("tokenSymbol") != symbol:
+        raise PriceUnavailable(symbol)
+    bid = _positive(quote.get("bid"), symbol)
+    ask = _positive(quote.get("ask"), symbol)
+    return (bid + ask) / 2
