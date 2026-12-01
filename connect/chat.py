@@ -30,7 +30,7 @@ from collections import deque
 
 from connect.activity import TIME_FORMAT
 from connect.feed import EVENT_KIND, MESSAGE_KIND, USER_ROLE
-from connect.launch_errors import WorkspaceNotReady
+from connect.launch_errors import NotOpened, WorkspaceNotReady
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.pearl_actions import (
     Launch,
@@ -51,7 +51,6 @@ OPEN_SESSION = "open_session"
 # the chat mech's own delivery wait, inside the route's bound
 CHAT_DELIVERY_SECONDS = 45.0
 DECLINED = "OK, nothing changed."
-# the chat's daily spend bound: the route cannot tell Pearl from the session
 CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
 CHAT_MESSAGES_PER_WINDOW = 200
 MAX_HISTORY_MESSAGES = 12
@@ -159,8 +158,6 @@ UNRECORDED = ChatFailure(503, "The answer could not be saved. Try again.")
 APPLIED_UNSAVED = ChatFailure(
     503, "Done, but this answer could not be saved to the feed."
 )
-NOT_OPENED_REASON = "not_opened"
-NOT_OPENED = "Could not open a coding tool on this agent right now."
 
 
 class ChatFailed(Exception):
@@ -217,16 +214,20 @@ def _proposal(action: t.Any) -> Proposal | None:
     """Return a well-formed action as a proposal; a malformed one proposes nothing."""
     if not isinstance(action, dict):
         return None
-    if action.get("type") == MINUTES_PER_RUN:
+    kind = action.get("type")
+    if kind == MINUTES_PER_RUN:
         try:
             return MinutesProposal(check_target(action.get("minutes")))
-        except ValueError:
+        except ValueError as e:
+            logger.warning("model proposed an unusable %s: %s", kind, e)
             return None
     prompt = action.get("prompt")
-    if action.get("type") == OPEN_SESSION and isinstance(prompt, str):
+    if kind == OPEN_SESSION and isinstance(prompt, str):
         # a deep link carries the request, so it is cut to what one may hold
         prompt = prompt.strip()[:MAX_PROMPT_CHARS]
-        return SessionProposal(prompt) if prompt else None
+        if prompt:
+            return SessionProposal(prompt)
+    logger.warning("model proposed an unusable action of type %r", kind)
     return None
 
 
@@ -437,8 +438,8 @@ def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, Launch | None]:
             launched=False,
             harness=harness,
             requested=harness,
-            reason=NOT_OPENED_REASON,
-            error=NOT_OPENED,
+            reason=NotOpened.reason,
+            error=NotOpened.message,
         )
     if not launch["launched"]:
         return "I couldn't open a coding tool, so nothing was started.", launch
@@ -465,14 +466,27 @@ class Runner(t.Protocol):  # pylint: disable=too-few-public-methods
         """Return `work()`'s result."""
 
 
-class Turn(t.NamedTuple):
-    """One answered message: the reply, a hand-off's launch, and what to hold next."""
+class Answered(t.NamedTuple):
+    """The mech's answer, and the proposal to hold once it is shown."""
 
     reply: str
-    launch: Launch | None = None
     proposal: Proposal | None = None
-    # an action ran: the reply says what happened even if the feed refuses it
-    acted: bool = False
+
+
+class Acted(t.NamedTuple):
+    """A confirmed action that ran, and a hand-off's launch."""
+
+    reply: str
+    launch: Launch | None
+
+
+class Declined(t.NamedTuple):
+    """A declined proposal: nothing ran."""
+
+    reply: str
+
+
+Turn = Answered | Acted | Declined
 
 
 async def respond(state: t.Any, text: str, run: Runner) -> Turn:
@@ -484,10 +498,10 @@ async def respond(state: t.Any, text: str, run: Runner) -> Turn:
     pending = agent.pending
     if pending is not None and is_decline(text):
         agent.hold(None)
-        return Turn(await run(lambda: DECLINED))
+        return Declined(await run(lambda: DECLINED))
     if pending is not None and is_confirm(text):
         agent.hold(None)
         reply, launch = await run(functools.partial(carry_out, state, pending))
-        return Turn(reply, launch, acted=True)
+        return Acted(reply, launch)
     answer = await run(lambda: ask(state, text))
-    return Turn(answer.text, proposal=answer.proposal)
+    return Answered(answer.text, answer.proposal)

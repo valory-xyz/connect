@@ -19,12 +19,19 @@
 
 """Why an agent session would not open, as POST /session reports it."""
 
+import typing as t
+
+# every launch `reason` Pearl may be told
+LaunchReason = t.Literal[
+    "not_installed", "install_failed", "install_pending", "launch_failed", "not_opened"
+]
+
 
 class LaunchError(Exception):
     """An agent session could not be opened in the requested harness."""
 
-    # POST /session's `reason` and fixed `message` for a launch that failed this way
-    reason = "not_installed"
+    # POST /session's `reason`, and the fixed words answered as its `error`
+    reason: LaunchReason = "not_installed"
     message = (
         "Could not open the coding tool. Is it installed? If you use another "
         "one, change the coding tool in the agent UI."
@@ -34,22 +41,29 @@ class LaunchError(Exception):
 class InstallError(LaunchError):
     """OCB could not be installed, so no OCB session could be opened."""
 
-    reason = "install_failed"
+    reason: LaunchReason = "install_failed"
     message = "OCB could not be installed (the cause is in Connect's log)."
 
 
 class InstallPending(InstallError):
     """OCB is still being installed: a launch retried in a minute may open."""
 
-    reason = "install_pending"
+    reason: LaunchReason = "install_pending"
     message = "OCB is still being installed; retry in a minute."
 
 
 class OcbLaunchError(LaunchError):
     """OCB is installed, but no terminal would open running it."""
 
-    reason = "launch_failed"
+    reason: LaunchReason = "launch_failed"
     message = "Could not open a terminal running OCB (the cause is in Connect's log)."
+
+
+class NotOpened(LaunchError):
+    """A hand-off that never reached a launcher: the workspace or harness refused it."""
+
+    reason: LaunchReason = "not_opened"
+    message = "Could not open a coding tool on this agent right now."
 
 
 class WorkspaceNotReady(Exception):

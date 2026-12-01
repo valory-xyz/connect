@@ -20,9 +20,11 @@
 """Tests for the Pearl chat and the skills' trade reports."""
 
 import json
+import logging
 import threading
 import time
 import typing as t
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,8 @@ from connect.mech import MechService
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed, not_bought
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
+from connect.wallet_value import Holding
+from connect.workspace import MAX_PROMPT_CHARS
 
 from tests.conftest import audit_entries
 
@@ -888,8 +892,8 @@ def test_a_hand_off_that_cannot_start_answers_a_whole_launch(
         "launched": False,
         "harness": "claude_code_cli",
         "requested": "claude_code_cli",
-        "reason": chat_module.NOT_OPENED_REASON,
-        "error": chat_module.NOT_OPENED,
+        "reason": "not_opened",
+        "error": "Could not open a coding tool on this agent right now.",
     }
 
 
@@ -928,3 +932,96 @@ def test_each_trade_title_is_taken(client: TestClient, title: str) -> None:
         "/feed-event", json=report(action_id=title, title=title), headers=AUTH
     )
     assert response.json() == {"written": True}
+
+
+def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """A slow delivery ends before the route gives up, so the chat frees in time."""
+    fake_mech.answers.append(answer("ok"))
+    say(client, "hi")
+    assert fake_mech.requests[0]["timeout"] == chat_module.CHAT_DELIVERY_SECONDS
+    assert chat_module.CHAT_DELIVERY_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
+
+
+def test_a_long_hand_off_request_is_cut_to_what_a_deep_link_holds() -> None:
+    """Cut, never refused at confirm time."""
+    prompt = "x" * (MAX_PROMPT_CHARS + 5)
+    reply = parse_completion(
+        json.dumps(
+            {"reply": "Ok", "action": {"type": "open_session", "prompt": prompt}}
+        )
+    )
+    assert reply.proposal == SessionProposal("x" * MAX_PROMPT_CHARS)
+
+
+def test_an_unusable_action_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """The user's "yes" would otherwise go nowhere with no trace."""
+    parse_completion(
+        json.dumps(
+            {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": -2}}
+        )
+    )
+    parse_completion(json.dumps({"reply": "Ok", "action": {"type": "transfer"}}))
+    assert "unusable minutes_per_run" in caplog.text
+    assert "unusable action of type 'transfer'" in caplog.text
+
+
+def test_the_wallet_context_holds_amounts_only(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """Held tokens with their amounts; nothing at zero, and never a USD value."""
+    client.app.state.valuer._holdings = [  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        Holding("base", "USDC", Decimal("12.50")),
+        Holding("base", "ETH", Decimal(0)),
+    ]
+    fake_mech.answers.append(answer("ok"))
+    say(client, "what's in my wallet?")
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert context["wallet"] == [{"chain": "base", "token": "USDC", "amount": "12.5"}]
+
+
+def test_only_the_newest_messages_are_history() -> None:
+    """At most MAX_HISTORY_MESSAGES, the newest kept."""
+    history = [
+        {"role": "user", "text": str(n)}
+        for n in range(chat_module.MAX_HISTORY_MESSAGES + 3)
+    ]
+    messages = json.loads(build_prompt({}, history, "now"))
+    kept = [m["content"] for m in messages[1:-1]]
+    assert len(kept) == chat_module.MAX_HISTORY_MESSAGES
+    assert kept[-1] == str(chat_module.MAX_HISTORY_MESSAGES + 2)
+
+
+def test_a_late_confirm_is_logged_as_done(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The log is the only record that a confirm past the bound applied."""
+    caplog.set_level(logging.INFO, logger="agent")
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 4}))
+    say(client, "four")
+    monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+    real = chat_module.change_minutes_per_run
+
+    def slow(state: t.Any, minutes: int) -> int:
+        release.wait(5)
+        return real(state, minutes)
+
+    monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
+    assert say(client, "yes", "c2").status_code == 504
+    release.set()
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    for _ in range(100):
+        if agent.begin():
+            agent.end()
+            break
+        threading.Event().wait(0.05)
+    else:
+        pytest.fail("the chat stayed busy after the worker ended")
+    assert "late chat for c2 finished" in caplog.text
+    assert "4 minutes" in caplog.text

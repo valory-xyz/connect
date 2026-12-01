@@ -309,7 +309,7 @@ class OcbInstaller:
         install = self.start()
         install.join(wait)
         if install.is_alive():
-            raise InstallPending("OCB is still being installed; retry in a minute")
+            raise InstallPending(InstallPending.message)
         installed = self.path()
         if installed is not None:
             return installed

@@ -29,6 +29,8 @@ from pydantic import Field, field_validator, model_validator
 
 from connect.chat import (
     APPLIED_UNSAVED,
+    Acted,
+    Answered,
     BUSY,
     ChatFailed,
     ChatFailure,
@@ -66,37 +68,49 @@ def _error(failure: ChatFailure) -> JSONResponse:
     return JSONResponse(status_code=failure.status, content={"error": failure.words})
 
 
-def _runner(agent: t.Any, client_id: str) -> Runner:
-    """Return the bounded runner for one message; the chat stays busy until its work ends."""
+class _Bounded:
+    """Runs one turn's work within the bound; past it, the work frees the chat itself."""
 
-    async def run(work: t.Callable[[], T]) -> T:
+    def __init__(self, agent: t.Any, client_id: str) -> None:
+        """Initialize; `late` tells the route who frees the chat."""
+        self._agent = agent
+        self._client_id = client_id
+        self.late = False
+
+    def _finished(self, done: asyncio.Future) -> None:
+        if not self.late:
+            return  # in time: the route frees the chat once the answer is shown
+        self._log_late(done)
+        self._agent.end()
+
+    def _log_late(self, done: asyncio.Future) -> None:
+        if done.cancelled():
+            return
+        error = done.exception()
+        if isinstance(error, ChatFailed):
+            logger.warning("late chat for %s failed: %s", self._client_id, error)
+        elif error is not None:
+            logger.error(
+                "late chat for %s failed: %s", self._client_id, logged_cause(error)
+            )
+        else:
+            logger.info("late chat for %s finished: %s", self._client_id, done.result())
+
+    async def __call__(self, work: t.Callable[[], T]) -> T:
+        """Return `work()`'s result, or raise ChatFailed(TIMED_OUT) past the bound."""
         task = asyncio.ensure_future(asyncio.to_thread(work))
-        late = False
-
-        def finished(done: asyncio.Future) -> None:
-            if late and not done.cancelled():  # logged before the chat frees up
-                error = done.exception()
-                if isinstance(error, ChatFailed):
-                    logger.warning("late chat for %s failed: %s", client_id, error)
-                elif error is not None:
-                    logger.error(
-                        "late chat for %s failed: %s", client_id, logged_cause(error)
-                    )
-                else:
-                    logger.info(
-                        "late chat for %s finished: %s", client_id, done.result()
-                    )
-            agent.end()
-
-        task.add_done_callback(finished)
+        task.add_done_callback(self._finished)
         try:
             return await asyncio.wait_for(asyncio.shield(task), CHAT_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
-            late = True
-            logger.warning("chat for %s passed %ss", client_id, CHAT_TIMEOUT_SECONDS)
+            self.late = True
+            logger.warning(
+                "chat for %s passed %ss", self._client_id, CHAT_TIMEOUT_SECONDS
+            )
+            if task.done():  # it finished as the bound passed: free the chat here
+                self._log_late(task)
+                self._agent.end()
             raise ChatFailed(TIMED_OUT) from None
-
-    return run
 
 
 @chat_router.post("/api/v1/chat", dependencies=[Depends(require_local_origin)])
@@ -108,16 +122,27 @@ async def chat(body: ChatMessage, request: Request) -> t.Any:
     agent = state.chat
     if not agent.begin():
         return _error(BUSY)
+    run = _Bounded(agent, body.client_id)
     try:
-        turn = await respond(state, body.text, _runner(agent, body.client_id))
+        return await _answer(state, body, run)
+    finally:
+        if not run.late:
+            agent.end()
+
+
+async def _answer(state: t.Any, body: ChatMessage, run: Runner) -> t.Any:
+    agent = state.chat
+    try:
+        turn = await respond(state, body.text, run)
     except ChatFailed as e:
         return _error(e.failure)
+    launch = turn.launch if isinstance(turn, Acted) else None
     try:
-        message, answer_line = state.feed.exchange(
-            body.text, body.client_id, turn.reply, launch=turn.launch
+        message, answer_line = await asyncio.to_thread(
+            state.feed.exchange, body.text, body.client_id, turn.reply, launch=launch
         )
     except FeedWriteError:
-        if not turn.acted:
+        if not isinstance(turn, Acted):
             return _error(UNRECORDED)
         # the action stands: say so, and give Pearl the launch it alerts on
         logger.error(
@@ -125,10 +150,10 @@ async def chat(body: ChatMessage, request: Request) -> t.Any:
         )
         return JSONResponse(
             status_code=APPLIED_UNSAVED.status,
-            content={"error": APPLIED_UNSAVED.words, "launch": turn.launch},
+            content={"error": APPLIED_UNSAVED.words, "launch": launch},
         )
     # held only once the user is shown it: a late or unsaved answer proposes nothing
-    agent.hold(turn.proposal)
+    agent.hold(turn.proposal if isinstance(turn, Answered) else None)
     return {"message": message, "reply": answer_line}
 
 

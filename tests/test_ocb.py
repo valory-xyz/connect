@@ -1263,3 +1263,4 @@ def test_ocb_session_failures_carry_their_reason(
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)
+    assert entry["error"] == str(error)  # the trail keeps the cause

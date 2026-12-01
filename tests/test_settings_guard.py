@@ -4888,6 +4888,7 @@ class TestMech:
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         fake_w3: FakeW3,
+        store_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         expected_cost: dict | None,
         deposited: int | None,
@@ -4908,6 +4909,8 @@ class TestMech:
         )
         expected = [] if deposited is None else [(deposited, "native")]
         assert patched_mech.prepaid.deposits == expected
+        # a mech deposit is housekeeping: no card in Pearl's feed
+        assert not (store_path / "feed.jsonl").exists()
 
     def test_a_balance_that_covers_a_call_is_left_alone(  # pylint: disable=too-many-arguments
         self,
@@ -9392,6 +9395,13 @@ class TestSettingsEndpoints:
         client.post("/session", json={"prompt": "   "})
         assert prompts[-1] is None  # blank: the opening question, not a request
         assert audit_entries(store_path)[-1]["prompted"] is False
+        monkeypatch.setattr(
+            workspace_module.Workspace,
+            "open_session",
+            lambda self, harness, **kw: "codex_cli",  # a terminal drops the prompt
+        )
+        client.post("/session", json={"prompt": "go"})
+        assert audit_entries(store_path)[-1]["prompted"] is False
 
     def test_session_reports_the_harness_it_opened(
         self,
@@ -9469,6 +9479,7 @@ class TestSettingsEndpoints:
             "claude_code_cli",
             "claude_code_cli",
         )
+        assert entry["error"] == "could not open claude_code_cli"  # the cause, kept
 
     def test_session_rejects_cross_origin(self, client: TestClient) -> None:
         """A webpage must not be able to spawn agent sessions."""

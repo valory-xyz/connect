@@ -88,26 +88,11 @@ class SessionRequest(BaseModel):
 
 @router.post("/session", dependencies=[Depends(require_local_origin)])
 def start_session(request: Request, body: SessionRequest | None = None) -> Launch:
-    """Open an agent session in the configured harness, on demand.
+    """Open an agent session on demand (README, `POST /session`).
 
-    Pearl calls this once /healthcheck reports healthy; nothing is launched at
-    boot, so a launch failure reaches the operator's UI instead of dying in
-    this process's log.
-
-    A deep link that will not open is the operator's environment, not a server
-    fault, so it answers 200 with {launched: false, harness, requested, error}
-    for the UI to show, with a `reason`: `install_failed`, `install_pending` and `launch_failed`
-    for OCB, `not_installed` for the rest. A bad request does not: 503 before
-    the workspace is ready, 400 on an unknown harness or one this instance
-    cannot use, 403 cross-origin.
-
-    An explicit `harness` overrides the saved preference for this launch only:
-    the session opens where the caller asked — and only there — without
-    rewriting what the operator chose; PATCH /settings is how that preference
-    changes. Naming none falls back instead (see Workspace.open_session), so
-    the answer carries both harnesses: `requested` is the one asked for and
-    `harness` the one that opened — equal unless a launch fell back, and equal
-    again when nothing opened at all.
+    A launch that does not open answers 200 with its fixed-words `error`; a bad
+    request does not: 503 before the workspace is ready, 400 on an unknown or
+    unusable harness or an over-long `prompt`, 403 cross-origin.
     """
     try:
         return launch_session(

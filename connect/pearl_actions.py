@@ -28,10 +28,16 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from typing_extensions import TypedDict
 
 from connect import staking, workspace
-from connect.activity import SESSION_LAUNCHED_KIND, SESSION_LAUNCH_FAILED_KIND
+from connect.activity import (
+    ActivityLog,
+    SESSION_LAUNCHED_KIND,
+    SESSION_LAUNCH_FAILED_KIND,
+)
+from connect.config import AppConfig
 from connect.feed import Feed, TITLE_SETTING
-from connect.launch_errors import WorkspaceNotReady
-from connect.settings import HARNESS_LABELS, validate_harness
+from connect.launch_errors import LaunchReason, WorkspaceNotReady
+from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
+from connect.signer import Signer
 
 logger = logging.getLogger("agent")
 
@@ -43,7 +49,18 @@ _REMINDER_READER = ThreadPoolExecutor(
 )
 
 
-def _staking_reminder(state: t.Any) -> str | None:
+class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
+    """What Pearl's actions use of the app's state."""
+
+    config: AppConfig
+    signer: Signer
+    workspace: workspace.Workspace
+    settings_store: SettingsStore
+    activity: ActivityLog
+    feed: Feed
+
+
+def _staking_reminder(state: PearlState) -> str | None:
     """Read the reminder within REMINDER_READ_SECONDS; past that, there is none."""
     reading = _REMINDER_READER.submit(
         staking.staking_reminder, state.config, state.signer
@@ -60,7 +77,7 @@ def _staking_reminder(state: t.Any) -> str | None:
         return None
 
 
-def _write_session_notice(state: t.Any) -> None:
+def _write_session_notice(state: PearlState) -> None:
     """Leave the session its staking reminder, or clear an earlier one."""
     try:
         state.workspace.write_session_notice(_staking_reminder(state))
@@ -82,7 +99,7 @@ class NotLaunched(TypedDict):
     launched: t.Literal[False]
     harness: str
     requested: str
-    reason: str
+    reason: LaunchReason
     error: str
 
 
@@ -90,7 +107,7 @@ Launch = Launched | NotLaunched
 
 
 def launch_session(
-    state: t.Any, override: str | None = None, prompt: str | None = None
+    state: PearlState, override: str | None = None, prompt: str | None = None
 ) -> Launch:
     """Open a session in `override`, else the saved harness, typing `prompt` in.
 
@@ -121,7 +138,7 @@ def launch_session(
             reason=e.reason,
             error=str(e),
         )
-        # nothing opened: the same harness under both names, and fixed words
+        # every field present either way, so a caller need not branch on `launched`
         return NotLaunched(
             launched=False,
             harness=requested,
@@ -134,7 +151,8 @@ def launch_session(
         SESSION_LAUNCHED_KIND,
         harness=harness,
         requested=requested,
-        prompted=prompt is not None,
+        # a terminal opens without the request, so only a deep link was prompted
+        prompted=prompt is not None and harness in workspace.DEEP_LINKS,
     )
     return Launched(launched=True, harness=harness, requested=requested)
 
@@ -158,7 +176,7 @@ def _setting_card(feed: Feed, setting: str, value: str) -> None:
     )
 
 
-def change_minutes_per_run(state: t.Any, minutes: int) -> int:
+def change_minutes_per_run(state: PearlState, minutes: int) -> int:
     """Set minutes per run from Pearl and card a change; return the value replaced."""
     previous = state.activity.set_minutes_per_run(minutes)
     if minutes != previous:
