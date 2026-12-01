@@ -29,7 +29,7 @@ import pytest
 from connect import wallet
 from connect.config import AppConfig
 from connect.feed import FEED_FILE
-from connect.feed_cards import FeedCards, display_amount
+from connect.server.feed_cards import FeedCards, display_amount
 from connect.signer import Signer
 from connect.signer_errors import SendUnknown, SignerError
 
@@ -119,7 +119,7 @@ def test_amounts_are_display_ready(amount: Decimal, shown: str) -> None:
 def test_a_native_transfer_is_one_sent_funds_card(
     cards: FeedCards, store_path: Path
 ) -> None:
-    """To, Amount and the linked transaction, counted once."""
+    """To, Amount and the transaction, which has no link on an unknown chain."""
     result = cards.track_transfer(
         "testchain",
         RECIPIENT,
@@ -144,7 +144,8 @@ def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
 ) -> None:
     """The amount is in the token's units; the transaction links its explorer."""
     monkeypatch.setattr(
-        "connect.feed_cards.explorer_tx_url", lambda chain, tx: f"https://x/tx/{tx}"
+        "connect.server.feed_cards.explorer_tx_url",
+        lambda chain, tx: f"https://x/tx/{tx}",
     )
     data = transfer_calldata(RECIPIENT, 25_000_000)
     cards.track_transfer(
@@ -257,7 +258,7 @@ def test_an_unwaited_transfer_is_carded_once_mined(
     cards: FeedCards, store_path: Path, fake_w3: FakeW3
 ) -> None:
     """The receipt is waited for off the caller's path."""
-    fake_w3.eth.receipt = {"status": 1}
+    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
@@ -282,7 +283,7 @@ def test_an_unwaited_transfer_with_no_receipt_gets_no_card(
         send=sends({"tx_hash": TX, "status": "pending"}),
     )
     assert not cards_on_disk(store_path)
-    assert "no card written" in caplog.text
+    assert "unsettled; no card" in caplog.text
 
 
 def test_a_refused_transfer_is_a_failed_card_and_still_raises(
@@ -399,11 +400,58 @@ def test_a_watched_transfer_that_cannot_be_carded_is_logged(
     store_path: Path,
     fake_w3: FakeW3,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failure on the watcher's thread is reported, never lost."""
-    fake_w3.eth.receipt = {}  # no status to read
+    fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+
+    def broken(*args: t.Any) -> None:
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(cards, "_settled", broken)
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
     assert not cards_on_disk(store_path)
     assert "could not card transfer" in caplog.text
+
+
+def test_the_recipient_is_the_to_field_of_a_token_transfer(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The recipient, not the token, is decoded from the calldata."""
+    recipient = "0x1234567890abcdef1234567890abcdef12345678"
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        transfer_calldata(recipient, 1_000_000),
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][0] == {"label": "To", "value": "0x1234...5678"}
+
+
+def test_a_watched_transfer_that_reverts_is_a_failed_card(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3
+) -> None:
+    """A status-0 receipt is Sending funds failed."""
+    fake_w3.eth.receipt = {"status": 0, "blockNumber": 7, "gasUsed": 1, "logs": []}
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sending funds failed"
+
+
+def test_closing_drops_the_receipt_waits(
+    app_config: AppConfig, test_signer: Signer
+) -> None:
+    """A stop is not held up by a transfer still pending."""
+    cards = FeedCards(
+        feed_cards(app_config, test_signer)._feed, test_signer
+    )  # pylint: disable=protected-access
+    cards.close()
+    with pytest.raises(RuntimeError):
+        cards.sent("testchain", [], TX, None)

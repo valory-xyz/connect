@@ -17,13 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Pearl's feed (`feed.jsonl`) and the lifetime Transactions count.
-
-The feed is what Pearl shows the user: one card per completed action and the
-chat's messages, in the line format the middleware serves as-is (README,
-"Pearl feed"). The server is its only writer. The activity log stays the audit
-trail; this is the user's record, so it holds only what the user acted on.
-"""
+"""Pearl's feed (`feed.jsonl`, README "Pearl feed") and the lifetime Transactions count."""
 
 import json
 import logging
@@ -66,6 +60,8 @@ FAILED_TITLES = {
     TITLE_OFFCHAIN: "Off-chain request failed",
 }
 REASON_LABEL = "Reason"
+# the card's action key, kept on its line so a restart still drops a repeat
+KEY_FIELD = "action_key"
 # how many action keys a restart-free run remembers, to drop a repeated report
 MAX_SEEN_KEYS = 4096
 
@@ -83,12 +79,7 @@ class FeedEventField(t.TypedDict, total=False):
 
 
 class LifetimeCount:
-    """Successful trade and transfer cards since the instance was first started.
-
-    Seeded once from the Agent Safe's nonce, so the figure includes what the
-    safe did before Connect kept a count; from then on +1 per counted card. It
-    never goes down, and a card before the seed is already in the nonce.
-    """
+    """Successful trade and transfer cards since the instance was first started."""
 
     def __init__(self, store_path: Path) -> None:
         """Load the saved count, if any."""
@@ -117,11 +108,7 @@ class LifetimeCount:
             return None if self._state is None else int(self._state["count"])
 
     def seed(self, read_nonce: t.Callable[[], int], chains: str = "its chains") -> None:
-        """Seed the count from `read_nonce()` unless it holds one; retried by the caller.
-
-        A failed read leaves the count unseeded, so no figure is written until
-        a later refresh reads the nonce.
-        """
+        """Seed the count from `read_nonce()` unless it holds one; the caller retries."""
         with self._lock:
             if self._state is not None:
                 return
@@ -168,24 +155,28 @@ class Feed:
         self._path = store_path / FEED_FILE
         self._count = count
         self._lock = threading.Lock()
-        self._next_id = self._last_id() + 1
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._next_id = self._scan() + 1
 
     @property
     def count(self) -> LifetimeCount:
         """Return the Transactions count this feed's cards add to."""
         return self._count
 
-    def _last_id(self) -> int:
+    def _scan(self) -> int:
+        """Return the highest id written, remembering the newest action keys."""
         last = 0
         try:
-            with self._path.open("r", encoding="utf-8") as f:
+            with self._path.open("r", encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    entry_id = _entry_id(line)
-                    if entry_id is not None and entry_id > last:
-                        last = entry_id
+                    entry = _parse_line(line)
+                    if entry is None:
+                        continue
+                    last = max(last, entry["id"])
+                    if isinstance(entry.get(KEY_FIELD), str):
+                        self._remember(entry[KEY_FIELD])
         except FileNotFoundError:
-            pass
+            pass  # a fresh store: nothing written yet, ids start at 1
         except OSError:
             # ids from the clock's seconds stay above any id this file holds
             logger.exception("could not read %s; ids start from the clock", FEED_FILE)
@@ -202,46 +193,53 @@ class Feed:
             return False
         return True
 
-    def _entry(self, kind: str, **fields: t.Any) -> dict:
-        entry = {"id": self._next_id, "ts": int(time.time()), "kind": kind, **fields}
+    def _remember(self, key: str) -> None:
+        self._seen[key] = None
+        self._seen.move_to_end(key)
+        if len(self._seen) > MAX_SEEN_KEYS:
+            self._seen.popitem(last=False)
+
+    def _entry(self, kind: str, fields: dict[str, t.Any]) -> dict:
+        # the server's own keys last, so no field can replace them
+        entry = {**fields, "id": self._next_id, "ts": int(time.time()), "kind": kind}
         self._next_id += 1
         return entry
 
-    def event(  # pylint: disable=too-many-arguments
+    def event(
         self,
         title: str,
         fields: list[FeedEventField],
         *,
         key: str | None = None,
-        failed: bool = False,
-        reason: str | None = None,
+        failure: str | None = None,
     ) -> dict | None:
-        """Write one card; return it, or None for a `key` already written.
+        """Write one card, or a failed one with `failure` as its reason; None for a repeat.
 
-        A failed card takes the action's "failed" title and a Reason field. A
-        successful card whose title counts adds one to the Transactions count.
-
-        :raises FeedWriteError: when the card could not be written; its key
-            is not remembered and nothing is counted, so a retry can write it.
+        :raises FeedWriteError: nothing was written, remembered or counted.
         """
         with self._lock:
             if key is not None and key in self._seen:
                 return None
-            shown = list(fields)
-            if failed:
-                shown.append({"label": REASON_LABEL, "value": reason or "Unknown"})
-            entry = self._entry(
-                "event",
-                title=FAILED_TITLES.get(title, f"{title} failed") if failed else title,
-                fields=shown,
-            )
+            card: dict[str, t.Any] = {
+                "title": (
+                    title
+                    if failure is None
+                    else FAILED_TITLES.get(title, f"{title} failed")
+                ),
+                "fields": (
+                    list(fields)
+                    if failure is None
+                    else [*fields, {"label": REASON_LABEL, "value": failure}]
+                ),
+            }
+            if key is not None:
+                card[KEY_FIELD] = key
+            entry = self._entry("event", card)
             if not self._append(entry):
                 raise FeedWriteError(f"could not write to {FEED_FILE}")
             if key is not None:
-                self._seen[key] = None
-                if len(self._seen) > MAX_SEEN_KEYS:
-                    self._seen.popitem(last=False)
-        if not failed and title in COUNTED_TITLES:
+                self._remember(key)
+        if failure is None and title in COUNTED_TITLES:
             self._count.add_one()
         return entry
 
@@ -251,27 +249,28 @@ class Feed:
         fields: list[FeedEventField],
         **kwargs: t.Any,
     ) -> dict | None:
-        """Write one card as `event` does, for an action that already stands.
-
-        A write failure is logged and the card dropped: what happened is not
-        undone because Pearl cannot be shown it.
-        """
+        """Write one card as `event` does; a write failure is logged, not raised."""
         try:
             return self.event(title, fields, **kwargs)
         except FeedWriteError:
             return None
 
     def exchange(
-        self, text: str, client_id: str, reply: str, **reply_fields: t.Any
+        self, text: str, client_id: str, reply: str, *, launch: dict | None = None
     ) -> tuple[dict, dict]:
         """Write a user message and the agent's reply to it, together."""
+        answer_fields: dict[str, t.Any] = {
+            "role": "agent",
+            "text": reply,
+            "client_id": client_id,
+        }
+        if launch is not None:
+            answer_fields["launch"] = launch
         with self._lock:
             message = self._entry(
-                "message", role="user", text=text, client_id=client_id
+                "message", {"role": "user", "text": text, "client_id": client_id}
             )
-            answer = self._entry(
-                "message", role="agent", text=reply, client_id=client_id, **reply_fields
-            )
+            answer = self._entry("message", answer_fields)
             self._append(message, answer)
         return message, answer
 
@@ -279,7 +278,7 @@ class Feed:
         """Return the newest `limit` entries, oldest first; none if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:
-            with self._path.open("r", encoding="utf-8") as f:
+            with self._path.open("r", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     try:
                         entry = json.loads(line)
@@ -295,13 +294,15 @@ class Feed:
         return list(lines)
 
 
-def _entry_id(line: str) -> int | None:
-    """Return a feed line's id, or None for a line that is not an entry."""
+def _parse_line(line: str) -> dict | None:
+    """Return a feed line as an entry with an int id, or None."""
     try:
         entry = json.loads(line)
     except (ValueError, RecursionError):
         return None
-    entry_id = entry.get("id") if isinstance(entry, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    entry_id = entry.get("id")
     if isinstance(entry_id, bool) or not isinstance(entry_id, int):
         return None
-    return entry_id
+    return entry

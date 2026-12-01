@@ -87,8 +87,8 @@ class FeedCards:
         """Return a plain transfer's To and Amount, or None for any other call."""
         calldata = calldata_hex(data)
         if not calldata and value > 0:
-            amount = display_amount(Decimal(value).scaleb(-18), _native_symbol(chain))
-            return _transfer(target, amount)
+            shown = display_amount(Decimal(value).scaleb(-18), _native_symbol(chain))
+            return _transfer(target, shown)
         if (
             value
             or len(calldata) != TRANSFER_CALLDATA_CHARS

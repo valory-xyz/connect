@@ -61,6 +61,7 @@ from connect.config import (
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechError, MechService
+from connect.mech_types import MechReplayRefused
 from connect.run_goal import RunGoal
 from connect.server import receipts
 from connect.server.auth import AuthFailureLimiter, AuthMiddleware
@@ -332,7 +333,7 @@ class TestMain:
         (boot_env / "transactions.json").write_text('{"count": 3}')
         assert main_module.main(["--password", TEST_PASSWORD]) == 0
         state = served[0].config.app.state
-        assert (state.chat.chain, state.chat.mech, state.chat.max_payment) == (
+        assert state.chat.mech == (
             "gnosis",
             settings_module.OCB_CHAT_MECHS["gnosis"],
             settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"],
@@ -1350,7 +1351,7 @@ class TestMcpTools:
         store_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """One Off-chain request card per request; a replay or a failure as such."""
+        """One card per request, a failed one per failure; none for OCB, a replay or a refused retry."""
         reports: list[dict | Exception] = [
             {"chain": "testchain", "completion": "42", "payment": 0},
             {"chain": "testchain", "replayed": True},
@@ -1369,6 +1370,7 @@ class TestMcpTools:
             MechError("refused"),
         ]
         reports[:0] = chat_turns
+        reports.append(MechReplayRefused("already in flight"))
         await tools["mech_request"]("[]", "chat", "testchain")  # OCB's model turn
         with pytest.raises(MechError):
             await tools["mech_request"]("[]", "chat", "testchain")
@@ -1377,6 +1379,8 @@ class TestMcpTools:
         await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
         with pytest.raises(MechError):
             await tools["mech_request"]("q", "prediction", "testchain")
+        with pytest.raises(MechReplayRefused):  # a refused retry gets no card
+            await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         titles = [json.loads(line)["title"] for line in feed_lines]
         assert titles == ["Off-chain request", "Off-chain request failed"]
@@ -2161,21 +2165,40 @@ class TestMinutesPerRunFromPearl:
             activity.set_minutes_per_run(minutes)
         assert activity.minutes_per_run == 15
 
-    def test_an_unwritable_disk_keeps_the_change_in_effect(
+    def test_a_change_the_disk_refused_is_not_undone_by_the_next_write(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The file still holds the old value; the next write persists Pearl's."""
+        activity.write_performance()
+        blocker = store_path / "agent_performance.json.tmp"
+        blocker.mkdir()  # the atomic write's temp file cannot be created
+        assert activity.set_minutes_per_run(5) == 15
+        assert "could not persist minutes per run 5" in caplog.text
+        assert activity.minutes_per_run == 5  # the stale file is not adopted
+        blocker.rmdir()
+        activity.write_performance()
+        assert _performance(store_path)["activity_goal"]["target"] == 5
+        assert activity.minutes_per_run == 5
+
+    def test_a_change_whose_audit_fails_still_stands(
         self,
         store_path: Path,
         activity: ActivityLog,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The target applies in memory and the failure is logged."""
+        """The audit is the trail, not the change."""
         monkeypatch.setattr(
             ActivityLog,
             "_append",
             lambda self, entry: (_ for _ in ()).throw(OSError("read-only fs")),
         )
         assert activity.set_minutes_per_run(5) == 15
-        assert "could not persist minutes per run" in caplog.text
+        assert "could not audit minutes per run 5" in caplog.text
+        assert _performance(store_path)["activity_goal"]["target"] == 5
 
 
 class TestRecentActions:
@@ -2183,7 +2206,7 @@ class TestRecentActions:
 
     def test_a_missing_log_has_no_actions(self, activity: ActivityLog) -> None:
         """Nothing recorded yet, nothing to tell."""
-        assert not activity.recent_actions()
+        assert not activity.recent_actions("chat")
 
     def test_an_unreadable_log_is_logged_and_empty(
         self,
@@ -2193,7 +2216,7 @@ class TestRecentActions:
     ) -> None:
         """A log the chat cannot read is reported, not hidden."""
         (store_path / "activity_log.jsonl").mkdir()
-        assert not activity.recent_actions()
+        assert not activity.recent_actions("chat")
         assert "could not read activity_log.jsonl" in caplog.text
 
     def test_only_sessions_transactions_and_session_requests_are_kept(
@@ -2203,14 +2226,22 @@ class TestRecentActions:
         activity.record("transaction", chain="testchain", value="5")
         activity.record("sign_message", digest="0x")
         activity.record("mech_request", chain="testchain", tool="chat")
-        with (store_path / "activity_log.jsonl").open("a") as f:
-            f.write("junk\n[1]\n")
+        activity.record("mech_request", chain="testchain", tool="prediction")
+        with (store_path / "activity_log.jsonl").open("ab") as f:
+            f.write(b'junk\n[1]\n{"kind": ["x"]}\n\xff\xfe\n')
+            f.write(b'{"kind": "transaction", "timestamp": null}\n')
+            f.write(b'{"kind": "transaction", "timestamp": true}\n')
+            f.write(b'{"kind": "transaction", "timestamp": 99999999999999999999}\n')
         activity.record("session_launched", harness="codex_cli", requested="x")
-        actions = activity.recent_actions(limit=2)
-        assert [a["what"] for a in actions] == [
+        everything = activity.recent_actions("chat")
+        assert [a["what"] for a in everything] == [
             "on-chain transaction",
+            "request to a specialized agent",
             "session started",
         ]
-        assert actions[0]["chain"] == "testchain"
-        assert "value" not in actions[0]
-        assert actions[1]["harness"] == "codex_cli"
+        assert everything[1]["tool"] == "prediction"
+        assert everything[0]["chain"] == "testchain"
+        assert "value" not in everything[0]
+        newest = activity.recent_actions("chat", limit=1)
+        assert newest == everything[-1:]
+        assert newest[0]["harness"] == "codex_cli"

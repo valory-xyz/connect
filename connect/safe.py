@@ -57,6 +57,7 @@ OPERATION_CALL = 0
 ZERO_ADDRESS = "0x" + "00" * 20
 
 APPROVE_SELECTOR = "095ea7b3"  # approve(address,uint256)
+TRANSFER_SELECTOR = "a9059cbb"  # transfer(address,uint256)
 # Safe.approveHash(bytes32): an owner pre-approves a safe transaction by hash,
 # which anyone may then execute with no further signature
 APPROVE_HASH_SELECTOR = "d4d9bdcd"

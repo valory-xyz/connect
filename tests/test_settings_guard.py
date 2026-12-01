@@ -96,6 +96,7 @@ from connect.config import (
 from connect.guard import ALLOWANCE_TTL, Guard, GuardError
 from connect.idempotency import RequestLedger
 from connect.intent import Capped
+from connect.launch_errors import LAUNCH_ERRORS
 from connect.mech import (
     DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_MECH_CHAIN,
@@ -4716,11 +4717,12 @@ class TestMech:
         patched_mech.raises_after_signing = (
             _executor_wrapped(refusal) if wrapped else refusal
         )
-        with pytest.raises(MechTopUpFailed, match="guardrail") as refused:
+        with pytest.raises(MechRefused, match="guardrail") as refused:
             service.request(
                 "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
-        assert isinstance(refused.value, MechRefused)
+        # a refused deposit is not a shortfall: the chat must not ask for funds
+        assert not isinstance(refused.value, MechTopUpFailed)
         assert "nonce stays held" in str(refused.value)
         assert "mech_request_rejected" in audit_kinds(app_config.store_path)
         assert not service._pending  # pylint: disable=protected-access
@@ -9449,7 +9451,8 @@ class TestSettingsEndpoints:
             "harness": "claude_code_cli",
             "requested": "claude_code_cli",
             "reason": "not_installed",
-            "error": "could not open claude_code_cli",
+            # fixed words; the failure's own text stays in the log and the trail
+            "error": LAUNCH_ERRORS["not_installed"],
         }
         # the trail carries both harnesses on this outcome too
         entry = audit_entries(store_path)[-1]

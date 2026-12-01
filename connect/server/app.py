@@ -42,7 +42,6 @@ from connect.activity import (
 from connect.chat import ChatAgent
 from connect.config import AppConfig
 from connect.feed import Feed
-from connect.feed_cards import FeedCards
 from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import (
@@ -60,6 +59,7 @@ from connect.server.auth import (
     RequireAuth,
     require_local_origin,
 )
+from connect.server.feed_cards import FeedCards
 from connect.server.mcp_tools import build_mcp
 from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
@@ -314,6 +314,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             mech.queue.close()  # release STORE_PATH's queue store
+            cards.close()
 
     app = FastAPI(title="connect", lifespan=lifespan)
     # DNS-rebinding defense: a rebound hostname reaches the socket with the

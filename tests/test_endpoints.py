@@ -488,9 +488,14 @@ class TestHeaderFigures:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Seeded once from the safes' nonces; the wallet is valued every time."""
-        nonces = iter([7])
+        reads: list[str] = []
         refreshed: list[int] = []
-        monkeypatch.setattr(wallet_module, "safe_nonce", lambda w3, safe: next(nonces))
+
+        def nonce(w3: t.Any, safe: str) -> int:
+            reads.append(safe)
+            return 7
+
+        monkeypatch.setattr(wallet_module, "safe_nonce", nonce)
         feed = Feed(app_config.store_path, LifetimeCount(app_config.store_path))
         valuer = t.cast(
             WalletValuer, SimpleNamespace(refresh=lambda: refreshed.append(1))
@@ -498,6 +503,7 @@ class TestHeaderFigures:
         app_module.refresh_figures(app_config, test_signer, feed, valuer)
         app_module.refresh_figures(app_config, test_signer, feed, valuer)
         assert feed.count.value == 7
+        assert len(reads) == 1  # seeded once, never read again
         assert refreshed == [1, 1]
 
 

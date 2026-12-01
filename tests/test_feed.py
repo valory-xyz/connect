@@ -132,7 +132,7 @@ def test_only_successful_trades_and_transfers_count(
     count = seeded(store_path, nonce=10)
     feed = Feed(store_path, count)
     feed.event(title, [])
-    feed.event(title, [], failed=True, reason="reverted")
+    feed.event(title, [], failure="reverted")
     feed.event(TITLE_SETTING, [])
     assert count.value == (11 if counted else 10)
 
@@ -142,8 +142,8 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
 ) -> None:
     """The action's fields stay, followed by the reason."""
     feed = Feed(store_path, seeded(store_path))
-    feed.event(TITLE_SENT, AMOUNT, failed=True, reason="the transaction reverted")
-    feed.event("Did a thing", [], failed=True)
+    feed.event(TITLE_SENT, AMOUNT, failure="the transaction reverted")
+    feed.event("Did a thing", [], failure="Unknown")
     first, second = feed_lines(store_path)
     assert first["title"] == "Sending funds failed"
     assert first["fields"] == [
@@ -266,3 +266,22 @@ def test_an_unsavable_count_stays_in_memory(
     count.seed(lambda: 1)
     assert count.value == 1
     assert "could not save" in caplog.text
+
+
+def test_a_repeat_after_a_restart_is_still_dropped(store_path: Path) -> None:
+    """The action key rides on the card's line and is read back at start."""
+    count = seeded(store_path, nonce=0)
+    Feed(store_path, count).event(TITLE_BOUGHT, AMOUNT, key="action:t1")
+    again = Feed(store_path, count)
+    assert again.event(TITLE_BOUGHT, AMOUNT, key="action:t1") is None
+    assert count.value == 1
+    (line,) = feed_lines(store_path)
+    assert line["action_key"] == "action:t1"
+
+
+def test_a_reply_field_cannot_replace_the_server_s_keys(store_path: Path) -> None:
+    """The id, ts and kind are the server's, whatever the launch holds."""
+    feed = Feed(store_path, seeded(store_path))
+    _, reply = feed.exchange("hi", "c1", "ok", launch={"id": 99})
+    assert reply["id"] == 2
+    assert reply["launch"] == {"id": 99}

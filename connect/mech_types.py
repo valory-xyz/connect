@@ -22,6 +22,7 @@
 import dataclasses
 import json
 import logging
+import re
 import typing as t
 
 from mech_client import (
@@ -88,10 +89,11 @@ class MechRefused(MechError):
 
 
 class MechTopUpFailed(MechRefused):
-    """The mech asked for a top-up (HTTP 402) and the safe could not pay it.
+    """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
 
-    Nothing was deposited or bought: the Agent Wallet could not cover it.
-    """
+
+class MechReplayRefused(MechError):
+    """A request id was refused before anything was sent: in flight, spend-uncertain or reused."""
 
 
 class MechDepositUnknown(MechError):
@@ -417,14 +419,34 @@ def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechE
 
     Before the POST nothing left Connect (MechNotSent). After it, the failure
     is the 402 top-up's, refused before any deposit was sent: the mech
-    refused the request, and its nonce stays held (MechRefused).
+    refused the request, and its nonce stays held (MechRefused, or
+    MechTopUpFailed when the cause names a balance shortfall).
     """
     if not posted:
         return MechNotSent(f"mech request not sent: {said(error, what)}")
-    return MechTopUpFailed(
+    refused = MechTopUpFailed if _names_a_shortfall(error) else MechRefused
+    return refused(
         "the mech asked for a top-up (HTTP 402), which failed: "
         f"{said(error, what)}; the nonce stays held until it settles{note}"
     )
+
+
+# how a balance too small for a send reads, from the node, the token or a tracker
+_SHORTFALL = re.compile(
+    r"insufficient (funds|balance)|exceeds balance|InsufficientBalance", re.IGNORECASE
+)
+
+
+def _names_a_shortfall(error: BaseException) -> bool:
+    """Whether the failed top-up's cause chain says the balance was too small."""
+    cause: BaseException | None = error
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:  # a chain may loop
+        seen.add(id(cause))
+        if _SHORTFALL.search(str(cause)) or _SHORTFALL.search(repr(cause.args)):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def lost_answer(  # pylint: disable=too-many-arguments
