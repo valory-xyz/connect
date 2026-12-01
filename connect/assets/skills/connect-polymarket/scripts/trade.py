@@ -98,6 +98,10 @@ def _definitive_auth_rejection(e: Exception) -> bool:
     return getattr(e, "status", None) == 401
 
 
+class Ambiguous(SystemExit):
+    """An exit after which the order may or may not have been placed."""
+
+
 def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
     """Build a DW-funded CLOB client, run op(client, dw), print the result.
 
@@ -125,6 +129,8 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
                 error["warning"] = (
                     "submission outcome may be ambiguous; reconcile before retrying"
                 )
+                pm.print_json(error)
+                raise Ambiguous(1) from e
             pm.print_json(error)
             raise SystemExit(1) from e
         client = make_clob_client(cs, dw)  # re-derives creds
@@ -202,15 +208,11 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
 def _reported(
     cs: pm.ConnectSigner,
     title: str,
-    fields: t.Callable[[], list],
+    fields: t.Callable[[t.Any], list],
     op: t.Callable,
 ) -> None:
-    """Place one market order and report it to Pearl's feed as one card.
-
-    A placement the CLOB's reply leaves uncertain gets no card: it is neither
-    done nor failed.
-    """
-    action_id = pm.new_action(cs, "trade")
+    """Place one market order and report what is known of it as one card; nothing else."""
+    action_id = cs.begin_action("polymarket-trade")
     placed: list = []
 
     def placing(client, dw):
@@ -220,22 +222,25 @@ def _reported(
 
     try:
         _run_client(cs, placing, retry_auth=False)
+    except Ambiguous:
+        raise
     except SystemExit as e:
         if not str(e.code).startswith("placement uncertain"):
             cs.report_action(
                 action_id,
                 title,
-                fields(),
+                fields(None),
                 failed=True,
                 reason="the order was not placed",
             )
         raise
     response = placed[-1] if placed else None
-    if getattr(response, "ok", False):
-        cs.report_action(action_id, title, fields())
-    else:
+    if getattr(response, "status", None) == "matched":
+        cs.report_action(action_id, title, fields(response))
+    elif not getattr(response, "ok", True):
         reason = str(getattr(response, "message", "") or "the order was refused")
-        cs.report_action(action_id, title, fields(), failed=True, reason=reason)
+        cs.report_action(action_id, title, fields(None), failed=True, reason=reason)
+    # live or delayed: accepted, not filled, and may still be killed: no card
 
 
 def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) -> None:
@@ -288,15 +293,14 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
         )
         return _post_buy_with_recovery_hint(client, cs, token_id, order)
 
-    _reported(
-        cs,
-        pm.TITLE_OPENED,
-        lambda: [
+    def fields(response: t.Any) -> list:
+        spent = usd if response is None else response.making_amount
+        return [
             *pm.market_fields(token_id=token_id),
-            {"label": "Amount", "value": f"{usd:,.2f} pUSD"},
-        ],
-        op,
-    )
+            {"label": "Amount", "value": f"{spent:,.2f} pUSD"},
+        ]
+
+    _reported(cs, pm.TITLE_OPENED, fields, op)
 
 
 def cmd_quote(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) -> None:
@@ -336,15 +340,18 @@ def cmd_sell(
         )
         return _post(client, order, token_id)
 
-    _reported(
-        cs,
-        pm.TITLE_CLOSED,
-        lambda: [
+    def fields(response: t.Any) -> list:
+        amount = (
+            f"{shares:,.2f} shares"
+            if response is None
+            else f"{response.taking_amount:,.2f} pUSD"  # what the close received
+        )
+        return [
             pm.market_fields(token_id=token_id)[0],
-            {"label": "Amount", "value": f"{shares:,.2f} shares"},
-        ],
-        op,
-    )
+            {"label": "Amount", "value": amount},
+        ]
+
+    _reported(cs, pm.TITLE_CLOSED, fields, op)
 
 
 def cmd_limit(  # pylint: disable=too-many-arguments

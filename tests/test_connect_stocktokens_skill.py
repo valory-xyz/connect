@@ -63,6 +63,8 @@ import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
 import swap  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 
+from connect.server.chat_routes import FeedEventReport  # noqa: E402
+
 V4_CALLDATA = "0x3593564c000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000000000000000000000000006aa92d1f00000000000000000000000000000000000000000000000000000000000000011000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000420000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000003070b0e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000002800000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000005fc5360d0400a0fd4f2af552add042d716f1d16800000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000001a0000000000000000000000000000000000000000000000000000000003b9aca000000000000000000000000000000000000000000000000003dfbc473d1438df600000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000d0601ce157db5bdc3162bbac2a2c8af5320d9eec00000000000000000000000000000000000000000000000000000000000000640000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000c847858d25ba9af7d74b59c71d8b21d400000000000000000000000000000000000000000000000000000000000000000000600000000000000000000000005fc5360d0400a0fd4f2af552add042d716f1d168000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000060000000000000000000000000d0601ce157db5bdc3162bbac2a2c8af5320d9eec000000000000000000000000c9bebba9f481b12ce6f3ea54c4b182c9636ec4210000000000000000000000000000000000000000000000000000000000000000756e6978000001a0a4bc1e778000b899fd00baea0100"
 V4_DEADLINE = 1789472031
 V4_AMOUNT = 1000000000
@@ -1247,6 +1249,11 @@ class _FakeSigner:
         self.sent_under: list[str | None] = []
         self._safe = safe
 
+    def begin_action(self, prefix: str) -> str:
+        """Start an action as the signer client does."""
+        self.action_id = f"{prefix}-1"
+        return self.action_id
+
     def report_action(  # pylint: disable=too-many-arguments
         self,
         action_id: str,
@@ -1255,7 +1262,11 @@ class _FakeSigner:
         failed: bool = False,
         reason: str | None = None,
     ) -> bool:
-        """Record the trade card the skill reports."""
+        """Record the trade card the skill reports, as the server would take it."""
+        body: dict = {"action_id": action_id, "title": title, "fields": fields}
+        if failed:
+            body.update(failed=True, reason=reason)
+        FeedEventReport.model_validate(body)
         self.reports.append(
             {
                 "action_id": action_id,
@@ -1435,7 +1446,7 @@ def test_a_reverted_call_stops_the_sequence_and_says_what_landed(
     assert len(signer.sent) == 1
     (card,) = signer.reports
     assert card["failed"]
-    assert "reverted" in card["reason"]
+    assert card["reason"] == "A transaction of the trade reverted."
 
 
 def test_a_trade_whose_fate_is_unknown_reports_no_card(
@@ -2215,7 +2226,7 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
 def test_a_sell_reports_the_usdg_it_was_quoted(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sold a Stock Token, with the amount in USDG and never a profit."""
+    """Sold a Stock Token, with the shares sold and never a value or profit."""
     traded["quoted"] = int(5 * 249.9 * 10**6)
     signer = _FakeSigner()
     monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
@@ -2227,7 +2238,7 @@ def test_a_sell_reports_the_usdg_it_was_quoted(
     )  # pylint: disable=protected-access
     (card,) = signer.reports
     assert card["title"] == "Sold a Stock Token"
-    assert card["fields"][1] == {"label": "Amount", "value": "1,249.50 USDG"}
+    assert card["fields"][1] == {"label": "Amount", "value": "5.0000 NVDA"}
 
 
 class _QuoterW3:
@@ -2588,3 +2599,25 @@ def test_decode_execute_refuses_mismatched_commands_and_foreign_actions() -> Non
         uniswap.verify_execute(
             foreign, V4_POOL, USDG, NVDA, V4_AMOUNT, V4_MIN, V4_RECIPIENT, V4_DEADLINE
         )
+
+
+def test_a_refused_trade_reports_a_short_reason(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signer's long refusal stays out of the card; the card is still written."""
+    del traded
+    signer = _FakeSigner()
+
+    def refuse(tx: dict) -> str:
+        raise RuntimeError("rule 'intent': " + "; ".join(["problem"] * 200))
+
+    monkeypatch.setattr(signer, "send_transaction", refuse)
+    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(evm, "send_outcome", lambda exc: evm.REFUSED_BEFORE_SIGNING)
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    with pytest.raises(evm.SendError):
+        swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
+    (card,) = signer.reports
+    assert card["reason"] == "The trade was refused before it was signed."

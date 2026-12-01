@@ -81,6 +81,11 @@ class _Signer:
         """Nothing reported yet."""
         self.reports: list = []
 
+    def begin_action(self, prefix: str) -> str:
+        """Start an action as the signer client does."""
+        self.action_id = f"{prefix}-1"
+        return self.action_id
+
     def report_action(self, *args, **kwargs) -> bool:
         """Record one card."""
         self.reports.append((args, kwargs))

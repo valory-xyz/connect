@@ -32,7 +32,6 @@ import json
 import os
 import sys
 import typing as t
-import uuid
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 
@@ -1101,13 +1100,6 @@ TITLE_CLOSED = "Closed a position"
 TITLE_REDEEMED = "Redeemed a position"
 
 
-def new_action(cs: ConnectSigner, kind: str) -> str:
-    """Start a trade: its sends carry this id, so they make no Sent funds card."""
-    action_id = f"polymarket-{kind}-{uuid.uuid4()}"
-    cs.action_id = action_id
-    return action_id
-
-
 def _listed(value: t.Any) -> list:
     """Read one of Gamma's JSON-in-a-string lists; [] for anything else."""
     if isinstance(value, str):
@@ -1121,7 +1113,7 @@ def _listed(value: t.Any) -> list:
 def market_fields(
     token_id: str | None = None, condition_id: str | None = None
 ) -> list[dict]:
-    """Return a card's Market (linked) and, for a token, Side; best effort."""
+    """Return a card's Market (linked when Gamma knows it) and, for a token, Side."""
     if token_id is not None:
         params: dict = (
             {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
@@ -1129,11 +1121,15 @@ def market_fields(
             else {"clob_token_ids": str(token_id)}
         )
     else:
-        params = {"condition_ids": str(condition_id)}
+        params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
     try:
         markets = http_get_json(f"{GAMMA_API}/markets", params=params)
         market = markets[0] if isinstance(markets, list) and markets else {}
-    except Exception:  # noqa: BLE001  pylint: disable=broad-except
+    except (requests.RequestException, ValueError) as e:
+        print(
+            f"warning: no market for {token_id or condition_id} on Gamma ({e})",
+            file=sys.stderr,
+        )
         market = {}
     market = market if isinstance(market, dict) else {}
     field: dict = {

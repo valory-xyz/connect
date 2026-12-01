@@ -85,6 +85,7 @@ from polymarket.models.clob.order_response import (  # noqa: E402
 from web3.exceptions import ContractLogicError, TimeExhausted  # noqa: E402
 
 from connect import workspace  # noqa: E402
+from connect.server.chat_routes import FeedEventReport  # noqa: E402
 
 # The skill ships as bundled assets, not an installed package; put its scripts
 # dir on the path so we can import the modules under test. pm_common locates
@@ -3775,6 +3776,7 @@ class _Clob:
     def sign(self, path: str, payload: dict) -> dict:
         """Answer the Connect signer: ``/sign-message`` digests and ``/feed-event`` cards."""
         if path == "/feed-event":
+            FeedEventReport.model_validate(payload)  # what the server would take
             self.reports.append(payload)
             return {"written": True}
         assert path == "/sign-message"
@@ -4652,8 +4654,17 @@ class _SafeChain:
         ):
             monkeypatch.setattr(pm, name, read)
 
+    def begin_action(self, prefix):
+        """Start an action as the signer client does."""
+        self.action_id = f"{prefix}-1"
+        return self.action_id
+
     def report_action(self, action_id, title, fields, failed=False, reason=None):
-        """Record a trade card."""
+        """Record a trade card the server would take."""
+        body = {"action_id": action_id, "title": title, "fields": fields}
+        if failed:
+            body.update(failed=True, reason=reason)
+        FeedEventReport.model_validate(body)
         self.reports.append((action_id, title, fields, failed, reason))
         return True
 
@@ -4926,6 +4937,7 @@ def test_v2_position_claim_by_position_id(monkeypatch, capsys) -> None:
     # one Redeemed a position card, its claim sent under the card's action
     ((action_id, title, fields, failed, _),) = cs.reports
     assert (title, failed) == ("Redeemed a position", False)
+    assert fields[0]["label"] == "Market"
     assert fields[-1] == {"label": "Amount", "value": "2.00 shares"}
     assert action_id.startswith("polymarket-redeem-")
 
@@ -4981,10 +4993,20 @@ def test_redeem_claims_by_condition_id_through_main(
     held = {(_POSITION_MANAGER, SAFE_ADDR, position): 10**6}
     cs = _SafeChain(monkeypatch, held, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm.ConnectSigner, "from_workspace", lambda: cs)
+    queries = []
+    monkeypatch.setattr(
+        pm, "http_get_json", lambda url, params=None: queries.append(params) or []
+    )
     argv = ["--condition-id", condition_id, "--outcome-index", str(outcome_index)]
     monkeypatch.setattr(sys, "argv", ["redeem.py", "redeem", *argv])
 
     redeem.main()
+
+    # the card's market is looked up across both Gamma versions
+    assert queries[-1]["version"] == pm.GAMMA_VERSIONS
+    ((_, title, fields, _, _),) = cs.reports
+    assert title == "Redeemed a position"
+    assert fields[0]["label"] == "Market"
 
     condition = bytes.fromhex(_V2_RESOLVED[2:])[:31]
     claim = _calldata("redeem(bytes31,uint256,uint256)", condition, 0, 10**6)
@@ -5001,20 +5023,29 @@ _MARKET = {
 }
 
 
+_MATCHED = dict(_PLACED, status="matched", makingAmount="10", takingAmount="5.5")
+
+
 @pytest.mark.parametrize(
     ("command", "title", "amount"),
     [
-        (_BUY, "Opened a position", "10.00 pUSD"),
-        (_SELL, "Closed a position", "12.50 shares"),
+        (_BUY, "Opened a position", "10.00 pUSD"),  # what the fill spent
+        (_SELL, "Closed a position", "5.50 pUSD"),  # what the close received
     ],
     ids=["buy", "sell"],
 )
-def test_a_placed_order_is_one_trade_card(
+def test_a_matched_order_is_one_trade_card(
     clob, monkeypatch, capsys, command, title, amount
 ) -> None:
-    """Market (linked), Side for an opened position, and the amount only."""
+    """Market (linked), Side for an opened position, and the filled amount only."""
     _dw_holds(clob, monkeypatch, 100.0)
-    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [_MARKET])
+    queries = []
+    monkeypatch.setattr(
+        pm,
+        "http_get_json",
+        lambda url, params=None: queries.append(params) or [_MARKET],
+    )
+    clob.placed = _MATCHED
     assert _run(clob, capsys, command)[0] is None
     (card,) = clob.reports
     assert card["title"] == title
@@ -5026,20 +5057,36 @@ def test_a_placed_order_is_one_trade_card(
     }
     side = [{"label": "Side", "value": "No"}] if title == "Opened a position" else []
     assert card["fields"] == [market, *side, {"label": "Amount", "value": amount}]
+    assert queries[-1] == {"clob_token_ids": _V1_TOKEN}
+
+
+@pytest.mark.parametrize("status", ["live", "delayed"])
+def test_an_order_accepted_but_not_matched_gets_no_card(
+    clob, monkeypatch, capsys, status
+) -> None:
+    """Accepted is not filled, and a card cannot be taken back."""
+    _dw_holds(clob, monkeypatch, 100.0)
+    clob.placed = dict(_PLACED, status=status)
+    assert _run(clob, capsys, _BUY)[0] is None
+    assert not clob.reports
 
 
 @pytest.mark.parametrize(
-    ("reply", "carded"),
-    [(_REFUSED, True), (httpx.ReadTimeout("read timed out"), False)],
-    ids=["refused", "uncertain"],
+    ("command", "reply", "carded"),
+    [
+        (_BUY, _REFUSED, True),
+        (_SELL, _REFUSED, True),
+        (_BUY, httpx.ReadTimeout("read timed out"), False),
+    ],
+    ids=["refused-buy", "refused-sell", "uncertain"],
 )
 def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
-    clob, monkeypatch, capsys, reply, carded
+    clob, monkeypatch, capsys, command, reply, carded
 ) -> None:
     """A refusal proves no order; an uncertain placement is neither done nor failed."""
     _dw_holds(clob, monkeypatch, 100.0)
     clob.placed = reply
-    _run(clob, capsys, _BUY)
+    _run(clob, capsys, command)
     if carded:
         (card,) = clob.reports
         assert card["failed"] is True
@@ -5048,17 +5095,40 @@ def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
         assert not clob.reports
 
 
-def test_market_fields_fall_back_when_gamma_cannot_say(monkeypatch) -> None:
-    """A lookup that fails or finds nothing still names a market, unlinked."""
+def test_an_ambiguous_auth_rejection_gets_no_card(clob, monkeypatch, capsys) -> None:
+    """A non-401 auth refusal may have placed the order: nothing is reported."""
+    _dw_holds(clob, monkeypatch, 100.0)
+    clob.refused_key, clob.refusal = "cached-key", (403, {"error": "Unauthorized"})
+    code, _ = _run(clob, capsys, _BUY)
+    assert code == 1
+    assert not clob.reports
+
+
+def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None:
+    """v1 token, v2 token and condition each have their own query; a failure is said."""
+    queries = []
+    monkeypatch.setattr(
+        pm, "http_get_json", lambda url, params=None: queries.append(params) or []
+    )
+    pm.market_fields(token_id=_V1_TOKEN)
+    v2 = int(_V2_RESOLVED, 16) + 1
+    pm.market_fields(token_id=str(v2))
+    pm.market_fields(condition_id="0x01")
+    assert queries == [
+        {"clob_token_ids": _V1_TOKEN},
+        {"position_ids": str(v2), "version": pm.GAMMA_VERSIONS},
+        {"condition_ids": "0x01", "version": pm.GAMMA_VERSIONS},
+    ]
 
     def down(url, params=None):
-        raise ConnectionError("down")
+        raise pm.requests.ConnectionError("down")
 
     monkeypatch.setattr(pm, "http_get_json", down)
     assert pm.market_fields(token_id=_V1_TOKEN) == [
         {"label": "Market", "value": "Polymarket market"},
         {"label": "Side", "value": "Unknown"},
     ]
+    assert "no market for" in capsys.readouterr().err
     monkeypatch.setattr(
         pm, "http_get_json", lambda url, params=None: [{"outcomes": "x"}]
     )
@@ -5068,14 +5138,31 @@ def test_market_fields_fall_back_when_gamma_cannot_say(monkeypatch) -> None:
 
 
 def test_funds_moves_carry_an_action_so_they_make_no_sent_funds_card(
-    monkeypatch,
+    monkeypatch, tmp_path
 ) -> None:
     """Wrap, top-up, sweep and return run under one funds action."""
     funds = _script("funds")
-    cs = types.SimpleNamespace(action_id=None)
+    cs = pm.ConnectSigner("http://127.0.0.1:8716", "t", tmp_path)
     seen = []
     monkeypatch.setattr(pm.ConnectSigner, "from_workspace", lambda: cs)
     monkeypatch.setattr(funds, "cmd_balances", lambda c: seen.append(c.action_id))
     monkeypatch.setattr(sys, "argv", ["funds.py", "balances"])
     funds.main()
     assert seen[0].startswith("polymarket-funds-")
+
+
+@pytest.mark.parametrize(("status", "failed"), [(0, True), (None, None)])
+def test_a_redemption_reports_only_what_its_receipt_says(
+    monkeypatch, status, failed
+) -> None:
+    """Reverted is a failed card; no status is no card."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [])
+    redeem._report_redeemed(  # pylint: disable=protected-access
+        cs, "a1", {"condition_id": "0x01", "status": status}, []
+    )
+    if failed is None:
+        assert not cs.reports
+    else:
+        ((_, _, _, was_failed, reason),) = cs.reports
+        assert (was_failed, reason) == (True, "reverted")

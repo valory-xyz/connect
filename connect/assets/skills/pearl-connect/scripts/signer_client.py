@@ -57,6 +57,8 @@ from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
 # hands a script a narrower token than .mcp.json's; see _signing_token
+# the longest failure reason Pearl's feed takes (POST /feed-event)
+REASON_LIMIT = 500
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
 
@@ -202,6 +204,11 @@ class SignerClient:
             f"retry with request_id='{request_id}' to avoid double-spending"
         ) from last_error
 
+    def begin_action(self, prefix: str) -> str:
+        """Start one trade: its sends carry the returned id, so they make no Sent funds card."""
+        self.action_id = f"{prefix}-{uuid.uuid4()}"
+        return self.action_id
+
     def report_action(  # pylint: disable=too-many-arguments
         self,
         action_id: str,
@@ -210,14 +217,10 @@ class SignerClient:
         failed: bool = False,
         reason: str | None = None,
     ) -> bool:
-        """Report one completed or failed trade as a card in Pearl's feed.
-
-        Never raises: the trade already happened, so a report that cannot be
-        delivered is a warning, not a failure of the trade.
-        """
+        """Report one trade's card to Pearl's feed; a failed delivery is a warning, not an error."""
         payload: dict = {"action_id": action_id, "title": title, "fields": fields}
         if failed:
-            payload.update(failed=True, reason=reason or "unknown")
+            payload.update(failed=True, reason=(reason or "unknown")[:REASON_LIMIT])
         try:
             return bool(self._post("/feed-event", payload).get("written"))
         except (

@@ -30,7 +30,6 @@ import argparse
 import json
 import sys
 import typing as t
-import uuid
 
 from web3 import Web3
 
@@ -45,6 +44,18 @@ import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 
 CHAIN = stocktokens.CHAIN
 USDG = stocktokens.USDG
+# Pearl's feed titles for a trade, matched exactly by the server's count
+TITLE_BOUGHT = "Bought a Stock Token"
+TITLE_SOLD = "Sold a Stock Token"
+
+
+def _failure_reason(exc: Exception) -> str:
+    """Return the short reason a failed trade's card shows."""
+    if "reverted" in str(exc):
+        return "A transaction of the trade reverted."
+    return "The trade was refused before it was signed."
+
+
 MAX_GAP_CEILING_BPS = 1000.0
 
 
@@ -244,23 +255,22 @@ def _run_plan(
         evm.print_dry_run(plan["calls"])
         return 0
     buying = token_in == USDG
-    title = "Bought a Stock Token" if buying else "Sold a Stock Token"
-    usdg = amount if buying else plan["quoted_out"]
-    fields = [
-        {"label": "Token", "value": args.symbol},
-        {
-            "label": "Amount",
-            "value": f"{usdg / 10 ** evm.token_decimals(w3, USDG):,.2f} USDG",
-        },
-    ]
+    title = TITLE_BOUGHT if buying else TITLE_SOLD
+    amount_field = (
+        {"label": "Amount", "value": f"{args.usdg:,.2f} USDG"}
+        if buying
+        else {"label": "Amount", "value": f"{args.shares:,.4f} {args.symbol}"}
+    )
+    fields = [{"label": "Token", "value": args.symbol}, amount_field]
     # the approvals and the swap are one trade: one card, and no Sent funds
-    action_id = f"stocktokens-{uuid.uuid4()}"
-    signer.action_id = action_id
+    action_id = signer.begin_action("stocktokens")
     try:
         evm.send_calls(w3, signer, plan["calls"])
     except evm.SendError as exc:
-        if exc.inert:  # a send that may have landed is neither done nor failed
-            signer.report_action(action_id, title, fields, failed=True, reason=str(exc))
+        if exc.inert:  # surely refused or reverted; anything else may have landed
+            signer.report_action(
+                action_id, title, fields, failed=True, reason=_failure_reason(exc)
+            )
         raise
     signer.report_action(action_id, title, fields)
     return 0

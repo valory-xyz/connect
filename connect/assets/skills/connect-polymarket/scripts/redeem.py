@@ -106,7 +106,7 @@ def _redeem_one(
     # The deployed adapters ignore the index-set argument (they read both
     # position balances themselves); [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    action_id = pm.new_action(cs, "redeem")
+    action_id = cs.begin_action("polymarket-redeem")
     # positions are burned for collateral; nothing else may leave the safe
     tx_hash = cs.safe_transaction(adapter, data, intent={})
     result = {
@@ -139,7 +139,7 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
-    action_id = pm.new_action(cs, "redeem")
+    action_id = cs.begin_action("polymarket-redeem")
     tx_hash = cs.safe_transaction(call.to, call.data, intent={})
     result = {
         "condition_id": condition_id,
