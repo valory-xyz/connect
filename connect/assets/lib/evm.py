@@ -39,13 +39,13 @@ _PEARL_SCRIPTS = (
 sys.path.insert(0, str(_PEARL_SCRIPTS))
 try:
     from signer_client import (  # noqa: E402  pylint: disable=wrong-import-position
+        FeedField,
         MAY_HAVE_BROADCAST,
         REFUSED_BEFORE_SIGNING,
         REVERTED_BEFORE_SIGNING,
         REVERTED_ON_CHAIN,
         SIGNER_REFUSALS,
         SIGNER_SIMULATION_REVERT,
-        FeedField,
         SendOutcome,
         connect,
         send_outcome,
@@ -649,4 +649,10 @@ __all__ = [
     "token_identity",
     "weth_deposit_call",
     "weth_withdraw_call",
+    "MAY_HAVE_BROADCAST",
+    "REFUSED_BEFORE_SIGNING",
+    "REVERTED_BEFORE_SIGNING",
+    "REVERTED_ON_CHAIN",
+    "SIGNER_REFUSALS",
+    "SIGNER_SIMULATION_REVERT",
 ]

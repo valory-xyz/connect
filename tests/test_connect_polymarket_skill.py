@@ -5232,11 +5232,13 @@ def test_a_redemption_that_surely_never_went_out_is_a_failed_card(
         raise pm.signer_client.SignerRequestError(answer)
 
     monkeypatch.setattr(cs, "safe_transaction", refused)
+    redeeming = (
+        (lambda: redeem._redeem_one(cs, "0x01", 0, False))  # pylint: disable=W0212
+        if version == "v1"
+        else (lambda: redeem._redeem_v2(cs, position))  # pylint: disable=W0212
+    )
     with pytest.raises(pm.signer_client.SignerRequestError):
-        if version == "v1":
-            redeem._redeem_one(cs, "0x01", 0, False)  # pylint: disable=protected-access
-        else:
-            redeem._redeem_v2(cs, position)  # pylint: disable=protected-access
+        redeeming()
     expected = [] if reason is None else [(True, reason)]
     assert [(r[3], r[4]) for r in cs.reports] == expected
 

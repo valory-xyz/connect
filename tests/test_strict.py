@@ -34,8 +34,8 @@ from connect.guard import Guard
 from connect.intent import parse_intent
 from connect.mech import MechService
 from connect.server.auth import TOOL_AMOUNTS, TOOL_CAPS
-from connect.server.mcp_tools import build_mcp
 from connect.server.chat_routes import FeedEventReport
+from connect.server.mcp_tools import build_mcp
 from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
     MAX_ACTION_ID_CHARS,

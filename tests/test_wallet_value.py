@@ -396,7 +396,7 @@ def test_an_unpriceable_stock_token_keeps_the_last_figure(
 def test_a_not_a_number_price_is_said_to_be_no_price(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """NaN is refused as a price, not as a failed comparison."""
+    """A not-a-number price is refused as a price, not as a failed comparison."""
     w3 = ChainW3(
         {
             wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),

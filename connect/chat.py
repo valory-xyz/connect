@@ -146,7 +146,7 @@ class ChatMech(t.NamedTuple):
 
 
 class ChatFailure(t.NamedTuple):
-    """What the user is told when a turn fails or its answer goes unsaved; the route picks its status."""
+    """What the user is told when a turn fails or goes unsaved; the route picks the status."""
 
     words: str
 
