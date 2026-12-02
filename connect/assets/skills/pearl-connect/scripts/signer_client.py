@@ -135,9 +135,10 @@ SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.D
 
 def send_outcome(exc: Exception) -> SendOutcome:
     """Say whether a failed send can have broadcast, from the signer's answer."""
-    status = getattr(exc, "status", None)
-    detail = getattr(exc, "detail", None)
-    if not isinstance(status, int) or not isinstance(detail, str):
+    if not isinstance(exc, SignerRequestError):
+        return MAY_HAVE_BROADCAST  # not the signer's answer: no telling
+    status, detail = exc.status, exc.detail
+    if status is None or detail is None:
         return MAY_HAVE_BROADCAST  # the signer gave no answer: no telling
     if detail.startswith(SIGNER_REFUSALS.get(status, ())):
         return REFUSED_BEFORE_SIGNING

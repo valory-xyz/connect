@@ -327,12 +327,23 @@ def test_send_outcome_says_nothing_broadcast_only_for_known_refusals(
     assert outcome in evm.send_outcome(error)
 
 
+class _Answered(Exception):
+    """An error that is not the signer's, carrying a status and detail anyway."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        """Initialize."""
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
 @pytest.mark.parametrize(
     "error",
     [
         evm.SignerRequestError("send not confirmed after 3 attempts (timed out)"),
         # read by its status, never its words
         RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
+        # a status and detail on another error are not the signer's answer
+        _Answered(400, "refused by the intent gate: x"),
     ],
 )
 def test_an_error_the_signer_did_not_answer_may_have_broadcast(
