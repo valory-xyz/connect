@@ -10446,18 +10446,30 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
     assert MECH_MARKETPLACES["gnosis"] == {GNOSIS_MARKETPLACE}
 
 
+# What each chain's deployed chat mech answers to mechMarketplace(), read on
+# chain (Arbitrum One and Celo, December 2026), and what mech-client#287's
+# configs/mechs.json names: a source apart from chains.py.
 @pytest.mark.parametrize(
-    ("chain", "marketplace"),
+    ("chain", "chat_mech", "marketplace"),
     [
-        ("arbitrum_one", "0xf76953444c35f1fce2f6ca1b167173357d3f5c17"),
-        ("celo", "0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"),
+        (
+            "arbitrum_one",
+            "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+            "0xf76953444C35F1FcE2F6CA1b167173357d3F5C17",
+        ),
+        (
+            "celo",
+            "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+            "0x17d96ba4532fe91809326092fE4D5606A7B7a0d8",
+        ),
     ],
 )
 def test_the_chat_mech_chains_marketplaces_are_refused_before_mech_client_names_them(
-    chain: str, marketplace: str
+    chain: str, chat_mech: str, marketplace: str
 ) -> None:
-    """Arbitrum and Celo ship chat mechs, so their marketplaces are guarded already."""
-    assert MECH_MARKETPLACES[chain] == {marketplace}
+    """Arbitrum and Celo ship chat mechs, so the marketplace each one answers to is guarded."""
+    assert settings_module.CHAT_MECHS[chain].mech == chat_mech
+    assert MECH_MARKETPLACES[chain] == {marketplace.lower()}
 
 
 @pytest.mark.parametrize("variable", ["MECHX_LEDGER_CHAIN_ID", "MECHX_GAS_LIMIT"])
