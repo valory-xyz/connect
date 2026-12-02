@@ -454,7 +454,9 @@ def test_a_feed_that_cannot_be_read_leaves_the_count_unseeded(
     (store_path / FEED_FILE).mkdir()
     count.seed(lambda: 3, floor=feed.counted)
     assert count.value is None
-    assert "retried next refresh" in caplog.text
+    (record,) = [r for r in caplog.records if "retried next refresh" in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert " <- " in record.getMessage()  # the OSError behind it, not only that it failed
     (store_path / FEED_FILE).rmdir()
     count.seed(lambda: 3, floor=feed.counted)
     assert count.value == 3
