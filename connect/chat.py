@@ -54,7 +54,7 @@ from connect.pearl_actions import (
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
 from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_chain
-from connect.workspace import DEEP_LINKS, typed_prompt
+from connect.workspace import takes_prompt, typed_prompt
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from connect.mech import MechService
@@ -517,7 +517,7 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
     if not launch["launched"]:
         return Acted("I couldn't open a coding tool, so nothing was started.", launch)
     tool = HARNESS_LABELS[launch["harness"]]
-    if launch["harness"] not in DEEP_LINKS:  # a terminal opens without the request
+    if not takes_prompt(launch["harness"]):
         return Acted(
             f"Opened {tool}. It can't take a typed request, so send it this: "
             f'"{proposal.prompt}"',

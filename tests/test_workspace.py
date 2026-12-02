@@ -39,6 +39,7 @@ from connect.settings import (
     HARNESS_CLAUDE_CODE_DESKTOP,
     HARNESS_CODEX_CLI,
     HARNESS_CODEX_DESKTOP,
+    HARNESS_OCB_CLI,
 )
 from connect.workspace import Workspace
 
@@ -916,3 +917,18 @@ def test_resolves_on_windows_looks_on_path(monkeypatch: pytest.MonkeyPatch) -> N
     resolves = workspace._resolves  # pylint: disable=protected-access
     assert not resolves("codex")
     assert resolves("other")
+
+
+@pytest.mark.parametrize(
+    ("harness", "typed"),
+    [
+        (HARNESS_CLAUDE_CODE_CLI, True),
+        (HARNESS_CLAUDE_CODE_DESKTOP, True),
+        (HARNESS_CODEX_DESKTOP, True),
+        (HARNESS_CODEX_CLI, False),
+        (HARNESS_OCB_CLI, False),
+    ],
+)
+def test_only_a_deep_link_takes_the_typed_request(harness: str, typed: bool) -> None:
+    """A terminal opens blank, whether a command or an installed harness."""
+    assert workspace.takes_prompt(harness) is typed

@@ -270,6 +270,12 @@ TERMINAL_COMMANDS: dict[str, str] = {HARNESS_CODEX_CLI: "codex"}
 # in neither table above and are never in another harness's fallback order.
 INSTALLED_HARNESSES = (HARNESS_OCB_CLI,)
 
+
+def takes_prompt(harness: str) -> bool:
+    """Whether a session `harness` opens has the request typed in: only a deep link's."""
+    return harness in DEEP_LINKS
+
+
 # shells that take `-lic`; tcsh, fish and friends do not
 POSIX_SHELLS = ("bash", "zsh", "ksh", "mksh", "dash", "sh")
 LINUX_TERMINALS: dict[str, t.Callable[[str, list[str]], list[str]]] = {

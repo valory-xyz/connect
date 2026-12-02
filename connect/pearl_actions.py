@@ -182,8 +182,7 @@ def launch_session(
         SESSION_LAUNCHED_KIND,
         harness=harness,
         requested=requested,
-        # a terminal opens without the request, so only a deep link was prompted
-        prompted=prompt is not None and harness in workspace.DEEP_LINKS,
+        prompted=prompt is not None and workspace.takes_prompt(harness),
     )
     return Launched(launched=True, harness=harness, requested=requested)
 
