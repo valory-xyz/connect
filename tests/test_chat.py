@@ -279,7 +279,7 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["top_up_budget"] == agent.budget.top_up
     limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
     assert agent.budget.top_up(limit + 1) is not None
-    assert agent.budget.top_up(200 * CAP) is None  # 200 messages' worth, the window's
+    assert agent.budget.top_up(200 * CAP) is None
     context = json.loads(request["prompt"])[0]["content"]
     assert '"minutes_per_run": 15' in context
     assert '"coding_tool": "Claude Code CLI"' in context
@@ -902,6 +902,17 @@ def test_a_spent_top_up_budget_answers_the_daily_limit(
     fake_mech.answers.append(refused)
     response = say(client, "hi")
     assert (response.status_code, response.json()["error"]) == (502, LIMITED.words)
+
+
+def test_the_default_budget_window_is_a_day() -> None:
+    """A spend still counts a second before 24 h, and frees at 24 h, as README says."""
+    now = [0.0]
+    budget = ChatBudget(10, messages=1, clock=lambda: now[0])
+    assert budget.admit()
+    now[0] = 24 * 60 * 60 - 1
+    assert not budget.admit()
+    now[0] = 24 * 60 * 60
+    assert budget.admit()
 
 
 def test_the_budget_rolls_and_bounds_top_ups() -> None:
