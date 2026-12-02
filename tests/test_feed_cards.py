@@ -23,7 +23,7 @@ import json
 import threading
 import time
 import typing as t
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
@@ -340,6 +340,34 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
     assert card["fields"][-1]["value"] == "rule 'x': refused"
     cards.send_failed([], "reverted: " + "r" * 400)  # a contract's own string
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
+
+
+class _Inline:  # pylint: disable=too-few-public-methods
+    """A watcher pool that runs each job at once, keeping its error as the pool does."""
+
+    @staticmethod
+    def submit(fn: t.Callable, *args: t.Any) -> Future:
+        """Run `fn` now; return its finished future."""
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args))
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            future.set_exception(e)
+        return future
+
+
+def test_a_watch_that_escapes_its_own_handler_is_logged(
+    cards: FeedCards, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pool keeps the error on the future; the callback says it."""
+
+    def escaped(*args: t.Any) -> None:
+        raise RuntimeError("past the watch's handler")
+
+    monkeypatch.setattr(cards, "_watch", escaped)
+    monkeypatch.setattr(cards, "_watcher", _Inline())
+    cards.sent("testchain", list, TX, None)
+    assert "could not card transfer" in caplog.text
 
 
 def test_a_token_s_terms_are_read_only_after_its_send(

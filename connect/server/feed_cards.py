@@ -252,6 +252,13 @@ class FeedCards:
                     tx_hash,
                     chain,
                 )
+            elif watch.exception() is not None:  # escaped the watch's own handler
+                logger.error(
+                    "could not card transfer %s on %s: %s",
+                    tx_hash,
+                    chain,
+                    logged_cause(t.cast(BaseException, watch.exception())),
+                )
 
         self._watcher.submit(self._watch, chain, fields, tx_hash).add_done_callback(
             dropped
