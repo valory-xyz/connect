@@ -25,6 +25,7 @@
 import functools
 import json
 import threading
+import types
 import typing as t
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -1058,9 +1059,14 @@ def test_a_read_error_then_pending_reads_is_unsettled_not_unreadable(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A later read that worked says "not mined yet": the earlier failure no longer stands."""
-    monkeypatch.setattr(receipts, "MAX_RECEIPT_TIMEOUT", 0.05)
-    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
-    answers: list = [ConnectionError("x"), *[TransactionNotFound("n")] * 100]
+    # a clock that moves one step per look: one failed read, one pending, then the deadline
+    ticks = iter(range(100))
+    monkeypatch.setattr(
+        receipts, "time", types.SimpleNamespace(monotonic=lambda: next(ticks))
+    )
+    monkeypatch.setattr(receipts, "MAX_RECEIPT_TIMEOUT", 3)
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0)
+    answers: list = [ConnectionError("x"), TransactionNotFound("n")]
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", answer_reads(answers))
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
