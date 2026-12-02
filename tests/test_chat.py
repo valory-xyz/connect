@@ -53,7 +53,7 @@ from connect.chat import (
     parse_completion,
 )
 from connect.config import AppConfig
-from connect.feed import FEED_FILE
+from connect.feed import FEED_FILE, Counted
 from connect.mech import MechService
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed, not_bought
 from connect.server import chat_routes
@@ -364,6 +364,19 @@ def test_a_handoff_before_the_workspace_is_ready_says_so(
     ).json()["reply"]
     assert reply["launch"]["launched"] is False
     assert "not ready" not in reply["text"]
+
+
+def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ValueError (OCB with no chat mech) is a launch that did not happen, not a 500."""
+
+    def unusable(self: t.Any, harness: str, **kwargs: t.Any) -> str:
+        raise ValueError("OCB has no confirmed chat mech on this instance's chain")
+
+    response = handoff(client, fake_mech, monkeypatch, unusable)
+    assert response.status_code == 200
+    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
 
 
 def test_an_unpaid_message_is_402_and_writes_nothing(
@@ -832,6 +845,42 @@ def test_the_context_skips_cards_it_cannot_read_and_holds_no_usd(
     assert context["feed"][0]["fields"] == {}
     assert "agent_wallet_usd" not in context
     assert [m["content"] for m in messages[1:]] == ["earlier", "hi"]
+
+
+def test_a_reported_card_reaches_the_context_whole(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """Its fields by label, beside the chain and the Transactions figure."""
+    state = client.app.state  # type: ignore[attr-defined]
+    state.feed.count.seed(lambda: 4, floor=lambda: Counted(0, 0))
+    assert client.post("/feed-event", json=report(), headers=AUTH).status_code == 200
+    fake_mech.answers.append(answer("ok"))
+    say(client, "hi")
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    (card,) = context["feed"]
+    assert (card["card"], card["fields"]) == (
+        "Bought a Stock Token",
+        {"Token": "TSLA", "Amount": "10.00 USDG"},
+    )
+    assert (context["chain"], context["transactions"]) == ("testchain", 5)
+
+
+@pytest.mark.parametrize(
+    ("text", "client_id", "status"),
+    [
+        ("x" * chat_routes.MAX_MESSAGE_CHARS, "c" * 200, 200),
+        ("x" * (chat_routes.MAX_MESSAGE_CHARS + 1), "c1", 422),
+        ("hi", "c" * 201, 422),
+    ],
+)
+def test_a_message_or_client_id_past_its_limit_is_refused_unpaid(
+    client: TestClient, fake_mech: FakeMech, text: str, client_id: str, status: int
+) -> None:
+    """Each message is a paid request: one character past a limit never reaches the mech."""
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, text, client_id).status_code == status
+    assert len(fake_mech.requests) == (status == 200)
 
 
 def test_an_unusable_answer_is_logged_with_its_request(
