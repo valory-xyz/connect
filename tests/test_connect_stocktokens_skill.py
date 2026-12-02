@@ -1465,7 +1465,6 @@ def test_a_trade_whose_fate_is_unknown_reports_no_card(
 
     monkeypatch.setattr(signer, "send_transaction", lost)
     monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
-    monkeypatch.setattr(evm, "send_outcome", lambda exc: evm.MAY_HAVE_BROADCAST)
     monkeypatch.setattr(
         swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
     )
@@ -2310,12 +2309,14 @@ def test_a_failed_sell_shows_the_usdg_it_was_quoted(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Nothing arrived, so the failed card shows the quote, in USDG like the rest."""
-    signer_refusal = evm.REFUSED_BEFORE_SIGNING
-    monkeypatch.setattr(evm, "send_outcome", lambda exc: signer_refusal)
+    # the signer's own answer, as the real classifier reads it
+    refusal = signer_client.SignerRequestError.answered(
+        400, "refused by the intent gate: spends more than the intent allows"
+    )
     monkeypatch.setattr(
         _FakeSigner,
         "send_transaction",
-        lambda self, tx: (_ for _ in ()).throw(RuntimeError("refused")),
+        lambda self, tx: (_ for _ in ()).throw(refusal),
     )
     card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6]))
     assert card["reason"] == "The trade was refused before it was signed."
@@ -2690,11 +2691,12 @@ def test_a_refused_trade_reports_a_short_reason(
     signer = _FakeSigner()
 
     def refuse(tx: dict) -> str:
-        raise RuntimeError("rule 'intent': " + "; ".join(["problem"] * 200))
+        raise signer_client.SignerRequestError.answered(
+            403, "rule 'intent': " + "; ".join(["problem"] * 200)
+        )
 
     monkeypatch.setattr(signer, "send_transaction", refuse)
     monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
-    monkeypatch.setattr(evm, "send_outcome", lambda exc: evm.REFUSED_BEFORE_SIGNING)
     monkeypatch.setattr(
         swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
     )
