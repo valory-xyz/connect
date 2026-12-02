@@ -234,7 +234,8 @@ gets "Sending funds failed". Cards show amounts only, never a value, profit
 or result.
 
 **Header figures.** `agent_performance.json` `metrics` carries two figures,
-each written only once known, which Pearl renders as-is:
+each written only once known, which Pearl renders as-is (each row has the
+`is_primary` Pearl requires and orders by: `Transactions` first):
 `Transactions` — a lifetime count in `STORE_PATH/transactions.json`, seeded
 once from the Agent Safe's nonce (summed over the chains carrying it; a
 failed read is retried every refresh with no figure meanwhile), then +1 per

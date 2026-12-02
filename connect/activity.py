@@ -54,9 +54,9 @@ CHAT_VISIBLE_KINDS = {
     TRANSACTION_KIND: "on-chain transaction",
     MECH_REQUEST_KIND: "request to a specialized agent",
 }
-RECENT_ACTIONS = 20
+RECENT_ACTIONS_LIMIT = 20
 # how the chat is told when something happened
-TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
+CHAT_TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
 RECENT_SCAN_LINES = 2000
 # the agent top-up's audit kinds (README, "Agent top-up")
 AGENT_TOPUP_KIND = "agent_topup"
@@ -76,6 +76,16 @@ HOUSEKEEPING_KINDS = frozenset(
 )
 
 
+class Metric(t.TypedDict):
+    """One header figure, as Pearl types it (`AgentPerformanceMetric`)."""
+
+    name: str
+    value: str
+    description: str
+    # Pearl orders the header by it, so every row must carry it
+    is_primary: bool
+
+
 class ActivityLog:  # pylint: disable=too-many-instance-attributes
     """ActivityLog."""
 
@@ -84,7 +94,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         self._path = store_path / ACTIVITY_LOG_FILE
         self._performance_path = store_path / PERFORMANCE_FILE
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
-        self._metrics: t.Callable[[], list[dict]] = list
+        self._metrics: t.Callable[[], list[Metric]] = list
         self._first_read_back = True
         # Pearl set a target the file does not hold yet
         self._unsaved_target = False
@@ -117,7 +127,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         return self._count
 
     def recent_actions(
-        self, exclude_tool: str, limit: int = RECENT_ACTIONS
+        self, exclude_tool: str, limit: int = RECENT_ACTIONS_LIMIT
     ) -> list[dict]:
         """Return the newest sessions, transactions and mech requests, oldest first, no amounts."""
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
@@ -147,7 +157,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         with self._path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
 
-    def set_metrics(self, metrics: t.Callable[[], list[dict]]) -> None:
+    def set_metrics(self, metrics: t.Callable[[], list[Metric]]) -> None:
         """Have every write carry `metrics()`: the header figures Pearl shows as-is."""
         with self._lock:
             self._metrics = metrics
@@ -267,7 +277,7 @@ def chat_time(stamp: object) -> str | None:
     if isinstance(stamp, bool) or not isinstance(stamp, int):
         return None
     try:
-        return time.strftime(TIME_FORMAT, time.gmtime(stamp))
+        return time.strftime(CHAT_TIME_FORMAT, time.gmtime(stamp))
     except (OverflowError, OSError, ValueError):
         return None
 

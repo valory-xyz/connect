@@ -28,6 +28,7 @@ from decimal import Decimal
 import httpx
 
 from connect import wallet
+from connect.activity import Metric
 from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
@@ -338,7 +339,7 @@ def _reference_mid(symbol: str, document: t.Any) -> Decimal:
     return (bid + ask) / 2
 
 
-def header_metrics(count: LifetimeCount, valuer: WalletValuer) -> list[dict]:
+def header_metrics(count: LifetimeCount, valuer: WalletValuer) -> list[Metric]:
     """Return the header's two figures, each only once it is known."""
     transactions = count.value
     rows = (
@@ -346,11 +347,12 @@ def header_metrics(count: LifetimeCount, valuer: WalletValuer) -> list[dict]:
             TRANSACTIONS_METRIC,
             None if transactions is None else str(transactions),
             TRANSACTIONS_DESCRIPTION,
+            True,
         ),
-        (AGENT_WALLET_METRIC, valuer.figure(), AGENT_WALLET_DESCRIPTION),
+        (AGENT_WALLET_METRIC, valuer.figure(), AGENT_WALLET_DESCRIPTION, False),
     )
     return [
-        {"name": name, "value": value, "description": description}
-        for name, value, description in rows
+        Metric(name=name, value=value, description=description, is_primary=primary)
+        for name, value, description, primary in rows
         if value is not None
     ]

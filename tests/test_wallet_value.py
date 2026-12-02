@@ -540,6 +540,9 @@ def test_the_header_shows_each_figure_once_it_is_known(
     )
     assert transactions["description"]
     assert agent_wallet["description"]
+    # Pearl requires it and sorts the header by it
+    assert transactions["is_primary"] is True
+    assert agent_wallet["is_primary"] is False
 
 
 def test_each_holder_s_stock_tokens_are_read_for_that_holder(
