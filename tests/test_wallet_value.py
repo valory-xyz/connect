@@ -258,6 +258,19 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     }
 
 
+@pytest.mark.parametrize("symbol", ["USDC", "USDC.e", "pUSD", "USDG", "xDAI"])
+def test_each_scoped_stablecoin_is_one_dollar(
+    account: LocalAccount, store_path: Path, symbol: str
+) -> None:
+    """The scope prices USDC, pUSD, USDG and xDAI at $1, by their on-chain symbols."""
+    w3 = ChainW3({USDC: Token(symbol, 6, 1_000_000)}, balance=0)
+    signer, config = make_signer(account, store_path, {"base": w3})
+    config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
+    valuer = WalletValuer(config, signer, fetch=Fetch({}))
+    valuer.refresh()
+    assert valuer.usd == Decimal(2)  # one token per holder, two holders
+
+
 def test_a_token_with_no_symbol_is_named_and_read_again(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

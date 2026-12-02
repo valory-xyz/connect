@@ -313,6 +313,16 @@ def test_a_seed_that_lost_the_race_keeps_the_first(store_path: Path) -> None:
     assert count.value == 9
 
 
+def test_a_saved_count_of_zero_reloads(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fresh agent's count is 0, not damaged: it reloads with no warning."""
+    LifetimeCount(store_path).seed(lambda: 0, floor=NO_CARDS)
+    assert LifetimeCount(store_path).value == 0
+    assert "damaged" not in caplog.text
+    assert "holds no count" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "content", ["not json", "[]", '{"count": -1}', '{"count": true}', '{"x": 1}']
 )

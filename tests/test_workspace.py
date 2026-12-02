@@ -567,6 +567,25 @@ def test_a_prompt_is_typed_into_every_deep_link_it_falls_back_to(
         assert (query.get("q") or query["prompt"]) == [request]
 
 
+@pytest.mark.parametrize("prompt", [None, "   "])
+def test_a_session_with_no_request_opens_on_the_first_question(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str | None
+) -> None:
+    """No request, or a blank one, is the opening question in every link tried."""
+    agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
+    tried: list[str] = []
+    monkeypatch.setattr(
+        workspace, "_open_url", lambda url, _cwd: tried.append(url) and False
+    )
+    monkeypatch.setattr(workspace, "_resolves", lambda command: True)
+    monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
+    agent_workspace.open_session(fallback=True, prompt=prompt)
+    assert tried
+    for url in tried:
+        query = parse_qs(urlparse(url).query)
+        assert (query.get("q") or query["prompt"]) == [workspace.FIRST_PROMPT]
+
+
 def codex_config(store_path: Path) -> dict:
     """Return the workspace's parsed Codex config."""
     return tomllib.loads((store_path / ".codex" / "config.toml").read_text())
