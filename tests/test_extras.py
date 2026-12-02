@@ -1430,7 +1430,7 @@ class TestMcpTools:
             MechAnswerUnknown("lost", ["1"]),
             MechDepositUnknown("0x" + "ab" * 32),
             MechError("mech request failed: after paying"),  # spend-uncertain
-            SignerError("refused"),
+            SignerError("refused"),  # past planning: kept as spend-uncertain
             ReplayRefused("request 'r' is already in flight; retry shortly"),
         ]
 
@@ -1458,11 +1458,7 @@ class TestMcpTools:
             {"label": "Answer", "value": "42"},
             {"label": "Paid", "value": "0 base units"},
         ]
-        assert titles == [
-            "Off-chain request",
-            "Off-chain request failed",  # not sent
-            "Off-chain request failed",  # the signer's refusal
-        ]
+        assert titles == ["Off-chain request", "Off-chain request failed"]  # not sent
 
     async def test_safe_transaction_rejects_a_negative_value(
         self, tools: dict[str, t.Callable]
