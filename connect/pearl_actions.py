@@ -190,7 +190,6 @@ def launch_session(
 
 SETTING_CODING_TOOL = "Coding tool"
 SETTING_MINUTES_PER_RUN = "Minutes per run"
-# the setting card's field labels
 SETTING_LABEL = "Setting"
 NEW_VALUE_LABEL = "New value"
 

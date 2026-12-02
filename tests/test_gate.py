@@ -861,7 +861,8 @@ def test_a_refused_broadcast_is_not_reported_as_possibly_landed(
                 "testchain", EOA, value=1, intent=pay(EOA, 1), request_id="op-1"
             )
     (record,) = [e for e in audit_entries(store_path) if e["kind"] == "send_failed"]
-    assert "tx_hash" not in record and "nonce" not in record
+    assert "tx_hash" not in record
+    assert "nonce" not in record
     assert "may have landed" not in caplog.text
     assert not test_signer.holds_request("op-1", via_safe=False)
 

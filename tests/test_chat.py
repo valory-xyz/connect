@@ -1394,7 +1394,7 @@ def test_an_unusable_action_is_logged_without_the_model_s_text(
     ids=["bad-minutes", "unknown-type", "not-an-object"],
 )
 def test_a_reply_whose_action_was_dropped_asks_for_nothing(action: t.Any) -> None:
-    """ "Shall I set it to 40?" with no held proposal would make "yes" a new paid question."""
+    """With no held proposal, "yes" to "Shall I set it to 40?" would be a new paid question."""
     reply = parse_completion(
         json.dumps({"reply": "Shall I set minutes per run to 40?", "action": action})
     )

@@ -140,7 +140,7 @@ def token_symbol(w3: Web3, asset: str, chain: str) -> str:
         raw = w3.eth.call(
             {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
         )
-        symbol = decode_symbol(bytes(raw))  # an ABI string or bytes32, capped
+        symbol = decode_symbol(bytes(raw))
         if not symbol.strip():  # not cached: a bad read must not stick for the run
             raise SymbolUnreadable(f"the symbol() of {asset} on {chain}")
         _symbol_cache[key] = symbol

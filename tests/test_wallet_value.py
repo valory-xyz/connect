@@ -19,8 +19,8 @@
 
 """Tests for the Agent Wallet figure and the token reads it shares."""
 
-import threading
 import json
+import threading
 import typing as t
 from decimal import Decimal
 from pathlib import Path

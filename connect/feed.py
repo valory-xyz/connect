@@ -71,12 +71,11 @@ EVENT_KIND: FeedKind = "event"
 MESSAGE_KIND: FeedKind = "message"
 USER_ROLE = "user"
 AGENT_ROLE = "agent"
-# a keyed card's key (an action id, tx_key, mech_key), kept on its line so a
-# restart still drops a repeat
+# a card key (action id, tx_key, mech_key) on its line: a restart still drops a repeat
 KEY_FIELD = "card_key"
 # how much of the feed's end `recent` reads at a time, back from the newest line
 TAIL_BLOCK_BYTES = 64 * 1024
-# how many of the newest action keys are kept, and read back at start
+# how many of the newest card keys are kept, and read back at start
 MAX_SEEN_KEYS = 4096
 
 
@@ -296,7 +295,7 @@ class Feed:
             return int(time.time())
 
     def _read_keys(self) -> int:
-        """Remember the file's newest action keys; return its highest id; OSError if unreadable."""
+        """Remember the file's newest card keys; return its highest id; OSError if unreadable."""
         last = 0
         self._seen.clear()
         for entry in self._entries():
@@ -374,8 +373,10 @@ class Feed:
         reason: list[FeedEventField] = (
             [] if failure is None else [{"label": REASON_LABEL, "value": failure}]
         )
-        problems = [p for p in map(field_problem, [*fields, *reason]) if p]
-        problems.append(labels_problem([f["label"] for f in [*fields, *reason]]))
+        problems = [
+            *map(field_problem, [*fields, *reason]),
+            labels_problem([f["label"] for f in [*fields, *reason]]),
+        ]
         problem = next((p for p in problems if p), None)
         if problem:
             raise ValueError(problem)

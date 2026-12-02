@@ -76,9 +76,7 @@ class Unread(str):
     """The wait's last receipt read failed: its failure, as cause_of words it."""
 
 
-def read_settlement(
-    signer: Signer, chain: str, tx_hash: str
-) -> Pending | Receipted:
+def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Pending | Receipted:
     """Read a transaction's receipt once: pending until it is mined; a read error raises."""
     try:
         receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
