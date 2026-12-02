@@ -148,7 +148,7 @@ def token_symbol(w3: Web3, asset: str, chain: str) -> str:
     if key not in _symbol_cache:
         try:
             symbol = str(_token(w3, asset).functions.symbol().call())
-        except BadFunctionCallOutput:  # not an ABI string: bytes32, as MKR answers
+        except BadFunctionCallOutput:  # not an ABI string: see decode_symbol
             raw = w3.eth.call(
                 {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
             )
@@ -189,7 +189,7 @@ def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, 
 
 
 def ui_multipliers(w3: Web3, tokens: t.Sequence[str]) -> dict[str, int]:
-    """Return each Stock Token's `uiMultiplier()`, 1e18-scaled; failed reads left out."""
+    """Return each token's `uiMultiplier()` (UI_MULTIPLIER_SCALE); failures left out."""
     return _uint_calls(w3, tokens, UI_MULTIPLIER_SELECTOR)
 
 

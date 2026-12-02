@@ -332,11 +332,7 @@ class Feed:
         key: str | None = None,
         failure: str | None = None,
     ) -> dict | None:
-        """Write one card as `event` does; a write failure is logged, not raised.
-
-        A blank `failure` reads `UNKNOWN_FAILURE`: the action already stands,
-        so a card's missing reason must not replace its real error.
-        """
+        """Write one card as `event` does (a blank `failure` is UNKNOWN_FAILURE); never raise."""
         if failure is not None and not failure.strip():
             failure = UNKNOWN_FAILURE
         try:

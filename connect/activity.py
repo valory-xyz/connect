@@ -129,11 +129,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
     def recent_actions(
         self, exclude_tool: str, limit: int = RECENT_ACTIONS_LIMIT
     ) -> list[dict] | None:
-        """Return the newest sessions, transactions and mech requests, oldest first, or None.
-
-        Just after a rotation the current log is short, so the rotated one's
-        tail is read before it.
-        """
+        """Return the newest sessions, sends and mech requests, the rotated log's too."""
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
             # under the lock: an open handle would block a rotation on Windows

@@ -411,7 +411,7 @@ def test_a_token_s_terms_are_read_only_after_its_send(
         return t.cast(Settled, {"tx_hash": TX, "status": "mined"})
 
     fake_w3.eth.contract = contract  # type: ignore[attr-defined]
-    token = "0x" + "45" * 20  # read by no other test, so never cached
+    token = "0x" + "45" * 20  # the caches start empty: nothing was read before
     cards.track_transfer(
         "testchain",
         token,

@@ -324,11 +324,7 @@ def _positive(raw: t.Any, what: str) -> Decimal:
 
 
 def _registry_tokens(document: t.Any, chain_id: int) -> list[StockToken]:
-    """Return each Stock Token the registry lists on `chain_id`, once per address.
-
-    An unusable listing is skipped and counted, so one bad entry costs only its
-    own token; a registry with listings but none usable is no registry.
-    """
+    """Return each usable Stock Token the registry lists on `chain_id`, once per address."""
     assets = document.get("assets") if isinstance(document, dict) else None
     if not isinstance(assets, list):
         raise Unreadable("the Stock Token registry")

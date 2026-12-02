@@ -208,11 +208,7 @@ class FeedCards:
         action_id: str | None,
         send: t.Callable[[], Settled],
     ) -> Settled:
-        """Run `send`, the safe's settled call; card a plain transfer not under an action.
-
-        The token's decimals and symbol are read only after the send: a slow
-        token delays its card, never the signed send.
-        """
+        """Run `send`; card a plain transfer not under an action, its token read after."""
         transfer = (
             None if action_id is not None else plain_transfer(target, value, data)
         )
@@ -245,11 +241,7 @@ class FeedCards:
         tx_hash: str,
         status: ReceiptStatus | None,
     ) -> None:
-        """Card a broadcast transfer once it settles: mined, reverted, or watched.
-
-        `fields` runs where the card is written: on the watcher for a send
-        nobody waited on, so its token reads never hold the caller.
-        """
+        """Card a broadcast transfer once it settles; `fields` runs where it is written."""
         if status in ("mined", "reverted"):
             self._settled(chain, fields(), tx_hash, status == "mined")
             return
@@ -344,11 +336,7 @@ class FeedCards:
     def offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
-        """Card a session's mech request from the report it was answered with.
-
-        Keyed by its request id: a replay that collects an answer its first
-        card lacked writes that answer once, without the payment again.
-        """
+        """Card a session's mech request; a replay carding its late answer once."""
         ids = report.get("request_ids") or []
         answer = _answer(report)
         key = mech_key(ids[0], answered=answer != NO_ANSWER) if ids else None

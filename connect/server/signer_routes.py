@@ -113,7 +113,8 @@ def _dispatch(  # pylint: disable=too-many-arguments
     meaning the two endpoints deliberately keep distinct. A value-capped
     token's intent is `intent.Capped`: no position may leave under it.
     `replay_only` is set for a retry whose draw was spared (`_authorize`).
-    With `cards` (the safe's sends), a plain transfer is carded in the feed.
+    With `cards` (the safe's sends), a plain transfer sent with no `action_id`
+    is carded in the feed; one under an action is the skill's to report.
     """
     state = request.app.state
     intent = state.grants.intent_for(request_token(request), body.intent)

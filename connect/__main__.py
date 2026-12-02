@@ -224,8 +224,7 @@ def chat_mech(chain: str | None, mech: str | None) -> ChatMech | None:
         return None
     cap = CHAT_MECH_MAX_PAYMENT.get((chain, mech.lower()))
     if cap is None:
-        # an override's cap in another mech's asset would be no cap at all;
-        # an error, as the chat then stays off for the whole run
+        # an error: the chat stays off for the whole run
         logging.getLogger("agent").error(
             "the chat is off: chat mech %s on %s has no CHAT_MECH_MAX_PAYMENT "
             "(an OCB_CHAT_MECH_%s override has no known cap)",

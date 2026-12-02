@@ -235,8 +235,7 @@ def test_an_answer_out_of_format_is_logged_without_its_text(
         (json.dumps({"reply": "Ok", "action": "yes"}), "Ok", None),
         (json.dumps({"reply": 5}), '{"reply": 5}', None),
         (json.dumps({"action": None}), '{"action": null}', None),
-        # named: pytest puts a test's id in an environment variable, which
-        # Windows caps at 32767 characters
+        # named: Windows caps the env var pytest puts a test's id in at 32767
         pytest.param("[" * 100000, "[" * 100000, None, id="nested-past-recursion"),
     ],
 )

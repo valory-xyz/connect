@@ -116,7 +116,7 @@ class ChatMechDefault(t.NamedTuple):
     """A chain's chat mech, and the most one Pearl chat message may pay it."""
 
     mech: str
-    # base units of this mech's payment asset, 10x its price when set
+    # base units of this mech's payment asset, 10x its price when the cap was chosen
     max_payment: int
 
 
@@ -139,9 +139,7 @@ CHAT_MECHS: dict[str, ChatMechDefault] = {
 OCB_CHAT_MECHS: dict[str, str | None] = {
     chain: default.mech for chain, default in CHAT_MECHS.items()
 }
-# a chat mech's cap, by (chain, lowercase address): a cap is in that chain's
-# payment asset, so an OCB_CHAT_MECH_<CHAIN> override, even another chain's
-# shipped mech, has none
+# a chat mech's cap by (chain, lowercase address), in that chain's payment asset
 CHAT_MECH_MAX_PAYMENT: dict[tuple[str, str], int] = {
     (chain, default.mech.lower()): default.max_payment
     for chain, default in CHAT_MECHS.items()
