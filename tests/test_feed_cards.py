@@ -876,6 +876,26 @@ def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
     assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
 
 
+def test_the_report_s_mech_and_chain_win_over_the_session_s(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The card names the mech the server picked and paid, on the chain it paid on."""
+    cards.track_offchain_request(
+        tool="prediction",
+        chain="testchain",
+        mech=TOKEN,
+        request=lambda: {
+            "chain": "gnosis",
+            "mech": RECIPIENT,
+            "payment": 2 * 10**16,
+            "payment_info": {"type": "native"},
+        },
+    )
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
+    assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
+
+
 def test_a_request_with_no_chain_known_is_paid_in_base_units(
     cards: FeedCards, store_path: Path
 ) -> None:

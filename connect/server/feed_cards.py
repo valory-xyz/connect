@@ -47,7 +47,6 @@ from connect.signer_errors import (
     ReplayRefused,
     SendUnknown,
     SignerError,
-    cause_of,
     logged_cause,
 )
 from connect.wallet import NATIVE_DECIMALS
@@ -200,7 +199,7 @@ class FeedCards:
             return display_amount(wallet.scaled(amount, decimals), shown)
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(
-                "could not read token %s on %s: %s", token, chain, cause_of(e)
+                "could not read token %s on %s: %s", token, chain, logged_cause(e)
             )
             return unread
 
