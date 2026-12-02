@@ -102,13 +102,13 @@ class _Bounded:
         self._freed = False
         self.late = False
 
-    def release(self, late: asyncio.Future | None = None) -> None:
-        """Free the chat once, whichever side gets here first; log a `late` outcome."""
+    def release(self, done: asyncio.Future | None = None) -> None:
+        """Free the chat once, whichever side gets here first; log a late turn's `done`."""
         if self._freed:
             return
         self._freed = True
-        if late is not None:
-            self._log_late(late)
+        if done is not None:
+            self._log_late(done)
         self._agent.end()
 
     def _finished(self, done: asyncio.Future) -> None:

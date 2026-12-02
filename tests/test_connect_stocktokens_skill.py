@@ -2229,7 +2229,7 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
     assert signer.sent == []
 
 
-def test_a_sell_reports_the_usdg_it_was_quoted(
+def test_a_sell_reports_the_shares_it_sold(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Sold a Stock Token, with the shares sold and never a value or profit."""

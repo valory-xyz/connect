@@ -259,14 +259,10 @@ def _run_plan(
         return 0
     buying = token_in == USDG
     title = TITLE_BOUGHT if buying else TITLE_SOLD
-    amount_field: evm.FeedField = (
-        {"label": "Amount", "value": f"{args.usdg:,.2f} USDG"}
-        if buying
-        else {"label": "Amount", "value": f"{args.shares:,.4f} {args.symbol}"}
-    )
+    amount = f"{args.usdg:,.2f} USDG" if buying else f"{args.shares:,.4f} {args.symbol}"
     fields: list[evm.FeedField] = [
         {"label": "Token", "value": args.symbol},
-        amount_field,
+        {"label": "Amount", "value": amount},
     ]
     # the approvals and the swap are one trade: one card, and no Sent funds
     with signer.action("stocktokens") as action:

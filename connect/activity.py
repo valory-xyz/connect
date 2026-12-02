@@ -170,8 +170,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
     def minutes_per_run(self) -> int:
         """Return the minutes per run in effect: Pearl's unsaved change, else the file's."""
         with self._lock:
-            if not self._unsaved_target:
-                self._adopt_stored_target()
+            self._adopt_stored_target()
             return self._run_goal.target
 
     def set_minutes_per_run(self, minutes: int) -> int:
@@ -183,8 +182,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         """
         check_target(minutes)
         with self._lock:
-            if not self._unsaved_target:
-                self._adopt_stored_target()
+            self._adopt_stored_target()
             previous = self._run_goal.target
             self._run_goal.set_target(minutes)
             # until it reaches the disk, the file's older value must not win
@@ -237,6 +235,8 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return None
 
     def _adopt_stored_target(self) -> None:
+        if self._unsaved_target:  # Pearl's change wins until it reaches the disk
+            return
         stored = self._stored_target()
         current = self._run_goal.target
         restoring, self._first_read_back = self._first_read_back, False
@@ -249,8 +249,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         self._audit_target_change(kind, current, stored)
 
     def _write_performance(self) -> None:
-        if not self._unsaved_target:
-            self._adopt_stored_target()
+        self._adopt_stored_target()
         payload = {
             "timestamp": int(time.time()),
             "metrics": self._metrics(),
@@ -265,6 +264,16 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         self._unsaved_target = False
 
 
+def chat_time(stamp: object) -> str | None:
+    """Return a unix stamp as the chat reads times, or None for one that is not a time."""
+    if isinstance(stamp, bool) or not isinstance(stamp, int):
+        return None
+    try:
+        return time.strftime(TIME_FORMAT, time.gmtime(stamp))
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _chat_visible(line: str, exclude_tool: str) -> dict | None:
     """Return one log line as the chat may see it, or None for any other or bad line."""
     try:
@@ -272,22 +281,13 @@ def _chat_visible(line: str, exclude_tool: str) -> dict | None:
         kind = entry.get("kind")
         if kind not in CHAT_VISIBLE_KINDS or entry.get("tool") == exclude_tool:
             return None
-        stamp = entry.get("timestamp")
-        if isinstance(stamp, bool) or not isinstance(stamp, int):
-            return None
-        action = {
-            "at": time.strftime(TIME_FORMAT, time.gmtime(stamp)),
-            "what": CHAT_VISIBLE_KINDS[kind],
-        }
-    except (
-        ValueError,
-        TypeError,
-        RecursionError,
-        AttributeError,
-        OverflowError,
-        OSError,
-    ):
+        at = chat_time(entry.get("timestamp"))
+        what = CHAT_VISIBLE_KINDS[kind]
+    except (ValueError, TypeError, RecursionError, AttributeError):
         return None
+    if at is None:
+        return None
+    action = {"at": at, "what": what}
     for key in ("chain", "harness", "tool"):
         if isinstance(entry.get(key), str):
             action[key] = entry[key]

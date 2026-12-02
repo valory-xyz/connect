@@ -439,6 +439,7 @@ class Workspace:
         """
         if harness in INSTALLED_HARNESSES:
             return self._open_ocb()
+        typed = typed_prompt(prompt) or FIRST_PROMPT  # once, for every link tried
         order = [harness]
         if fallback:
             order += [
@@ -451,7 +452,7 @@ class Workspace:
                 opened = _resolves(command) and _open_terminal(self.path, command)
             else:
                 # only order[0] can be unknown
-                url = self.deep_link(candidate, typed_prompt(prompt) or FIRST_PROMPT)
+                url = self.deep_link(candidate, typed)
                 via = url.split("?", maxsplit=1)[0]
                 opened = _open_url(url, self.path)
             if not opened:

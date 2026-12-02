@@ -148,10 +148,7 @@ class FeedCards:
     ) -> list[FeedEventField] | None:
         """Return a plain transfer's To and Amount, or None for any other call."""
         if not calldata_hex(data) and value > 0:
-            shown = display_amount(
-                wallet.scaled(value, NATIVE_DECIMALS), _native_symbol(chain)
-            )
-            return _transfer(target, shown)
+            return _transfer(target, _native_amount(chain, value))
         transfer = None if value else decode_transfer(data)
         if transfer is None:
             return None
@@ -214,6 +211,7 @@ class FeedCards:
         if status in ("mined", "reverted"):
             self._settled(chain, fields, tx_hash, status == "mined")
             return
+
         def dropped(watch: Future) -> None:
             if watch.cancelled():
                 logger.warning(
@@ -307,9 +305,7 @@ class FeedCards:
         if asset is None or chain is None:
             return f"{amount} base units"
         if asset == "native":
-            return display_amount(
-                wallet.scaled(amount, NATIVE_DECIMALS), _native_symbol(chain)
-            )
+            return _native_amount(chain, amount)
         return self._token_amount(chain, asset, amount)
 
     def offchain_request_failed(self, mech: str | None, reason: str) -> None:
@@ -364,6 +360,10 @@ def _cut(text: str) -> str:
         if len(text) <= MAX_CARD_TEXT_CHARS
         else text[: MAX_CARD_TEXT_CHARS - 3] + "..."
     )
+
+
+def _native_amount(chain: str | None, wei: int) -> str:
+    return display_amount(wallet.scaled(wei, NATIVE_DECIMALS), _native_symbol(chain))
 
 
 def _native_symbol(chain: str | None) -> str:

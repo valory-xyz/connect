@@ -28,7 +28,7 @@ import time
 import typing as t
 from collections import deque
 
-from connect.activity import TIME_FORMAT
+from connect.activity import chat_time
 from connect.feed import EVENT_KIND, MESSAGE_KIND, USER_ROLE
 from connect.launch_errors import NotOpened, WorkspaceNotReady
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
@@ -333,17 +333,9 @@ class ChatState(PearlState, t.Protocol):  # pylint: disable=too-few-public-metho
 
 def _card_view(card: dict) -> dict | None:
     """Return a feed card as the chat sees it; None for a line it cannot read."""
-    stamp = card.get("ts")
+    at = chat_time(card.get("ts"))
     fields = card.get("fields")
-    if (
-        isinstance(stamp, bool)
-        or not isinstance(stamp, int)
-        or not isinstance(fields, list)
-    ):
-        return None
-    try:
-        at = time.strftime(TIME_FORMAT, time.gmtime(stamp))
-    except (OverflowError, OSError, ValueError):
+    if at is None or not isinstance(fields, list):
         return None
     return {
         "at": at,
@@ -374,7 +366,7 @@ def chat_context(state: ChatState) -> dict:
             for h in state.valuer.holdings()
             if h.amount
         ],
-        "now": time.strftime(TIME_FORMAT, time.gmtime()),
+        "now": chat_time(int(time.time())),
         "feed": [view for view in map(_card_view, cards) if view is not None],
         "other_activity": state.activity.recent_actions(exclude_tool=CHAT_TOOL),
     }

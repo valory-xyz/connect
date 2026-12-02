@@ -667,6 +667,18 @@ def test_a_job_submitted_as_the_pool_shuts_down_is_cancelled_not_stranded() -> N
     assert raced.cancelled()
 
 
+def answer_reads(answers: list) -> t.Callable[[object], dict]:
+    """Answer each receipt read with the next answer, raising the errors."""
+
+    def read(tx_hash: object) -> dict:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return read
+
+
 def test_a_transient_read_error_keeps_the_watch_going(
     cards: FeedCards,
     store_path: Path,
@@ -681,14 +693,7 @@ def test_a_transient_read_error_keeps_the_watch_going(
         ConnectionError("again"),
         {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []},
     ]
-
-    def read(tx_hash: object) -> dict:
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", answer_reads(answers))
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
@@ -711,14 +716,7 @@ def test_a_transfer_not_yet_mined_is_no_read_error(
         TransactionNotFound("not mined yet"),
         {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []},
     ]
-
-    def read(tx_hash: object) -> dict:
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", answer_reads(answers))
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )

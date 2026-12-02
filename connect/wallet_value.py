@@ -340,23 +340,17 @@ def _reference_mid(symbol: str, document: t.Any) -> Decimal:
 
 def header_metrics(count: LifetimeCount, valuer: WalletValuer) -> list[dict]:
     """Return the header's two figures, each only once it is known."""
-    metrics = []
     transactions = count.value
-    if transactions is not None:
-        metrics.append(
-            {
-                "name": TRANSACTIONS_METRIC,
-                "value": str(transactions),
-                "description": TRANSACTIONS_DESCRIPTION,
-            }
-        )
-    usd = valuer.figure()
-    if usd is not None:
-        metrics.append(
-            {
-                "name": AGENT_WALLET_METRIC,
-                "value": usd,
-                "description": AGENT_WALLET_DESCRIPTION,
-            }
-        )
-    return metrics
+    rows = (
+        (
+            TRANSACTIONS_METRIC,
+            None if transactions is None else str(transactions),
+            TRANSACTIONS_DESCRIPTION,
+        ),
+        (AGENT_WALLET_METRIC, valuer.figure(), AGENT_WALLET_DESCRIPTION),
+    )
+    return [
+        {"name": name, "value": value, "description": description}
+        for name, value, description in rows
+        if value is not None
+    ]

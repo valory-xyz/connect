@@ -5105,7 +5105,6 @@ def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
     if carded:
         (card,) = clob.reports
         assert card["failed"] is True
-        assert card["reason"] in (trade.NOT_PLACED, trade.REFUSED)
         assert card["reason"] == reasons[command[0]]
     else:
         assert not clob.reports
