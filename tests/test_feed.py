@@ -31,12 +31,14 @@ import pytest
 from connect import feed as feed_module
 from connect.feed import (
     Counted,
+    EVENT_KIND,
     FEED_FILE,
     Feed,
     FeedEventField,
     FeedWriteError,
     LIFETIME_COUNT_FILE,
     LifetimeCount,
+    MESSAGE_KIND,
     REASON_LABEL,
     TITLE_BOUGHT,
     TITLE_SENT,
@@ -249,19 +251,22 @@ def test_an_unreadable_feed_is_logged_when_read(
     """recent() reports a feed it cannot read instead of hiding it."""
     feed = Feed(store_path, seeded(store_path))
     (store_path / FEED_FILE).mkdir()
-    assert feed.recent(3) is None  # not an empty feed
+    assert feed.recent(3, EVENT_KIND) is None  # not an empty feed
     assert "could not read feed.jsonl" in caplog.text
 
 
 def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> None:
     """Junk lines are skipped and a missing feed is empty."""
     feed = Feed(store_path, seeded(store_path))
-    assert feed.recent(2) == []
+    assert feed.recent(2, EVENT_KIND) == []
     for name in ("a", "b", "c"):
         feed.event(name, [])
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
         f.write("junk\n[1]\n")
-    assert [e["title"] for e in feed.recent(2) or []] == ["b", "c"]
+    for turn in range(3):  # chat lines after the cards never crowd them out
+        feed.exchange("hi", f"c{turn}", "hello")
+    assert [e["title"] for e in feed.recent(2, EVENT_KIND) or []] == ["b", "c"]
+    assert [e["text"] for e in feed.recent(1, MESSAGE_KIND) or []] == ["hello"]
 
 
 def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> None:

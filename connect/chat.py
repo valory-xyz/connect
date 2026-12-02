@@ -352,10 +352,7 @@ def _card_view(card: dict) -> dict | None:
 def chat_context(state: ChatState) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
-    entries = state.feed.recent(MAX_FEED_CARDS)
-    cards = (
-        None if entries is None else [e for e in entries if e.get("kind") == EVENT_KIND]
-    )
+    cards = state.feed.recent(MAX_FEED_CARDS, EVENT_KIND)
     actions = state.activity.recent_actions(exclude_tool=CHAT_TOOL)
     mech = state.chat.mech
     return {
@@ -389,11 +386,7 @@ def ask(state: ChatState, text: str) -> Reply:
     if not budget.admit():
         logger.warning("chat message refused: the daily message budget is spent")
         raise ChatFailed(LIMITED)
-    history = [
-        e
-        for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES) or []
-        if e.get("kind") == MESSAGE_KIND
-    ]
+    history = state.feed.recent(MAX_HISTORY_MESSAGES, MESSAGE_KIND) or []
     prompt = build_prompt(chat_context(state), history, text)
     try:
         payload = state.mech.request(

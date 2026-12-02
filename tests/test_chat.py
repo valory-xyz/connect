@@ -933,7 +933,7 @@ def test_a_record_it_cannot_read_is_unavailable_not_empty(
 ) -> None:
     """An unreadable feed or log is said to be so: the model must not read "nothing"."""
     state = client.app.state  # type: ignore[attr-defined]
-    monkeypatch.setattr(state.feed, "recent", lambda limit: None)
+    monkeypatch.setattr(state.feed, "recent", lambda limit, kind: None)
     monkeypatch.setattr(state.activity, "recent_actions", lambda exclude_tool: None)
     fake_mech.answers.append(answer("ok"))
     assert say(client, "what did you do?").status_code == 200

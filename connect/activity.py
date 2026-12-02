@@ -92,6 +92,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
     def __init__(self, store_path: Path, run_goal: RunGoal | None = None) -> None:
         """Initialize."""
         self._path = store_path / ACTIVITY_LOG_FILE
+        self._rotated = self._path.with_suffix(".jsonl.1")
         self._performance_path = store_path / PERFORMANCE_FILE
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
         self._metrics: t.Callable[[], list[Metric]] = list
@@ -130,17 +131,19 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
     def recent_actions(
         self, exclude_tool: str, limit: int = RECENT_ACTIONS_LIMIT
     ) -> list[dict] | None:
-        """Return the newest sessions, transactions and mech requests, oldest first, or None."""
+        """Return the newest sessions, transactions and mech requests, oldest first, or None.
+
+        Just after a rotation the current log is short, so the rotated one's
+        tail is read before it.
+        """
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
             # under the lock: an open handle would block a rotation on Windows
-            with (
-                self._lock,
-                self._path.open("r", encoding="utf-8", errors="replace") as f,
-            ):
-                lines.extend(f)
-        except FileNotFoundError:
-            return []
+            with self._lock:
+                current = _tail(self._path)
+                if len(current) < RECENT_SCAN_LINES:
+                    lines.extend(_tail(self._rotated))
+                lines.extend(current)
         except OSError:
             logger.exception("could not read %s", ACTIVITY_LOG_FILE)
             return None
@@ -153,7 +156,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
 
     def _append(self, entry: dict) -> None:
         if self._path.exists() and self._path.stat().st_size > MAX_LOG_BYTES:
-            self._path.replace(self._path.with_suffix(".jsonl.1"))
+            self._path.replace(self._rotated)
         with self._path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
 
@@ -279,6 +282,15 @@ def chat_time(stamp: object) -> str | None:
         return time.strftime(CHAT_TIME_FORMAT, time.gmtime(stamp))
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _tail(path: Path) -> deque[str]:
+    """Return a log's newest RECENT_SCAN_LINES lines; none for a missing log."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            return deque(f, maxlen=RECENT_SCAN_LINES)
+    except FileNotFoundError:
+        return deque()
 
 
 def _chat_visible(line: str, exclude_tool: str) -> dict | None:

@@ -373,11 +373,11 @@ class Feed:
             self._append(message, answer)
         return message, answer
 
-    def recent(self, limit: int) -> list[dict] | None:
-        """Return the newest `limit` entries, oldest first; None if unreadable."""
+    def recent(self, limit: int, kind: str) -> list[dict] | None:
+        """Return the newest `limit` entries of `kind`, oldest first; None if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:
-            lines.extend(self._entries())
+            lines.extend(e for e in self._entries() if e.get("kind") == kind)
         except OSError:
             logger.exception("could not read %s", FEED_FILE)
             return None

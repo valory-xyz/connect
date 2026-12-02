@@ -2376,6 +2376,23 @@ class TestRecentActions:
         assert activity.recent_actions("chat")
         assert held == [True]
 
+    def test_a_rotation_does_not_hide_the_actions_before_it(
+        self, store_path: Path, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Just rotated, the short new log is read after the rotated one's tail."""
+        activity.record("transaction", chain="testchain")
+        monkeypatch.setattr(activity_module, "MAX_LOG_BYTES", 0)
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        assert (store_path / "activity_log.jsonl.1").exists()
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
+            "on-chain transaction",
+            "session started",
+        ]
+        monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 1)
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
+            "session started"
+        ]  # a full current log needs no older one
+
     def test_only_the_newest_lines_are_scanned(
         self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
     ) -> None:
