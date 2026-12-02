@@ -63,6 +63,7 @@ LABEL_LIMIT = 60
 VALUE_LIMIT = 300
 REASON_LIMIT = 500
 URL_LIMIT = 500
+FIELDS_LIMIT = 12
 # what stands in for what the feed refuses blank; feed.UNKNOWN_FAILURE's words
 UNKNOWN_REASON = "Unknown error"
 BLANK_VALUE = "Unknown"
@@ -333,7 +334,7 @@ class SignerClient:
         payload: dict = {
             "action_id": action_id,
             "title": title,
-            "fields": [_clipped(field) for field in fields],
+            "fields": [_clipped(field) for field in fields[:FIELDS_LIMIT]],
         }
         if failure is not None:
             # the server takes no blank reason

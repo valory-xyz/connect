@@ -596,6 +596,16 @@ def test_a_skill_may_report_only_trades_with_safe_links(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(("count", "status"), [(12, 200), (13, 422)])
+def test_a_report_carries_at_most_twelve_fields(
+    client: TestClient, count: int, status: int
+) -> None:
+    """MAX_REPORT_FIELDS is the line Pearl's card is held to."""
+    fields = [{"label": f"F{i}", "value": "x"} for i in range(count)]
+    response = client.post("/feed-event", json=report(fields=fields), headers=AUTH)
+    assert response.status_code == status
+
+
 def test_a_trade_report_needs_a_trading_token(
     client: TestClient, store_path: Path
 ) -> None:

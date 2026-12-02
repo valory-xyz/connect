@@ -644,6 +644,18 @@ def test_an_action_s_card_is_reported_under_its_own_id(monkeypatch) -> None:
     assert (posted[0]["action_id"], posted[0]["reason"]) == (action.id, "slippage")
 
 
+def test_a_report_sends_no_more_fields_than_the_feed_takes(monkeypatch) -> None:
+    """Past FIELDS_LIMIT the whole card would be refused: the extra fields go."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
+    posted: list = []
+    monkeypatch.setattr(
+        client, "_post", lambda path, payload: posted.append(payload) or {"written": 1}
+    )
+    fields = [{"label": f"F{i}", "value": "x"} for i in range(15)]
+    assert client.report_action("t1", "Opened a position", fields)
+    assert [f["label"] for f in posted[0]["fields"]] == [f"F{i}" for i in range(12)]
+
+
 def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
     monkeypatch, capsys
 ) -> None:
@@ -764,6 +776,7 @@ def test_the_client_s_limits_are_the_server_s() -> None:
     assert field["url"]["anyOf"][0]["maxLength"] == signer_client.URL_LIMIT
     reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
     assert reason == signer_client.REASON_LIMIT
+    assert shape["properties"]["fields"]["maxItems"] == signer_client.FIELDS_LIMIT
     # the server takes no blank label or value: the client never sends one
     assert field["label"]["minLength"] == field["value"]["minLength"] == 1
     assert signer_client.UNKNOWN_REASON == UNKNOWN_FAILURE
