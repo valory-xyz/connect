@@ -628,7 +628,6 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     The two send tools differ only in which signer method acts and what its
     address means (EOA recipient vs. the safe's call target); everything else —
     the value guard, the worker-thread offload, the settle — is shared here.
-    With `cards` (the safe's sends), a plain transfer is carded in the feed.
     """
     try:
         amount = parse_amount(value)

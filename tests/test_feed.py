@@ -427,7 +427,7 @@ def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
 
 
 class ShortWrites:
-    """write(2) on a filling disk: the first call writes half and returns its count."""
+    """A short write(2): half, then a full disk or the rest."""
 
     def __init__(self, then_full: bool) -> None:
         """Initialize; with `then_full` the next call fails, else it writes the rest."""

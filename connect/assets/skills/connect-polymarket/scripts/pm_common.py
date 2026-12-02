@@ -257,8 +257,7 @@ DEFAULT_RELAYER_PROXY_URL = "https://mpp.valory.xyz"
 
 HTTP_TIMEOUT = 30
 
-# Re-export the sibling client's error, card field and send outcomes, so the
-# scripts read them from here without reaching into signer_client.
+# re-exported so the scripts never reach into signer_client
 ConnectError = signer_client.SignerRequestError
 FeedField = signer_client.FeedField
 send_outcome = signer_client.send_outcome

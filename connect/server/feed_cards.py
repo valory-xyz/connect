@@ -206,7 +206,9 @@ class FeedCards:
         The token's decimals and symbol are read only after the send: a slow
         token delays its card, never the signed send.
         """
-        transfer = None if action_id is not None else plain_transfer(target, value, data)
+        transfer = (
+            None if action_id is not None else plain_transfer(target, value, data)
+        )
         if transfer is None:
             return send()
         try:

@@ -115,7 +115,6 @@ Context:
 """
 
 
-# what the chat is told of a record it could not read
 UNREADABLE = "unavailable: could not be read"
 
 
@@ -367,8 +366,7 @@ def chat_context(state: ChatState) -> dict:
             if h.amount
         ],
         "now": chat_time(int(time.time())),
-        # an unreadable record is not an empty one: the model must not say
-        # nothing happened
+        # unreadable is not empty: the model must not say nothing happened
         "feed": (
             UNREADABLE
             if cards is None

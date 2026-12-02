@@ -155,7 +155,12 @@ from connect.settings import (
     token_approve_targets,
 )
 from connect.signer import Signer, SignerError, _ChainState
-from connect.signer_errors import SEND_FAILED, SendUnknown, TopUpBudgetSpent, cause_chain
+from connect.signer_errors import (
+    SEND_FAILED,
+    SendUnknown,
+    TopUpBudgetSpent,
+    cause_chain,
+)
 
 from tests.conftest import (
     FakeW3,

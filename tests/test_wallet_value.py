@@ -381,7 +381,9 @@ def test_a_malformed_listing_costs_only_its_own_token(
     signer, config = make_signer(account, store_path, {"robinhood": w3})
     fetch = Fetch(
         {
-            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA), ("NVDA", "0xnot-an-address")),
+            ROBINHOOD_ASSETS_URL: registry(
+                ("TSLA", TSLA), ("NVDA", "0xnot-an-address")
+            ),
             "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "10", "10"),
         }
     )
@@ -855,7 +857,7 @@ def test_a_stock_price_is_fetched_again_only_after_its_ttl(
     now[0] = wallet_value.PRICE_TTL_SECONDS - 1
     valuer.refresh()
     assert fetch.calls.count(price_url) == 1
-    now[0] = wallet_value.PRICE_TTL_SECONDS  # the boundary itself: stale
+    now[0] = wallet_value.PRICE_TTL_SECONDS
     valuer.refresh()
     assert fetch.calls.count(price_url) == 2
 

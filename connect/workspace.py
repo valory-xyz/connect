@@ -432,7 +432,8 @@ class Workspace:
         `prompt` replaces a deep link's opening question; a terminal opens without it.
 
         :raises ValueError: on an unknown harness, OCB on a chain without a
-            chat mech, or a prompt over MAX_PROMPT_CHARS;
+            chat mech, or a prompt over MAX_PROMPT_CHARS for a deep link
+            (OCB opens without one, so never reads it);
         :raises LaunchError: when none of the harnesses tried would open —
             NoneOpened once every one was tried as a fallback, InstallError or
             OcbLaunchError for OCB.

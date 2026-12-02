@@ -226,7 +226,7 @@ class Feed:
         try:
             f = self._path.open("r", encoding="utf-8", errors="replace")
         except FileNotFoundError:
-            return  # a fresh store: nothing written yet
+            return
         with f:
             for line in f:
                 entry = _parse_line(line)
@@ -256,9 +256,7 @@ class Feed:
         """Append `entries` as whole lines; FeedWriteError, logged, if the disk refused."""
         data = "".join(json.dumps(e) + "\n" for e in entries).encode("utf-8")
         try:
-            # read-write to see the last byte; O_APPEND still writes at the end.
-            # Windows opens a descriptor in text mode unless told otherwise,
-            # which would turn each "\n" into "\r\n"
+            # read-write to see the last byte; O_BINARY keeps Windows' "\n"
             flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
             fd = os.open(self._path, flags, 0o644)
         except OSError as e:
@@ -271,7 +269,7 @@ class Feed:
                 data = b"\n" + data
             try:
                 written = 0
-                while written < len(data):  # unbuffered: nothing is left to flush
+                while written < len(data):  # a short write is finished, not torn
                     written += os.write(fd, data[written:])
             except OSError:
                 # a torn line would swallow the next append's: cut it off

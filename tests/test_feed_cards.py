@@ -140,7 +140,7 @@ def test_a_native_transfer_is_one_sent_funds_card(
         {"label": "Amount", "value": "0.5 native"},
     ]
     assert card["fields"][2]["label"] == "Transaction"
-    assert "url" not in card["fields"][2]  # testchain has no explorer
+    assert "url" not in card["fields"][2]
 
 
 def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
@@ -338,7 +338,7 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
         )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][-1]["value"] == "rule 'x': refused"
-    cards.send_failed([], "reverted: " + "r" * 400)  # a contract's own string
+    cards.send_failed([], "reverted: " + "r" * 400)
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
@@ -840,7 +840,7 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     with pytest.raises(RuntimeError):
         pool.submit(done.set)
     joined = DaemonPool(1)
-    joined.shutdown(wait=True)  # returns once its worker has ended
+    joined.shutdown(wait=True)
     assert not any(
         thread.is_alive() for thread in joined._threads
     )  # pylint: disable=protected-access

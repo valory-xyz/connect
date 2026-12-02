@@ -55,7 +55,6 @@ CHAT_VISIBLE_KINDS = {
     MECH_REQUEST_KIND: "request to a specialized agent",
 }
 RECENT_ACTIONS_LIMIT = 20
-# how the chat is told when something happened
 CHAT_TIME_FORMAT = "%Y-%m-%d %H:%M UTC"
 RECENT_SCAN_LINES = 2000
 # the agent top-up's audit kinds (README, "Agent top-up")
@@ -97,8 +96,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
         self._metrics: t.Callable[[], list[Metric]] = list
         self._first_read_back = True
-        # Pearl set a target the file does not hold yet: until it reaches the
-        # disk, the file's older value must not win
+        # Pearl's target not yet on disk: the file's older value must not win
         self._unsaved_target = False
         self._lock = threading.Lock()
         self._count = 0
