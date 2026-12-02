@@ -127,6 +127,12 @@ def field_problem(field: FeedEventField) -> str | None:
     return None
 
 
+def labels_problem(labels: list[str]) -> str | None:
+    """Name a label two of a card's fields share, or None: a reader keys fields by label."""
+    repeated = next((label for label in labels if labels.count(label) > 1), None)
+    return None if repeated is None else f"two fields are labelled {repeated!r}"
+
+
 class LifetimeCount:
     """max(Safe nonce, the feed's counted cards) when seeded, +1 per successful counted card."""
 
@@ -367,20 +373,23 @@ class Feed:
             [] if failure is None else [{"label": REASON_LABEL, "value": failure}]
         )
         problems = [p for p in map(field_problem, [*fields, *reason]) if p]
-        if problems:
-            raise ValueError(problems[0])
+        problems.append(labels_problem([f["label"] for f in [*fields, *reason]]))
+        problem = next((p for p in problems if p), None)
+        if problem:
+            raise ValueError(problem)
         with self._lock:
             if key is not None and not self._keys_read:
                 self._retry_keys()
             if key is not None and key in self._seen:
                 return None
-            if failure is None:
-                card: dict[str, t.Any] = {"title": title, "fields": list(fields)}
-            else:
-                card = {
-                    "title": FAILED_TITLES.get(title, f"{title} failed"),
-                    "fields": [*fields, *reason],
-                }
+            card: dict[str, t.Any] = {
+                "title": (
+                    title
+                    if failure is None
+                    else FAILED_TITLES.get(title, f"{title} failed")
+                ),
+                "fields": [*fields, *reason],
+            }
             if key is not None:
                 card[KEY_FIELD] = key
             entry = self._entry(EVENT_KIND, card)

@@ -158,6 +158,24 @@ def test_a_repeated_key_writes_one_card_and_counts_once(store_path: Path) -> Non
     assert count.value == 4
 
 
+@pytest.mark.parametrize(
+    ("fields", "failure"),
+    [
+        ([{"label": "Market", "value": "a"}, {"label": "Market", "value": "b"}], None),
+        ([{"label": "Reason", "value": "market closed"}], "slippage"),
+    ],
+    ids=["two-markets", "a-second-reason"],
+)
+def test_a_card_with_a_repeated_label_is_refused(
+    store_path: Path, fields: list[FeedEventField], failure: str | None
+) -> None:
+    """A reader keys fields by label: a second one would be lost from the chat's view."""
+    feed = Feed(store_path, seeded(store_path))
+    with pytest.raises(ValueError, match="two fields are labelled"):
+        feed.event(TITLE_BOUGHT, fields, failure=failure)
+    assert not (store_path / FEED_FILE).exists()
+
+
 def test_only_recent_keys_are_remembered(
     store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,6 +184,7 @@ def test_only_recent_keys_are_remembered(
     feed = Feed(store_path, seeded(store_path))
     for key in ("a", "b", "c"):
         feed.event(TITLE_SETTING, [], key=key)
+    assert feed.event(TITLE_SETTING, [], key="b") is None  # still inside a bound of 2
     assert feed.event(TITLE_SETTING, [], key="a") is not None
     assert feed.event(TITLE_SETTING, [], key="c") is None
 

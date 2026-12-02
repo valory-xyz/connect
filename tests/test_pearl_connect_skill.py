@@ -765,9 +765,8 @@ def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
     field = {"label": "M" * 70, "value": "q" * 400, "url": "https://polymarket.com/x"}
     linked = "https://polymarket.com/" + "s" * (signer_client.URL_LIMIT - 23)
     too_long = {"label": "Market", "value": "x", "url": linked + "s"}
-    client.report_action(
-        "t1", "Opened a position", [field, {**too_long, "url": linked}, too_long]
-    )
+    at_limit = {**too_long, "label": "Event", "url": linked}
+    client.report_action("t1", "Opened a position", [field, at_limit, too_long])
     FeedEventReport.model_validate(posted[0])
     first, kept, dropped = posted[0]["fields"]
     assert first["value"] == "q" * signer_client.VALUE_LIMIT

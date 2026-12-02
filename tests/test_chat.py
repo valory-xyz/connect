@@ -588,6 +588,33 @@ def test_a_trade_card_may_link_its_market(client: TestClient, store_path: Path) 
     assert card["fields"] == [link]
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {
+            "fields": [
+                {"label": "Token", "value": "A"},
+                {"label": "Token", "value": "B"},
+            ]
+        },
+        {
+            "fields": [{"label": "Reason", "value": "market closed"}],
+            "failed": True,
+            "reason": "slippage",
+        },
+    ],
+    ids=["two-tokens", "a-second-reason"],
+)
+def test_a_report_with_a_repeated_label_is_422(
+    client: TestClient, store_path: Path, overrides: dict
+) -> None:
+    """Refused before the feed: a card keyed by label would lose one of them."""
+    response = client.post("/feed-event", json=report(**overrides), headers=AUTH)
+    assert response.status_code == 422
+    assert "two fields are labelled" in response.text
+    assert not feed_on_disk(store_path)
+
+
 def test_a_report_the_feed_cannot_take_is_503_and_can_be_retried(
     client: TestClient, store_path: Path
 ) -> None:
@@ -1384,7 +1411,9 @@ def test_a_reply_without_an_action_is_shown_as_written() -> None:
 def test_prose_after_the_json_answer_is_ignored() -> None:
     """Models often add a closing line; the object is still the answer, action included."""
     completion = (
-        json.dumps({"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": 40}})
+        json.dumps(
+            {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": 40}}
+        )
         + "\n\nLet me know if you need anything else!"
     )
     assert parse_completion(completion) == Reply("Ok", MinutesProposal(40))

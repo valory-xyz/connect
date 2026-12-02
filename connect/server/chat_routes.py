@@ -49,9 +49,11 @@ from connect.feed import (
     FIELD_VALUE_CHARS,
     FeedEventField,
     FeedWriteError,
+    REASON_LABEL,
     TRADE_TITLES,
     action_key,
     field_problem,
+    labels_problem,
 )
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.strict import ActionId, StrictBody
@@ -272,6 +274,10 @@ class FeedEventReport(StrictBody):
     def _reason_exactly_when_failed(self) -> "FeedEventReport":
         if self.failed != bool(self.reason):
             raise ValueError("reason is set exactly when failed is true")
+        reason = [REASON_LABEL] if self.failed else []
+        problem = labels_problem([*(field.label for field in self.fields), *reason])
+        if problem:
+            raise ValueError(problem)
         return self
 
 
