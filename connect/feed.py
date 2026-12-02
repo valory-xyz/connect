@@ -364,14 +364,14 @@ class Feed:
             self._append(message, answer)
         return message, answer
 
-    def recent(self, limit: int) -> list[dict]:
-        """Return the newest `limit` entries, oldest first; none if unreadable."""
+    def recent(self, limit: int) -> list[dict] | None:
+        """Return the newest `limit` entries, oldest first; None if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:
             lines.extend(self._entries())
         except OSError:
             logger.exception("could not read %s", FEED_FILE)
-            return []
+            return None
         return list(lines)
 
 

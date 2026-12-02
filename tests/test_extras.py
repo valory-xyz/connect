@@ -2301,9 +2301,9 @@ class TestRecentActions:
 
     def test_a_missing_log_has_no_actions(self, activity: ActivityLog) -> None:
         """Nothing recorded yet, nothing to tell."""
-        assert not activity.recent_actions("chat")
+        assert activity.recent_actions("chat") == []
 
-    def test_an_unreadable_log_is_logged_and_empty(
+    def test_an_unreadable_log_is_logged_and_unavailable(
         self,
         store_path: Path,
         activity: ActivityLog,
@@ -2311,7 +2311,7 @@ class TestRecentActions:
     ) -> None:
         """A log the chat cannot read is reported, not hidden."""
         (store_path / "activity_log.jsonl").mkdir()
-        assert not activity.recent_actions("chat")
+        assert activity.recent_actions("chat") is None  # not "nothing done"
         assert "could not read activity_log.jsonl" in caplog.text
 
     def test_only_sessions_transactions_and_session_requests_are_kept(
@@ -2327,6 +2327,7 @@ class TestRecentActions:
             f.write(b'{"kind": "transaction", "timestamp": null}\n')
             f.write(b'{"kind": "transaction", "timestamp": true}\n')
             f.write(b'{"kind": "transaction", "timestamp": 99999999999999999999}\n')
+            f.write(b"[" * 100_000 + b"\n")  # nested past the parser's recursion limit
         activity.record("session_launched", harness="codex_cli", requested="x")
         everything = activity.recent_actions("chat")
         assert [a["what"] for a in everything] == [

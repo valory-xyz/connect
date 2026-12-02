@@ -883,6 +883,22 @@ def test_the_context_skips_cards_it_cannot_read_and_holds_no_usd(
     assert [m["content"] for m in messages[1:]] == ["earlier", "hi"]
 
 
+def test_a_record_it_cannot_read_is_unavailable_not_empty(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable feed or log is said to be so: the model must not read "nothing"."""
+    state = client.app.state  # type: ignore[attr-defined]
+    monkeypatch.setattr(state.feed, "recent", lambda limit: None)
+    monkeypatch.setattr(state.activity, "recent_actions", lambda exclude_tool: None)
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, "what did you do?").status_code == 200
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert context["feed"] == chat_module.UNREADABLE
+    assert context["other_activity"] == chat_module.UNREADABLE
+    assert [m["content"] for m in messages[1:]] == ["what did you do?"]
+
+
 def test_a_reported_card_reaches_the_context_whole(
     client: TestClient, fake_mech: FakeMech
 ) -> None:

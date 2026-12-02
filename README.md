@@ -287,7 +287,8 @@ cannot be sent there.
 The chat's context is this instance only: chain, coding tool, minutes per
 run, the Transactions figure, wallet holdings (amounts, never a USD value),
 recent cards and recent sessions, transactions and session mech requests (no
-amounts). It never acts on its
+amounts); a feed or log it cannot read is given as unavailable, never as
+empty. It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in. The server holds the proposal and
 asks the user to confirm (any other message drops it, even one left

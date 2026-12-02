@@ -128,8 +128,11 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
 
     def recent_actions(
         self, exclude_tool: str, limit: int = RECENT_ACTIONS_LIMIT
-    ) -> list[dict]:
-        """Return the newest sessions, transactions and mech requests, oldest first, no amounts."""
+    ) -> list[dict] | None:
+        """Return the newest sessions, transactions and mech requests, oldest first, no amounts.
+
+        None when the log cannot be read, which is not the same as nothing done.
+        """
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
             # under the lock: an open handle would block _append's rotation on
@@ -143,7 +146,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return []
         except OSError:
             logger.exception("could not read %s", ACTIVITY_LOG_FILE)
-            return []
+            return None
         actions: deque[dict] = deque(maxlen=limit)
         for line in lines:
             action = _chat_visible(line, exclude_tool)

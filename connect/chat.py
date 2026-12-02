@@ -115,6 +115,10 @@ Context:
 """
 
 
+# what the chat is told of a record it could not read
+UNREADABLE = "unavailable: could not be read"
+
+
 class MinutesProposal(t.NamedTuple):
     """A new minutes per run, held until the user confirms it."""
 
@@ -351,9 +355,11 @@ def _card_view(card: dict) -> dict | None:
 def chat_context(state: ChatState) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
-    cards = [
-        e for e in state.feed.recent(MAX_FEED_CARDS) if e.get("kind") == EVENT_KIND
-    ]
+    entries = state.feed.recent(MAX_FEED_CARDS)
+    cards = (
+        None if entries is None else [e for e in entries if e.get("kind") == EVENT_KIND]
+    )
+    actions = state.activity.recent_actions(exclude_tool=CHAT_TOOL)
     mech = state.chat.mech
     return {
         "chain": mech.chain if mech is not None else None,
@@ -367,8 +373,14 @@ def chat_context(state: ChatState) -> dict:
             if h.amount
         ],
         "now": chat_time(int(time.time())),
-        "feed": [view for view in map(_card_view, cards) if view is not None],
-        "other_activity": state.activity.recent_actions(exclude_tool=CHAT_TOOL),
+        # an unreadable record is not an empty one: the model must not say
+        # nothing happened
+        "feed": (
+            UNREADABLE
+            if cards is None
+            else [view for view in map(_card_view, cards) if view is not None]
+        ),
+        "other_activity": UNREADABLE if actions is None else actions,
     }
 
 
@@ -382,7 +394,7 @@ def ask(state: ChatState, text: str) -> Reply:
         raise ChatFailed(LIMITED)
     history = [
         e
-        for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES)
+        for e in state.feed.recent(2 * MAX_HISTORY_MESSAGES) or []
         if e.get("kind") == MESSAGE_KIND
     ]
     prompt = build_prompt(chat_context(state), history, text)
