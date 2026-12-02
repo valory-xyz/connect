@@ -448,7 +448,8 @@ def ask(state: ChatState, text: str) -> Reply:
         context["earlier_messages"] = UNREADABLE
     prompt = build_prompt(context, history or [], text)
     left = CHAT_TURN_SECONDS - (time.monotonic() - started)
-    if left < MIN_MECH_SECONDS:  # nothing paid yet: no request that cannot finish in time
+    # nothing paid yet: send no request that cannot finish in time
+    if left < MIN_MECH_SECONDS:
         logger.warning("chat message not sent: %.1fs left of the turn", left)
         raise ChatFailed(TIMED_OUT)
     try:
