@@ -45,6 +45,7 @@ try:
         REVERTED_BEFORE_SIGNING,
         REVERTED_ON_CHAIN,
         SendOutcome,
+        TradeTitle,
         connect,
         send_outcome,
     )
@@ -606,6 +607,7 @@ __all__ = [
     "RECEIPT_POLL_S",
     "RECEIPT_TIMEOUT_S",
     "Sent",
+    "TradeTitle",
     "SEL_AGGREGATE3",
     "SEL_NAME",
     "SEL_SYMBOL",

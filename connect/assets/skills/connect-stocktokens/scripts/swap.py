@@ -46,8 +46,8 @@ import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 CHAIN = stocktokens.CHAIN
 USDG = stocktokens.USDG
 # Pearl's feed titles, from the server's feed.TRADE_TITLES
-TITLE_BOUGHT = "Bought a Stock Token"
-TITLE_SOLD = "Sold a Stock Token"
+TITLE_BOUGHT: t.Final = "Bought a Stock Token"
+TITLE_SOLD: t.Final = "Sold a Stock Token"
 FAILURE_REASONS = {
     evm.REVERTED_ON_CHAIN: "A transaction of the trade reverted.",
     evm.REVERTED_BEFORE_SIGNING: "The trade would revert, so it was not sent.",
@@ -283,7 +283,7 @@ def _run_plan(
         evm.print_dry_run(plan["calls"])
         return 0
     buying = token_in == USDG
-    title = TITLE_BOUGHT if buying else TITLE_SOLD
+    title: evm.TradeTitle = TITLE_BOUGHT if buying else TITLE_SOLD
 
     def fields(amount: str) -> list[evm.FeedField]:
         return [

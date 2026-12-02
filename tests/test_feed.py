@@ -634,7 +634,9 @@ def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
     texts = (skills / "connect-polymarket/scripts/pm_common.py").read_text() + (
         skills / "connect-stocktokens/scripts/swap.py"
     ).read_text()
-    titles = set(re.findall(r'^TITLE_[A-Z]+ = "([^"]+)"$', texts, re.MULTILINE))
+    titles = set(
+        re.findall(r'^TITLE_[A-Z]+(?:: t\.Final)? = "([^"]+)"$', texts, re.MULTILINE)
+    )
     assert titles == TRADE_TITLES
 
 

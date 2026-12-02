@@ -837,16 +837,21 @@ def test_the_client_s_limits_are_the_server_s() -> None:
 def _titles(script: Path) -> set[str]:
     """Return the `TITLE_*` strings a skill script assigns, read without importing it."""
     tree = ast.parse(script.read_text(encoding="utf-8"))
-    return {
-        node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(
+    titles = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        named = any(
             isinstance(target, ast.Name) and target.id.startswith("TITLE_")
-            for target in node.targets
+            for target in targets
         )
-        and isinstance(node.value, ast.Constant)
-    }
+        if named and isinstance(node.value, ast.Constant):
+            titles.add(node.value.value)
+    return titles
 
 
 def test_the_skills_trade_titles_are_the_server_s() -> None:
@@ -856,6 +861,7 @@ def test_the_skills_trade_titles_are_the_server_s() -> None:
         _titles(skills / "connect-polymarket" / "scripts" / "pm_common.py")
         | _titles(skills / "connect-stocktokens" / "scripts" / "swap.py")
     ) == TRADE_TITLES
+    assert set(t.get_args(signer_client.TradeTitle)) == TRADE_TITLES
 
 
 @pytest.mark.parametrize(

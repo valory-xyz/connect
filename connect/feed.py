@@ -36,6 +36,14 @@ logger = logging.getLogger("agent")
 FEED_FILE = "feed.jsonl"
 LIFETIME_COUNT_FILE = "transactions.json"
 
+# what a bundled skill may report through POST /feed-event: its trades
+TradeTitle = t.Literal[
+    "Opened a position",
+    "Closed a position",
+    "Redeemed a position",
+    "Bought a Stock Token",
+    "Sold a Stock Token",
+]
 # every card the feed writes; a failed one takes its FAILED_TITLES form
 FeedTitle = t.Literal[
     "Opened a position",
@@ -56,12 +64,9 @@ TITLE_SENT: FeedTitle = "Sent funds"
 TITLE_OFFCHAIN: FeedTitle = "Off-chain request"
 TITLE_SETTING: FeedTitle = "Changed a setting"
 
-# what a bundled skill may report through POST /feed-event: its trades
-TRADE_TITLES: frozenset[FeedTitle] = frozenset(
-    {TITLE_OPENED, TITLE_CLOSED, TITLE_REDEEMED, TITLE_BOUGHT, TITLE_SOLD}
-)
+TRADE_TITLES: frozenset[TradeTitle] = frozenset(t.get_args(TradeTitle))
 # the cards the Transactions figure counts, once each and only when they succeed
-COUNTED_TITLES = TRADE_TITLES | {TITLE_SENT}
+COUNTED_TITLES: frozenset[FeedTitle] = frozenset({*TRADE_TITLES, TITLE_SENT})
 FAILED_TITLES: dict[FeedTitle, str] = {
     TITLE_OPENED: "Opening a position failed",
     TITLE_CLOSED: "Closing a position failed",

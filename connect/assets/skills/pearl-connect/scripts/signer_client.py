@@ -65,6 +65,14 @@ VALUE_LIMIT = 300
 REASON_LIMIT = 300
 URL_LIMIT = 500
 FIELDS_LIMIT = 12
+# the trades a skill may report: the server's feed.TradeTitle, pinned by a test
+TradeTitle = t.Literal[
+    "Opened a position",
+    "Closed a position",
+    "Redeemed a position",
+    "Bought a Stock Token",
+    "Sold a Stock Token",
+]
 # what stands in for a blank the feed refuses: a reason (feed.UNKNOWN_FAILURE's words)
 UNKNOWN_REASON = "Unknown error"
 # and a label or value
@@ -228,7 +236,7 @@ class Action(t.NamedTuple):
     client: "SignerClient"
 
     def report(
-        self, title: str, fields: list[FeedField], failure: str | None = None
+        self, title: TradeTitle, fields: list[FeedField], failure: str | None = None
     ) -> bool:
         """Report this action's card; see SignerClient.report_action."""
         return self.client.report_action(self.id, title, fields, failure)
@@ -340,7 +348,7 @@ class SignerClient:
     def report_action(
         self,
         action_id: str,
-        title: str,
+        title: TradeTitle,
         fields: list[FeedField],
         failure: str | None = None,
     ) -> bool:

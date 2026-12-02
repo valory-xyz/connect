@@ -713,6 +713,16 @@ def test_a_trade_card_may_link_its_market(client: TestClient, store_path: Path) 
     ],
     ids=["two-tokens", "a-second-reason"],
 )
+@pytest.mark.parametrize("title", ["Sent funds", "Changed a setting", "Won big"])
+def test_a_report_of_anything_but_a_trade_is_422(
+    client: TestClient, store_path: Path, title: str
+) -> None:
+    """A skill reports its trades only: the server writes every other card itself."""
+    response = client.post("/feed-event", json=report(title=title), headers=AUTH)
+    assert response.status_code == 422
+    assert not feed_on_disk(store_path)
+
+
 def test_a_report_with_a_repeated_label_is_422(
     client: TestClient, store_path: Path, overrides: dict
 ) -> None:

@@ -1100,9 +1100,9 @@ def constants_report() -> dict:
 
 
 # Pearl's feed titles, from the server's feed.TRADE_TITLES
-TITLE_OPENED = "Opened a position"
-TITLE_CLOSED = "Closed a position"
-TITLE_REDEEMED = "Redeemed a position"
+TITLE_OPENED: t.Final = "Opened a position"
+TITLE_CLOSED: t.Final = "Closed a position"
+TITLE_REDEEMED: t.Final = "Redeemed a position"
 
 
 def json_field(market: dict, key: str) -> t.Any:

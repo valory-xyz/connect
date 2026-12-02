@@ -49,10 +49,9 @@ from connect.feed import (
     FIELD_VALUE_CHARS,
     Feed,
     FeedEventField,
-    FeedTitle,
     FeedWriteError,
     REASON_LABEL,
-    TRADE_TITLES,
+    TradeTitle,
     action_key,
     field_problem,
     labels_problem,
@@ -255,17 +254,10 @@ class FeedEventReport(StrictBody):
     """A bundled skill's report of one completed or failed trade."""
 
     action_id: ActionId
-    title: str
+    title: TradeTitle
     fields: list[FeedEventFieldBody] = Field(max_length=MAX_REPORT_FIELDS)
     failed: bool = False
     reason: str | None = Field(default=None, max_length=REASON_CHARS)
-
-    @field_validator("title")
-    @classmethod
-    def _a_trade(cls, value: str) -> str:
-        if value not in TRADE_TITLES:
-            raise ValueError(f"title must be one of {sorted(TRADE_TITLES)}")
-        return value
 
     @field_validator("reason")
     @classmethod
@@ -291,7 +283,7 @@ def feed_event(body: FeedEventReport, request: Request) -> dict:
     try:
         feed: Feed = state.feed
         entry = feed.event(
-            t.cast(FeedTitle, body.title),  # `_a_trade` admitted only a trade title
+            body.title,
             [field.model_dump(exclude_none=True) for field in body.fields],
             key=action_key(body.action_id),
             failure=body.reason if body.failed else None,
