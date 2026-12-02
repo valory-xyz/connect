@@ -1252,11 +1252,11 @@ class _FakeSigner:
         self._safe = safe
 
     @contextlib.contextmanager
-    def action(self, prefix: str) -> t.Iterator[str]:
+    def action(self, prefix: str) -> t.Iterator[t.Any]:
         """Scope an action as the signer client does."""
         outer, self.action_id = self.action_id, f"{prefix}-1"
         try:
-            yield signer_client.Action(self.action_id, self)
+            yield signer_client.Action(self.action_id, t.cast(t.Any, self))
         finally:
             self.action_id = outer
 

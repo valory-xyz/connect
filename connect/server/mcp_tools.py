@@ -395,7 +395,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 receipt = w3.eth.get_transaction_receipt(HexBytes(tx_hash))
             except TransactionNotFound:
                 return {"tx_hash": tx_hash, "status": "pending"}
-            return mined_result(tx_hash, receipt)
+            return dict(mined_result(tx_hash, receipt))
 
         return await asyncio.to_thread(_run)
 
@@ -639,7 +639,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
             intent=intent,
             replay_only=replay_only,
         )
-        return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
+        return dict(settled(signer, chain, tx_hash, wait_for_receipt, timeout))
 
     if cards is None:
         return await asyncio.to_thread(_run)

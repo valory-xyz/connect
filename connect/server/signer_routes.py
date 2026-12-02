@@ -126,8 +126,10 @@ def _dispatch(  # pylint: disable=too-many-arguments
             intent=intent,
             replay_only=replay_only,
         )
-        return settled(
-            state.signer, body.chain, tx_hash, body.wait_for_receipt, body.timeout
+        return dict(
+            settled(
+                state.signer, body.chain, tx_hash, body.wait_for_receipt, body.timeout
+            )
         )
 
     try:

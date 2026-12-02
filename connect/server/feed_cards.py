@@ -33,7 +33,7 @@ from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT, tx_ke
 from connect.mech_budget import payment_asset
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
-from connect.server.receipts import poll_settled
+from connect.server.receipts import ReceiptStatus, poll_settled
 from connect.signer import Signer
 from connect.signer_errors import (
     ReplayRefused,
@@ -208,18 +208,22 @@ class FeedCards:
         chain: str,
         fields: list[FeedEventField],
         tx_hash: str,
-        status: str | None,
+        status: ReceiptStatus | None,
     ) -> None:
         """Card a broadcast transfer once it settles: mined, reverted, or watched."""
         if status in ("mined", "reverted"):
             self._settled(chain, fields, tx_hash, status == "mined")
             return
-        watch = self._watcher.submit(self._watch, chain, fields, tx_hash)
-        watch.add_done_callback(
-            lambda done: done.cancelled()
-            and logger.warning(
-                "transfer %s on %s: watch dropped at shutdown; no card", tx_hash, chain
-            )
+        def dropped(watch: Future) -> None:
+            if watch.cancelled():
+                logger.warning(
+                    "transfer %s on %s: watch dropped at shutdown; no card",
+                    tx_hash,
+                    chain,
+                )
+
+        self._watcher.submit(self._watch, chain, fields, tx_hash).add_done_callback(
+            dropped
         )
 
     def _watch(self, chain: str, fields: list[FeedEventField], tx_hash: str) -> None:

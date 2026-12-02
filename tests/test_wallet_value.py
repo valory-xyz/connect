@@ -462,7 +462,8 @@ def test_a_failed_price_keeps_the_last_figure(
     fetch.answers = prices
     valuer.refresh()  # the cache has expired: CoinGecko is asked again
     assert valuer.figure() == "$4,000.00"
-    assert "Agent Wallet value kept as it was" in caplog.text
+    (record,) = [r for r in caplog.records if "kept as it was" in r.getMessage()]
+    assert record.levelname == "WARNING"  # the last figure still shows
 
 
 def test_an_unknown_token_or_chain_is_never_priced(
@@ -612,6 +613,8 @@ def test_a_failed_read_logs_its_cause_without_the_url(
 
     monkeypatch.setattr(signer.w3("base").eth, "get_balance", leaky)
     WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
+    (record,) = [r for r in caplog.records if "kept as it was" in r.getMessage()]
+    assert record.levelname == "ERROR"  # no value was ever had: the figure is missing
     assert "Agent Wallet value kept as it was (reading base)" in caplog.text
     assert "secret-key" not in caplog.text
 

@@ -187,13 +187,13 @@ async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
             {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
         )
     assert not fake_w3.eth.sent
-    for model in (SafeTransactionRequest, FeedEventReport):
+    bodies: list[tuple[type[t.Any], dict[str, t.Any]]] = [
+        (SafeTransactionRequest, {"chain": "c", "target": RECIPIENT}),
+        (FeedEventReport, {"title": "Sent funds", "fields": []}),
+    ]
+    for model, body in bodies:
         with pytest.raises(ValidationError):
-            model.model_validate(
-                {"chain": "c", "target": RECIPIENT, "action_id": action_id}
-                if model is SafeTransactionRequest
-                else {"action_id": action_id, "title": "Sent funds", "fields": []}
-            )
+            model.model_validate({**body, "action_id": action_id})
 
 
 async def test_known_arguments_still_work(mcp: FastMCP, fake_w3: FakeW3) -> None:

@@ -29,6 +29,7 @@ import time
 import typing as t
 
 from hexbytes import HexBytes
+from typing_extensions import NotRequired, TypedDict
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound
 
@@ -44,6 +45,20 @@ RECEIPT_ERROR = (
 
 logger = logging.getLogger("agent")
 
+ReceiptStatus = t.Literal["mined", "reverted", "pending"]
+
+
+class Settled(TypedDict):
+    """A sent transaction's hash, and how it settled once anyone waited.
+
+    typing_extensions' TypedDict: the routes answer it through FastAPI.
+    """
+
+    tx_hash: str
+    status: NotRequired[ReceiptStatus]
+    receipt: NotRequired[dict]
+    receipt_error: NotRequired[str]
+
 
 def settled(
     signer: Signer,
@@ -51,7 +66,7 @@ def settled(
     tx_hash: str,
     wait_for_receipt: bool,
     timeout: int,
-) -> dict:
+) -> Settled:
     """Return the hash, and how it settled if the caller waited.
 
     When the caller waits, a top-level `status` says which of pending / mined /
@@ -83,7 +98,7 @@ def settled(
 
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
-) -> dict | None:
+) -> Settled | None:
     """Return the settled receipt, or None at MAX_RECEIPT_TIMEOUT or once `stop` is set."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
     failing = False
@@ -113,7 +128,7 @@ def wait_mined(w3: Web3, tx_hash: str) -> None:
         raise RuntimeError("the transaction reverted")
 
 
-def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> dict:
+def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Settled:
     """Return a settled receipt with `mined`/`reverted` lifted to a top-level status.
 
     Every tool that hands back a mined receipt goes through here, so a caller

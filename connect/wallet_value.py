@@ -26,10 +26,9 @@ import typing as t
 from decimal import Decimal
 
 import httpx
-from web3 import Web3
 
 from connect import wallet
-from connect.chains import ChainInfo, NATIVE_ERC20_FACES, chain_info
+from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
@@ -82,6 +81,9 @@ def get_json(url: str, params: dict | None = None) -> t.Any:
     response = httpx.get(url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
     response.raise_for_status()
     return response.json()
+
+
+T = t.TypeVar("T")
 
 
 class _Cached(t.NamedTuple):
@@ -137,11 +139,11 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                 Decimal(0),
             )
         except PriceUnavailable as e:
-            logger.warning("Agent Wallet value kept as it was: no price for %s", e)
+            self._log_failure("Agent Wallet value kept as it was: no price for %s", e)
             return
         except Exception as e:  # pylint: disable=broad-exception-caught
             # where it failed, and its cause redacted: an RPC URL may carry a key
-            logger.warning(
+            self._log_failure(
                 "Agent Wallet value kept as it was (reading %s): %s",
                 self._reading,
                 logged_cause(e),
@@ -150,6 +152,11 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             self._usd = total
             self._holdings = holdings
+
+    def _log_failure(self, message: str, *args: object) -> None:
+        """Warn, or log an error while no value was ever had: the figure is missing."""
+        level = logging.ERROR if self.usd is None else logging.WARNING
+        logger.log(level, message, *args)
 
     def _read_holdings(self) -> list[Holding]:
         holdings: list[Holding] = []
@@ -166,7 +173,10 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         if info is None:
             raise PriceUnavailable(chain)
         w3 = self._signer.w3(chain)
-        native = sum(w3.eth.get_balance(Web3.to_checksum_address(h)) for h in holders)
+        native = sum(
+            wallet.asset_balance(w3, NATIVE_ASSET, holder, chain)[0]
+            for holder in holders
+        )
         holdings = [
             Holding(
                 chain,
@@ -182,7 +192,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             symbol = wallet.token_symbol(w3, asset, chain)
             holdings.append(Holding(chain, symbol, wallet.scaled(total, decimals)))
         if chain == ROBINHOOD_CHAIN:
-            holdings.extend(self._stock_holdings(chain, holders))
+            holdings.extend(self._stock_holdings(chain, info["chain_id"], holders))
         return holdings
 
     def _erc20_assets(self, chain: str) -> list[str]:
@@ -196,9 +206,9 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
 
     def _stock_holdings(  # pylint: disable=too-many-locals
-        self, chain: str, holders: tuple[str, str]
+        self, chain: str, chain_id: int, holders: tuple[str, str]
     ) -> list[Holding]:
-        tokens = self._stock_tokens()
+        tokens = self._stock_tokens(chain_id)
         if not tokens:
             return []
         w3 = self._signer.w3(chain)
@@ -240,20 +250,20 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             )
         return holdings
 
-    def _cached(self, key: str, ttl: float, load: t.Callable[[], t.Any]) -> t.Any:
+    def _cached(self, key: str, ttl: float, load: t.Callable[[], T]) -> T:
         now = self._clock()
         hit = self._cache.get(key)
         if hit is not None and now - hit.at < ttl:
-            return hit.value
+            return t.cast(T, hit.value)
         value = load()
         self._cache[key] = _Cached(now, value)
         return value
 
-    def _stock_tokens(self) -> list[StockToken]:
+    def _stock_tokens(self, chain_id: int) -> list[StockToken]:
         return self._cached(
             "registry",
             REGISTRY_TTL_SECONDS,
-            lambda: _registry_tokens(self._fetch(ROBINHOOD_ASSETS_URL)),
+            lambda: _registry_tokens(self._fetch(ROBINHOOD_ASSETS_URL), chain_id),
         )
 
     def _price(self, holding: Holding) -> Decimal:
@@ -294,12 +304,11 @@ def _positive(raw: t.Any, what: str) -> Decimal:
     return value
 
 
-def _registry_tokens(document: t.Any) -> list[StockToken]:
+def _registry_tokens(document: t.Any, chain_id: int) -> list[StockToken]:
     """Return each Stock Token listed on Robinhood Chain once per address; raise for no registry."""
     assets = document.get("assets") if isinstance(document, dict) else None
     if not isinstance(assets, list):
         raise PriceUnavailable("the Stock Token registry")
-    chain_id = t.cast(ChainInfo, chain_info(ROBINHOOD_CHAIN))["chain_id"]
     tokens: dict[str, StockToken] = {}
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("tokenSymbol"), str):
