@@ -53,7 +53,7 @@ from connect.server.auth import (
 )
 from connect.server.feed_cards import FeedCards
 from connect.server.receipts import mined_result, settled
-from connect.server.strict import make_tools_strict
+from connect.server.strict import ActionId, make_tools_strict
 from connect.settings import SettingsStore
 from connect.signer import Signer
 
@@ -186,7 +186,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        action_id: str | None = None,
+        action_id: ActionId | None = None,
         wait_for_receipt: bool = False,
         timeout: int = 60,
     ) -> dict:

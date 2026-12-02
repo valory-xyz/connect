@@ -45,7 +45,7 @@ from connect.chat import (
 )
 from connect.feed import FeedWriteError, TRADE_TITLES, action_key
 from connect.server.auth import authorize_route, require_local_origin
-from connect.server.strict import StrictBody
+from connect.server.strict import ActionId, StrictBody
 from connect.signer_errors import logged_cause
 
 logger = logging.getLogger("agent")
@@ -214,7 +214,7 @@ class FeedField(StrictBody):
 class FeedEventReport(StrictBody):
     """A bundled skill's report of one completed or failed trade."""
 
-    action_id: str = Field(min_length=1, max_length=200)
+    action_id: ActionId
     title: str
     fields: list[FeedField] = Field(max_length=12)
     failed: bool = False

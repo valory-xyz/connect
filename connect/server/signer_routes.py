@@ -39,7 +39,7 @@ from connect.server.auth import (
     request_token,
 )
 from connect.server.receipts import settled
-from connect.server.strict import StrictBody
+from connect.server.strict import ActionId, StrictBody
 from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
@@ -86,7 +86,7 @@ class SafeTransactionRequest(_SendBody):
 
     target: str
     # the skill action the send belongs to: it then makes no Sent funds card
-    action_id: str | None = Field(default=None, max_length=200)
+    action_id: ActionId | None = None
 
 
 class SignMessageRequest(StrictBody):

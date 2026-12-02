@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
 from connect.activity import ActivityLog
 from connect.config import AppConfig
@@ -34,7 +35,10 @@ from connect.intent import parse_intent
 from connect.mech import MechService
 from connect.server.auth import TOOL_AMOUNTS, TOOL_CAPS
 from connect.server.mcp_tools import build_mcp
+from connect.server.chat_routes import FeedEventReport
+from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
+    MAX_ACTION_ID_CHARS,
     audit_unknown_parameters,
     unknown_parameters_message,
 )
@@ -170,6 +174,26 @@ async def test_send_transaction_hints_the_other_way(mcp: FastMCP) -> None:
         await mcp.call_tool(
             "send_transaction", {"chain": "testchain", "target": RECIPIENT}
         )
+
+
+@pytest.mark.parametrize("action_id", ["", "a" * (MAX_ACTION_ID_CHARS + 1)])
+async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
+    mcp: FastMCP, fake_w3: FakeW3, action_id: str
+) -> None:
+    """One limit, so no surface takes an id /feed-event would then refuse."""
+    with pytest.raises(ToolError):
+        await mcp.call_tool(
+            "safe_transaction",
+            {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
+        )
+    assert not fake_w3.eth.sent
+    for model in (SafeTransactionRequest, FeedEventReport):
+        with pytest.raises(ValidationError):
+            model.model_validate(
+                {"chain": "c", "target": RECIPIENT, "action_id": action_id}
+                if model is SafeTransactionRequest
+                else {"action_id": action_id, "title": "Sent funds", "fields": []}
+            )
 
 
 async def test_known_arguments_still_work(mcp: FastMCP, fake_w3: FakeW3) -> None:

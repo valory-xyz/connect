@@ -175,7 +175,11 @@ class FeedCards:
         send: t.Callable[[], dict],
     ) -> dict:
         """Run `send`, the safe's settled call; card a plain transfer not under an action."""
-        fields = None if action_id else self.transfer_fields(chain, target, value, data)
+        fields = (
+            None
+            if action_id is not None
+            else self.transfer_fields(chain, target, value, data)
+        )
         if fields is None:
             return send()
         try:

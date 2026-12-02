@@ -29,10 +29,15 @@ import difflib
 import typing as t
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from connect.activity import ActivityLog
+
+MAX_ACTION_ID_CHARS = 200
+# the one limit on an action id, on every surface that takes one: an id one
+# surface took and /feed-event refused would keep its trade off the feed
+ActionId = t.Annotated[str, Field(min_length=1, max_length=MAX_ACTION_ID_CHARS)]
 
 # Names a session plausibly reaches for, and the parameter it meant: the safe
 # path's call target is `target`, not the EOA path's `to`, and vice versa.
