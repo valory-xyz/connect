@@ -353,6 +353,7 @@ def chat_context(state: ChatState) -> dict:
     harness = state.settings_store.load().harness
     cards = state.feed.recent(MAX_FEED_CARDS, EVENT_KIND)
     actions = state.activity.recent_actions(exclude_tool=CHAT_TOOL)
+    holdings = state.valuer.holdings()
     mech = state.chat.mech
     return {
         "chain": mech.chain if mech is not None else None,
@@ -360,11 +361,19 @@ def chat_context(state: ChatState) -> dict:
         "mcp_server": "running",
         "minutes_per_run": state.activity.minutes_per_run,
         "transactions": state.feed.count.value,
-        "wallet": [
-            {"chain": h.chain, "token": h.symbol, "amount": f"{h.amount.normalize():f}"}
-            for h in state.valuer.holdings()
-            if h.amount
-        ],
+        "wallet": (
+            UNREADABLE
+            if holdings is None
+            else [
+                {
+                    "chain": h.chain,
+                    "token": h.symbol,
+                    "amount": f"{h.amount.normalize():f}",
+                }
+                for h in holdings
+                if h.amount
+            ]
+        ),
         "now": chat_time(int(time.time())),
         # unreadable is not empty: the model must not say nothing happened
         "feed": (

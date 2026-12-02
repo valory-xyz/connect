@@ -1227,6 +1227,18 @@ def test_the_wallet_context_holds_amounts_only(
     assert context["wallet"] == [held]
 
 
+def test_a_wallet_never_read_reaches_the_context_as_unreadable(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """Unread is not empty: the model must not tell the user they hold nothing."""
+    assert client.app.state.valuer.holdings() is None  # type: ignore[attr-defined]
+    fake_mech.answers.append(answer("ok"))
+    say(client, "what's in my wallet?")
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert context["wallet"] == chat_module.UNREADABLE
+
+
 def test_only_the_newest_messages_are_history() -> None:
     """At most MAX_HISTORY_MESSAGES, the newest kept."""
     history = [

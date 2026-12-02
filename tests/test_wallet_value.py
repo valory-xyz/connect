@@ -495,12 +495,14 @@ def test_a_failed_price_keeps_the_last_figure(
     valuer = WalletValuer(config, signer, fetch=fetch, clock=lambda: next(clock))
     valuer.refresh()
     assert valuer.figure() == "$4,000.00"
-    before = valuer.holdings()
     fetch.answers = prices
     signer.w3("base").eth.balance = 5 * ETHER  # type: ignore[attr-defined]
     valuer.refresh()  # the cache has expired: CoinGecko is asked again
     assert valuer.figure() == "$4,000.00"
-    assert valuer.holdings() == before  # what the chat reads stays with the figure
+    # the chat shows amounts, never values: the balances read still reach it
+    assert [(h.symbol, h.amount) for h in valuer.holdings() or []] == [
+        ("ETH", Decimal(10))  # 5 per holder, two holders
+    ]
     (record,) = [r for r in caplog.records if "kept as it was" in r.getMessage()]
     assert record.levelname == "WARNING"  # the last figure still shows
 

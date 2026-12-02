@@ -116,7 +116,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         self._clock = clock
         self._lock = threading.Lock()
         self._usd: Decimal | None = None
-        self._holdings: list[Holding] = []
+        self._holdings: list[Holding] | None = None
         self._cache: dict[str, _Cached] = {}
         self._reading = "no chain"  # what a refresh is reading, for its log
 
@@ -131,15 +131,17 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         usd = self.usd
         return None if usd is None else f"${usd:,.2f}"
 
-    def holdings(self) -> list[Holding]:
-        """Return what the wallet held at the last successful refresh."""
+    def holdings(self) -> list[Holding] | None:
+        """Return the balances last read, priced or not; None until a read succeeds."""
         with self._lock:
-            return list(self._holdings)
+            return None if self._holdings is None else list(self._holdings)
 
     def refresh(self) -> None:
         """Read balances and prices; on any failure keep the last value."""
         try:
             holdings = self._read_holdings()
+            with self._lock:  # the chat shows amounts, so a price failure keeps them
+                self._holdings = holdings
             self._reading = "prices"
             total = sum(
                 (h.amount * self._price(h) for h in holdings if h.amount),
@@ -161,7 +163,6 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             return
         with self._lock:
             self._usd = total
-            self._holdings = holdings
 
     def _log_failure(self, message: str, *args: object) -> None:
         """Warn, or log an error while no value was ever had: the figure is missing."""
