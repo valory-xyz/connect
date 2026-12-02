@@ -291,24 +291,29 @@ def _run_plan(
             {"label": "Amount", "value": amount},
         ]
 
-    # the card's Amount is in USDG: spent on a buy, received on a sell
-    spent = f"{args.usdg:,.2f} USDG" if buying else ""
     before = None if buying else _usdg_balance(w3, safe)
     # read before the send: nothing that only builds the card may fail after it
     decimals = evm.token_decimals(w3, USDG)
+    # the card's Amount is in USDG: spent on a buy, the quote on a sell until it lands
+    attempted = (
+        f"{args.usdg:,.2f} USDG"
+        if buying
+        else _usdg_shown(plan["quoted_out"], decimals, exact=False)
+    )
     # the approvals and the swap are one trade: one card, and no Sent funds
     with signer.action("stocktokens") as action:
         try:
             evm.send_calls(w3, signer, plan["calls"])
         except evm.SendError as exc:
             if exc.inert:
-                attempted = spent or _usdg_shown(
-                    plan["quoted_out"], decimals, exact=False
-                )
                 action.report(title, fields(attempted), _failure_reason(exc))
             raise
-        received = spent or _sell_amount(
-            before, _usdg_balance(w3, safe), plan["quoted_out"], decimals
+        received = (
+            attempted
+            if buying
+            else _sell_amount(
+                before, _usdg_balance(w3, safe), plan["quoted_out"], decimals
+            )
         )
         action.report(title, fields(received))
     return 0
