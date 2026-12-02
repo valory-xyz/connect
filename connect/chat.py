@@ -36,7 +36,13 @@ from connect.launch_errors import (
     NOT_OPENED_REASON,
     WorkspaceNotReady,
 )
-from connect.mech_types import CHAT_TOOL, MechError, MechTopUpShortfall
+from connect.mech_types import (
+    CHAT_TOOL,
+    MechAnswerUnknown,
+    MechDepositUnknown,
+    MechError,
+    MechTopUpShortfall,
+)
 from connect.pearl_actions import (
     Launch,
     PearlState,
@@ -103,6 +109,8 @@ in two or three short sentences. Rules you never break:
 - The MCP server is running whenever you can answer, so "Is my MCP live?" is
   answered yes, naming the coding tool.
 - You cannot change the coding tool: that is done on the Profile tab.
+- You never say a setting was changed or a session was opened: only the
+  server does that, once the user confirms what you propose.
 
 You may propose exactly one of two actions, which the user then confirms:
 - a new minutes per run (how long Connect works before Auto-run can switch to
@@ -113,16 +121,18 @@ You may propose exactly one of two actions, which the user then confirms:
 
 Answer with one JSON object and nothing else:
 {"reply": "<your answer>", "action": null}
-{"reply": "<one line>", "action": {"type": "minutes_per_run", "minutes": 30}}
-{"reply": "<one line>", "action": {"type": "open_session", "prompt": "<request>"}}
+{"reply": "<one line>", "action": {"type": "%(minutes)s", "minutes": 30}}
+{"reply": "<one line>", "action": {"type": "%(session)s", "prompt": "<request>"}}
 
 Context:
-"""
+""" % {"minutes": MINUTES_PER_RUN, "session": OPEN_SESSION}
 
 
 UNREADABLE = "unavailable: could not be read"
 # appended to a reply whose action could not be used, so no "yes" is asked for
 NOT_PROPOSED = "I couldn't prepare that change, so there is nothing to confirm."
+# a "yes" with no proposal held (a restart drops it): answered here, unpaid
+NOTHING_HELD = "There's nothing waiting for a yes. Ask again."
 
 
 class MinutesProposal(t.NamedTuple):
@@ -261,7 +271,8 @@ def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> str:
     """Return the question that asks the user to confirm `proposal`."""
     if isinstance(proposal, MinutesProposal):
         return (
-            f"Change minutes per run from {minutes_now} to {proposal.minutes}? "
+            f"Change minutes per run from {minutes_label(minutes_now)} to "
+            f"{minutes_label(proposal.minutes)}? "
             'Reply "yes" to confirm.'
         )
     return (
@@ -426,6 +437,16 @@ def ask(state: ChatState, text: str) -> Reply:
     except MechTopUpShortfall as e:
         logger.warning("chat message not paid: %s", e)
         raise ChatFailed(UNPAID) from e
+    except (MechAnswerUnknown, MechDepositUnknown) as e:
+        # possibly paid, and an answer may still come: never "not answered"
+        logger.warning(
+            "chat answer lost on %s from %s: pending %s, deposit %s",
+            mech.chain,
+            mech.mech,
+            getattr(e, "pending_request_ids", None),
+            getattr(e, "tx_hash", None),
+        )
+        raise ChatFailed(TIMED_OUT) from e
     except (MechError, SignerError) as e:
         if any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(e)):
             logger.warning("chat message not paid: the daily top-up budget is spent")
@@ -445,6 +466,9 @@ def ask(state: ChatState, text: str) -> Reply:
         )
         raise ChatFailed(TIMED_OUT if pending else FAILED)
     answer = parse_completion(completion, f"{mech.mech} on {mech.chain}")
+    if answer.proposal is None and not answer.reply:
+        logger.warning("chat answer from %s on %s is empty", mech.mech, mech.chain)
+        raise ChatFailed(FAILED)
     if answer.proposal is None:
         return answer
     question = proposal_question(
@@ -523,6 +547,8 @@ async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     agent = state.chat
     pending = agent.pending
     agent.hold(None)  # every turn retires the held proposal, even an unanswered one
+    if pending is None and is_confirm(text):
+        return Reply(NOTHING_HELD)  # the model could only claim it was done
     if pending is not None and is_decline(text):
         return Declined(DECLINED)
     if pending is not None and is_confirm(text):

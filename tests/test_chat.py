@@ -61,6 +61,8 @@ from connect.launch_errors import HarnessUnusable
 from connect.mech import MechService
 from connect.mech_types import (
     CHAT_TOOL,
+    MechAnswerUnknown,
+    MechDepositUnknown,
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
@@ -310,7 +312,7 @@ def test_minutes_per_run_needs_a_confirm(
     )
     proposed = say(client, "Run for 30 minutes")
     assert proposed.json()["reply"]["text"] == (
-        'Change minutes per run from 15 to 30? Reply "yes" to confirm.'
+        'Change minutes per run from 15 minutes to 30 minutes? Reply "yes" to confirm.'
     )
     assert client.get("/settings").json()["minutes_per_run"] == 15
     done = say(client, "yes", "c2")
@@ -319,9 +321,9 @@ def test_minutes_per_run_needs_a_confirm(
     assert len(fake_mech.requests) == 1  # the confirm costs nothing
     titles = [e.get("title") for e in feed_on_disk(store_path) if e["kind"] == "event"]
     assert titles == ["Changed a setting"]
-    # the proposal is spent: another yes is just a message
-    fake_mech.answers.append(answer("Nothing to confirm."))
-    assert say(client, "yes", "c3").json()["reply"]["text"] == "Nothing to confirm."
+    # the proposal is spent: another yes holds nothing, answered without the mech
+    assert say(client, "yes", "c3").json()["reply"]["text"] == chat_module.NOTHING_HELD
+    assert len(fake_mech.requests) == 1
 
 
 def test_a_no_with_nothing_held_is_asked_of_the_model(
@@ -480,6 +482,11 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
         (SignerError("refused"), 502, FAILED.words),
         ({"completion": " "}, 502, FAILED.words),
         ({"pending_request_ids": ["1"]}, 504, TIMED_OUT.words),
+        # possibly paid, an answer may still come: the same as a pending payload
+        (MechAnswerUnknown("lost", ["1"]), 504, TIMED_OUT.words),
+        (MechDepositUnknown("0x" + "ab" * 32), 504, TIMED_OUT.words),
+        # a paid answer that says nothing is never a blank bubble
+        ({"completion": json.dumps({"reply": " ", "action": None})}, 502, FAILED.words),
     ],
 )
 def test_a_failed_message_is_a_5xx(
@@ -493,6 +500,24 @@ def test_a_failed_message_is_a_5xx(
     fake_mech.answers.append(failure)
     response = say(client, "hi")
     assert (response.status_code, response.json()["error"]) == (status, error)
+
+
+@pytest.mark.parametrize("text", ["yes", "Yes!"])
+def test_a_yes_with_nothing_held_is_answered_unpaid(
+    client: TestClient, fake_mech: FakeMech, text: str
+) -> None:
+    """After a restart drops the proposal, the model is never asked to confirm it."""
+    response = say(client, text)
+    assert response.status_code == 200
+    assert response.json()["reply"]["text"] == chat_module.NOTHING_HELD
+    assert not fake_mech.requests
+
+
+def test_the_system_prompt_names_the_actions_the_parser_takes() -> None:
+    """One copy of each action name: a rename can't teach the model a dead type."""
+    assert f'"type": "{chat_module.MINUTES_PER_RUN}"' in chat_module.SYSTEM_PROMPT
+    assert f'"type": "{chat_module.OPEN_SESSION}"' in chat_module.SYSTEM_PROMPT
+    assert "never say a setting was changed" in chat_module.SYSTEM_PROMPT
 
 
 def test_a_chain_without_a_chat_mech_refuses_the_chat(
@@ -745,12 +770,12 @@ def test_an_answer_without_an_action_drops_the_held_proposal(
     fake_mech.answers += [
         answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
         answer("It is sunny."),
-        answer("Yes to what?"),
     ]
     say(client, "one minute")
     say(client, "weather?", "c2")
-    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
-    assert len(fake_mech.requests) == 3
+    reply = say(client, "yes", "c3").json()["reply"]["text"]
+    assert reply == chat_module.NOTHING_HELD
+    assert len(fake_mech.requests) == 2
     assert client.get("/settings").json()["minutes_per_run"] == 15
 
 
@@ -775,11 +800,10 @@ def test_a_newer_question_whose_answer_fails_retires_the_older_proposal(
     fake_mech.answers += [
         answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
         MechNotSent("no route"),
-        answer("Yes to what?"),
     ]
     say(client, "one minute")
     assert say(client, "no wait, make it 40", "c2").status_code == 502
-    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
+    assert say(client, "yes", "c3").json()["reply"]["text"] == chat_module.NOTHING_HELD
     assert client.get("/settings").json()["minutes_per_run"] == 15
 
 
@@ -978,16 +1002,16 @@ def test_an_answer_the_feed_cannot_save_is_503_and_proposes_nothing(
 def test_a_decline_clears_the_proposal_and_frees_the_chat(
     client: TestClient, fake_mech: FakeMech
 ) -> None:
-    """After "no", a "yes" is a new message, answered, and changes nothing."""
+    """After "no", a "yes" holds nothing: answered unpaid, and changes nothing."""
     fake_mech.answers += [
         answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
-        answer("Yes to what?"),
     ]
     say(client, "one minute")
     say(client, "no", "c2")
     after = say(client, "yes", "c3")
     assert after.status_code == 200
-    assert len(fake_mech.requests) == 2
+    assert after.json()["reply"]["text"] == chat_module.NOTHING_HELD
+    assert len(fake_mech.requests) == 1
     assert client.get("/settings").json()["minutes_per_run"] == 15
 
 
@@ -1170,7 +1194,7 @@ def test_a_reason_and_failed_come_together(client: TestClient, body: dict) -> No
 def test_a_confirm_past_the_bound_is_not_held_again(
     client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slow confirm says it may still act, holds nothing, and the next "yes" is a message."""
+    """A slow confirm says it may still act, holds nothing, and the next "yes" holds nothing."""
     fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 3}))
     say(client, "three minutes")
     monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
@@ -1190,8 +1214,7 @@ def test_a_confirm_past_the_bound_is_not_held_again(
     release.set()
     wait_until_free(agent)
     monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 55.0)
-    fake_mech.answers.append(answer("Yes to what?"))
-    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
+    assert say(client, "yes", "c3").json()["reply"]["text"] == chat_module.NOTHING_HELD
 
 
 def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(

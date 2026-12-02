@@ -305,10 +305,14 @@ empty. It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in; an action the server cannot use
 is dropped, and the reply says there is nothing to confirm
-(`chat.NOT_PROPOSED`). The server holds the proposal and
+(`chat.NOT_PROPOSED`); a lost or possibly paid answer
+(`MechAnswerUnknown`, `MechDepositUnknown`) answers as a timeout, never
+as not answered. The server holds the proposal and
 asks the user to confirm (any other message drops it, even one left
 unanswered); a short "yes" (or "no") is recognised by the
-server without the model, and only then is the action carried out: minutes
+server without the model, and only then is the action carried out (a "yes"
+with nothing held, as after a restart, is answered unpaid with
+`chat.NOTHING_HELD`, never sent to the model): minutes
 per run through the same code as `PATCH /settings`, a hand-off through the
 same code as `POST /session` with `prompt`. The hand-off reply names the tool
 that actually opened (Codex CLI and OCB open blank, so the reply carries the
