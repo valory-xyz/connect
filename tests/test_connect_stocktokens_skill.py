@@ -2229,22 +2229,78 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
     assert signer.sent == []
 
 
-def test_a_sell_reports_the_shares_it_sold(
-    traded: dict, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Sold a Stock Token, with the shares sold and never a value or profit."""
+class _BalanceW3(_ReceiptW3):
+    """Answers the safe's USDG balance from a queue: one read before, one after."""
+
+    def __init__(self, balances: list[t.Optional[int]]) -> None:
+        """Answer balanceOf with these, in order; None fails the read."""
+        super().__init__()
+        self.balances = balances
+
+    def call(self, tx: dict) -> bytes:
+        """Answer a USDG balanceOf with the next balance; anything else as before."""
+        if bytes(tx["data"])[:4] == evm.SEL_BALANCE_OF and tx["to"] == USDG:
+            balance = self.balances.pop(0)
+            if balance is None:
+                raise ConnectionError("rpc down")
+            return balance.to_bytes(32, "big")
+        return super().call(tx)
+
+
+def _sell_card(traded: dict, monkeypatch: pytest.MonkeyPatch, w3: _ReceiptW3) -> dict:
+    """Sell 5 NVDA quoted at 1,249.50 USDG and return the one card it reports."""
     traded["quoted"] = int(5 * 249.9 * 10**6)
     signer = _FakeSigner()
-    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(evm, "connect", lambda _chain: (w3, signer))
     monkeypatch.setattr(
         swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
     )
-    assert (
-        swap._cmd_sell(_plan_args(shares=5.0)) == 0
-    )  # pylint: disable=protected-access
+    try:
+        swap._cmd_sell(_plan_args(shares=5.0))  # pylint: disable=protected-access
+    except evm.SendError:
+        pass
     (card,) = signer.reports
+    assert card["fields"][0] == {"label": "Token", "value": "NVDA"}
+    return card
+
+
+def test_a_sell_reports_the_usdg_it_received(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sold a Stock Token shows the USDG the safe gained, never a value or profit."""
+    w3 = _BalanceW3([100 * 10**6, 1_351_250_000])
+    card = _sell_card(traded, monkeypatch, w3)
     assert card["title"] == "Sold a Stock Token"
-    assert card["fields"][1] == {"label": "Amount", "value": "5.0000 NVDA"}
+    assert card["fields"][1] == {"label": "Amount", "value": "1,251.25 USDG"}
+
+
+@pytest.mark.parametrize(
+    "balances",
+    [[None, 1_351_250_000], [100 * 10**6, None], [100 * 10**6, 100 * 10**6]],
+    ids=["before unreadable", "after unreadable", "no gain"],
+)
+def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
+    traded: dict, monkeypatch: pytest.MonkeyPatch, balances: list
+) -> None:
+    """The trade still reports; its amount is the quote, marked as one."""
+    card = _sell_card(traded, monkeypatch, _BalanceW3(balances))
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
+def test_a_failed_sell_shows_the_usdg_it_was_quoted(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing arrived, so the failed card shows the quote, in USDG like the rest."""
+    signer_refusal = evm.REFUSED_BEFORE_SIGNING
+    monkeypatch.setattr(evm, "send_outcome", lambda exc: signer_refusal)
+    monkeypatch.setattr(
+        _FakeSigner,
+        "send_transaction",
+        lambda self, tx: (_ for _ in ()).throw(RuntimeError("refused")),
+    )
+    card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6]))
+    assert card["reason"] == "The trade was refused before it was signed."
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
 
 
 class _QuoterW3:
