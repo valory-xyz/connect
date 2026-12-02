@@ -251,11 +251,6 @@ def cmd_list(  # pylint: disable=too-many-arguments
     pm.print_json(_attach_live_prices([_slim(m) for m in markets[:limit]], live))
 
 
-def _both(**params) -> dict:
-    """Gamma query `params`, asking for v1 and v2 rows alike."""
-    return {**params, "version": pm.GAMMA_VERSIONS}
-
-
 def _lookup_markets(slug: str | None, condition_id: str | None) -> list:
     """Find a market by slug or condition id, raw as Gamma returns it.
 
@@ -265,13 +260,18 @@ def _lookup_markets(slug: str | None, condition_id: str | None) -> list:
     slugs match the oldest edition.
     """
     if slug:
-        markets = pm.http_get_json(f"{pm.GAMMA_API}/markets", params=_both(slug=slug))
+        markets = pm.http_get_json(
+            f"{pm.GAMMA_API}/markets", params=pm.gamma_params(slug=slug)
+        )
         if not markets:
-            events = pm.http_get_json(f"{pm.GAMMA_API}/events", params=_both(slug=slug))
+            events = pm.http_get_json(
+                f"{pm.GAMMA_API}/events", params=pm.gamma_params(slug=slug)
+            )
             markets = [m for e in events or [] for m in e.get("markets") or []]
     elif condition_id:
         markets = pm.http_get_json(
-            f"{pm.GAMMA_API}/markets", params=_both(condition_ids=condition_id)
+            f"{pm.GAMMA_API}/markets",
+            params=pm.gamma_params(condition_ids=condition_id),
         )
     else:
         raise SystemExit("pass --slug or --condition-id")
@@ -296,7 +296,9 @@ def _event_slug_of(market: dict) -> str | None:
 
 def _fetch_event(event_slug: str) -> dict | None:
     """One event — the container a market group lives in — or None."""
-    events = pm.http_get_json(f"{pm.GAMMA_API}/events", params=_both(slug=event_slug))
+    events = pm.http_get_json(
+        f"{pm.GAMMA_API}/events", params=pm.gamma_params(slug=event_slug)
+    )
     return events[0] if events else None
 
 

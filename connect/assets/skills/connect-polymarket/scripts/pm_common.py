@@ -1047,10 +1047,15 @@ def position_contract(token_id: t.Any) -> str:
     return POSITION_MANAGER if v2_module(token_id) else CTF
 
 
+def gamma_params(**params: t.Any) -> dict:
+    """Return Gamma query `params`, asking for v1 and v2 rows alike."""
+    return {**params, "version": GAMMA_VERSIONS}
+
+
 def gamma_token_params(token_id: t.Any) -> dict:
     """Return Gamma's query for the market that trades `token_id`."""
     if v2_module(token_id):
-        return {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
+        return gamma_params(position_ids=str(token_id))
     return {"clob_token_ids": str(token_id)}
 
 
@@ -1161,11 +1166,7 @@ def market_field_for_condition(condition_id: str) -> FeedField:
     A redeemable position's market has resolved, and Gamma omits closed
     markets unless asked for them.
     """
-    params = {
-        "condition_ids": str(condition_id),
-        "closed": "true",
-        "version": GAMMA_VERSIONS,
-    }
+    params = gamma_params(condition_ids=str(condition_id), closed="true")
     return _market_field(_gamma_market(params, condition_id))
 
 

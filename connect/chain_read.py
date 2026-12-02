@@ -190,7 +190,6 @@ COMMON_SIGNATURES = (
 )
 
 
-SYMBOL_SELECTOR = "0x95d89b41"  # symbol()
 MAX_SYMBOL_CHARS = 32
 
 
@@ -215,6 +214,7 @@ def selector_of(signature: str) -> str:
     return "0x" + selector_bytes(signature).hex()
 
 
+SYMBOL_SELECTOR = selector_of("symbol()")
 SELECTORS: dict[str, list[str]] = {}
 for _signature in dict.fromkeys(COMMON_SIGNATURES):
     SELECTORS.setdefault(selector_of(_signature), []).append(_signature)

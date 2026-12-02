@@ -184,16 +184,15 @@ class FeedCards:
         return _transfer(transfer.recipient, amount)
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
+        shown = ""
         try:
             w3 = self._signer.w3(chain)
             decimals = wallet.token_decimals(w3, token, chain)
-            symbol = wallet.token_symbol(w3, token, chain)
+            shown = " ".join(wallet.token_symbol(w3, token, chain).split())
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(
                 "could not read token %s on %s: %s", token, chain, cause_of(e)
             )
-            return f"{amount} base units of {short_address(token)}"
-        shown = " ".join(symbol.split())
         if not shown or len(shown) > MAX_CARD_SYMBOL_CHARS:
             return f"{amount} base units of {short_address(token)}"
         return display_amount(wallet.scaled(amount, decimals), shown)
@@ -405,7 +404,9 @@ def _result_text(delivered: t.Any) -> str | None:
         # a JSON scalar, or no JSON at all, is the answer's text
         delivered = decoded if isinstance(decoded, dict) else {"result": delivered}
     result = delivered.get("result") if isinstance(delivered, dict) else None
-    return result.strip() or None if isinstance(result, str) else None
+    if not isinstance(result, str):
+        return None
+    return result.strip() or None
 
 
 def _cut(text: str) -> str:

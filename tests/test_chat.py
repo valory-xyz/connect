@@ -1256,6 +1256,18 @@ def test_a_wallet_never_read_reaches_the_context_as_unreadable(
     assert context["wallet"] == chat_module.UNREADABLE
 
 
+def test_the_context_says_when_now_is_in_the_feed_s_time_format(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """"What did you do today?" needs today, written as the cards' times are."""
+    monkeypatch.setattr(chat_module.time, "time", lambda: 86_400.5)
+    fake_mech.answers.append(answer("ok"))
+    say(client, "what did you do today?")
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert context["now"] == chat_module.chat_time(86_400) == "1970-01-02 00:00 UTC"
+
+
 def test_only_the_newest_messages_are_history() -> None:
     """At most MAX_HISTORY_MESSAGES, the newest kept."""
     history = [
