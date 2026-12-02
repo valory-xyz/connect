@@ -425,9 +425,6 @@ def _cut(text: str) -> str:
 
 
 def _native_amount(chain: str | None, wei: int) -> str:
-    return display_amount(wallet.scaled(wei, NATIVE_DECIMALS), _native_symbol(chain))
-
-
-def _native_symbol(chain: str | None) -> str:
     info = chain_info(chain) if chain else None
-    return info["native_symbol"] if info is not None else "native"
+    symbol = info["native_symbol"] if info is not None else "native"
+    return display_amount(wallet.scaled(wei, NATIVE_DECIMALS), symbol)

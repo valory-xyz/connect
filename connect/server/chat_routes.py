@@ -63,6 +63,7 @@ FIELD_VALUE_CHARS = 300
 FIELD_URL_CHARS = 500
 REASON_CHARS = 500
 MAX_REPORT_FIELDS = 12
+MAX_CLIENT_ID_CHARS = 200
 
 T = t.TypeVar("T")
 
@@ -92,7 +93,7 @@ class ChatMessage(StrictBody):
     """One user message, as the middleware forwards it."""
 
     text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
-    client_id: str = Field(min_length=1, max_length=200)
+    client_id: str = Field(min_length=1, max_length=MAX_CLIENT_ID_CHARS)
 
 
 def _error(failure: ChatFailure) -> JSONResponse:

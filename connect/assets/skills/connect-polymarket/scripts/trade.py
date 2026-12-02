@@ -98,6 +98,7 @@ def _definitive_auth_rejection(e: Exception) -> bool:
     return getattr(e, "status", None) == 401
 
 
+MATCHED = "matched"  # the CLOB's status for an order filled on placement
 NOT_PLACED = "The order was not placed."
 REFUSED = "The order was refused."
 
@@ -233,7 +234,7 @@ def _reported(
             action.report(title, fields_of(None), NOT_PLACED)
             raise
         response = placed[-1] if placed else None
-        if getattr(response, "status", None) == "matched":
+        if getattr(response, "status", None) == MATCHED:
             action.report(title, fields_of(response))
         elif not getattr(response, "ok", True):
             action.report(title, fields_of(None), REFUSED)
