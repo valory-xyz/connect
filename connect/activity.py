@@ -44,6 +44,7 @@ MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate to .1 beyond this
 ACTIVITY_GOAL_KEY = "activity_goal"
 MINUTES_CHANGED_KIND = "minutes_per_run_changed"
 MINUTES_RESTORED_KIND = "minutes_per_run_restored"
+HARNESS_CHANGED_KIND = "harness_changed"
 # who changed minutes per run, as the audit names it
 CHANGED_BY_PEARL = "pearl"
 TRANSACTION_KIND = "transaction"

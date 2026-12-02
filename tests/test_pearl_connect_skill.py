@@ -75,7 +75,7 @@ from connect.feed import (  # noqa: E402
     FIELD_VALUE_CHARS,
     UNKNOWN_FAILURE,
 )
-from connect.server.chat_routes import FeedEventReport, FeedField  # noqa: E402
+from connect.server.chat_routes import FeedEventFieldBody, FeedEventReport  # noqa: E402
 
 ADDR_A = to_checksum_address("0x" + "11" * 20)
 ADDR_B = to_checksum_address("0x" + "22" * 20)
@@ -805,7 +805,7 @@ def test_a_field_the_feed_would_refuse_is_fitted_not_lost(
     field: dict, sent: dict
 ) -> None:
     """One blank value or plain-http link must not cost the whole card a 422."""
-    assert FeedField.model_validate(sent)  # the server takes what is sent
+    assert FeedEventFieldBody.model_validate(sent)  # the server takes what is sent
     assert signer_client._clipped(field) == sent  # pylint: disable=protected-access
 
 

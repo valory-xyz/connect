@@ -234,7 +234,7 @@ def _outcome(turn: Turn) -> str:
     return f"acted: launched={launch['launched']}, harness={launch['harness']}"
 
 
-class FeedField(StrictBody):
+class FeedEventFieldBody(StrictBody):
     """One label: value line of a reported card, held to `feed.field_problem`."""
 
     label: str
@@ -242,7 +242,7 @@ class FeedField(StrictBody):
     url: str | None = None
 
     @model_validator(mode="after")
-    def _fit_for_a_card(self) -> "FeedField":
+    def _fit_for_a_card(self) -> "FeedEventFieldBody":
         problem = field_problem(
             t.cast(FeedEventField, self.model_dump(exclude_none=True))
         )
@@ -256,7 +256,7 @@ class FeedEventReport(StrictBody):
 
     action_id: ActionId
     title: str
-    fields: list[FeedField] = Field(max_length=MAX_REPORT_FIELDS)
+    fields: list[FeedEventFieldBody] = Field(max_length=MAX_REPORT_FIELDS)
     failed: bool = False
     reason: str | None = Field(default=None, max_length=REASON_CHARS)
 

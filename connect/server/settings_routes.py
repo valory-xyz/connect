@@ -39,6 +39,7 @@ from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
 
+from connect.activity import HARNESS_CHANGED_KIND
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
 from connect.pearl_actions import (
@@ -207,7 +208,7 @@ def _patch_store(state: PearlState, body: SettingsPatch) -> None:
         state.activity.record("settings_changed", mode=settings.protected.mode)
         logger.info("settings updated: mode=%s", settings.protected.mode)
     if settings.harness != previous.harness:
-        state.activity.record("harness_changed", harness=settings.harness)
+        state.activity.record(HARNESS_CHANGED_KIND, harness=settings.harness)
         coding_tool_changed(state.feed, settings.harness)
         logger.info("harness updated: %s", settings.harness)
     if body.harness is not None:
