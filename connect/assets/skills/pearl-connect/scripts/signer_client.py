@@ -48,6 +48,7 @@ import json
 import os
 import re
 import sys
+import time
 import typing as t
 import urllib.error
 import urllib.request
@@ -70,6 +71,8 @@ UNKNOWN_REASON = "Unknown error"
 BLANK_VALUE = "Unknown"
 # a 503 from /feed-event leaves the action retryable: the server drops a repeat
 REPORT_ATTEMPTS = 3
+# the wait before each retry of a 503, so a disk refusal or the feed's key scan can clear
+REPORT_RETRY_SECONDS = (0.5, 1.0)
 # hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
@@ -347,6 +350,7 @@ class SignerClient:
             except SignerRequestError as e:
                 problem = e
                 if e.status == 503 and attempt < REPORT_ATTEMPTS:
+                    time.sleep(REPORT_RETRY_SECONDS[attempt - 1])
                     continue
             except (OSError, ValueError, http.client.HTTPException) as e:
                 problem = e

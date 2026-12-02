@@ -726,8 +726,10 @@ def unavailable() -> Exception:
 
 
 def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None:
-    """A 503 leaves the id retryable; the server drops a repeat."""
+    """A 503 leaves the id retryable, after a growing wait; the server drops a repeat."""
     client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    waits: list = []
+    monkeypatch.setattr(signer_client.time, "sleep", waits.append)
     answers: list = [
         unavailable(),
         {"written": True},
@@ -751,6 +753,8 @@ def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None
     monkeypatch.setattr(client, "_post", down)
     assert client.report_action("t2", "Sold a Stock Token", []) is False
     assert len(calls) == signer_client.REPORT_ATTEMPTS
+    # one wait before the first retry, then two growing ones before the last attempt
+    assert waits == [0.5, 0.5, 1.0]
 
 
 def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
