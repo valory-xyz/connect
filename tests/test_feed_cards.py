@@ -19,6 +19,9 @@
 
 """Tests for the cards the server writes: Sent funds and Off-chain request."""
 
+# the card writers are private to track_*; these tests pin their output
+# pylint: disable=protected-access
+
 import functools
 import json
 import threading
@@ -377,7 +380,7 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
         {"label": "Amount", "value": "<0.00000001 native"},
         {"label": "Reason", "value": "rule 'x': refused"},
     ]
-    cards.send_failed([], "reverted: " + "r" * 400)
+    cards._send_failed([], "reverted: " + "r" * 400)
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
@@ -391,7 +394,7 @@ def test_a_watch_that_escapes_its_own_handler_is_logged(
 
     monkeypatch.setattr(cards, "_watch", escaped)
     monkeypatch.setattr(cards, "_watcher", InlineExecutor())
-    cards.sent("testchain", list, TX, None)
+    cards._sent("testchain", list, TX, None)
     assert "could not card transfer" in caplog.text
 
 
@@ -541,7 +544,7 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
             label
         ),
     )
-    cards.offchain_request("testchain", RECIPIENT, report)
+    cards._offchain_request("testchain", RECIPIENT, report)
     (card,) = feed_on_disk(store_path)
     assert card["title"] == "Off-chain request"
     assert card["fields"] == [
@@ -572,7 +575,7 @@ def test_a_paid_native_request_names_the_chain_s_coin(
     cards: FeedCards, store_path: Path
 ) -> None:
     """On a known chain the native asset is shown by its symbol."""
-    cards.offchain_request(
+    cards._offchain_request(
         "gnosis", None, {"payment": 2 * 10**16, "payment_info": {"type": "native"}}
     )
     (card,) = feed_on_disk(store_path)
@@ -584,8 +587,8 @@ def test_a_failed_offchain_request_is_a_failed_card(
     cards: FeedCards, store_path: Path
 ) -> None:
     """Off-chain request failed, with the reason."""
-    cards.offchain_request_failed(None, "price above max_payment")
-    cards.offchain_request_failed(None, "z" * 300)
+    cards._offchain_request_failed(None, "price above max_payment")
+    cards._offchain_request_failed(None, "z" * 300)
     card, long_one = feed_on_disk(store_path)
     assert long_one["fields"][-1]["value"] == "z" * 280
     assert card["title"] == "Off-chain request failed"
@@ -669,10 +672,10 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     feed = Feed(store_path, LifetimeCount(store_path))
     pool = ThreadPoolExecutor(max_workers=1)
     cards = FeedCards(feed, test_signer, pool)
-    cards.sent("testchain", list, TX, None)
+    cards._sent("testchain", list, TX, None)
     assert polling.wait(5)  # the watch is running
     queued = "0x" + "cd" * 32
-    cards.sent("testchain", list, queued, None)
+    cards._sent("testchain", list, queued, None)
     cards.close()
     closed.set()
     pool.shutdown(wait=True)  # the running watch noticed the stop
@@ -681,7 +684,7 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     assert f"transfer {TX} on testchain: shut down while watched" in caplog.text
     assert not feed_on_disk(store_path)
     with pytest.raises(RuntimeError):
-        cards.sent("testchain", list, TX, None)
+        cards._sent("testchain", list, TX, None)
 
 
 def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
@@ -699,7 +702,7 @@ def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
         return {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
 
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
-    cards.sent("testchain", list, TX, None)
+    cards._sent("testchain", list, TX, None)
     assert not feed_on_disk(store_path)
 
 
@@ -877,7 +880,7 @@ def test_a_request_with_no_chain_known_is_paid_in_base_units(
     cards: FeedCards, store_path: Path
 ) -> None:
     """Without a chain the asset cannot be named: the amount stays in base units."""
-    cards.offchain_request(
+    cards._offchain_request(
         None, RECIPIENT, {"payment": 7, "payment_info": {"type": "native"}}
     )
     (card,) = feed_on_disk(store_path)

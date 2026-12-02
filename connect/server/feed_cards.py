@@ -225,10 +225,10 @@ class FeedCards:
         except (SendUnknown, ReplayRefused):
             raise  # may have landed, or already carded: no card rather than a wrong one
         except SignerError as e:
-            self.send_failed(self._fields(chain, transfer), str(e))
+            self._send_failed(self._fields(chain, transfer), str(e))
             raise
         try:
-            self.sent(
+            self._sent(
                 chain,
                 lambda: self._fields(chain, transfer),
                 result["tx_hash"],
@@ -240,7 +240,7 @@ class FeedCards:
             )
         return result
 
-    def sent(
+    def _sent(
         self,
         chain: str,
         fields: t.Callable[[], list[FeedEventField]],
@@ -303,7 +303,7 @@ class FeedCards:
             failure=None if mined else REVERTED,
         )
 
-    def send_failed(self, fields: list[FeedEventField], reason: str) -> None:
+    def _send_failed(self, fields: list[FeedEventField], reason: str) -> None:
         """Card a transfer refused or failed before it reached the chain."""
         # a revert's reason is the contract's own string, of any length
         self._feed.note(TITLE_SENT, fields, failure=reason[:MAX_CARD_TEXT_CHARS])
@@ -323,16 +323,16 @@ class FeedCards:
         except (MechNotSent, MechRefused) as e:
             # any other failure, a signer's included, may have paid: no card
             if carded:
-                self.offchain_request_failed(mech, str(e))
+                self._offchain_request_failed(mech, str(e))
             raise
         if carded:
             # the mech the server picked and paid, when the session named none
-            self.offchain_request(
+            self._offchain_request(
                 report.get("chain") or chain, report.get("mech") or mech, report
             )
         return report
 
-    def offchain_request(
+    def _offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request; a replay carding its late answer once."""
@@ -365,7 +365,7 @@ class FeedCards:
             return _native_amount(chain, amount)
         return self._token_amount(chain, asset, amount)
 
-    def offchain_request_failed(self, mech: str | None, reason: str) -> None:
+    def _offchain_request_failed(self, mech: str | None, reason: str) -> None:
         """Card a session's mech request that failed."""
         fields: list[FeedEventField] = [_agent(mech)]
         self._feed.note(TITLE_OFFCHAIN, fields, failure=reason[:MAX_CARD_TEXT_CHARS])
