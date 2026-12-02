@@ -266,7 +266,7 @@ top-up failed and its cause names a balance shortfall (`MechTopUpFailed`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
 after a confirmed action the 503 says the action was done and carries its
-`launch`),
+`launch`, and after a decline it says the proposal was cancelled),
 and `502`, or `504` past `CHAT_TIMEOUT_SECONDS` or when the mech's own `CHAT_DELIVERY_SECONDS` delivery
 wait ends with the request still pending, on any other failure, always in
 fixed words

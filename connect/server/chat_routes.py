@@ -34,6 +34,7 @@ from connect.chat import (
     ChatFailed,
     ChatFailure,
     ChatState,
+    Declined,
     FAILED,
     LIMITED,
     Runner,
@@ -63,6 +64,9 @@ BUSY = ChatFailure("A reply to your last message is still pending.")
 TOKENED = ChatFailure("The chat is Pearl's: it takes no bearer token.")
 UNRECORDED = ChatFailure("The answer could not be saved. Try again.")
 APPLIED_UNSAVED = ChatFailure("Done, but this answer could not be saved to the feed.")
+DECLINED_UNSAVED = ChatFailure(
+    "Cancelled, but this answer could not be saved to the feed."
+)
 STATUSES: dict[ChatFailure, int] = {
     UNAVAILABLE: 502,
     FAILED: 502,
@@ -73,6 +77,7 @@ STATUSES: dict[ChatFailure, int] = {
     TOKENED: 403,
     UNRECORDED: 503,
     APPLIED_UNSAVED: 503,
+    DECLINED_UNSAVED: 503,
 }
 
 
@@ -171,6 +176,9 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
             state.feed.exchange, body.text, body.client_id, turn.reply, launch=launch
         )
     except FeedWriteError:
+        if isinstance(turn, Declined):  # the proposal is gone: "try again" would pay
+            logger.error("chat for %s declined; its lines were not saved", body.client_id)
+            return _error(DECLINED_UNSAVED)
         if not isinstance(turn, Acted):
             return _error(UNRECORDED)
         # the action stands: say so, and give Pearl the launch it alerts on

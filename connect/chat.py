@@ -501,13 +501,11 @@ async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     """
     agent = state.chat
     pending = agent.pending
+    agent.hold(None)  # every turn retires the held proposal, even an unanswered one
     if pending is not None and is_decline(text):
-        agent.hold(None)
         return Declined(DECLINED)
     if pending is not None and is_confirm(text):
-        agent.hold(None)
         reply, launch = await run(functools.partial(carry_out, state, pending))
         return Acted(reply, launch)
-    agent.hold(None)  # a new question retires the old one, even if its answer fails
     answer = await run(lambda: ask(state, text))
     return Answered(answer.text, answer.proposal)

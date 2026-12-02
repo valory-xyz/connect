@@ -991,6 +991,33 @@ def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(
     assert "its lines were not saved" in caplog.text
 
 
+def test_a_decline_the_feed_cannot_save_says_it_was_cancelled(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """The proposal is already dropped, so the answer never asks for a paid retry."""
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 1}))
+    say(client, "one minute")
+    (store_path / FEED_FILE).rename(store_path / "feed.saved")
+    (store_path / FEED_FILE).mkdir()
+    response = say(client, "no", "c2")
+    assert (response.status_code, response.json()) == (
+        503,
+        {"error": chat_routes.DECLINED_UNSAVED.words},
+    )
+    assert len(fake_mech.requests) == 1
+
+
+def test_every_chat_failure_has_a_status() -> None:
+    """A failure missing from STATUSES would turn its fixed words into a bare 500."""
+    failures = {
+        value
+        for module in (chat_module, chat_routes)
+        for value in vars(module).values()
+        if isinstance(value, chat_module.ChatFailure)
+    }
+    assert failures == set(chat_routes.STATUSES)
+
+
 def test_a_card_with_a_non_string_label_is_read_without_it(
     client: TestClient, fake_mech: FakeMech, store_path: Path
 ) -> None:
