@@ -251,19 +251,23 @@ class Feed:
             last = int(time.time())
         return last
 
-    def _append(self, *entries: dict) -> bool:
-        """Append `entries`; return False, logged, when the disk refused them."""
+    def _append(self, *entries: dict) -> None:
+        """Append `entries` as whole lines; FeedWriteError, logged, if the disk refused."""
         data = "".join(json.dumps(e) + "\n" for e in entries).encode("utf-8")
         try:
+            # read-write to see the last byte; O_APPEND still writes at the end.
             # Windows opens a descriptor in text mode unless told otherwise,
             # which would turn each "\n" into "\r\n"
-            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+            flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
             fd = os.open(self._path, flags, 0o644)
-        except OSError:
+        except OSError as e:
             logger.exception("could not write to %s", FEED_FILE)
-            return False
+            raise FeedWriteError(f"could not write to {FEED_FILE}") from e
         try:
             start = os.fstat(fd).st_size
+            if start and _last_byte(fd, start) != b"\n":
+                # a line a crash tore: end it, so it does not swallow this one
+                data = b"\n" + data
             try:
                 written = 0
                 while written < len(data):  # unbuffered: nothing is left to flush
@@ -272,12 +276,11 @@ class Feed:
                 # a torn line would swallow the next append's: cut it off
                 os.ftruncate(fd, start)
                 raise
-        except OSError:
+        except OSError as e:
             logger.exception("could not write to %s", FEED_FILE)
-            return False
+            raise FeedWriteError(f"could not write to {FEED_FILE}") from e
         finally:
             os.close(fd)
-        return True
 
     def _remember(self, key: str) -> None:
         self._seen[key] = None
@@ -300,6 +303,8 @@ class Feed:
         failure: str | None = None,
     ) -> dict | None:
         """Write one card (failed, with `failure`); None for a repeat; raise if unwritten."""
+        if failure is not None and not failure.strip():
+            raise ValueError("a failed card needs a reason")
         with self._lock:
             if key is not None and key in self._seen:
                 return None
@@ -313,8 +318,7 @@ class Feed:
             if key is not None:
                 card[KEY_FIELD] = key
             entry = self._entry(EVENT_KIND, card)
-            if not self._append(entry):
-                raise FeedWriteError(f"could not write to {FEED_FILE}")
+            self._append(entry)
             if key is not None:
                 self._remember(key)
         if failure is None and title in COUNTED_TITLES:
@@ -333,6 +337,7 @@ class Feed:
         try:
             return self.event(title, fields, key=key, failure=failure)
         except FeedWriteError:
+            logger.warning("the %r card was not written to %s", title, FEED_FILE)
             return None
 
     def exchange(
@@ -356,8 +361,7 @@ class Feed:
                 MESSAGE_KIND, {"role": USER_ROLE, "text": text, "client_id": client_id}
             )
             answer = self._entry(MESSAGE_KIND, answer_fields)
-            if not self._append(message, answer):
-                raise FeedWriteError(f"could not write to {FEED_FILE}")
+            self._append(message, answer)
         return message, answer
 
     def recent(self, limit: int) -> list[dict]:
@@ -369,6 +373,12 @@ class Feed:
             logger.exception("could not read %s", FEED_FILE)
             return []
         return list(lines)
+
+
+def _last_byte(fd: int, size: int) -> bytes:
+    """Return the last byte of the file `fd` holds, `size` bytes long."""
+    os.lseek(fd, size - 1, os.SEEK_SET)
+    return os.read(fd, 1)
 
 
 def _parse_line(line: str) -> dict | None:

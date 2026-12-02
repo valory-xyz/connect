@@ -961,7 +961,11 @@ def test_a_late_unexpected_error_is_logged_with_its_cause(
 
 @pytest.mark.parametrize(
     "body",
-    [{"reason": "reverted"}, {"failed": False, "reason": "x"}],
+    [
+        {"reason": "reverted"},
+        {"failed": False, "reason": "x"},
+        {"failed": True, "reason": "  "},
+    ],
 )
 def test_a_reason_without_failed_is_refused(client: TestClient, body: dict) -> None:
     """A reason belongs to a failed card alone: anything else is a 422."""

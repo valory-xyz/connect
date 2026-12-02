@@ -184,6 +184,27 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
     assert second["fields"] == [{"label": "Reason", "value": "Unknown"}]
 
 
+@pytest.mark.parametrize("failure", ["", "  "])
+def test_a_failed_card_without_a_reason_is_refused(
+    store_path: Path, failure: str
+) -> None:
+    """A failed card always says why: a blank reason is a caller's bug."""
+    feed = Feed(store_path, seeded(store_path))
+    with pytest.raises(ValueError, match="needs a reason"):
+        feed.event(TITLE_SENT, AMOUNT, failure=failure)
+    assert not (store_path / FEED_FILE).exists()
+
+
+def test_a_card_the_disk_refused_is_named_in_the_log(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """note() swallows the write failure, but says which card it dropped."""
+    feed = Feed(store_path, seeded(store_path))
+    monkeypatch.setattr(feed_module.os, "write", ShortWrites(then_full=True))
+    assert feed.note(TITLE_SENT, AMOUNT) is None
+    assert any(TITLE_SENT in r.getMessage() for r in caplog.records)
+
+
 def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> None:
     """The user's line and the reply share the client id; extra reply fields ride along."""
     feed = Feed(store_path, seeded(store_path))
@@ -440,6 +461,22 @@ def test_the_feed_is_opened_in_binary_mode(
     Feed(store_path, seeded(store_path)).event(TITLE_BOUGHT, AMOUNT)
     assert flags
     assert all(flag & o_binary for flag in flags)
+
+
+def test_a_line_a_crash_tore_does_not_swallow_the_next_card(store_path: Path) -> None:
+    """A fragment with no newline, as a crash mid-append leaves, stays a line of its own."""
+    feed = Feed(store_path, seeded(store_path))
+    feed.event(TITLE_SETTING, [])
+    with (store_path / FEED_FILE).open("ab") as f:
+        f.write(b'{"id": 99, "title": "Bou')
+    restarted = Feed(store_path, seeded(store_path))
+    restarted.event(TITLE_BOUGHT, AMOUNT, key="a1")
+    *_, fragment, last = (store_path / FEED_FILE).read_bytes().splitlines()
+    assert fragment == b'{"id": 99, "title": "Bou'
+    assert json.loads(last)["title"] == TITLE_BOUGHT
+    # read back after the next restart: its key still drops a repeat
+    again = Feed(store_path, seeded(store_path))
+    assert again.event(TITLE_BOUGHT, AMOUNT, key="a1") is None
 
 
 def test_a_short_write_is_finished(

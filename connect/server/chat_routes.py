@@ -56,6 +56,12 @@ feed_router = APIRouter()
 # the middleware gives up at 60 s: answer before it does
 CHAT_TIMEOUT_SECONDS = 55.0
 MAX_MESSAGE_CHARS = 4000
+# what a reported card may carry; the bundled client cuts to the same limits
+FIELD_LABEL_CHARS = 60
+FIELD_VALUE_CHARS = 300
+FIELD_URL_CHARS = 500
+REASON_CHARS = 500
+MAX_REPORT_FIELDS = 12
 
 T = t.TypeVar("T")
 
@@ -199,9 +205,9 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
 class FeedField(StrictBody):
     """One label: value line of a reported card."""
 
-    label: str = Field(min_length=1, max_length=60)
-    value: str = Field(min_length=1, max_length=300)
-    url: str | None = Field(default=None, max_length=500)
+    label: str = Field(min_length=1, max_length=FIELD_LABEL_CHARS)
+    value: str = Field(min_length=1, max_length=FIELD_VALUE_CHARS)
+    url: str | None = Field(default=None, max_length=FIELD_URL_CHARS)
 
     @field_validator("url")
     @classmethod
@@ -216,9 +222,9 @@ class FeedEventReport(StrictBody):
 
     action_id: ActionId
     title: str
-    fields: list[FeedField] = Field(max_length=12)
+    fields: list[FeedField] = Field(max_length=MAX_REPORT_FIELDS)
     failed: bool = False
-    reason: str | None = Field(default=None, max_length=500)
+    reason: str | None = Field(default=None, max_length=REASON_CHARS)
 
     @field_validator("title")
     @classmethod
@@ -229,7 +235,7 @@ class FeedEventReport(StrictBody):
 
     @model_validator(mode="after")
     def _reason_exactly_when_failed(self) -> "FeedEventReport":
-        if self.failed != bool(self.reason):
+        if self.failed != bool(self.reason and self.reason.strip()):
             raise ValueError("reason is set exactly when failed is true")
         return self
 
