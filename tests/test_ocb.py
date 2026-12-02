@@ -57,6 +57,7 @@ from connect.settings import (
     MODE_UNRESTRICTED,
     Protected,
     SETTINGS_FILE,
+    UnavailableReason,
     Settings,
     SettingsStore,
     UnavailableReason,
@@ -288,7 +289,10 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
 
 @pytest.mark.parametrize("reason", ["windows_unsupported", "model_unavailable"])
 def test_require_available_names_why_a_harness_is_unusable(
-    store_path: Path, account: LocalAccount, activity: ActivityLog, reason: str
+    store_path: Path,
+    account: LocalAccount,
+    activity: ActivityLog,
+    reason: UnavailableReason,
 ) -> None:
     """HarnessUnusable, which the chat's hand-off catches, and still a ValueError (400)."""
     store = store_with(store_path, account, activity, reason)

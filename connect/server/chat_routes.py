@@ -47,7 +47,9 @@ from connect.chat import (
 )
 from connect.feed import (
     FIELD_VALUE_CHARS,
+    Feed,
     FeedEventField,
+    FeedTitle,
     FeedWriteError,
     REASON_LABEL,
     TRADE_TITLES,
@@ -287,8 +289,9 @@ def feed_event(body: FeedEventReport, request: Request) -> dict:
     state = request.app.state
     authorize_route(request, state.activity, "feed_event", {})
     try:
-        entry = state.feed.event(
-            body.title,
+        feed: Feed = state.feed
+        entry = feed.event(
+            t.cast(FeedTitle, body.title),  # `_a_trade` admitted only a trade title
             [field.model_dump(exclude_none=True) for field in body.fields],
             key=action_key(body.action_id),
             failure=body.reason if body.failed else None,

@@ -36,22 +36,33 @@ logger = logging.getLogger("agent")
 FEED_FILE = "feed.jsonl"
 LIFETIME_COUNT_FILE = "transactions.json"
 
-TITLE_OPENED = "Opened a position"
-TITLE_CLOSED = "Closed a position"
-TITLE_REDEEMED = "Redeemed a position"
-TITLE_BOUGHT = "Bought a Stock Token"
-TITLE_SOLD = "Sold a Stock Token"
-TITLE_SENT = "Sent funds"
-TITLE_OFFCHAIN = "Off-chain request"
-TITLE_SETTING = "Changed a setting"
+# every card the feed writes; a failed one takes its FAILED_TITLES form
+FeedTitle = t.Literal[
+    "Opened a position",
+    "Closed a position",
+    "Redeemed a position",
+    "Bought a Stock Token",
+    "Sold a Stock Token",
+    "Sent funds",
+    "Off-chain request",
+    "Changed a setting",
+]
+TITLE_OPENED: FeedTitle = "Opened a position"
+TITLE_CLOSED: FeedTitle = "Closed a position"
+TITLE_REDEEMED: FeedTitle = "Redeemed a position"
+TITLE_BOUGHT: FeedTitle = "Bought a Stock Token"
+TITLE_SOLD: FeedTitle = "Sold a Stock Token"
+TITLE_SENT: FeedTitle = "Sent funds"
+TITLE_OFFCHAIN: FeedTitle = "Off-chain request"
+TITLE_SETTING: FeedTitle = "Changed a setting"
 
 # what a bundled skill may report through POST /feed-event: its trades
-TRADE_TITLES = frozenset(
+TRADE_TITLES: frozenset[FeedTitle] = frozenset(
     {TITLE_OPENED, TITLE_CLOSED, TITLE_REDEEMED, TITLE_BOUGHT, TITLE_SOLD}
 )
 # the cards the Transactions figure counts, once each and only when they succeed
 COUNTED_TITLES = TRADE_TITLES | {TITLE_SENT}
-FAILED_TITLES = {
+FAILED_TITLES: dict[FeedTitle, str] = {
     TITLE_OPENED: "Opening a position failed",
     TITLE_CLOSED: "Closing a position failed",
     TITLE_REDEEMED: "Redeeming a position failed",
@@ -361,7 +372,7 @@ class Feed:
 
     def event(
         self,
-        title: str,
+        title: FeedTitle,
         fields: list[FeedEventField],
         *,
         key: str | None = None,
@@ -370,6 +381,8 @@ class Feed:
         """Write one card (failed, with `failure`); None for a repeat; raise if unwritten."""
         if failure is not None and not failure.strip():
             raise ValueError("a failed card needs a reason")
+        if failure is not None and title not in FAILED_TITLES:
+            raise ValueError(f"a {title!r} card has no failed form")
         reason: list[FeedEventField] = (
             [] if failure is None else [{"label": REASON_LABEL, "value": failure}]
         )
@@ -387,11 +400,7 @@ class Feed:
             if key is not None and key in self._seen:
                 return None
             card: dict[str, t.Any] = {
-                "title": (
-                    title
-                    if failure is None
-                    else FAILED_TITLES.get(title, f"{title} failed")
-                ),
+                "title": title if failure is None else FAILED_TITLES[title],
                 "fields": card_fields,
             }
             if key is not None:
@@ -406,7 +415,7 @@ class Feed:
 
     def note(
         self,
-        title: str,
+        title: FeedTitle,
         fields: list[FeedEventField],
         *,
         key: str | None = None,

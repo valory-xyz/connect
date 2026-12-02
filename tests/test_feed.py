@@ -36,6 +36,7 @@ from connect.feed import (
     FIELD_VALUE_CHARS,
     Feed,
     FeedEventField,
+    FeedTitle,
     FeedWriteError,
     KEY_FIELD,
     LIFETIME_COUNT_FILE,
@@ -202,7 +203,7 @@ def test_only_recent_keys_are_remembered(
     ],
 )
 def test_only_successful_trades_and_transfers_count(
-    store_path: Path, title: str, counted: bool
+    store_path: Path, title: FeedTitle, counted: bool
 ) -> None:
     """Off-chain requests, settings changes and failures leave the count alone."""
     count = seeded(store_path, nonce=10)
@@ -219,15 +220,20 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
     """The action's fields stay, followed by the reason."""
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_SENT, AMOUNT, failure="the transaction reverted")
-    feed.event("Did a thing", [], failure="Unknown")
-    first, second = feed_on_disk(store_path)
+    (first,) = feed_on_disk(store_path)
     assert first["title"] == "Sending funds failed"
     assert first["fields"] == [
         *AMOUNT,
         {"label": "Reason", "value": "the transaction reverted"},
     ]
-    assert second["title"] == "Did a thing failed"
-    assert second["fields"] == [{"label": "Reason", "value": "Unknown"}]
+
+
+def test_a_card_with_no_failed_form_is_refused_as_failed(store_path: Path) -> None:
+    """A setting change only succeeds: never a made-up "Changed a setting failed"."""
+    feed = Feed(store_path, seeded(store_path))
+    with pytest.raises(ValueError, match="has no failed form"):
+        feed.event(TITLE_SETTING, [], failure="Unknown")
+    assert not (store_path / FEED_FILE).exists()
 
 
 @pytest.mark.parametrize("chars", [FIELD_VALUE_CHARS, FIELD_VALUE_CHARS + 1])
@@ -415,8 +421,8 @@ def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> Non
     """Junk lines are skipped and a missing feed is empty."""
     feed = Feed(store_path, seeded(store_path))
     assert feed.recent(2, EVENT_KIND) == []
-    for name in ("a", "b", "c"):
-        feed.event(name, [])
+    for name in ("a", "b", "c"):  # any text: the reader, not the titles, is tested
+        feed.event(t.cast(FeedTitle, name), [])
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
         f.write("junk\n[1]\n")
     for turn in range(3):  # chat lines after the cards never crowd them out
@@ -432,8 +438,8 @@ def test_recent_reads_the_tail_in_blocks_of_any_size(
     """Lines split across blocks, multi-byte text and a torn last line read as a whole read would."""
     monkeypatch.setattr(feed_module, "TAIL_BLOCK_BYTES", block)
     feed = Feed(store_path, seeded(store_path))
-    for name in ("été", "b", "c", "d"):
-        feed.event(name, [])
+    for name in ("été", "b", "c", "d"):  # any text: the reader is tested
+        feed.event(t.cast(FeedTitle, name), [])
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
         f.write('{"id": 99, "kind": "event", "ti')  # a crash tore the last line
     assert [e["title"] for e in feed.recent(10, EVENT_KIND) or []] == [
@@ -613,7 +619,7 @@ def test_no_field_can_replace_the_server_s_keys(store_path: Path) -> None:
     ],
 )
 def test_each_action_has_its_failed_title(
-    store_path: Path, title: str, failed: str
+    store_path: Path, title: FeedTitle, failed: str
 ) -> None:
     """The user-facing copy of each failed card."""
     feed = Feed(store_path, seeded(store_path))
