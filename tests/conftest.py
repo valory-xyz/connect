@@ -42,6 +42,7 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
+from connect.chain_read import SYMBOL_SELECTOR
 from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
 from connect.feed import FEED_FILE, Feed, LifetimeCount
@@ -369,6 +370,12 @@ class FakeEth:
         self.contracts: set[str] = set()
         self.receipt_waits: list[float] = []  # the timeout of each receipt wait
         self._lock = threading.Lock()
+
+    def call(self, tx: dict) -> bytes:
+        """Answer a raw symbol() with what the test's contract fake says, ABI-encoded."""
+        assert tx["data"] == SYMBOL_SELECTOR
+        contract = self.contract(tx["to"], None)  # type: ignore[attr-defined]  # pylint: disable=no-member
+        return abi_encode(["string"], [contract.functions.symbol().call()])
 
     def get_balance(self, address: str) -> int:
         """Return the fixed balance."""

@@ -31,7 +31,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from web3.exceptions import BadFunctionCallOutput, TransactionNotFound
+from web3.exceptions import TransactionNotFound
 
 from connect import safe, wallet
 from connect.config import AppConfig
@@ -403,14 +403,8 @@ def test_a_bytes32_symbol_is_shown_like_a_string_one(
 ) -> None:
     """Early tokens answer bytes32, which the string ABI cannot decode."""
 
-    class Bytes32(Token):
-        def call(self) -> t.Any:
-            if self._value == self._symbol:
-                raise BadFunctionCallOutput("could not decode as string")
-            return super().call()
-
-    fake_w3.eth.contract = lambda address, abi: Bytes32()  # type: ignore[attr-defined]
-    fake_w3.eth.call = lambda tx: b"MKR".ljust(32, b"\0")  # type: ignore[attr-defined]
+    fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
+    fake_w3.eth.call = lambda tx: b"MKR".ljust(32, b"\0")  # type: ignore[method-assign]
     cards.track_transfer(
         "testchain",
         TOKEN,

@@ -30,10 +30,8 @@ from decimal import Decimal
 
 from eth_abi import encode as abi_encode
 from web3 import Web3
-from web3.exceptions import BadFunctionCallOutput
 
 from connect.chain_read import (
-    MAX_SYMBOL_CHARS,
     MULTICALL3,
     SYMBOL_SELECTOR,
     decode_symbol,
@@ -61,13 +59,6 @@ ERC20_ABI = [
         "stateMutability": "view",
         "inputs": [],
         "outputs": [{"name": "", "type": "uint8"}],
-    },
-    {
-        "name": "symbol",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [],
-        "outputs": [{"name": "", "type": "string"}],
     },
 ]
 SAFE_NONCE_ABI = [
@@ -146,16 +137,13 @@ def token_symbol(w3: Web3, asset: str, chain: str) -> str:
     """
     key = (chain, asset.lower())
     if key not in _symbol_cache:
-        try:
-            symbol = str(_token(w3, asset).functions.symbol().call())
-        except BadFunctionCallOutput:  # not an ABI string: see decode_symbol
-            raw = w3.eth.call(
-                {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
-            )
-            symbol = decode_symbol(bytes(raw))
+        raw = w3.eth.call(
+            {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
+        )
+        symbol = decode_symbol(bytes(raw))  # an ABI string or bytes32, capped
         if not symbol.strip():  # not cached: a bad read must not stick for the run
             raise SymbolUnreadable(f"the symbol() of {asset} on {chain}")
-        _symbol_cache[key] = symbol[:MAX_SYMBOL_CHARS]
+        _symbol_cache[key] = symbol
     return _symbol_cache[key]
 
 
