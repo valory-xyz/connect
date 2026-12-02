@@ -181,7 +181,7 @@ class FeedCards:
         try:
             result = send()
         except (SendUnknown, ReplayRefused):
-            raise  # nothing known failed: no card rather than a wrong one
+            raise  # may have landed, or already carded: no card rather than a wrong one
         except SignerError as e:
             self.send_failed(fields, str(e))
             raise

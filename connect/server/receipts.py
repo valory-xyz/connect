@@ -94,7 +94,7 @@ def poll_settled(
         except TransactionNotFound:
             pass
         except Exception as e:  # pylint: disable=broad-exception-caught
-            # a read error is one failed poll, as settled() treats it
+            # a read error is one failed poll: keep polling, logging only the first
             if not failing:
                 logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
             failing = True

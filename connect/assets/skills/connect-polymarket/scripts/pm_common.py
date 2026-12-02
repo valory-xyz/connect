@@ -1090,7 +1090,7 @@ def constants_report() -> dict:
     }
 
 
-# Pearl's feed titles: the server takes, and counts, only these
+# Pearl's feed titles, from the server's feed.TRADE_TITLES
 TITLE_OPENED = "Opened a position"
 TITLE_CLOSED = "Closed a position"
 TITLE_REDEEMED = "Redeemed a position"

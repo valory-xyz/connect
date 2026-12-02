@@ -223,7 +223,7 @@ dropped across a restart too.
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
 A send carrying an `action_id` (both send tools and both send routes take
-one; `SignerClient.action_id` sets it for a skill's sends) belongs to that
+one; a skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
 waited, else from a background receipt wait; a send that may have landed
@@ -267,7 +267,7 @@ cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
 after a confirmed action the 503 says the action was done and carries its
 `launch`),
-and `502`, or `504` past 55 seconds or when the mech's own 45-second delivery
+and `502`, or `504` past `CHAT_TIMEOUT_SECONDS` or when the mech's own `CHAT_DELIVERY_SECONDS` delivery
 wait ends with the request still pending, on any other failure, always in
 fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past 55
@@ -470,7 +470,9 @@ facilitator at startup, so the extra is required), and the
 `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
 whole process group is killed, uv and curl included. It brings uv and a
 Python of its own, prints the absolute path of `ocb-agent` on success, and a
-one-line reason on stderr otherwise; that line becomes `/session`'s `error`.
+one-line reason on stderr otherwise; that line goes to the log and the
+`session_launch_failed` record, and `/session` answers `install_failed` in
+fixed words.
 Connect records the path, with the requirement it installed
 (`olas-ocb-agent[facilitator]==<VERSION>`), in `.ocb-agent.json` in
 STORE_PATH's parent (the service's own folder), outside the workspace and

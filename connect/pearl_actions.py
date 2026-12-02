@@ -138,7 +138,7 @@ def launch_session(
             reason=e.reason,
             error=str(e),
         )
-        # every field present either way, so a caller need not branch on `launched`
+        # reason and error only here: `launched` tells a caller which shape it has
         return NotLaunched(
             launched=False,
             harness=requested,

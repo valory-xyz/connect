@@ -292,7 +292,7 @@ def test_a_damaged_count_file_never_lowers_the_count(
     count = LifetimeCount(store_path)
     assert count.value is None
     count.seed(lambda: 10, floor=lambda: Counted(45, 45))
-    assert count.value == 45  # never below the cards the feed holds
+    assert count.value == 45
 
 
 def test_the_feed_counts_its_successful_trade_and_transfer_cards(

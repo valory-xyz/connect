@@ -447,7 +447,7 @@ def test_chains_without_a_safe_are_not_valued(
 
 
 def test_the_safe_nonce_is_read_from_the_safe() -> None:
-    """safe_nonce asks the safe contract."""
+    """The count is the safe contract's nonce, not the EOA's transaction count."""
     w3 = ChainW3({SAFE: Token("", 0, 17)})
     assert wallet.safe_nonce(t.cast(Web3, w3), SAFE) == 17
 

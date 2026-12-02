@@ -228,7 +228,7 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
     assert request["max_payment"] == CAP
     agent = client.app.state.chat  # type: ignore[attr-defined]
-    assert request["top_up_budget"] == agent.budget.top_up  # the chat's own budget
+    assert request["top_up_budget"] == agent.budget.top_up
     limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
     assert agent.budget.top_up(limit + 1) is not None
     context = json.loads(request["prompt"])[0]["content"]
