@@ -52,7 +52,7 @@ from connect.server.auth import (
     request_token,
 )
 from connect.server.feed_cards import FeedCards
-from connect.server.receipts import mined_result, settled
+from connect.server.receipts import Settled, mined_result, settled
 from connect.server.strict import ActionId, make_tools_strict
 from connect.settings import SettingsStore
 from connect.signer import Signer
@@ -209,20 +209,24 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         `action_id` of the trade it belongs to (reported with
         feed-event) to keep it off the feed.
         """
-        return await _dispatch(
-            signer.send_via_safe,
-            signer,
-            chain=chain,
-            address=target,
-            value=value,
-            data=data,
-            intent=_for_token(grants, ctx, intent),
-            request_id=request_id,
-            replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
-            cards=cards,
-            action_id=action_id,
+        return dict(
+            await _dispatch(
+                signer.send_via_safe,
+                signer,
+                chain=chain,
+                address=target,
+                value=value,
+                data=data,
+                intent=_for_token(grants, ctx, intent),
+                request_id=request_id,
+                replay_only=is_replay(
+                    _ctx_request(ctx), "safe_transaction", request_id
+                ),
+                wait_for_receipt=wait_for_receipt,
+                timeout=timeout,
+                cards=cards,
+                action_id=action_id,
+            )
         )
 
     @mcp.tool()
@@ -245,18 +249,22 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         Returns, request_id and `intent` semantics are safe_transaction's;
         an EOA send never shows in Pearl's feed.
         """
-        return await _dispatch(
-            signer.send,
-            signer,
-            chain=chain,
-            address=to,
-            value=value,
-            data=data,
-            intent=_for_token(grants, ctx, intent),
-            request_id=request_id,
-            replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
+        return dict(
+            await _dispatch(
+                signer.send,
+                signer,
+                chain=chain,
+                address=to,
+                value=value,
+                data=data,
+                intent=_for_token(grants, ctx, intent),
+                request_id=request_id,
+                replay_only=is_replay(
+                    _ctx_request(ctx), "send_transaction", request_id
+                ),
+                wait_for_receipt=wait_for_receipt,
+                timeout=timeout,
+            )
         )
 
     @mcp.tool(annotations=READ_ONLY)
@@ -460,28 +468,26 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
         return await asyncio.to_thread(
-            functools.partial(
-                cards.track_offchain_request,
-                tool=tool,
+            cards.track_offchain_request,
+            tool=tool,
+            chain=chain,
+            mech=priority_mech,
+            request=functools.partial(
+                mech.request,
+                prompt,
+                tool,
                 chain=chain,
-                mech=priority_mech,
-                request=functools.partial(
-                    mech.request,
-                    prompt,
-                    tool,
-                    chain=chain,
-                    legacy_on_chain=legacy_on_chain,
-                    priority_mech=priority_mech,
-                    auto_deposit=auto_deposit,
-                    timeout=timeout,
-                    max_payment=(
-                        None if max_payment is None else parse_amount(max_payment)
-                    ),
-                    request_id=request_id,
-                    request_context=request_context,
-                    top_up_budget=_top_up_budget(grants, ctx),
+                legacy_on_chain=legacy_on_chain,
+                priority_mech=priority_mech,
+                auto_deposit=auto_deposit,
+                timeout=timeout,
+                max_payment=(
+                    None if max_payment is None else parse_amount(max_payment)
                 ),
-            )
+                request_id=request_id,
+                request_context=request_context,
+                top_up_budget=_top_up_budget(grants, ctx),
+            ),
         )
 
     @mcp.tool(annotations=READ_ONLY)
@@ -615,8 +621,8 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     wait_for_receipt: bool,
     timeout: int,
     cards: FeedCards | None = None,
-    action_id: str | None = None,
-) -> dict:
+    action_id: ActionId | None = None,
+) -> Settled:
     """Validate, run one signer method off the event loop, and settle it.
 
     The two send tools differ only in which signer method acts and what its
@@ -629,7 +635,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     except (TypeError, ValueError) as e:
         raise ValueError(f"value must be a non-negative amount in wei: {e}") from e
 
-    def _run() -> dict:
+    def _run() -> Settled:
         tx_hash = method(
             chain,
             address,
@@ -639,18 +645,16 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
             intent=intent,
             replay_only=replay_only,
         )
-        return dict(settled(signer, chain, tx_hash, wait_for_receipt, timeout))
+        return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
     if cards is None:
         return await asyncio.to_thread(_run)
     return await asyncio.to_thread(
-        functools.partial(
-            cards.track_transfer,
-            chain,
-            address,
-            amount,
-            data,
-            action_id=action_id,
-            send=_run,
-        )
+        cards.track_transfer,
+        chain,
+        address,
+        amount,
+        data,
+        action_id=action_id,
+        send=_run,
     )

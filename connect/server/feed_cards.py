@@ -33,7 +33,7 @@ from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT, tx_ke
 from connect.mech_budget import payment_asset
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
-from connect.server.receipts import ReceiptStatus, poll_settled
+from connect.server.receipts import ReceiptStatus, Settled, poll_settled
 from connect.signer import Signer
 from connect.signer_errors import (
     ReplayRefused,
@@ -49,6 +49,8 @@ logger = logging.getLogger("agent")
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
 MAX_CARD_TEXT_CHARS = 280
+# a token's own symbol() is any string its contract returns
+MAX_SYMBOL_CHARS = 16
 
 
 def display_amount(amount: Decimal, symbol: str) -> str:
@@ -165,7 +167,10 @@ class FeedCards:
                 "could not read token %s on %s: %s", token, chain, cause_of(e)
             )
             return f"{amount} base units of {short_address(token)}"
-        return display_amount(wallet.scaled(amount, decimals), symbol)
+        shown = " ".join(symbol.split())
+        if not shown or len(shown) > MAX_SYMBOL_CHARS:
+            return f"{amount} base units of {short_address(token)}"
+        return display_amount(wallet.scaled(amount, decimals), shown)
 
     def track_transfer(  # pylint: disable=too-many-arguments
         self,
@@ -175,8 +180,8 @@ class FeedCards:
         data: str,
         *,
         action_id: str | None,
-        send: t.Callable[[], dict],
-    ) -> dict:
+        send: t.Callable[[], Settled],
+    ) -> Settled:
         """Run `send`, the safe's settled call; card a plain transfer not under an action."""
         fields = (
             None
@@ -227,10 +232,20 @@ class FeedCards:
     def _watch(self, chain: str, fields: list[FeedEventField], tx_hash: str) -> None:
         try:
             result = poll_settled(self._signer, chain, tx_hash, self._stop)
-            if result is not None and not self._stop.is_set():
+            if self._stop.is_set():  # closed: no card rather than a late one
+                logger.warning(
+                    "transfer %s on %s: shut down while watched; no card",
+                    tx_hash,
+                    chain,
+                )
+            elif result is None:
+                logger.warning(
+                    "transfer %s on %s unsettled after the wait; no card",
+                    tx_hash,
+                    chain,
+                )
+            else:
                 self._settled(chain, fields, tx_hash, result["status"] == "mined")
-            else:  # unsettled, or settled after close(): no card rather than a wrong one
-                logger.warning("transfer %s on %s unsettled; no card", tx_hash, chain)
         except Exception as e:  # pylint: disable=broad-exception-caught
             # a pool thread: nothing else would ever report this
             logger.error(
@@ -258,6 +273,7 @@ class FeedCards:
 
     def track_offchain_request(
         self,
+        *,
         tool: str,
         chain: str | None,
         mech: str | None,
@@ -267,11 +283,8 @@ class FeedCards:
         carded = tool != CHAT_TOOL  # OCB's model turns are not requests the user made
         try:
             report = request()
-        except (MechNotSent, MechRefused) as e:
-            if carded:
-                self.offchain_request_failed(mech, str(e))
-            raise
-        except SignerError as e:
+        except (MechNotSent, MechRefused, SignerError) as e:
+            # a signer's replay refusal is a retry of a request already carded
             if carded and not isinstance(e, ReplayRefused):
                 self.offchain_request_failed(mech, str(e))
             raise
@@ -343,14 +356,11 @@ def _result_text(delivered: t.Any) -> str | None:
         try:
             decoded = json.loads(delivered)
         except (ValueError, RecursionError):
-            return delivered.strip() or None
-        if not isinstance(decoded, dict):  # a JSON scalar is the answer's text
-            return delivered.strip() or None
-        delivered = decoded
-    if isinstance(delivered, dict):
-        result = delivered.get("result")
-        return result.strip() or None if isinstance(result, str) else None
-    return None
+            decoded = delivered
+        # a JSON scalar, or no JSON at all, is the answer's text
+        delivered = decoded if isinstance(decoded, dict) else {"result": delivered}
+    result = delivered.get("result") if isinstance(delivered, dict) else None
+    return result.strip() or None if isinstance(result, str) else None
 
 
 def _cut(text: str) -> str:

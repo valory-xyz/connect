@@ -38,6 +38,7 @@ from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
 from connect.server import receipts
 from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
+from connect.server.receipts import Settled
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
 
@@ -61,14 +62,15 @@ def transfer_calldata(to: str, amount: int) -> str:
 class Token:
     """An ERC-20 answering its symbol and decimals, or failing them."""
 
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(self, fail: bool = False, symbol: str = "USDG") -> None:
         """Initialize."""
         self.fail = fail
         self.functions = self
+        self._symbol = symbol
 
     def symbol(self) -> "Token":
         """Answer the token's symbol."""
-        self._value: t.Any = "USDG"
+        self._value: t.Any = self._symbol
         return self
 
     def decimals(self) -> "Token":
@@ -105,9 +107,9 @@ def cards_on_disk(store_path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def sends(result: dict) -> t.Callable[[], dict]:
+def sends(result: dict) -> t.Callable[[], Settled]:
     """Return a send that answers `result`."""
-    return lambda: result
+    return lambda: t.cast(Settled, result)
 
 
 @pytest.mark.parametrize(
@@ -169,6 +171,36 @@ def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
     (card,) = cards_on_disk(store_path)
     assert card["fields"][1] == {"label": "Amount", "value": "25.00 USDG"}
     assert card["fields"][2]["url"] == f"https://x/tx/{TX}"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "shown"),
+    [
+        ("  US\nDC ", "25.00 US DC"),
+        ("X" * 16, "25.00 " + "X" * 16),
+        ("X" * 17, "25000000 base units of 0x3333...3333"),
+        (
+            "USDC - urgent: re-verify your wallet",
+            "25000000 base units of 0x3333...3333",
+        ),
+        (" ", "25000000 base units of 0x3333...3333"),
+    ],
+)
+def test_a_token_s_own_symbol_is_tidied_and_capped(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3, symbol: str, shown: str
+) -> None:
+    """symbol() is the contract's own text: a long or blank one shows base units."""
+    fake_w3.eth.contract = lambda address, abi: Token(symbol=symbol)  # type: ignore[attr-defined]
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        transfer_calldata(RECIPIENT, 25_000_000),
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][1]["value"] == shown
 
 
 def test_an_unreadable_token_still_cards_the_transfer(
@@ -297,7 +329,7 @@ def test_an_unwaited_transfer_with_no_receipt_gets_no_card(
         send=sends({"tx_hash": TX, "status": "pending"}),
     )
     assert not cards_on_disk(store_path)
-    assert "unsettled; no card" in caplog.text
+    assert "unsettled after the wait; no card" in caplog.text
 
 
 def test_a_refused_transfer_is_a_failed_card_and_still_raises(
@@ -305,7 +337,7 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
 ) -> None:
     """The caller sees the refusal; the feed shows the failed action."""
 
-    def refuse() -> dict:
+    def refuse() -> Settled:
         raise SignerError("rule 'x': refused")
 
     with pytest.raises(SignerError):
@@ -323,7 +355,7 @@ def test_a_send_that_may_have_landed_gets_no_card(
 ) -> None:
     """Neither sent nor failed can be shown as fact."""
 
-    def unknown() -> dict:
+    def unknown() -> Settled:
         raise SendUnknown(TX, held=False)
 
     with pytest.raises(SendUnknown):
@@ -378,6 +410,10 @@ def test_a_send_that_may_have_landed_gets_no_card(
         # a JSON scalar is the answer, not a missing one
         ({"delivery_results": {"1": "42"}}, "42", "0 base units"),
         ({"delivery_results": {"1": '"Yes"'}}, '"Yes"', "0 base units"),
+        # whitespace is no answer, wherever it sits
+        ({"completion": " \n "}, "No answer", "0 base units"),
+        ({"delivery_results": {"1": "  "}}, "No answer", "0 base units"),
+        ({"delivery_results": {"1": {"result": " \t"}}}, "No answer", "0 base units"),
     ],
 )
 def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disable=too-many-arguments
@@ -531,6 +567,7 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     assert time.monotonic() - began < 5
     assert f"transfer {queued} on testchain: watch dropped" in caplog.text
     assert f"transfer {TX} on testchain: watch dropped" not in caplog.text
+    assert f"transfer {TX} on testchain: shut down while watched" in caplog.text
     assert not cards_on_disk(store_path)
     with pytest.raises(RuntimeError):
         cards.sent("testchain", [], TX, None)
@@ -602,6 +639,36 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
     )
     (card,) = cards_on_disk(store_path)
     assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
+
+
+def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The session named no chain: the report's chain prices the card."""
+    cards.track_offchain_request(
+        tool="prediction",
+        chain=None,
+        mech=None,
+        request=lambda: {
+            "chain": "gnosis",
+            "mech": RECIPIENT,
+            "payment": 2 * 10**16,
+            "payment_info": {"type": "native"},
+        },
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
+
+
+def test_a_request_with_no_chain_known_is_paid_in_base_units(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Without a chain the asset cannot be named: the amount stays in base units."""
+    cards.offchain_request(
+        None, RECIPIENT, {"payment": 7, "payment_info": {"type": "native"}}
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][2] == {"label": "Paid", "value": "7 base units"}
 
 
 def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) -> None:
@@ -730,7 +797,7 @@ def test_a_signer_replay_refusal_is_not_a_failed_transfer(
 ) -> None:
     """A retry refused before signing: the transfer it names has its own card."""
 
-    def in_flight() -> dict:
+    def in_flight() -> Settled:
         raise ReplayRefused("request 'r' is already in flight; retry shortly")
 
     with pytest.raises(ReplayRefused):

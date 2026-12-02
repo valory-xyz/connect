@@ -48,7 +48,7 @@ from connect import signer as signer_module
 from connect import wallet
 from connect import workspace
 from connect import workspace as workspace_module
-from connect.activity import ActivityLog, MAX_LOG_BYTES
+from connect.activity import ActivityLog, MAX_LOG_BYTES, Metric
 from connect.config import (
     AppConfig,
     ChainConfig,
@@ -842,7 +842,9 @@ class TestActivityExtras:
 
     def test_metrics_are_the_provider_s_figures(self, store_path: Path) -> None:
         """The header figures are written as the provider returns them."""
-        figures = [{"name": "Transactions", "value": "3"}]
+        figures = [
+            Metric(name="Transactions", value="3", description="d", is_primary=True)
+        ]
         activity = ActivityLog(store_path)
         activity.set_metrics(lambda: figures)
         activity.record("transaction", chain="testchain", tx_hash="0x" + "11" * 32)
