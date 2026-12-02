@@ -5261,6 +5261,37 @@ class TestMech:
         )
         assert not fake_w3.eth.sent
 
+    def test_a_top_up_past_the_cap_is_not_the_budget_s_refusal(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Past the cap is refused as such, even when the budget would refuse too.
+
+        Only a refusal the caller's budget made is `TopUpBudgetSpent`, the one
+        the chat words as its daily limit; an amount above the request's cap
+        is the request's own failure.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        patched_mech.top_up = 10**17  # above the request's max_payment
+        with pytest.raises(MechRefused, match="above the") as refused:
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=lambda amount: "spent",
+            )
+        assert not any(
+            isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
+        )
+        assert not fake_w3.eth.sent
+
     def test_a_prepaid_deposit_the_budget_refuses_leaves_the_402_path(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
