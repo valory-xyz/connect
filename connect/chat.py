@@ -193,16 +193,21 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
     return json.dumps(messages)
 
 
-def parse_completion(completion: str) -> Reply:
-    """Read the model's JSON answer; anything else is a plain reply proposing nothing."""
+def parse_completion(completion: str, where: str = "the chat mech") -> Reply:
+    """Read the model's JSON answer; anything else is a plain reply proposing nothing.
+
+    A plain reply is logged with `where` it came from and why, never its text.
+    """
     text = completion.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     body = fenced.group(1) if fenced else text
     try:
         answer = json.loads(body)
     except (ValueError, RecursionError):
+        logger.warning("chat answer from %s shown as is: not JSON", where)
         return Reply(text)
     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
+        logger.warning("chat answer from %s shown as is: no string reply", where)
         return Reply(text)
     return Reply(answer["reply"].strip(), _proposal(answer.get("action")))
 
@@ -417,7 +422,7 @@ def ask(state: ChatState, text: str) -> Reply:
             payload.get("chat_error"),
         )
         raise ChatFailed(TIMED_OUT if pending else FAILED)
-    answer = parse_completion(completion)
+    answer = parse_completion(completion, f"{mech.mech} on {mech.chain}")
     if answer.proposal is None:
         return answer
     question = proposal_question(

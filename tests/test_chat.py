@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from mech_client import is_chat_prompt
 from web3.exceptions import Web3RPCError
 
 from connect import chat as chat_module
@@ -55,7 +56,13 @@ from connect.chat import (
 from connect.config import AppConfig
 from connect.feed import Counted, FEED_FILE
 from connect.mech import MechService
-from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed, not_bought
+from connect.mech_types import (
+    CHAT_TOOL,
+    MechNotSent,
+    MechTopUpFailed,
+    check_chat_prompt,
+    not_bought,
+)
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
 from connect.wallet_value import Holding
@@ -162,6 +169,29 @@ def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
     assert messages[-1]["content"] == "what now?"
 
 
+def test_the_prompt_passes_mech_client_s_chat_gate(tmp_path: Path) -> None:
+    """The real service reads a completion only for a prompt mech-client calls a chat."""
+    history = [{"role": "user", "text": "hi"}, {"role": "agent", "text": "hello"}]
+    prompt = build_prompt({"chain": "base"}, history, "what now?")
+    assert is_chat_prompt(prompt)
+    check_chat_prompt(  # refuses, raising, a prompt the chat tool would charge for
+        prompt,
+        CHAT_TOOL,
+        activity=ActivityLog(tmp_path),
+        chain="base",
+        request_id=None,
+    )
+
+
+def test_an_answer_out_of_format_is_logged_without_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Where it came from and why it was shown as is; the user's words stay out."""
+    parse_completion("private words", "0xm on base")
+    assert "chat answer from 0xm on base shown as is: not JSON" in caplog.text
+    assert "private words" not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("completion", "text", "proposal"),
     [
@@ -199,6 +229,9 @@ def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
         ),
         (json.dumps({"reply": "Ok", "action": {"type": "transfer"}}), "Ok", None),
         (json.dumps({"reply": "Ok", "action": "yes"}), "Ok", None),
+        (json.dumps({"reply": 5}), '{"reply": 5}', None),
+        (json.dumps({"action": None}), '{"action": null}', None),
+        ("[" * 100000, "[" * 100000, None),
     ],
 )
 def test_the_model_s_answer_is_parsed_and_bad_actions_dropped(
