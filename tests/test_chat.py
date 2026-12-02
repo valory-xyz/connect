@@ -314,6 +314,16 @@ def test_minutes_per_run_needs_a_confirm(
     assert say(client, "yes", "c3").json()["reply"]["text"] == "Nothing to confirm."
 
 
+def test_a_no_with_nothing_held_is_asked_of_the_model(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """Only a held proposal can be declined; otherwise "no" is just a message."""
+    fake_mech.answers.append(answer("Fair enough."))
+    response = say(client, "no")
+    assert response.json()["reply"]["text"] == "Fair enough."
+    assert len(fake_mech.requests) == 1
+
+
 def test_a_declined_proposal_changes_nothing(
     client: TestClient, fake_mech: FakeMech
 ) -> None:
@@ -967,6 +977,8 @@ def test_a_reported_card_reaches_the_context_whole(
         ("x" * chat_routes.MAX_MESSAGE_CHARS, "c" * 200, 200),
         ("x" * (chat_routes.MAX_MESSAGE_CHARS + 1), "c1", 422),
         ("hi", "c" * 201, 422),
+        ("", "c1", 422),  # an empty message would be a paid request
+        ("hi", "", 422),  # an empty id ties the feed lines to no message
     ],
 )
 def test_a_message_or_client_id_past_its_limit_is_refused_unpaid(
@@ -1186,6 +1198,12 @@ def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
     say(client, "hi")
     assert fake_mech.requests[0]["timeout"] == chat_module.CHAT_DELIVERY_SECONDS
     assert chat_module.CHAT_DELIVERY_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
+    # the scope's row: the chat times out before the middleware does
+    assert (
+        chat_routes.CHAT_TIMEOUT_SECONDS
+        < chat_routes.MIDDLEWARE_CHAT_TIMEOUT_SECONDS
+        == 60
+    )
 
 
 def test_a_long_hand_off_request_is_cut_to_what_a_deep_link_holds() -> None:

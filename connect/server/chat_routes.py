@@ -54,7 +54,8 @@ logger = logging.getLogger("agent")
 chat_router = APIRouter()
 feed_router = APIRouter()
 
-# the middleware gives up at 60 s: answer before it does
+# answer before the middleware's forward gives up
+MIDDLEWARE_CHAT_TIMEOUT_SECONDS = 60.0
 CHAT_TIMEOUT_SECONDS = 55.0
 MAX_MESSAGE_CHARS = 4000
 # what a reported card may carry; the bundled client cuts to the same limits
