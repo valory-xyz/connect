@@ -69,10 +69,10 @@ FIELDS_LIMIT = 12
 UNKNOWN_REASON = "Unknown error"
 # and a label or value
 BLANK_VALUE = "Unknown"
-# a 503 from /feed-event leaves the action retryable: the server drops a repeat
-REPORT_ATTEMPTS = 3
-# the wait before each retry of a 503, so a disk refusal or the feed's key scan can clear
+# a 503 from /feed-event leaves the action retryable (the server drops a repeat):
+# the wait before each retry, so a disk refusal or the feed's key scan can clear
 REPORT_RETRY_SECONDS = (0.5, 1.0)
+REPORT_ATTEMPTS = len(REPORT_RETRY_SECONDS) + 1
 # hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
@@ -312,6 +312,17 @@ class SignerClient:
             # SignerRequestError in _post and are NOT retried.
             except (OSError, http.client.HTTPException) as e:
                 last_error = e
+            except SignerRequestError as e:
+                if last_error is None:
+                    raise
+                # an earlier attempt may have broadcast before its answer was
+                # lost: a refused retry proves nothing about it, so it has no
+                # status for send_outcome to read as "nothing was broadcast"
+                raise SignerRequestError(
+                    f"retry refused after an attempt failed in transport ({e}); "
+                    "the first may have broadcast - check before resending, "
+                    f"with request_id='{request_id}'"
+                ) from e
         raise SignerRequestError(
             f"send not confirmed after {SEND_ATTEMPTS} attempts ({last_error}); "
             f"retry with request_id='{request_id}' to avoid double-spending"

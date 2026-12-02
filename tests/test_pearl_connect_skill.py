@@ -514,6 +514,47 @@ def test_send_transaction_forwards_the_intent(monkeypatch) -> None:
     assert sent[4]["intent"] == {}
 
 
+def test_a_retry_refused_after_a_lost_attempt_may_have_broadcast(monkeypatch) -> None:
+    """The first attempt may have gone out before its answer was lost: the refusal proves nothing."""
+    answers: list[Exception] = [
+        OSError("timed out"),
+        signer_client.SignerRequestError.answered(
+            401, "rule 'token-expired': the token has expired"
+        ),
+    ]
+
+    def post(self, path, payload):
+        raise answers.pop(0)
+
+    monkeypatch.setattr(signer_client.SignerClient, "_post", post)
+    client = signer_client.SignerClient(
+        "http://127.0.0.1:9", "tok", chain="polygon"  # nosec B106
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        client.send_transaction({"to": ADDR_A}, request_id="r1")
+    assert signer_client.send_outcome(raised.value) == signer_client.MAY_HAVE_BROADCAST
+    assert "request_id='r1'" in str(raised.value)
+
+
+def test_a_first_refusal_is_still_read_as_refused(monkeypatch) -> None:
+    """With no attempt lost before it, a refusal is the signer's answer to the only send."""
+    refusal = signer_client.SignerRequestError.answered(
+        401, "rule 'token-expired': the token has expired"
+    )
+    monkeypatch.setattr(
+        signer_client.SignerClient,
+        "_post",
+        lambda self, path, payload: (_ for _ in ()).throw(refusal),
+    )
+    client = signer_client.SignerClient(
+        "http://127.0.0.1:9", "tok", chain="polygon"  # nosec B106
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        client.send_transaction({"to": ADDR_A})
+    assert raised.value is refusal
+    assert signer_client.send_outcome(refusal) == signer_client.REFUSED_BEFORE_SIGNING
+
+
 def test_send_transaction_passes_its_value_as_an_exact_decimal_string(
     make_app, test_signer, app_config, activity, monkeypatch
 ) -> None:
@@ -743,6 +784,8 @@ def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None
 
     monkeypatch.setattr(client, "_post", post)
     assert client.report_action("t1", "Sold a Stock Token", []) is True
+    assert waits == [0.5]  # one wait before its one retry
+    waits.clear()
     always = unavailable()
     calls = []
 
@@ -753,8 +796,8 @@ def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None
     monkeypatch.setattr(client, "_post", down)
     assert client.report_action("t2", "Sold a Stock Token", []) is False
     assert len(calls) == signer_client.REPORT_ATTEMPTS
-    # one wait before the first retry, then two growing ones before the last attempt
-    assert waits == [0.5, 0.5, 1.0]
+    # a growing wait before each retry, none after the last attempt
+    assert waits == list(signer_client.REPORT_RETRY_SECONDS)
 
 
 def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
