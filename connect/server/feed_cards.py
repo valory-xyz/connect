@@ -75,6 +75,9 @@ class DaemonPool(Executor):
         """Start the workers."""
         self._jobs: queue.Queue = queue.Queue()
         self._closed = False
+        # one lock over submit's check and put and shutdown's close: no job
+        # lands behind the stop sentinels, where nothing would run or cancel it
+        self._lock = threading.Lock()
         self._threads = [
             threading.Thread(
                 target=self._work, name=f"feed-receipts-{index}", daemon=True
@@ -100,26 +103,29 @@ class DaemonPool(Executor):
         self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
     ) -> Future:
         """Queue `fn(*args, **kwargs)`; refused once shut down."""
-        if self._closed:
-            raise RuntimeError("the receipt watcher is closed")
         future: Future = Future()
-        self._jobs.put((future, fn, args, kwargs))
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("the receipt watcher is closed")
+            self._jobs.put((future, fn, args, kwargs))
         return future
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         """Stop taking jobs; with `cancel_futures` drop the queued ones; with `wait` join."""
-        self._closed = True
-        while cancel_futures:
-            try:
-                job = self._jobs.get_nowait()
-            except queue.Empty:
-                break
-            if job is not None:
-                job[0].cancel()
-        for _ in self._threads:
-            self._jobs.put(None)
-        for thread in self._threads if wait else ():
-            thread.join()
+        with self._lock:
+            self._closed = True
+            while cancel_futures:
+                try:
+                    job = self._jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if job is not None:
+                    job[0].cancel()
+            for _ in self._threads:
+                self._jobs.put(None)
+        if wait:
+            for thread in self._threads:
+                thread.join()
 
 
 class FeedCards:
@@ -208,7 +214,13 @@ class FeedCards:
         if status in ("mined", "reverted"):
             self._settled(chain, fields, tx_hash, status == "mined")
             return
-        self._watcher.submit(self._watch, chain, fields, tx_hash)
+        watch = self._watcher.submit(self._watch, chain, fields, tx_hash)
+        watch.add_done_callback(
+            lambda done: done.cancelled()
+            and logger.warning(
+                "transfer %s on %s: watch dropped at shutdown; no card", tx_hash, chain
+            )
+        )
 
     def _watch(self, chain: str, fields: list[FeedEventField], tx_hash: str) -> None:
         try:
@@ -239,7 +251,8 @@ class FeedCards:
 
     def send_failed(self, fields: list[FeedEventField], reason: str) -> None:
         """Card a transfer refused or failed before it reached the chain."""
-        self._feed.note(TITLE_SENT, fields, failure=reason)
+        # a revert's reason is the contract's own string, of any length
+        self._feed.note(TITLE_SENT, fields, failure=reason[:MAX_CARD_TEXT_CHARS])
 
     def track_offchain_request(
         self,

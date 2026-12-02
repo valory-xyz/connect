@@ -213,16 +213,17 @@ def test_other_calls_get_no_card(
     assert not cards_on_disk(store_path)
 
 
+@pytest.mark.parametrize("action_id", ["trade-1", ""])
 def test_a_transfer_under_a_skill_action_gets_no_card(
-    cards: FeedCards, store_path: Path
+    cards: FeedCards, store_path: Path, action_id: str
 ) -> None:
-    """A Polymarket top-up belongs to its trade's card."""
+    """A Polymarket top-up belongs to its trade's card; any id given is an action."""
     cards.track_transfer(
         "testchain",
         RECIPIENT,
         1,
         "0x",
-        action_id="trade-1",
+        action_id=action_id,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
     assert not cards_on_disk(store_path)
@@ -313,6 +314,8 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
         )
     (card,) = cards_on_disk(store_path)
     assert card["fields"][-1]["value"] == "rule 'x': refused"
+    cards.send_failed([], "reverted: " + "r" * 400)  # a contract's own string
+    assert len(cards_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
 def test_a_send_that_may_have_landed_gets_no_card(
@@ -501,8 +504,9 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     fake_w3: FakeW3,
     store_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """close() returns at once; the running watch ends and the queued one never runs."""
+    """close() returns at once; the running watch ends, the queued one is said dropped."""
     monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
     fake_w3.eth.receipt = None  # pending for as long as anyone waits
     polling = threading.Event()
@@ -518,14 +522,15 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     cards = FeedCards(feed, test_signer, pool)
     cards.sent("testchain", [], TX, None)
     assert polling.wait(5)  # the watch is running
-    queued = threading.Event()
-    pool.submit(queued.set)
+    queued = "0x" + "cd" * 32
+    cards.sent("testchain", [], queued, None)
     began = time.monotonic()
     cards.close()
     assert time.monotonic() - began < 1
     pool.shutdown(wait=True)  # the running watch noticed the stop
     assert time.monotonic() - began < 5
-    assert not queued.is_set()
+    assert f"transfer {queued} on testchain: watch dropped" in caplog.text
+    assert f"transfer {TX} on testchain: watch dropped" not in caplog.text
     assert not cards_on_disk(store_path)
     with pytest.raises(RuntimeError):
         cards.sent("testchain", [], TX, None)
@@ -636,6 +641,30 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     assert not any(
         thread.is_alive() for thread in joined._threads
     )  # pylint: disable=protected-access
+
+
+def test_a_job_submitted_as_the_pool_shuts_down_is_cancelled_not_stranded() -> None:
+    """A shutdown racing a submit waits for its put, then drops that job too."""
+    pool = DaemonPool(1)
+    gate = threading.Event()
+    pool.submit(gate.wait, 5)  # the worker is busy: the next job stays queued
+    jobs = pool._jobs  # pylint: disable=protected-access
+    real_put = jobs.put
+    closer = threading.Thread(
+        target=pool.shutdown, kwargs={"wait": False, "cancel_futures": True}
+    )
+
+    def put(item: t.Any, *args: t.Any, **kwargs: t.Any) -> None:
+        if item is not None and not closer.is_alive():
+            closer.start()
+            closer.join(0.2)  # unlocked, the shutdown would finish here
+        real_put(item, *args, **kwargs)
+
+    jobs.put = put  # type: ignore[method-assign]
+    raced = pool.submit(lambda: None)
+    closer.join(5)
+    gate.set()
+    assert raced.cancelled()
 
 
 def test_a_transient_read_error_keeps_the_watch_going(
