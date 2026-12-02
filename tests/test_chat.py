@@ -471,20 +471,13 @@ def test_a_slow_mech_answers_before_the_middleware_gives_up(
         release.wait(5)
         return answer("late", {"type": "minutes_per_run", "minutes": 1})
 
-    answered = threading.Event()
-
-    def slow_then_done() -> dict:
-        try:
-            return slow()
-        finally:
-            answered.set()
-
-    fake_mech.answers.append(slow_then_done)
+    fake_mech.answers.append(slow)
     response = say(client, "hi")
     release.set()
     assert response.status_code == 504
-    assert answered.wait(5)
-    assert client.app.state.chat.pending is None  # type: ignore[attr-defined]
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    wait_until_free(agent)  # the late worker has ended, whatever it would hold
+    assert agent.pending is None
 
 
 def test_a_second_message_while_one_is_pending_is_409(client: TestClient) -> None:
@@ -618,6 +611,8 @@ def test_the_system_prompt_forbids_figures_and_actions() -> None:
     ("cause", "shortfall"),
     [
         (SignerError("send failed: execution reverted: insufficient balance"), True),
+        # a node's own capitalisation
+        (SignerError("send failed: Insufficient Funds for gas * price"), True),
         # OpenZeppelin's ERC-20 revert, what a USDC-paid chat mech's top-up hits
         (
             SignerError(

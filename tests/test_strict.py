@@ -196,6 +196,17 @@ async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
             model.model_validate({**body, "action_id": action_id})
 
 
+@pytest.mark.parametrize("action_id", ["a", "a" * MAX_ACTION_ID_CHARS])
+def test_an_action_id_at_either_limit_is_taken_on_every_surface(
+    action_id: str,
+) -> None:
+    """The shortest and the longest id both pass, wherever an id is given."""
+    report = {"title": "Bought a Stock Token", "fields": [], "action_id": action_id}
+    assert FeedEventReport.model_validate(report).action_id == action_id
+    send = {"chain": "c", "target": RECIPIENT, "action_id": action_id}
+    assert SafeTransactionRequest.model_validate(send).action_id == action_id
+
+
 async def test_known_arguments_still_work(mcp: FastMCP, fake_w3: FakeW3) -> None:
     """Strictness changes nothing for a call that names its parameters right."""
     await mcp.call_tool("safe_transaction", {"chain": "testchain", "target": RECIPIENT})
