@@ -23,13 +23,17 @@ Split out of connect/signer.py for pylint's line limit; `from connect.signer
 import SignerError` still resolves.
 """
 
+import logging
 import re
 import traceback
 import typing as t
 
 from mech_client.utils.redaction import redacted_cause
+from hexbytes import HexBytes
 from web3 import Web3
 from web3.exceptions import ContractLogicError, TransactionNotFound, Web3RPCError
+
+logger = logging.getLogger("agent")
 
 # how many links of a failure's cause chain `cause_of` describes
 MAX_CAUSES = 5
@@ -143,23 +147,24 @@ def cause_matches(error: BaseException, pattern: re.Pattern[str]) -> bool:
     return any(pattern.search(str(link)) for link in cause_chain(error))
 
 
-def node_knows(w3: Web3, tx_hash: bytes) -> bool:
+def node_knows(w3: Web3, tx_hash: HexBytes) -> bool:
     """Whether the node holds `tx_hash`; a failed lookup cannot say it does not."""
     try:
-        w3.eth.get_transaction(tx_hash)  # type: ignore[arg-type]
+        w3.eth.get_transaction(tx_hash)
     except TransactionNotFound:
         return False
-    except Exception:  # pylint: disable=broad-exception-caught
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "could not look up %s after 'nonce too low'; treating it as possibly "
+            "sent: %s",
+            tx_hash.to_0x_hex(),
+            cause_of(e),
+        )
         return True
     return True
 
 
-def send_failure(
-    error: Exception,
-    *,
-    broadcasting: bool,
-    knows_hash: t.Callable[[], bool] = lambda: True,
-) -> str:
+def send_failure(error: Exception, *, knows_hash: t.Callable[[], bool] | None) -> str:
     """Return what a caller is told of a failed send.
 
     A revert in gas estimation is the contract's own answer, so its reason
@@ -167,14 +172,15 @@ def send_failure(
     broadcast that failed without the RPC's answer (a timeout, a dropped
     connection), or with one saying it already holds the transaction, is
     SEND_UNKNOWN, as is "nonce too low" unless `knows_hash` says the node does
-    not hold this transaction; anything else is SEND_FAILED.
+    not hold this transaction; anything else is SEND_FAILED. `knows_hash` is
+    None for a send that failed before broadcasting.
     """
     if isinstance(error, ContractLogicError):
         reason = str(error.message or "execution reverted")
         if "execution reverted" not in reason:
             reason = f"execution reverted: {reason}"
         return f"send failed: {reason}"
-    if broadcasting and (
+    if knows_hash is not None and (
         not isinstance(error, (Web3RPCError, ValueError))
         or cause_matches(error, _ALREADY_KNOWN)
         or (cause_matches(error, _NONCE_TOO_LOW) and knows_hash())

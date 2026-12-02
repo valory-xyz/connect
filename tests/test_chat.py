@@ -777,7 +777,7 @@ def test_openzeppelin_5_s_raw_shortfall_revert_is_a_shortfall() -> None:
     """web3 raises ERC20InsufficientBalance by its selector, as the signer words it."""
     data = "0xE450D38C" + "00" * 96
     revert = ContractCustomError(data, data=data)
-    error = SignerError(send_failure(revert, broadcasting=False))
+    error = SignerError(send_failure(revert, knows_hash=None))
     error.__cause__ = revert
     assert str(error).startswith("send failed: execution reverted: 0xE450D38C")
     assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)

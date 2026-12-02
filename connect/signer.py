@@ -25,6 +25,7 @@ and send_via_safe() are its two callers; off-chain mech requests use
 Signer.sign_digest(). The key never leaves this module's LocalAccount.
 """
 
+import functools
 import hashlib
 import logging
 import threading
@@ -844,9 +845,11 @@ class Signer:
                 state.next_nonce = None
                 said = send_failure(
                     e,
-                    broadcasting=signed is not None,
-                    knows_hash=lambda: signed is not None
-                    and node_knows(state.w3, signed.hash),
+                    knows_hash=(
+                        None
+                        if signed is None
+                        else functools.partial(node_knows, state.w3, signed.hash)
+                    ),
                 )
                 if signed is None or said != SEND_UNKNOWN:
                     self._send_failed(chain, to, value, e, audit=audit)

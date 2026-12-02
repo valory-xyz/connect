@@ -878,6 +878,7 @@ def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
     monkeypatch: pytest.MonkeyPatch,
     held: bool,
     lookup_fails: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A pooled re-broadcast and a stale counter answer alike; the node tells them apart."""
 
@@ -892,9 +893,17 @@ def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
     monkeypatch.setattr(fake_w3.eth, "send_raw_transaction", too_low)
     if lookup_fails:
         monkeypatch.setattr(fake_w3.eth, "get_transaction", unreachable)
-    with pytest.raises(SendUnknown):
-        test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1), request_id="n")
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        with pytest.raises(SendUnknown):
+            test_signer.send(
+                "testchain", EOA, value=1, intent=pay(EOA, 1), request_id="n"
+            )
     assert test_signer.holds_request("n", via_safe=False)
+    # the operator can tell "the node holds it" from "the node was never asked"
+    looked_up = "could not look up" in caplog.text
+    assert looked_up is lookup_fails
+    if lookup_fails:
+        assert "treating it as possibly sent: ConnectionError" in caplog.text
 
 
 @pytest.mark.parametrize("via_safe", [False, True])
