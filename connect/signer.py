@@ -53,6 +53,7 @@ from connect.signer_errors import (
     SignerError,
     cause_of,
     logged_cause,
+    node_knows,
     send_failure,
 )
 
@@ -153,7 +154,7 @@ class _Sent(t.NamedTuple):
 
     tx_hash: str
     stamp: str
-    # False for a broadcast the RPC never answered (SendUnknown)
+    # False for a broadcast that may have landed (SendUnknown)
     confirmed: bool
 
 
@@ -841,8 +842,12 @@ class Signer:
                 # (e.g. "nonce too low" after a pool drop): forget it so the
                 # next send resyncs from the node's pending count.
                 state.next_nonce = None
-                said = send_failure(e, broadcasting=signed is not None)
-                if signed is None:
+                said = send_failure(
+                    e,
+                    broadcasting=signed is not None,
+                    knows_hash=lambda: node_knows(state.w3, signed.hash),
+                )
+                if signed is None or said != SEND_UNKNOWN:
                     self._send_failed(chain, to, value, e, audit=audit)
                     raise SignerError(said) from e
                 # what the operator needs to find a broadcast that may have landed
@@ -857,8 +862,6 @@ class Signer:
                     nonce=tx["nonce"],
                     request_id=request_id,
                 )
-                if said != SEND_UNKNOWN:
-                    raise SignerError(said) from e
                 raise SendUnknown(tx_hash, held=request_id is not None) from e
             state.next_nonce = tx["nonce"] + 1
         if audit:

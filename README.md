@@ -70,7 +70,8 @@ other non-aea agent. It:
      own words: a refusal names its rule; a revert in gas estimation keeps the
      contract's reason; an RPC that cannot take the transaction or simulate it
      is a fixed message (a broadcast it never answered, or answered that it
-     already holds — "already known", "nonce too low" — says the transaction
+     already holds — "already known", or "nonce too low" for a transaction
+     the node holds or could not be asked about — says the transaction
      may have been sent and names its hash, which the `send_failed` audit
      entry and the log carry with its nonce and `request_id`; a `request_id`
      it was sent under stays held with that hash, so a retry under it sends

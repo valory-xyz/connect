@@ -368,6 +368,7 @@ class FakeEth:
         self.base_fee: int | None = 10**9
         self.priority_fee_raises = False
         self.contracts: set[str] = set()
+        self.held: set[bytes] = set()  # hashes get_transaction finds
         self.receipt_waits: list[float] = []  # the timeout of each receipt wait
         self._lock = threading.Lock()
 
@@ -384,6 +385,12 @@ class FakeEth:
     def get_code(self, address: str) -> bytes:
         """Return code for the addresses configured as contracts, else none."""
         return b"\x01" if address.lower() in self.contracts else b""
+
+    def get_transaction(self, tx_hash: object) -> dict:
+        """Answer a transaction the node holds (`held`), else TransactionNotFound."""
+        if bytes(t.cast(bytes, tx_hash)) not in self.held:
+            raise TransactionNotFound(f"{tx_hash!r} not found")
+        return {"hash": tx_hash}
 
     def get_transaction_receipt(self, tx_hash: object) -> dict:
         """Return the configured receipt or raise TransactionNotFound (as web3 does)."""

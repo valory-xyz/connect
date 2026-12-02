@@ -53,7 +53,7 @@ from connect.activity import ActivityLog
 from connect.signer_errors import (
     SendUnknown,
     SignerError,
-    cause_chain,
+    cause_matches,
     logged_cause,
 )
 
@@ -98,7 +98,7 @@ class MechTopUpShortfall(MechRefused):
 
 
 class MechDepositUnknown(MechError):
-    """The 402 top-up's deposit was broadcast and never answered: it may have landed.
+    """The 402 top-up's deposit was broadcast and may have landed (`SendUnknown`).
 
     The mech answered the posted request 402, so mech-client holds its nonce
     until it settles; the spend is not settled, so `request()` keeps a
@@ -109,8 +109,8 @@ class MechDepositUnknown(MechError):
         """Initialize."""
         super().__init__(
             "the mech asked for a top-up (HTTP 402), and the safe's deposit "
-            f"{tx_hash} was broadcast without an answer from the RPC, so it may "
-            "have landed (the cause is in Connect's log). The mech refused the "
+            f"{tx_hash} was broadcast and may have landed (the cause is in "
+            "Connect's log). The mech refused the "
             "request itself, and its nonce stays held until it settles. Read "
             "the deposit's receipt (transaction_status) before sending again: "
             "a resend may top up again."
@@ -440,8 +440,7 @@ _SHORTFALL = re.compile(
 
 def _names_a_shortfall(error: BaseException) -> bool:
     """Whether the failed top-up's cause chain says the balance was too small."""
-    # str() of a node's error carries its JSON-RPC dict, message included
-    return any(_SHORTFALL.search(str(link)) for link in cause_chain(error))
+    return cause_matches(error, _SHORTFALL)
 
 
 def lost_answer(  # pylint: disable=too-many-arguments

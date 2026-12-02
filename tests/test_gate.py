@@ -623,7 +623,8 @@ class TestSignerGate:
         ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN, SendUnknown),
         # the RPC answered that it already holds it: a re-broadcast may land it
         ("broadcast", ValueError("already known"), SEND_UNKNOWN, SendUnknown),
-        ("broadcast", ValueError("nonce too low"), SEND_UNKNOWN, SendUnknown),
+        # the node does not hold this hash: a stale nonce counter, nothing sent
+        ("broadcast", ValueError("nonce too low"), SEND_FAILED, SignerError),
         # web3 7's node rejections, which are not ValueErrors: nothing was taken
         (
             "broadcast",
@@ -844,6 +845,55 @@ def test_a_possibly_sent_broadcast_names_its_hash_nonce_and_id_for_the_operator(
     (warning,) = [r for r in caplog.records if "may have landed" in r.getMessage()]
     for named in (tx_hash, f"'nonce': {nonce}", "'request_id': 'op-1'"):
         assert named in warning.getMessage()
+
+
+def test_a_refused_broadcast_is_not_reported_as_possibly_landed(
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The RPC refused the signed send outright: no hash to look for, nothing held."""
+    fake_w3.eth.fail_broadcast = True  # "insufficient funds for gas * price + value"
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        with pytest.raises(SignerError, match="the RPC could not take"):
+            test_signer.send(
+                "testchain", EOA, value=1, intent=pay(EOA, 1), request_id="op-1"
+            )
+    (record,) = [e for e in audit_entries(store_path) if e["kind"] == "send_failed"]
+    assert "tx_hash" not in record and "nonce" not in record
+    assert "may have landed" not in caplog.text
+    assert not test_signer.holds_request("op-1", via_safe=False)
+
+
+@pytest.mark.parametrize(
+    ("held", "lookup_fails"),
+    [(True, False), (False, True)],
+    ids=["node-holds-it", "lookup-failed"],
+)
+def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    held: bool,
+    lookup_fails: bool,
+) -> None:
+    """A pooled re-broadcast and a stale counter answer alike; the node tells them apart."""
+
+    def too_low(raw: bytes) -> t.Any:
+        if held:
+            fake_w3.eth.held.add(bytes(Web3.keccak(raw)))
+        raise ValueError("nonce too low")
+
+    def unreachable(_tx_hash: object) -> t.Any:
+        raise ConnectionError("rpc down")
+
+    monkeypatch.setattr(fake_w3.eth, "send_raw_transaction", too_low)
+    if lookup_fails:
+        monkeypatch.setattr(fake_w3.eth, "get_transaction", unreachable)
+    with pytest.raises(SendUnknown):
+        test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1), request_id="n")
+    assert test_signer.holds_request("n", via_safe=False)
 
 
 @pytest.mark.parametrize("via_safe", [False, True])
