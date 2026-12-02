@@ -55,6 +55,7 @@ from connect.chat import (
 )
 from connect.config import AppConfig
 from connect.feed import Counted, FEED_FILE
+from connect.launch_errors import HarnessUnusable
 from connect.mech import MechService
 from connect.mech_types import (
     CHAT_TOOL,
@@ -416,16 +417,38 @@ def test_a_handoff_before_the_workspace_is_ready_says_so(
 
 
 def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: Path,
 ) -> None:
-    """A ValueError (OCB with no chat mech) is a launch that did not happen, not a 500."""
+    """An unusable harness (OCB with no chat mech) is a launch that did not happen, audited."""
 
     def unusable(self: t.Any, harness: str, **kwargs: t.Any) -> str:
-        raise ValueError("OCB has no confirmed chat mech on this instance's chain")
+        raise HarnessUnusable("OCB has no confirmed chat mech on this instance's chain")
 
     response = handoff(client, fake_mech, monkeypatch, unusable)
     assert response.status_code == 200
     assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    (failed,) = [
+        e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
+    ]
+    assert (failed["reason"], failed["error"]) == (
+        "not_opened",
+        "OCB has no confirmed chat mech on this instance's chain",
+    )
+
+
+def test_a_handoff_s_own_bug_is_not_read_as_a_tool_that_would_not_open(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any other ValueError reaches the route's handler, logged with where it was raised."""
+
+    def broken(self: t.Any, harness: str, **kwargs: t.Any) -> str:
+        raise ValueError("a bug")
+
+    response = handoff(client, fake_mech, monkeypatch, broken)
+    assert (response.status_code, response.json()) == (502, {"error": FAILED.words})
 
 
 def test_an_unpaid_message_is_402_and_writes_nothing(

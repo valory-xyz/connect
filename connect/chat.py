@@ -28,9 +28,10 @@ import time
 import typing as t
 from collections import deque
 
-from connect.activity import chat_time
+from connect.activity import SESSION_LAUNCH_FAILED_KIND, chat_time
 from connect.feed import Card, MESSAGE_KIND, USER_ROLE
 from connect.launch_errors import (
+    HarnessUnusable,
     NOT_OPENED_MESSAGE,
     NOT_OPENED_REASON,
     WorkspaceNotReady,
@@ -471,9 +472,16 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
     launch: Launch
     try:
         launch = launch_session(state, prompt=proposal.prompt)
-    except (WorkspaceNotReady, ValueError) as e:
+    except (WorkspaceNotReady, HarnessUnusable) as e:
         logger.warning("hand-off not opened: %s", e)
         harness = state.settings_store.load().harness
+        state.activity.record(
+            SESSION_LAUNCH_FAILED_KIND,
+            harness=harness,
+            requested=harness,
+            reason=NOT_OPENED_REASON,
+            error=str(e),
+        )
         launch = NotLaunched(
             launched=False,
             harness=harness,

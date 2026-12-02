@@ -55,6 +55,7 @@ from web3 import Web3
 
 from connect.activity import ActivityLog
 from connect.chains import MECH_CLIENT_CHAIN_NAMES
+from connect.launch_errors import HarnessUnusable
 from connect.safe import ZERO_ADDRESS
 
 logger = logging.getLogger("agent")
@@ -488,12 +489,12 @@ class SettingsStore:
     def require_available(self, harness: str) -> None:
         """Refuse a harness this instance cannot use.
 
-        :raises ValueError: naming the reason, for PATCH /settings and
+        :raises HarnessUnusable: naming the reason, for PATCH /settings and
             POST /session alike.
         """
         reason = self.unavailable_reason(harness)
         if reason is not None:
-            raise ValueError(f"harness {harness} is unavailable: {reason}")
+            raise HarnessUnusable(f"harness {harness} is unavailable: {reason}")
 
     def harnesses(self) -> list[dict]:
         """Every harness with its availability on this instance."""

@@ -50,7 +50,12 @@ from urllib.parse import quote
 import tomli_w
 
 from connect.config import AGENT_HTTP_PORT, BIND_HOST
-from connect.launch_errors import LaunchError, NoneOpened, OcbLaunchError
+from connect.launch_errors import (
+    HarnessUnusable,
+    LaunchError,
+    NoneOpened,
+    OcbLaunchError,
+)
 from connect.ocb import (
     OCB_ASSETS_SUBDIR,
     OCB_SESSION_WAIT_SECONDS,
@@ -498,11 +503,11 @@ class Workspace:
     def _open_ocb(self) -> str:
         """Install OCB if it is missing, then open a terminal running it.
 
-        :raises ValueError: with no chat mech — checked before any install,
-            so a launch that cannot happen never waits on one.
+        :raises HarnessUnusable: with no chat mech — checked before any
+            install, so a launch that cannot happen never waits on one.
         """
         if self._ocb_mech is None:
-            raise ValueError("OCB has no confirmed chat mech on this instance's chain")
+            raise HarnessUnusable("OCB has no confirmed chat mech on this instance's chain")
         command = ocb_command(
             self.ocb.ensure(OCB_SESSION_WAIT_SECONDS),
             self._ocb_mech,

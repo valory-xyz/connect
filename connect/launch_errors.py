@@ -32,6 +32,10 @@ LaunchReason = t.Literal[
 ]
 
 
+class HarnessUnusable(ValueError):
+    """A harness this instance cannot open: unavailable here, or OCB with no chat mech."""
+
+
 class LaunchError(Exception):
     """An agent session could not be opened in the requested harness."""
 
