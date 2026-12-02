@@ -91,8 +91,8 @@ def refresh_figures(
     """Seed the Transactions count until it holds one, then value the Agent Wallet."""
     feed.count.seed(
         lambda: wallet.agent_safe_nonce(config, signer),
-        ", ".join(config.safe_chains) or "no chain",
-        floor=feed.counted_cards,
+        floor=feed.counted,
+        chains=", ".join(config.safe_chains) or "no chain",
     )
     valuer.refresh()
 

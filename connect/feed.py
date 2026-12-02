@@ -21,6 +21,7 @@
 
 import json
 import logging
+import os
 import threading
 import time
 import typing as t
@@ -70,6 +71,17 @@ KEY_FIELD = "action_key"
 MAX_SEEN_KEYS = 4096
 
 
+class FeedReadError(Exception):
+    """The feed could not be read."""
+
+
+class Counted(t.NamedTuple):
+    """The feed's successful trade and transfer cards, read up to card id `through`."""
+
+    cards: int
+    through: int
+
+
 class FeedWriteError(Exception):
     """A card could not be written to feed.jsonl."""
 
@@ -90,6 +102,7 @@ class LifetimeCount:
         self._path = store_path / LIFETIME_COUNT_FILE
         self._backup = store_path / f"{LIFETIME_COUNT_FILE}.bak"
         self._lock = threading.Lock()
+        self._through = 0  # the last feed id the seed's floor counted
         self._state = self._load(self._path)
         if self._state is None and self._path.exists():
             self._state = self._load(self._backup)
@@ -127,10 +140,11 @@ class LifetimeCount:
     def seed(
         self,
         read_nonce: t.Callable[[], int],
+        *,
+        floor: t.Callable[[], "Counted"],
         chains: str = "its chains",
-        floor: t.Callable[[], int] = lambda: 0,
     ) -> None:
-        """Seed the count from the nonce, never below `floor()`, unless it holds one."""
+        """Seed the count from the nonce, never below the feed's counted cards, unless it holds one."""
         with self._lock:
             if self._state is not None:
                 return
@@ -147,18 +161,24 @@ class LifetimeCount:
             if self._state is not None:
                 return
             # read under the lock: a card counted meanwhile is already in the feed
-            lowest = int(floor())
+            try:
+                lowest = floor()
+            except FeedReadError as e:
+                logger.warning("count not seeded, retried next refresh: %s", e)
+                return
             self._state = {
-                "count": max(nonce, lowest),
+                "count": max(nonce, lowest.cards),
                 "seeded_from_nonce": nonce,
                 "seeded_at": int(time.time()),
             }
+            # a card the floor already counted must not be added again
+            self._through = lowest.through
             self._save()
 
-    def add_one(self) -> None:
-        """Count one more successful card; nothing until the count is seeded."""
+    def add_one(self, card_id: int) -> None:
+        """Count one more successful card; nothing before the seed or the floor's cards."""
         with self._lock:
-            if self._state is None:
+            if self._state is None or card_id <= self._through:
                 return
             self._state["count"] += 1
             self._save()
@@ -184,13 +204,29 @@ class Feed:
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._next_id = self._scan() + 1
 
-    def counted_cards(self) -> int:
-        """Return the successful trade and transfer cards the feed holds."""
-        return sum(
-            1
-            for entry in self.recent(None)
-            if entry.get("kind") == EVENT_KIND and entry.get("title") in COUNTED_TITLES
-        )
+    def counted(self) -> "Counted":
+        """Count the feed's successful trade and transfer cards, and say how far it read.
+
+        :raises FeedReadError: the feed could not be read; a floor of 0 would be wrong.
+        """
+        cards = through = 0
+        try:
+            with self._path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    entry = _parse_line(line)
+                    if entry is None:
+                        continue
+                    through = max(through, entry["id"])
+                    if (
+                        entry.get("kind") == EVENT_KIND
+                        and entry.get("title") in COUNTED_TITLES
+                    ):
+                        cards += 1
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise FeedReadError(f"could not read {FEED_FILE}") from e
+        return Counted(cards, through)
 
     @property
     def count(self) -> LifetimeCount:
@@ -221,18 +257,25 @@ class Feed:
         """Append `entries`; return False, logged, when the disk refused them."""
         data = "".join(json.dumps(e) + "\n" for e in entries).encode("utf-8")
         try:
-            with self._path.open("ab") as f:
-                start = f.tell()
-                try:
-                    f.write(data)
-                    f.flush()
-                except OSError:
-                    # a torn line would swallow the next append's: cut it off
-                    f.truncate(start)
-                    raise
+            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         except OSError:
             logger.exception("could not write to %s", FEED_FILE)
             return False
+        try:
+            start = os.fstat(fd).st_size
+            try:
+                written = 0
+                while written < len(data):  # unbuffered: nothing is left to flush
+                    written += os.write(fd, data[written:])
+            except OSError:
+                # a torn line would swallow the next append's: cut it off
+                os.ftruncate(fd, start)
+                raise
+        except OSError:
+            logger.exception("could not write to %s", FEED_FILE)
+            return False
+        finally:
+            os.close(fd)
         return True
 
     def _remember(self, key: str) -> None:
@@ -279,7 +322,7 @@ class Feed:
             if key is not None:
                 self._remember(key)
         if failure is None and title in COUNTED_TITLES:
-            self._count.add_one()
+            self._count.add_one(entry["id"])
         return entry
 
     def note(

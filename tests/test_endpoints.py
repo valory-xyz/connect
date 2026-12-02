@@ -39,7 +39,7 @@ from connect import wallet as wallet_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.feed import Feed, LifetimeCount
+from connect.feed import Counted, Feed, LifetimeCount
 from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES
@@ -624,7 +624,7 @@ class TestAuth:
         """Exactly one card and +1 on the count; a skill's own move makes none."""
         fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
         count = client.app.state.feed.count  # type: ignore[attr-defined]
-        count.seed(lambda: 4)
+        count.seed(lambda: 4, floor=lambda: Counted(0, 0))
         body = {
             "chain": "testchain",
             "target": "0x" + "aa" * 20,

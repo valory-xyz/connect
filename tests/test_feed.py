@@ -19,7 +19,9 @@
 
 """Tests for Pearl's feed and the lifetime Transactions count."""
 
+import errno
 import json
+import os
 import re
 import typing as t
 from pathlib import Path
@@ -28,6 +30,7 @@ import pytest
 
 from connect import feed as feed_module
 from connect.feed import (
+    Counted,
     FEED_FILE,
     Feed,
     FeedEventField,
@@ -37,10 +40,12 @@ from connect.feed import (
     TITLE_BOUGHT,
     TITLE_SENT,
     TITLE_SETTING,
+    TITLE_SOLD,
     TRADE_TITLES,
 )
 from connect.wallet_value import header_metrics
 
+NO_CARDS = lambda: Counted(0, 0)  # noqa: E731  # an empty feed's floor
 AMOUNT: list[FeedEventField] = [{"label": "Amount", "value": "25.00 USDG"}]
 
 
@@ -53,7 +58,7 @@ def feed_lines(store_path: Path) -> list[dict]:
 def seeded(store_path: Path, nonce: int = 5) -> LifetimeCount:
     """Return a count seeded from `nonce`."""
     count = LifetimeCount(store_path)
-    count.seed(lambda: nonce)
+    count.seed(lambda: nonce, floor=NO_CARDS)
     return count
 
 
@@ -218,13 +223,13 @@ def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> N
     """A restart keeps the saved count rather than re-reading the nonce."""
     count = LifetimeCount(store_path)
     assert count.value is None
-    count.add_one()  # before the seed: already in the nonce it will read
-    count.seed(lambda: 42)
-    count.add_one()
+    count.add_one(1)  # before the seed: already in the nonce it will read
+    count.seed(lambda: 42, floor=NO_CARDS)
+    count.add_one(2)
     saved = json.loads((store_path / LIFETIME_COUNT_FILE).read_text())
     assert (saved["count"], saved["seeded_from_nonce"]) == (43, 42)
     again = LifetimeCount(store_path)
-    again.seed(lambda: 0)
+    again.seed(lambda: 0, floor=NO_CARDS)
     assert again.value == 43
 
 
@@ -237,10 +242,10 @@ def test_a_failed_nonce_read_leaves_the_count_unseeded(
     def fails() -> int:
         raise ConnectionError("rpc down")
 
-    count.seed(fails, "gnosis")
+    count.seed(fails, floor=NO_CARDS, chains="gnosis")
     assert count.value is None
     assert "Agent Safe's nonce on gnosis" in caplog.text
-    count.seed(lambda: 2)
+    count.seed(lambda: 2, floor=NO_CARDS)
     assert count.value == 2
 
 
@@ -249,10 +254,12 @@ def test_a_seed_that_lost_the_race_keeps_the_first(store_path: Path) -> None:
     count = LifetimeCount(store_path)
 
     def read() -> int:
-        count.seed(lambda: 9)  # another refresh seeds while this one reads
+        count.seed(
+            lambda: 9, floor=NO_CARDS
+        )  # another refresh seeds while this one reads
         return 1
 
-    count.seed(read)
+    count.seed(read, floor=NO_CARDS)
     assert count.value == 9
 
 
@@ -264,14 +271,14 @@ def test_a_damaged_count_file_never_lowers_the_count(
 ) -> None:
     """The backup holds the count; without one, the feed's cards are its floor."""
     first = LifetimeCount(store_path)
-    first.seed(lambda: 50)
+    first.seed(lambda: 50, floor=NO_CARDS)
     (store_path / LIFETIME_COUNT_FILE).write_text(content)
     assert LifetimeCount(store_path).value == 50  # from the backup
     assert "damaged" in caplog.text
     (store_path / f"{LIFETIME_COUNT_FILE}.bak").write_text(content)
     count = LifetimeCount(store_path)
     assert count.value is None
-    count.seed(lambda: 10, floor=lambda: 45)
+    count.seed(lambda: 10, floor=lambda: Counted(45, 45))
     assert count.value == 45  # never below the cards the feed holds
 
 
@@ -284,7 +291,7 @@ def test_the_feed_counts_its_successful_trade_and_transfer_cards(
     feed.event(TITLE_SENT, AMOUNT)
     feed.event(TITLE_SENT, AMOUNT, failure="reverted")
     feed.event(TITLE_SETTING, [])
-    assert feed.counted_cards() == 2
+    assert feed.counted() == (2, 4)
 
 
 def test_a_failed_nonce_read_logs_no_rpc_url(
@@ -296,7 +303,7 @@ def test_a_failed_nonce_read_logs_no_rpc_url(
     def leaky() -> int:
         raise ConnectionError("failed: https://rpc.example/v2/secret-key")
 
-    count.seed(leaky)
+    count.seed(leaky, floor=NO_CARDS)
     assert "secret-key" not in caplog.text
 
 
@@ -306,7 +313,7 @@ def test_an_unsavable_count_stays_in_memory(
     """A disk that refuses the write loses no count for this process."""
     count = LifetimeCount(store_path)
     (store_path / f"{LIFETIME_COUNT_FILE}.tmp").mkdir()
-    count.seed(lambda: 1)
+    count.seed(lambda: 1, floor=NO_CARDS)
     assert count.value == 1
     assert "could not save" in caplog.text
 
@@ -365,44 +372,51 @@ def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
 def test_a_torn_append_is_cut_off_and_the_next_card_reads_back(
     store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A write that fails half-way leaves no fragment for the next line to join."""
+    """A real file, a disk that fills half-way: no fragment for the next line to join."""
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_SETTING, [])
-    real_open = Path.open
+    real_write = os.write
 
-    class Torn:
-        def __init__(self, f: t.Any) -> None:
-            self._f = f
+    def half_then_full(fd: int, data: bytes) -> int:
+        real_write(fd, bytes(data[: len(data) // 2]))
+        raise OSError(errno.ENOSPC, "No space left on device")
 
-        def __enter__(self) -> "Torn":
-            return self
-
-        def __exit__(self, *exc: t.Any) -> None:
-            self._f.close()
-
-        def tell(self) -> int:
-            return self._f.tell()
-
-        def truncate(self, size: int) -> int:
-            return self._f.truncate(size)
-
-        def flush(self) -> None:
-            self._f.flush()
-
-        def write(self, data: bytes) -> int:
-            self._f.write(data[:10])
-            self._f.flush()
-            raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(
-        Path, "open", lambda self, mode="r", **kw: Torn(real_open(self, mode, **kw))
-    )
+    monkeypatch.setattr(feed_module.os, "write", half_then_full)
     with pytest.raises(FeedWriteError):
         feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
-    monkeypatch.setattr(Path, "open", real_open)
+    monkeypatch.setattr(feed_module.os, "write", real_write)
+    assert (store_path / FEED_FILE).read_bytes().endswith(b"}\n")  # nothing torn
     feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
     titles = [line["title"] for line in feed_lines(store_path)]
     assert titles == [TITLE_SETTING, TITLE_BOUGHT]
+
+
+def test_a_card_written_as_the_count_seeds_is_counted_once(store_path: Path) -> None:
+    """The floor already holds a card the seed read: its own +1 is skipped."""
+    count = LifetimeCount(store_path)
+    feed = Feed(store_path, count)
+    card = feed.event(TITLE_BOUGHT, AMOUNT)  # unseeded: its +1 was a no-op
+    assert card is not None
+    count.seed(lambda: 0, floor=feed.counted)
+    count.add_one(card["id"])  # the late +1 of a card the floor counted
+    assert count.value == 1
+    feed.event(TITLE_SOLD, AMOUNT)
+    assert count.value == 2
+
+
+def test_a_feed_that_cannot_be_read_leaves_the_count_unseeded(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A transient read error is retried, never a floor of 0 for good."""
+    count = LifetimeCount(store_path)
+    feed = Feed(store_path, count)
+    (store_path / FEED_FILE).mkdir()
+    count.seed(lambda: 3, floor=feed.counted)
+    assert count.value is None
+    assert "retried next refresh" in caplog.text
+    (store_path / FEED_FILE).rmdir()
+    count.seed(lambda: 3, floor=feed.counted)
+    assert count.value == 3
 
 
 def test_the_floor_is_read_under_the_count_s_lock(store_path: Path) -> None:
@@ -410,9 +424,9 @@ def test_the_floor_is_read_under_the_count_s_lock(store_path: Path) -> None:
     count = LifetimeCount(store_path)
     held: list[bool] = []
 
-    def floor() -> int:
+    def floor() -> Counted:
         held.append(count._lock.locked())  # pylint: disable=protected-access
-        return 9
+        return Counted(9, 9)
 
     count.seed(lambda: 7, floor=floor)
     assert held == [True]
@@ -422,7 +436,7 @@ def test_the_floor_is_read_under_the_count_s_lock(store_path: Path) -> None:
 def test_a_fresh_safe_seeds_zero_and_shows_it(store_path: Path) -> None:
     """A new instance's figure is "0", not hidden."""
     count = LifetimeCount(store_path)
-    count.seed(lambda: 0)
+    count.seed(lambda: 0, floor=NO_CARDS)
     assert count.value == 0
     valuer = t.cast(t.Any, type("V", (), {"figure": lambda self: None})())
     (metric,) = header_metrics(count, valuer)

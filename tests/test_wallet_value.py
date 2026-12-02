@@ -33,7 +33,7 @@ from connect import chains, wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chains import NATIVE_ERC20_FACES
 from connect.config import AppConfig, ChainConfig
-from connect.feed import LifetimeCount
+from connect.feed import Counted, LifetimeCount
 from connect.signer import Signer, _ChainState
 from connect.wallet_value import (
     COINGECKO_URL,
@@ -419,7 +419,7 @@ def test_the_header_shows_each_figure_once_it_is_known(
     count = LifetimeCount(store_path)
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     assert not header_metrics(count, valuer)
-    count.seed(lambda: 42)
+    count.seed(lambda: 42, floor=lambda: Counted(0, 0))
     valuer.refresh()
     transactions, agent_wallet = header_metrics(count, valuer)
     assert (transactions["name"], transactions["value"]) == ("Transactions", "42")
