@@ -190,7 +190,8 @@ def decode_transfer(data: str) -> tuple[str, int] | None:
         return None
     try:
         to, amount = abi_decode(["address", "uint256"], bytes.fromhex(calldata[8:]))
-    except (DecodingError, ValueError):  # anything else is a bug, never "not a transfer"
+    # anything else is a bug, never "not a transfer"
+    except (DecodingError, ValueError):
         return None
     return str(to), int(amount)
 

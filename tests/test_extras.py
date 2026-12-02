@@ -348,7 +348,9 @@ class TestMain:
         """Any part missing is no chat, never a request at another mech's cap."""
         assert main_module.chat_mech(chain, mech) is None
         said = [
-            r for r in caplog.records if "has no CHAT_MECH_MAX_PAYMENT" in r.getMessage()
+            r
+            for r in caplog.records
+            if "has no CHAT_MECH_MAX_PAYMENT" in r.getMessage()
         ]
         assert bool(said) is uncapped  # a missing cap is said; the rest is ocb's
         # the chat stays off for the run, and each message says only "unavailable"
