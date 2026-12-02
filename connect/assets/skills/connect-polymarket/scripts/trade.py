@@ -134,14 +134,13 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> t.Any:
                 "error": str(e),
                 "retry": "not attempted automatically: operation is not replay-safe",
             }
-            if not _definitive_auth_rejection(e):
+            ambiguous = not _definitive_auth_rejection(e)
+            if ambiguous:
                 error["warning"] = (
                     "submission outcome may be ambiguous; reconcile before retrying"
                 )
-                pm.print_json(error)
-                raise SystemExit(1) from e
             pm.print_json(error)
-            raise NotPlaced(1) from e
+            raise (SystemExit(1) if ambiguous else NotPlaced(1)) from e
         client = make_clob_client(cs, dw)  # re-derives creds
         try:
             result = op(client, dw)
