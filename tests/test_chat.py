@@ -1328,6 +1328,22 @@ def test_only_the_newest_messages_are_history() -> None:
     assert kept[-1] == str(chat_module.MAX_HISTORY_MESSAGES + 2)
 
 
+def test_a_confirm_that_fails_in_time_keeps_its_own_failure(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a confirm past the bound may still act: any other failure is said as it is."""
+    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 3}))
+    say(client, "three minutes")
+
+    def refused(state: t.Any, proposal: t.Any) -> t.Any:
+        raise chat_module.ChatFailed(chat_module.UNAVAILABLE)
+
+    monkeypatch.setattr(chat_module, "carry_out", refused)
+    response = say(client, "yes", "c2")
+    assert response.status_code == 502
+    assert response.json() == {"error": chat_module.UNAVAILABLE.words}
+
+
 def test_a_late_confirm_is_logged_as_done(
     client: TestClient,
     fake_mech: FakeMech,
