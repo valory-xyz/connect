@@ -42,7 +42,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
-from connect.pearl_actions import change_minutes_per_run, coding_tool_changed
+from connect.pearl_actions import (
+    PearlState,
+    change_minutes_per_run,
+    coding_tool_changed,
+)
 from connect.server.strict import StrictBody
 from connect.settings import SettingsPersistError
 from connect.signer import SignerError
@@ -97,7 +101,7 @@ class SettingsPatch(BaseModel):
     minutes_per_run: StrictInt | None = Field(default=None, ge=0)
 
 
-def _settings_view(state: t.Any) -> dict:
+def _settings_view(state: PearlState) -> dict:
     """Return the enforced settings, which harnesses this instance can use, and minutes per run."""
     store = state.settings_store
     return {
@@ -184,7 +188,7 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict:
     return _settings_view(state)
 
 
-def _patch_store(state: t.Any, body: SettingsPatch) -> None:
+def _patch_store(state: PearlState, body: SettingsPatch) -> None:
     """Patch the settings file's fields; audit and card what moved."""
     try:
         # the store's patch holds one lock across read-merge-write, so two

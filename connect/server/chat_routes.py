@@ -28,17 +28,18 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 
 from connect.chat import (
-    APPLIED_UNSAVED,
     Acted,
     Answered,
-    BUSY,
+    ChatAgent,
     ChatFailed,
     ChatFailure,
+    ChatState,
     FAILED,
+    LIMITED,
     Runner,
     TIMED_OUT,
-    TOKENED,
-    UNRECORDED,
+    UNAVAILABLE,
+    UNPAID,
     respond,
 )
 from connect.feed import FeedWriteError, TRADE_TITLES, action_key
@@ -57,6 +58,23 @@ MAX_MESSAGE_CHARS = 4000
 
 T = t.TypeVar("T")
 
+# refusals only this route makes
+BUSY = ChatFailure("A reply to your last message is still pending.")
+TOKENED = ChatFailure("The chat is Pearl's: it takes no bearer token.")
+UNRECORDED = ChatFailure("The answer could not be saved. Try again.")
+APPLIED_UNSAVED = ChatFailure("Done, but this answer could not be saved to the feed.")
+STATUSES: dict[ChatFailure, int] = {
+    UNAVAILABLE: 502,
+    FAILED: 502,
+    LIMITED: 502,
+    TIMED_OUT: 504,
+    UNPAID: 402,
+    BUSY: 409,
+    TOKENED: 403,
+    UNRECORDED: 503,
+    APPLIED_UNSAVED: 503,
+}
+
 
 class ChatMessage(StrictBody):
     """One user message, as the middleware forwards it."""
@@ -66,13 +84,13 @@ class ChatMessage(StrictBody):
 
 
 def _error(failure: ChatFailure) -> JSONResponse:
-    return JSONResponse(status_code=failure.status, content={"error": failure.words})
+    return JSONResponse(status_code=STATUSES[failure], content={"error": failure.words})
 
 
 class _Bounded:
     """Runs one turn's work within the bound; past it, the work frees the chat itself."""
 
-    def __init__(self, agent: t.Any, client_id: str) -> None:
+    def __init__(self, agent: ChatAgent, client_id: str) -> None:
         """Initialize; `late` tells the route who frees the chat."""
         self._agent = agent
         self._client_id = client_id
@@ -138,7 +156,7 @@ async def chat(body: ChatMessage, request: Request) -> t.Any:
             run.release()
 
 
-async def _answer(state: t.Any, body: ChatMessage, run: Runner) -> t.Any:
+async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
     agent = state.chat
     try:
         turn = await respond(state, body.text, run)
@@ -160,7 +178,7 @@ async def _answer(state: t.Any, body: ChatMessage, run: Runner) -> t.Any:
             "chat for %s did %r; its lines were not saved", body.client_id, turn.reply
         )
         return JSONResponse(
-            status_code=APPLIED_UNSAVED.status,
+            status_code=STATUSES[APPLIED_UNSAVED],
             content={"error": APPLIED_UNSAVED.words, "launch": launch},
         )
     # held only once the user is shown it: a late or unsaved answer proposes nothing

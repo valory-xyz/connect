@@ -53,7 +53,7 @@ from connect.chat import (
     parse_completion,
 )
 from connect.config import AppConfig
-from connect.feed import FEED_FILE, Counted
+from connect.feed import Counted, FEED_FILE
 from connect.mech import MechService
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechTopUpFailed, not_bought
 from connect.server import chat_routes
@@ -710,9 +710,10 @@ def test_work_done_in_the_tick_the_bound_passes_frees_the_chat_once(
 
     async def turn() -> None:
         with pytest.raises(chat_module.ChatFailed):
-            await chat_routes._Bounded(agent, "c1")(  # pylint: disable=protected-access
-                lambda: "ok"
+            bounded = chat_routes._Bounded(  # pylint: disable=protected-access
+                t.cast(ChatAgent, agent), "c1"
             )
+            await bounded(lambda: "ok")
         for _ in range(3):
             await asyncio.sleep(0)  # let the queued done-callback run
 
@@ -985,7 +986,7 @@ def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(
     (store_path / FEED_FILE).mkdir()
     response = say(client, "yes", "c2")
     assert response.status_code == 503
-    assert response.json()["error"] == chat_module.APPLIED_UNSAVED.words
+    assert response.json()["error"] == chat_routes.APPLIED_UNSAVED.words
     assert response.json()["launch"]["launched"] is True
     assert "its lines were not saved" in caplog.text
 
@@ -1178,7 +1179,8 @@ def test_a_cancelled_late_turn_logs_nothing(caplog: pytest.LogCaptureFixture) ->
     """A worker cancelled at shutdown has no outcome to report."""
     future: asyncio.Future = asyncio.new_event_loop().create_future()
     future.cancel()
-    chat_routes._Bounded(None, "c1")._log_late(
-        future
-    )  # pylint: disable=protected-access
+    bounded = chat_routes._Bounded(  # pylint: disable=protected-access
+        t.cast(ChatAgent, None), "c1"
+    )
+    bounded._log_late(future)  # pylint: disable=protected-access
     assert "late chat" not in caplog.text

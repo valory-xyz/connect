@@ -35,6 +35,7 @@ from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.pearl_actions import (
     Launch,
     NotLaunched,
+    PearlState,
     change_minutes_per_run,
     launch_session,
     minutes_label,
@@ -43,6 +44,10 @@ from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
 from connect.signer_errors import SignerError
 from connect.workspace import DEEP_LINKS, MAX_PROMPT_CHARS
+
+if t.TYPE_CHECKING:  # pragma: no cover
+    from connect.mech import MechService
+    from connect.wallet_value import WalletValuer
 
 logger = logging.getLogger("agent")
 
@@ -141,23 +146,16 @@ class ChatMech(t.NamedTuple):
 
 
 class ChatFailure(t.NamedTuple):
-    """Why a message went unanswered, in the words the user is shown."""
+    """Why a message went unanswered, in the words the user is shown; the route picks its status."""
 
-    status: int
     words: str
 
 
-UNAVAILABLE = ChatFailure(502, "Chat is not available on this chain yet.")
-FAILED = ChatFailure(502, "The agent could not answer this message. Try again.")
-TIMED_OUT = ChatFailure(504, "The agent did not answer in time. Try again.")
-UNPAID = ChatFailure(402, "Not enough funds to send this message.")
-BUSY = ChatFailure(409, "A reply to your last message is still pending.")
-LIMITED = ChatFailure(502, "The chat has reached its daily limit. Try again tomorrow.")
-TOKENED = ChatFailure(403, "The chat is Pearl's: it takes no bearer token.")
-UNRECORDED = ChatFailure(503, "The answer could not be saved. Try again.")
-APPLIED_UNSAVED = ChatFailure(
-    503, "Done, but this answer could not be saved to the feed."
-)
+UNAVAILABLE = ChatFailure("Chat is not available on this chain yet.")
+FAILED = ChatFailure("The agent could not answer this message. Try again.")
+TIMED_OUT = ChatFailure("The agent did not answer in time. Try again.")
+UNPAID = ChatFailure("Not enough funds to send this message.")
+LIMITED = ChatFailure("The chat has reached its daily limit. Try again tomorrow.")
 
 
 class ChatFailed(Exception):
@@ -321,6 +319,14 @@ class ChatAgent:
             self._pending = proposal
 
 
+class ChatState(PearlState, t.Protocol):  # pylint: disable=too-few-public-methods
+    """What the chat uses of the app's state: Pearl's actions' and its own."""
+
+    chat: ChatAgent
+    mech: "MechService"
+    valuer: "WalletValuer"
+
+
 def _card_view(card: dict) -> dict | None:
     """Return a feed card as the chat sees it; None for a line it cannot read."""
     stamp = card.get("ts")
@@ -346,7 +352,7 @@ def _card_view(card: dict) -> dict | None:
     }
 
 
-def chat_context(state: t.Any) -> dict:
+def chat_context(state: ChatState) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
     cards = [
@@ -370,7 +376,7 @@ def chat_context(state: t.Any) -> dict:
     }
 
 
-def ask(state: t.Any, text: str) -> Reply:
+def ask(state: ChatState, text: str) -> Reply:
     """Ask the chat mech; return what to say and what is proposed, or raise ChatFailed."""
     mech, budget = state.chat.mech, state.chat.budget
     if mech is None or budget is None:
@@ -423,7 +429,7 @@ def ask(state: t.Any, text: str) -> Reply:
     return Reply(question, answer.proposal)
 
 
-def carry_out(state: t.Any, proposal: Proposal) -> tuple[str, Launch | None]:
+def carry_out(state: ChatState, proposal: Proposal) -> tuple[str, Launch | None]:
     """Do what the user confirmed; return the reply and, for a hand-off, its launch."""
     if isinstance(proposal, MinutesProposal):
         change_minutes_per_run(state, proposal.minutes)
@@ -489,7 +495,7 @@ class Declined(t.NamedTuple):
 Turn = Answered | Acted | Declined
 
 
-async def respond(state: t.Any, text: str, run: Runner) -> Turn:
+async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     """Answer one message, its work run by `run`; the caller holds `proposal` once shown.
 
     :raises ChatFailed: the message went unanswered.

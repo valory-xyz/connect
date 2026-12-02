@@ -88,7 +88,8 @@ def test_ids_keep_increasing_across_restarts(store_path: Path) -> None:
 def test_a_bool_id_is_not_an_id(store_path: Path) -> None:
     """A feed holding only `{"id": true}` starts at 1, not after True."""
     (store_path / FEED_FILE).write_text('{"id": true}\n', encoding="utf-8")
-    assert Feed(store_path, seeded(store_path)).event(TITLE_SETTING, [])["id"] == 1
+    entry = Feed(store_path, seeded(store_path)).event(TITLE_SETTING, [])
+    assert entry is not None and entry["id"] == 1
 
 
 def test_one_transaction_has_one_key_however_its_hash_is_cased() -> None:

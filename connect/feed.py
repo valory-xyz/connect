@@ -340,7 +340,12 @@ class Feed:
             return None
 
     def exchange(
-        self, text: str, client_id: str, reply: str, *, launch: dict | None = None
+        self,
+        text: str,
+        client_id: str,
+        reply: str,
+        *,
+        launch: t.Mapping[str, t.Any] | None = None,
     ) -> tuple[dict, dict]:
         """Write a user message and the agent's reply together; FeedWriteError if unwritten."""
         answer_fields: dict[str, t.Any] = {
