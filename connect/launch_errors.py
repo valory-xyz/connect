@@ -23,7 +23,12 @@ import typing as t
 
 # every launch `reason` Pearl may be told
 LaunchReason = t.Literal[
-    "not_installed", "install_failed", "install_pending", "launch_failed", "not_opened"
+    "not_installed",
+    "none_opened",
+    "install_failed",
+    "install_pending",
+    "launch_failed",
+    "not_opened",
 ]
 
 
@@ -36,6 +41,13 @@ class LaunchError(Exception):
         "Could not open the coding tool. Is it installed? If you use another "
         "one, change the coding tool in the agent UI."
     )
+
+
+class NoneOpened(LaunchError):
+    """Every harness was tried as a fallback, and none would open."""
+
+    reason: LaunchReason = "none_opened"
+    message = "None of the coding tools would open. Is Claude Code or Codex installed?"
 
 
 class InstallError(LaunchError):

@@ -51,7 +51,8 @@ other non-aea agent. It:
      `claude://code/new?folder=…`, see [Codex](#codex) and [OCB](#ocb)) and
      answers `{launched, harness, requested, reason?, error?}` — `harness` is
      the one that opened, `requested` the one it aimed for, and `reason`
-     (only when nothing opened) is `not_installed`, or `install_failed`,
+     (only when nothing opened) is `not_installed`, `none_opened` (every
+     tool tried as a fallback, none opened), or `install_failed`,
      `install_pending` (OCB still installing: retry in a minute) or
      `launch_failed` for OCB; `error` is then fixed words for that reason
      (each `LaunchError` class's `message`), the failure itself only in the log and

@@ -1064,7 +1064,10 @@ def test_ocb_is_never_a_fallback(
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
     with pytest.raises(workspace.LaunchError) as raised:
         agent_workspace.open_session(fallback=True)
-    assert raised.value.reason == "not_installed"
+    assert raised.value.reason == "none_opened"
+    assert raised.value.message == (
+        "None of the coding tools would open. Is Claude Code or Codex installed?"
+    )
     assert len(tried) == len(workspace.DEEP_LINKS) + len(workspace.TERMINAL_COMMANDS)
 
 

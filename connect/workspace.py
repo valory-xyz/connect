@@ -50,7 +50,7 @@ from urllib.parse import quote
 import tomli_w
 
 from connect.config import AGENT_HTTP_PORT, BIND_HOST
-from connect.launch_errors import LaunchError, OcbLaunchError
+from connect.launch_errors import LaunchError, NoneOpened, OcbLaunchError
 from connect.ocb import (
     OCB_ASSETS_SUBDIR,
     OCB_SESSION_WAIT_SECONDS,
@@ -434,7 +434,8 @@ class Workspace:
         :raises ValueError: on an unknown harness, or OCB on a chain without
             a chat mech;
         :raises LaunchError: when none of the harnesses tried would open —
-            InstallError or OcbLaunchError for OCB.
+            NoneOpened once every one was tried as a fallback, InstallError or
+            OcbLaunchError for OCB.
         """
         if harness in INSTALLED_HARNESSES:
             return self._open_ocb()
@@ -465,19 +466,17 @@ class Workspace:
                     candidate,
                 )
             return candidate
-        # "change the harness" is no way out on a machine where every harness
-        # has already been tried, so the exhausted case names what it tried
         if not fallback:
-            reason = (
-                f"Could not open {harness} — is it installed? "
-                f"If you use another harness, change the harness in the agent UI."
+            raise LaunchError(
+                f"Could not open {harness} — is it installed? If you use another "
+                f"harness, change the harness in the agent UI. The workspace is "
+                f"at {self.path}"
             )
-        else:
-            reason = (
-                f"Could not open an agent session — none of {', '.join(order)} "
-                f"would open. Is Claude Code or Codex installed?"
-            )
-        raise LaunchError(f"{reason} The workspace is at {self.path}")
+        # "change the harness" is no way out once every harness was tried
+        raise NoneOpened(
+            f"Could not open an agent session — none of {', '.join(order)} would "
+            f"open. The workspace is at {self.path}"
+        )
 
     def write_session_notice(self, notice: str | None) -> None:
         """Leave `notice` for the session, or remove an old one; never write through a link."""
