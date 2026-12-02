@@ -87,7 +87,10 @@ NATIVE_ERC20_FACES: dict[str, str] = {
 # away from stays refused while a persisted whitelist still holds it. It is
 # append-only: a test fails on a pinned mech-client naming one it does not hold.
 MECH_MARKETPLACES: dict[str, frozenset[str]] = {
+    # Arbitrum and Celo ahead of a mech-client that names them (mech-client#286)
+    "arbitrum_one": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
     "base": frozenset({"0xf24ee42eda0fc9b33b7d41b06ee8ccd2ef7c5020"}),
+    "celo": frozenset({"0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"}),
     "gnosis": frozenset({"0x735faab1c4ec41128c367afb5c3bac73509f70bb"}),
     "optimism": frozenset({"0x46c0d07f55d4f9b5eed2fc9680b5953e5fd7b461"}),
     "polygon": frozenset({"0x343f2b005cf6d70ba610cd9f1f1927049414b582"}),

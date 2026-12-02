@@ -285,8 +285,8 @@ the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
 paid from the Agent Safe and capped per message at its own cap
 (`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it
 is derived; a cap holds only for its own chain's mech, so an
-`OCB_CHAT_MECH_<CHAIN>` override, even another chain's shipped mech, has none
-and the chat is off under one, logged); a chain with no chat mech answers 502, and so does a
+`OCB_CHAT_MECH_<CHAIN>` override naming any other mech, even another chain's
+shipped one, has none and the chat is off under one, logged); a chain with no chat mech answers 502, and so does a
 chain on which the pinned mech-client names no marketplace, since the request
 cannot be sent there.
 
@@ -529,8 +529,8 @@ them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
 A third holds in every mode too: the mech marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
-`mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
-own table, so the rule holds when mech-client's configuration cannot be read
+`mech_marketplace_contract` a pinned mech-client has named, and Arbitrum's and
+Celo's ahead of one that does, kept in Connect's own table, so the rule holds when mech-client's configuration cannot be read
 and still covers an address a later pin moved away from) through any
 agent-facing send path — `safe_transaction`, `send_transaction` (to the
 marketplace, or an `execTransaction` carrying a call to it) and their HTTP

@@ -10466,6 +10466,20 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
     assert MECH_MARKETPLACES["gnosis"] == {GNOSIS_MARKETPLACE}
 
 
+@pytest.mark.parametrize(
+    ("chain", "marketplace"),
+    [
+        ("arbitrum_one", "0xf76953444c35f1fce2f6ca1b167173357d3f5c17"),
+        ("celo", "0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"),
+    ],
+)
+def test_the_chat_mech_chains_marketplaces_are_refused_before_mech_client_names_them(
+    chain: str, marketplace: str
+) -> None:
+    """Arbitrum and Celo ship chat mechs, so their marketplaces are guarded already."""
+    assert MECH_MARKETPLACES[chain] == {marketplace}
+
+
 @pytest.mark.parametrize("variable", ["MECHX_LEDGER_CHAIN_ID", "MECHX_GAS_LIMIT"])
 def test_a_tracker_table_mech_client_cannot_configure_is_unreadable_not_empty(
     monkeypatch: pytest.MonkeyPatch, variable: str
