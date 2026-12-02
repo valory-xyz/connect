@@ -40,6 +40,15 @@ class ReplayRefused(SignerError):
     """A request id refused before anything was signed: in flight, reused or lost."""
 
 
+class BroadcastFailed(SignerError):
+    """A broadcast the RPC answered with an error: it may still have landed.
+
+    A re-broadcast inside the RPC pool can answer "already known" or "nonce
+    too low" for a transaction that went out, so nothing may report this
+    send as surely not made.
+    """
+
+
 class TopUpBudgetSpent(SignerError):
     """A mech top-up refused because its caller's budget cannot carry it."""
 

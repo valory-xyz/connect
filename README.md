@@ -218,7 +218,7 @@ dropped across a restart too.
 |---|---|---|
 | Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market and shares for a redeem; Token and USDG spent, or shares sold, for a Stock Token |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
-| Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`, a signer refusal other than a `ReplayRefused` retry), never for `MechReplayRefused`, `MechAnswerUnknown`, `MechDepositUnknown` or a spend-uncertain failure | Agent, Answer or "No answer", Paid |
+| Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`), never for `MechReplayRefused`, `MechAnswerUnknown`, `MechDepositUnknown` or a signer error, which `MechService.request` keeps as spend-uncertain | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
@@ -228,9 +228,11 @@ skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
 waited, else from a background receipt wait; a send that may have landed
-(`SendUnknown`), a retry the signer refused as `ReplayRefused`, or a send that
-never settles gets no card, and a refused send or a revert
-gets "Sending funds failed". Cards show amounts only, never a value, profit
+(`SendUnknown`, or `BroadcastFailed`: a broadcast the RPC answered with an
+error, which a pooled re-broadcast's "already known" or "nonce too low" can
+be for a transaction that went out), a retry the signer refused as
+`ReplayRefused`, or a send that never settles gets no card, and a send refused
+before it was signed or a revert gets "Sending funds failed". Cards show amounts only, never a value, profit
 or result.
 
 **Header figures.** `agent_performance.json` `metrics` carries two figures,

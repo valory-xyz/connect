@@ -41,7 +41,13 @@ from connect.server import receipts
 from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
 from connect.server.receipts import Settled
 from connect.signer import Signer
-from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
+from connect.signer_errors import (
+    BroadcastFailed,
+    ReplayRefused,
+    SEND_FAILED,
+    SendUnknown,
+    SignerError,
+)
 
 from tests.conftest import FakeW3, InlineExecutor, feed_cards, feed_on_disk
 
@@ -425,15 +431,20 @@ def test_a_token_s_terms_are_read_only_after_its_send(
     assert feed_on_disk(store_path)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [SendUnknown(TX, held=False), BroadcastFailed(SEND_FAILED)],
+    ids=["unanswered", "answered-after-broadcast"],
+)
 def test_a_send_that_may_have_landed_gets_no_card(
-    cards: FeedCards, store_path: Path
+    cards: FeedCards, store_path: Path, error: SignerError
 ) -> None:
     """Neither sent nor failed can be shown as fact."""
 
     def unknown() -> Settled:
-        raise SendUnknown(TX, held=False)
+        raise error
 
-    with pytest.raises(SendUnknown):
+    with pytest.raises(type(error)):
         cards.track_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=unknown
         )
@@ -861,6 +872,31 @@ def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) 
         )
     (card,) = feed_on_disk(store_path)
     assert card["title"] == "Off-chain request failed"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SignerError("rule 'x': refused"),
+        BroadcastFailed(SEND_FAILED),
+        SendUnknown(TX, held=True),
+        ReplayRefused("request 'r' is already in flight; retry shortly"),
+    ],
+    ids=["refused", "broadcast-answered", "unanswered", "replay"],
+)
+def test_a_signer_failure_of_a_request_is_not_carded(
+    cards: FeedCards, store_path: Path, error: SignerError
+) -> None:
+    """The mech flow keeps it as spend-uncertain: "failed" could be untrue."""
+
+    def fails() -> dict:
+        raise error
+
+    with pytest.raises(type(error)):
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=fails
+        )
+    assert not feed_on_disk(store_path)
 
 
 def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:

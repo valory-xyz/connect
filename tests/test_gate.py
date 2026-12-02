@@ -40,6 +40,7 @@ from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
+    BroadcastFailed,
     ReplayRefused,
     SEND_FAILED,
     SEND_UNKNOWN,
@@ -617,25 +618,33 @@ class TestSignerGate:
 
 
 @pytest.mark.parametrize(
-    ("stage", "error", "said"),
+    ("stage", "error", "said", "raised"),
     [
-        ("broadcast", ConnectionError("read timed out"), SEND_UNKNOWN),
-        ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN),
-        ("broadcast", ValueError("nonce too low"), SEND_FAILED),  # the RPC answered
+        ("broadcast", ConnectionError("read timed out"), SEND_UNKNOWN, SendUnknown),
+        ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN, SendUnknown),
+        # the RPC answered, but a pool re-broadcast may have landed it
+        ("broadcast", ValueError("already known"), SEND_FAILED, BroadcastFailed),
+        ("broadcast", ValueError("nonce too low"), SEND_FAILED, BroadcastFailed),
         # web3 7's node rejection, which is not a ValueError
-        ("broadcast", Web3RPCError("replacement transaction underpriced"), SEND_FAILED),
-        ("estimate", ConnectionError("rpc down"), SEND_FAILED),  # nothing signed
+        (
+            "broadcast",
+            Web3RPCError("replacement transaction underpriced"),
+            SEND_FAILED,
+            BroadcastFailed,
+        ),
+        ("estimate", ConnectionError("rpc down"), SEND_FAILED, SignerError),
     ],
 )
-def test_a_failed_send_says_whether_it_may_have_been_broadcast(
+def test_a_failed_send_says_whether_it_may_have_been_broadcast(  # pylint: disable=too-many-arguments
     test_signer: Signer,
     fake_w3: FakeW3,
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
     error: Exception,
     said: str,
+    raised: type[SignerError],
 ) -> None:
-    """Only a broadcast the RPC never answered is possibly sent; retrying it pays twice."""
+    """Only a send that failed before signing surely went nowhere."""
 
     def broken(*_args: t.Any) -> t.Any:
         raise error
@@ -645,6 +654,7 @@ def test_a_failed_send_says_whether_it_may_have_been_broadcast(
     with pytest.raises(SignerError) as failed:
         test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1))
     assert str(failed.value).startswith(said)
+    assert type(failed.value) is raised  # pylint: disable=unidiomatic-typecheck
 
 
 # an RPC key in a URL's path, as a provider puts it there

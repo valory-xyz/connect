@@ -43,6 +43,7 @@ from connect.safe import calldata_hex, decode_transfer
 from connect.server.receipts import ReceiptStatus, Settled, poll_settled
 from connect.signer import Signer
 from connect.signer_errors import (
+    BroadcastFailed,
     ReplayRefused,
     SendUnknown,
     SignerError,
@@ -215,7 +216,7 @@ class FeedCards:
             return send()
         try:
             result = send()
-        except (SendUnknown, ReplayRefused):
+        except (SendUnknown, BroadcastFailed, ReplayRefused):
             raise  # may have landed, or already carded: no card rather than a wrong one
         except SignerError as e:
             self.send_failed(self._fields(chain, transfer), str(e))
@@ -320,9 +321,10 @@ class FeedCards:
         carded = tool != CHAT_TOOL  # OCB's model turns are not requests the user made
         try:
             report = request()
-        except (MechNotSent, MechRefused, SignerError) as e:
-            # a signer's replay refusal is a retry of a request already carded
-            if carded and not isinstance(e, ReplayRefused):
+        except (MechNotSent, MechRefused) as e:
+            # any other failure, a signer's included, may have paid
+            # (`MechService.request` keeps it as spend-uncertain): no card
+            if carded:
                 self.offchain_request_failed(mech, str(e))
             raise
         if carded:
