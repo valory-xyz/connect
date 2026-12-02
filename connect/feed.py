@@ -25,7 +25,7 @@ import os
 import threading
 import time
 import typing as t
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from pathlib import Path
 
 from connect.private_files import write_private
@@ -74,6 +74,8 @@ AGENT_ROLE = "agent"
 # a keyed card's key (an action id, tx_key, mech_key), kept on its line so a
 # restart still drops a repeat
 KEY_FIELD = "card_key"
+# how much of the feed's end `recent` reads at a time, back from the newest line
+TAIL_BLOCK_BYTES = 64 * 1024
 # how many of the newest action keys are kept, and read back at start
 MAX_SEEN_KEYS = 4096
 
@@ -447,13 +449,43 @@ class Feed:
 
     def recent(self, limit: int, kind: FeedKind) -> list[dict] | None:
         """Return the newest `limit` entries of `kind`, oldest first; None if unreadable."""
-        lines: deque[dict] = deque(maxlen=limit)
+        found: list[dict] = []
+        newest = self._entries_newest_first()
         try:
-            lines.extend(e for e in self._entries() if e.get("kind") == kind)
+            for entry in newest:
+                if len(found) >= limit:
+                    break
+                if entry.get("kind") == kind:
+                    found.append(entry)
         except OSError:
             logger.exception("could not read %s", FEED_FILE)
             return None
-        return list(lines)
+        finally:
+            newest.close()
+        return found[::-1]
+
+    def _entries_newest_first(self) -> t.Generator[dict, None, None]:
+        """Yield each well-formed entry from the end back, reading only the tail it needs."""
+        try:
+            f = self._path.open("rb")
+        except FileNotFoundError:
+            return
+        with f:
+            position = f.seek(0, os.SEEK_END)
+            partial = b""  # the start of a line whose beginning is in an earlier block
+            while position > 0:
+                step = min(TAIL_BLOCK_BYTES, position)
+                position -= step
+                f.seek(position)
+                lines = (f.read(step) + partial).split(b"\n")
+                partial = lines[0]
+                for raw in reversed(lines[1:]):
+                    entry = _parse_line(raw.decode("utf-8", errors="replace"))
+                    if entry is not None:
+                        yield entry
+            entry = _parse_line(partial.decode("utf-8", errors="replace"))
+            if entry is not None:
+                yield entry
 
     def recent_cards(self, limit: int) -> list[Card] | None:
         """Return the newest `limit` cards, oldest first, a malformed one left out."""

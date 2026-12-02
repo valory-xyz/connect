@@ -421,6 +421,26 @@ def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> Non
     assert [e["text"] for e in feed.recent(1, MESSAGE_KIND) or []] == ["hello"]
 
 
+@pytest.mark.parametrize("block", [1, 7, 64 * 1024])
+def test_recent_reads_the_tail_in_blocks_of_any_size(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, block: int
+) -> None:
+    """Lines split across blocks, multi-byte text and a torn last line read as a whole read would."""
+    monkeypatch.setattr(feed_module, "TAIL_BLOCK_BYTES", block)
+    feed = Feed(store_path, seeded(store_path))
+    for name in ("été", "b", "c", "d"):
+        feed.event(name, [])
+    with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
+        f.write('{"id": 99, "kind": "event", "ti')  # a crash tore the last line
+    assert [e["title"] for e in feed.recent(10, EVENT_KIND) or []] == [
+        "été",
+        "b",
+        "c",
+        "d",
+    ]
+    assert [e["title"] for e in feed.recent(2, EVENT_KIND) or []] == ["c", "d"]
+
+
 def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> None:
     """A restart keeps the saved count rather than re-reading the nonce."""
     count = LifetimeCount(store_path)
