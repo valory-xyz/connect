@@ -299,9 +299,11 @@ def test_a_damaged_count_file_never_lowers_the_count(
 def test_the_feed_counts_its_successful_trade_and_transfer_cards(
     store_path: Path,
 ) -> None:
-    """Failed cards and other cards are not counted."""
+    """Failed cards, other cards and junk lines are not counted."""
     feed = Feed(store_path, LifetimeCount(store_path))
     feed.event(TITLE_BOUGHT, AMOUNT)
+    with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
+        f.write("not json\n")
     feed.event(TITLE_SENT, AMOUNT)
     feed.event(TITLE_SENT, AMOUNT, failure="reverted")
     feed.event(TITLE_SETTING, [])
