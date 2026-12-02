@@ -373,9 +373,10 @@ class Feed:
         reason: list[FeedEventField] = (
             [] if failure is None else [{"label": REASON_LABEL, "value": failure}]
         )
+        card_fields = [*fields, *reason]
         problems = [
-            *map(field_problem, [*fields, *reason]),
-            labels_problem([f["label"] for f in [*fields, *reason]]),
+            *map(field_problem, card_fields),
+            labels_problem([f["label"] for f in card_fields]),
         ]
         problem = next((p for p in problems if p), None)
         if problem:
@@ -391,7 +392,7 @@ class Feed:
                     if failure is None
                     else FAILED_TITLES.get(title, f"{title} failed")
                 ),
-                "fields": [*fields, *reason],
+                "fields": card_fields,
             }
             if key is not None:
                 card[KEY_FIELD] = key
