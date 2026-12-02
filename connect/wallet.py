@@ -30,8 +30,15 @@ from decimal import Decimal
 
 from eth_abi import encode as abi_encode
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput
 
-from connect.chain_read import MULTICALL3, selector_bytes
+from connect.chain_read import (
+    MAX_SYMBOL_CHARS,
+    MULTICALL3,
+    SYMBOL_SELECTOR,
+    decode_symbol,
+    selector_bytes,
+)
 from connect.chains import chain_info
 from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
@@ -129,10 +136,17 @@ def token_decimals(w3: Web3, asset: str, chain: str) -> int:
 
 
 def token_symbol(w3: Web3, asset: str, chain: str) -> str:
-    """Return an ERC-20's symbol, read once per chain and token."""
+    """Return an ERC-20's symbol, capped, read once per chain and token."""
     key = (chain, asset.lower())
     if key not in _symbol_cache:
-        _symbol_cache[key] = str(_token(w3, asset).functions.symbol().call())
+        try:
+            symbol = str(_token(w3, asset).functions.symbol().call())
+        except BadFunctionCallOutput:  # not an ABI string: bytes32, as MKR answers
+            raw = w3.eth.call(
+                {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
+            )
+            symbol = decode_symbol(bytes(raw))
+        _symbol_cache[key] = symbol[:MAX_SYMBOL_CHARS]
     return _symbol_cache[key]
 
 

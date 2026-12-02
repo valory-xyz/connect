@@ -28,7 +28,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from web3.exceptions import TransactionNotFound
+from web3.exceptions import BadFunctionCallOutput, TransactionNotFound
 
 from connect import wallet
 from connect.config import AppConfig
@@ -368,6 +368,31 @@ def test_a_watch_that_escapes_its_own_handler_is_logged(
     monkeypatch.setattr(cards, "_watcher", _Inline())
     cards.sent("testchain", list, TX, None)
     assert "could not card transfer" in caplog.text
+
+
+def test_a_bytes32_symbol_is_shown_like_a_string_one(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3
+) -> None:
+    """Early tokens answer bytes32, which the string ABI cannot decode."""
+
+    class Bytes32(Token):
+        def call(self) -> t.Any:
+            if self._value == self._symbol:
+                raise BadFunctionCallOutput("could not decode as string")
+            return super().call()
+
+    fake_w3.eth.contract = lambda address, abi: Bytes32()  # type: ignore[attr-defined]
+    fake_w3.eth.call = lambda tx: b"MKR".ljust(32, b"\0")  # type: ignore[attr-defined]
+    cards.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        transfer_calldata(RECIPIENT, 25_000_000),
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "mined"}),
+    )
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][1]["value"] == "25.00 MKR"
 
 
 def test_a_token_s_terms_are_read_only_after_its_send(

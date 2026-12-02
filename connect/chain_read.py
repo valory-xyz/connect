@@ -190,6 +190,21 @@ COMMON_SIGNATURES = (
 )
 
 
+SYMBOL_SELECTOR = "0x95d89b41"  # symbol()
+MAX_SYMBOL_CHARS = 32
+
+
+def decode_symbol(raw: bytes) -> str:
+    """Decode a symbol() answer, an ABI string or bytes32 as early tokens give; "" else."""
+    if len(raw) == 32:  # bytes32, as MKR and other early tokens answer
+        text = raw.rstrip(b"\0")
+    elif len(raw) >= 64:  # an ABI string: offset, length, bytes
+        text = raw[64 : 64 + int.from_bytes(raw[32:64], "big")]
+    else:
+        return ""
+    return text.decode("utf-8", "replace")[:MAX_SYMBOL_CHARS]
+
+
 def selector_bytes(signature: str) -> bytes:
     """Return the 4-byte selector of a function signature, as bytes."""
     return keccak(text=signature)[:4]

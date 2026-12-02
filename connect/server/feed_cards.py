@@ -50,7 +50,7 @@ REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
 MAX_CARD_TEXT_CHARS = 280
 # a token's own symbol() is any string its contract returns
-MAX_SYMBOL_CHARS = 16
+MAX_CARD_SYMBOL_CHARS = 16
 
 
 def display_amount(amount: Decimal, symbol: str) -> str:
@@ -187,7 +187,7 @@ class FeedCards:
             )
             return f"{amount} base units of {short_address(token)}"
         shown = " ".join(symbol.split())
-        if not shown or len(shown) > MAX_SYMBOL_CHARS:
+        if not shown or len(shown) > MAX_CARD_SYMBOL_CHARS:
             return f"{amount} base units of {short_address(token)}"
         return display_amount(wallet.scaled(amount, decimals), shown)
 
