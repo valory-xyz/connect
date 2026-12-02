@@ -493,6 +493,10 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0.00 USDG",
         ),
         ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
+        # the mech's completion is the answer over any delivery
+        ({"completion": "A", "delivery_results": {"1": "B"}}, "A", "0 base units"),
+        # a delivery with no text gives way to a later one that has it
+        ({"delivery_results": {"1": {"result": 3}, "2": "B"}}, "B", "0 base units"),
         # a JSON scalar is the answer, not a missing one
         ({"delivery_results": {"1": "42"}}, "42", "0 base units"),
         ({"delivery_results": {"1": '"Yes"'}}, '"Yes"', "0 base units"),
@@ -808,9 +812,15 @@ def test_a_replay_with_no_request_id_writes_nothing(
 
 
 def test_an_unwaited_token_transfer_reads_its_token_on_the_watcher(
-    app_config: AppConfig, test_signer: Signer, fake_w3: FakeW3
+    app_config: AppConfig,
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The caller's thread never waits on the token's own reads."""
+    # nothing an earlier test cached may stand in for a read
+    monkeypatch.setattr(wallet, "_decimals_cache", {})
+    monkeypatch.setattr(wallet, "_symbol_cache", {})
     contracts: list[str] = []
 
     def contract(address: str, abi: t.Any) -> Token:

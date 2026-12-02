@@ -260,7 +260,9 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     }
 
 
-@pytest.mark.parametrize("symbol", ["USDC", "USDC.e", "pUSD", "USDG", "xDAI"])
+@pytest.mark.parametrize(
+    "symbol", ["USDC", "USDC.e", "USDCe", "pUSD", "USDG", "xDAI", "WXDAI"]
+)
 def test_each_scoped_stablecoin_is_one_dollar(
     account: LocalAccount, store_path: Path, symbol: str
 ) -> None:
