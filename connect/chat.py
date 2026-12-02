@@ -28,7 +28,7 @@ import time
 import typing as t
 from collections import deque
 
-from connect.activity import SESSION_LAUNCH_FAILED_KIND, chat_time
+from connect.activity import chat_time
 from connect.feed import Card, MESSAGE_KIND, USER_ROLE
 from connect.launch_errors import (
     HarnessUnusable,
@@ -39,11 +39,11 @@ from connect.launch_errors import (
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpShortfall
 from connect.pearl_actions import (
     Launch,
-    NotLaunched,
     PearlState,
     change_minutes_per_run,
     launch_session,
     minutes_label,
+    not_launched,
 )
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
@@ -483,20 +483,12 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
         launch = launch_session(state, prompt=proposal.prompt)
     except (WorkspaceNotReady, HarnessUnusable) as e:
         logger.warning("hand-off not opened: %s", e)
-        harness = state.settings_store.load().harness
-        state.activity.record(
-            SESSION_LAUNCH_FAILED_KIND,
-            harness=harness,
-            requested=harness,
+        launch = not_launched(
+            state,
+            state.settings_store.load().harness,
             reason=NOT_OPENED_REASON,
-            error=str(e),
-        )
-        launch = NotLaunched(
-            launched=False,
-            harness=harness,
-            requested=harness,
-            reason=NOT_OPENED_REASON,
-            error=NOT_OPENED_MESSAGE,
+            cause=str(e),
+            message=NOT_OPENED_MESSAGE,
         )
     if not launch["launched"]:
         return Acted("I couldn't open a coding tool, so nothing was started.", launch)

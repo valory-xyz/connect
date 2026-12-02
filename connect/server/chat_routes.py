@@ -103,8 +103,8 @@ class ChatMessage(StrictBody):
     client_id: str = Field(min_length=1, max_length=MAX_CLIENT_ID_CHARS)
 
 
-def _error(failure: ChatFailure) -> JSONResponse:
-    content: dict[str, t.Any] = {"error": failure.words}
+def _error(failure: ChatFailure, **extra: t.Any) -> JSONResponse:
+    content: dict[str, t.Any] = {"error": failure.words, **extra}
     if failure == STILL_ACTING:  # `launch` tells Pearl it may have acted
         content["launch"] = None
     return JSONResponse(status_code=STATUSES[failure], content=content)
@@ -212,10 +212,7 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
         if not isinstance(turn, Acted):
             return _error(UNRECORDED)
         # the action stands: say so, and give Pearl the launch it alerts on
-        return JSONResponse(
-            status_code=STATUSES[APPLIED_UNSAVED],
-            content={"error": APPLIED_UNSAVED.words, "launch": launch},
-        )
+        return _error(APPLIED_UNSAVED, launch=launch)
     # held only once the user is shown it: a late or unsaved answer proposes nothing
     agent.hold(turn.proposal if isinstance(turn, Reply) else None)
     return {"message": message, "reply": answer_line}

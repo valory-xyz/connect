@@ -123,6 +123,33 @@ class NotLaunched(TypedDict):
 Launch = Launched | NotLaunched
 
 
+def not_launched(  # pylint: disable=too-many-arguments
+    state: PearlState,
+    harness: str,
+    *,
+    reason: LaunchReason,
+    cause: str,
+    message: str,
+) -> NotLaunched:
+    """Audit a session that did not open in `harness`; return the launch to answer."""
+    # the reason, not just the harness: each needs a different answer
+    state.activity.record(
+        SESSION_LAUNCH_FAILED_KIND,
+        harness=harness,
+        requested=harness,
+        reason=reason,
+        error=cause,
+    )
+    # reason and error only here: `launched` tells a caller which shape it has
+    return NotLaunched(
+        launched=False,
+        harness=harness,
+        requested=harness,
+        reason=reason,
+        error=message,
+    )
+
+
 def launch_session(
     state: PearlState, override: str | None = None, prompt: str | None = None
 ) -> Launch:
@@ -147,21 +174,8 @@ def launch_session(
         )
     except workspace.LaunchError as e:
         logger.warning("session launch failed: %s", e)
-        # the reason, not just the harness: each needs a different answer
-        state.activity.record(
-            SESSION_LAUNCH_FAILED_KIND,
-            harness=requested,
-            requested=requested,
-            reason=e.reason,
-            error=str(e),
-        )
-        # reason and error only here: `launched` tells a caller which shape it has
-        return NotLaunched(
-            launched=False,
-            harness=requested,
-            requested=requested,
-            reason=e.reason,
-            error=e.message,
+        return not_launched(
+            state, requested, reason=e.reason, cause=str(e), message=e.message
         )
     # both: the trail shows the preference a fallback stopped honouring
     state.activity.record(
