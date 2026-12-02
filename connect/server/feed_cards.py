@@ -290,7 +290,7 @@ class FeedCards:
                 "transfer %s on %s: receipt unreadable through the wait (%s); no card",
                 tx_hash,
                 chain,
-                result.cause,
+                result,
             )
         else:
             self._settled(chain, fields(), tx_hash, result["status"] == "mined")

@@ -4718,7 +4718,6 @@ class _SafeChain:
 
     # the real scoping, so its nesting and restore are what runs
     _action_id = None
-    action_id = pm.signer_client.SignerClient.action_id
     action = pm.signer_client.SignerClient.action
 
     def report_action(self, action_id, title, fields, failure=None):
@@ -4736,7 +4735,7 @@ class _SafeChain:
         """Record one safe call and apply it as the chain would."""
         target, data = _call(to, data)
         self.sent.append((target, data))
-        self.sent_under.append(self.action_id)
+        self.sent_under.append(self._action_id)
         self.intents.append(intent)
         args = bytes.fromhex(data[10:])
         if data.startswith(_APPROVAL):

@@ -1252,7 +1252,6 @@ class _FakeSigner:
 
     # the real scoping, so its nesting and restore are what runs
     _action_id: str | None = None
-    action_id = signer_client.SignerClient.action_id
     action = signer_client.SignerClient.action
 
     def report_action(
@@ -1290,7 +1289,7 @@ class _FakeSigner:
     def send_transaction(self, tx: dict) -> str:
         """Record and return a hash."""
         self.sent.append(tx)
-        self.sent_under.append(self.action_id)
+        self.sent_under.append(self._action_id)
         return "0x" + f"{len(self.sent):064x}"
 
 
@@ -2288,7 +2287,7 @@ def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
 def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """USDG's decimals are read before the send: a failed read after it can't fail the trade."""
+    """A failed read after the send can't fail the trade: USDG's decimals come first."""
     traded["quoted"] = int(5 * 249.9 * 10**6)
     signer = _FakeSigner()
     monkeypatch.setattr(
@@ -2301,7 +2300,8 @@ def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
         return 6 if token == USDG else 18
 
     monkeypatch.setattr(swap.evm, "token_decimals", decimals)
-    assert swap._cmd_sell(_plan_args(shares=5.0)) == 0  # pylint: disable=protected-access
+    sold = swap._cmd_sell(_plan_args(shares=5.0))  # pylint: disable=protected-access
+    assert sold == 0
     (card,) = signer.reports
     assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
 

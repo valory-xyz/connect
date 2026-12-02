@@ -507,7 +507,9 @@ class Workspace:
             install, so a launch that cannot happen never waits on one.
         """
         if self._ocb_mech is None:
-            raise HarnessUnusable("OCB has no confirmed chat mech on this instance's chain")
+            raise HarnessUnusable(
+                "OCB has no confirmed chat mech on this instance's chain"
+            )
         command = ocb_command(
             self.ocb.ensure(OCB_SESSION_WAIT_SECONDS),
             self._ocb_mech,

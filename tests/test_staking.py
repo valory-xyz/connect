@@ -123,7 +123,7 @@ class StakingW3(FakeW3):
         self.other_checkpoint_landed = False
         self.blocks: list[object] = []
         self.time_blocks: list[object] = []
-        self.eth.call = self._call  # type: ignore[attr-defined]
+        self.eth.call = self._call  # type: ignore[method-assign]
         self.eth.block_number = 1_000  # type: ignore[attr-defined]
         # the pinned block's time, which the checkpoint gate reads
         self.chain_time = NOW
@@ -406,7 +406,7 @@ class TestRequestMade:
             barrier.wait()
             return get_block(*args)
 
-        fake.eth.call = call_together  # type: ignore[attr-defined]
+        fake.eth.call = call_together  # type: ignore[method-assign,assignment]
         fake.eth.get_block = get_block_together  # type: ignore[method-assign,assignment]
         assert staking.request_made_this_epoch(t.cast(Web3, fake), PROGRAM)
 

@@ -65,10 +65,8 @@ class Mined(TypedDict):
     receipt: NotRequired[dict]
 
 
-class Unread(t.NamedTuple):
+class Unread(str):
     """Every receipt read failed through the wait: the last failure, as cause_of words it."""
-
-    cause: str
 
 
 def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Mined:
@@ -120,7 +118,7 @@ def settled(
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
 ) -> Mined | Unread | None:
-    """Return the settled receipt; at the deadline or `stop`, Unread if the last read failed, else None."""
+    """Return the settled receipt; at the deadline or `stop`, Unread if its last read failed."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
     failure: Exception | None = None
     while not stop.is_set() and time.monotonic() < deadline:

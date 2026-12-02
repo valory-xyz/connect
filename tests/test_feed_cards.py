@@ -46,7 +46,6 @@ from connect.server.receipts import Settled
 from connect.signer import Signer
 from connect.signer_errors import (
     ReplayRefused,
-    SEND_FAILED,
     SendUnknown,
     SignerError,
 )
@@ -402,7 +401,6 @@ def test_a_bytes32_symbol_is_shown_like_a_string_one(
     cards: FeedCards, store_path: Path, fake_w3: FakeW3
 ) -> None:
     """Early tokens answer bytes32, which the string ABI cannot decode."""
-
     fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
     fake_w3.eth.call = lambda tx: b"MKR".ljust(32, b"\0")  # type: ignore[method-assign]
     cards.track_transfer(

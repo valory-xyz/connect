@@ -77,7 +77,6 @@ class _Signer:
 
     # the real scoping, so its nesting and restore are what runs
     _action_id = None
-    action_id = pm.signer_client.SignerClient.action_id
     action = pm.signer_client.SignerClient.action
 
     def __init__(self) -> None:
