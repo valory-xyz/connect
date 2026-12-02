@@ -460,7 +460,7 @@ def test_send_outcome_knows_every_refusal_the_signer_raises_before_signing(
             send(headers=bad)
         send()
     messages = [message for message, _ in outcomes]
-    for status, prefixes in evm.SIGNER_REFUSALS.items():
+    for status, prefixes in signer_client.SIGNER_REFUSALS.items():
         for prefix in prefixes:
             head = f"signer returned HTTP {status}: {prefix}"
             assert any(m.startswith(head) for m in messages), head

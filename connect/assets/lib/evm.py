@@ -44,9 +44,7 @@ try:
         REFUSED_BEFORE_SIGNING,
         REVERTED_BEFORE_SIGNING,
         REVERTED_ON_CHAIN,
-        SIGNER_REFUSALS,
         SendOutcome,
-        SignerRequestError,
         connect,
         send_outcome,
     )
@@ -650,6 +648,4 @@ __all__ = [
     "REFUSED_BEFORE_SIGNING",
     "REVERTED_BEFORE_SIGNING",
     "REVERTED_ON_CHAIN",
-    "SIGNER_REFUSALS",
-    "SignerRequestError",
 ]

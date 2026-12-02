@@ -43,6 +43,7 @@ import evm  # noqa: E402  pylint: disable=wrong-import-position
 import ipfs  # noqa: E402  pylint: disable=wrong-import-position
 import permit  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
+import signer_client  # noqa: E402  pylint: disable=wrong-import-position
 import state  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 import web  # noqa: E402  pylint: disable=wrong-import-position
@@ -267,7 +268,7 @@ def test_send_calls_names_a_send_that_failed() -> None:
 def test_send_calls_marks_a_refused_send_inert() -> None:
     """A send the signer refused before signing moved nothing."""
     signer = _Signer(
-        error=evm.SignerRequestError.answered(401, "invalid or missing bearer token")
+        error=signer_client.SignerRequestError.answered(401, "invalid or missing bearer token")
     )
     with pytest.raises(evm.SendError, match="nothing was broadcast") as caught:
         evm.send_calls(_ReceiptW3(), signer, [evm.weth_deposit_call(WETH, 1)])
@@ -304,7 +305,7 @@ MAY = "may still"
     [
         *(
             (status, f"{prefix}...", REFUSED)
-            for status, prefixes in evm.SIGNER_REFUSALS.items()
+            for status, prefixes in signer_client.SIGNER_REFUSALS.items()
             for prefix in prefixes
         ),
         (400, "send failed: ('execution reverted: GS013', '0x')", REVERTED),
@@ -323,7 +324,7 @@ def test_send_outcome_says_nothing_broadcast_only_for_known_refusals(
     status: int, detail: str, outcome: str
 ) -> None:
     """Only known refusals and simulation reverts are final."""
-    error = evm.SignerRequestError.answered(status, detail)
+    error = signer_client.SignerRequestError.answered(status, detail)
     assert outcome in evm.send_outcome(error)
 
 
@@ -339,7 +340,7 @@ class _Answered(Exception):
 @pytest.mark.parametrize(
     "error",
     [
-        evm.SignerRequestError("send not confirmed after 3 attempts (timed out)"),
+        signer_client.SignerRequestError("send not confirmed after 3 attempts (timed out)"),
         # read by its status, never its words
         RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
         # a status and detail on another error are not the signer's answer
