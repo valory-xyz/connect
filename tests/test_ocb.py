@@ -194,10 +194,18 @@ def test_every_chat_mech_carries_a_per_message_cap() -> None:
         for chain, mech in settings_module.OCB_CHAT_MECHS.items()
         if mech
     }
-    gnosis = settings_module.CHAT_MECHS["gnosis"].mech.lower()
-    celo = settings_module.CHAT_MECHS["celo"].mech.lower()
-    assert caps["gnosis", gnosis] == 10 * 2 * 10**16
-    assert caps["celo", celo] == 10 * 20_000
+    # literals, not read back from CHAT_MECHS: a mistyped cap is money
+    assert {
+        chain: mech.max_payment for chain, mech in settings_module.CHAT_MECHS.items()
+    } == {
+        "gnosis": 10 * 2 * 10**16,
+        "polygon": 10 * 20_000,
+        "robinhood": 10 * 20_000,
+        "base": 10 * 20_000,
+        "optimism": 10 * 20_000,
+        "arbitrum_one": 10 * 20_000,
+        "celo": 10 * 20_000,
+    }
 
 
 @pytest.mark.parametrize(
