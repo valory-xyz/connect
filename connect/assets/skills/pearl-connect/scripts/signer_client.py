@@ -46,6 +46,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import sys
 import typing as t
 import urllib.error
@@ -88,6 +89,53 @@ class SignerRequestError(RuntimeError):
     """
 
     status: int | None = None  # the HTTP status, when the signer answered one
+
+
+SendOutcome = t.Literal[
+    "It may still have broadcast - check before resending.",
+    "It was mined and reverted.",
+    "The signer refused it before signing; nothing was broadcast.",
+    "It reverted in simulation before signing; nothing was broadcast.",
+]
+(
+    MAY_HAVE_BROADCAST,
+    REVERTED_ON_CHAIN,
+    REFUSED_BEFORE_SIGNING,
+    REVERTED_BEFORE_SIGNING,
+) = t.get_args(SendOutcome)
+
+
+# /safe-transaction refusals raised before signing, the guard's, the intent
+# gate's and a scoped token's; pinned to the server by a test.
+SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
+    400: (
+        "unknown chain '",
+        "no service safe is configured for chain '",
+        "cannot compose the safe call: ",
+        "the safe may not call itself ",
+        "the operator's guardrail settings do not allow the safe to call ",
+        "the guardrail only allows approve(spender=",
+        "refused by the intent gate: ",
+    ),
+    # a scoped token's refusal names its rule: an expired token is a 401
+    401: ("invalid or missing bearer token", "rule 'token-expired': "),
+    403: ("cross-origin requests are not allowed", "rule '"),
+    429: ("too many failed authentication attempts",),
+}
+SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.DOTALL)
+
+
+def send_outcome(exc: Exception) -> SendOutcome:
+    """Say whether a failed send can have broadcast, from the signer's answer."""
+    answer = re.fullmatch(r"signer returned HTTP (\d+): (.*)", str(exc), re.DOTALL)
+    if answer is None:
+        return MAY_HAVE_BROADCAST
+    status, detail = int(answer.group(1)), answer.group(2)
+    if detail.startswith(SIGNER_REFUSALS.get(status, ())):
+        return REFUSED_BEFORE_SIGNING
+    if status == 400 and SIGNER_SIMULATION_REVERT.match(detail):
+        return REVERTED_BEFORE_SIGNING
+    return MAY_HAVE_BROADCAST
 
 
 def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:

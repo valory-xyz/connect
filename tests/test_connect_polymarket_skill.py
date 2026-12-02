@@ -5184,21 +5184,59 @@ def test_funds_moves_carry_an_action_so_they_make_no_sent_funds_card(
     assert seen[0].startswith("polymarket-funds-")
 
 
-@pytest.mark.parametrize(("status", "failed"), [(0, True), (None, None)])
+@pytest.mark.parametrize(
+    ("status", "reports"),
+    [(1, [(False, None)]), (0, [(True, "The redemption reverted on chain.")]), (None, [])],
+)
 def test_a_redemption_reports_only_what_its_receipt_says(
-    monkeypatch, status, failed
+    monkeypatch, status, reports
 ) -> None:
-    """Reverted is a failed card; no status is no card."""
+    """Mined is a card, reverted a failed one, and no status no card."""
     cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [])
-    redeem._report_redeemed(  # pylint: disable=protected-access
-        cs, "a1", {"condition_id": "0x01", "status": status}, []
+    monkeypatch.setattr(cs, "wait_receipt", lambda tx_hash: {"status": status})
+    redeem._redeem_one(cs, "0x01", 0, False)  # pylint: disable=protected-access
+    assert [(r[3], r[4]) for r in cs.reports] == reports
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (
+            "signer returned HTTP 400: refused by the intent gate: x",
+            "The redemption was refused before it was signed.",
+        ),
+        (
+            "signer returned HTTP 400: send failed: execution reverted: done",
+            "The redemption would revert, so it was not sent.",
+        ),
+        ("send not confirmed after 3 attempts (timed out)", None),
+    ],
+)
+def test_a_redemption_that_surely_never_went_out_is_a_failed_card(
+    monkeypatch, version, answer, reason
+) -> None:
+    """A refusal or a simulated revert fails the card; a possible broadcast writes none."""
+    position = int(_V2_RESOLVED, 16)
+    cs = _SafeChain(
+        monkeypatch,
+        {(_POSITION_MANAGER, SAFE_ADDR, position): 10**6},
+        approved=[(_POSITION_MANAGER, _ROUTER)],
     )
-    if failed is None:
-        assert not cs.reports
-    else:
-        ((_, _, _, was_failed, reason),) = cs.reports
-        assert (was_failed, reason) == (True, "reverted")
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [])
+
+    def refused(*args, **kwargs):
+        raise pm.signer_client.SignerRequestError(answer)
+
+    monkeypatch.setattr(cs, "safe_transaction", refused)
+    with pytest.raises(pm.signer_client.SignerRequestError):
+        if version == "v1":
+            redeem._redeem_one(cs, "0x01", 0, False)  # pylint: disable=protected-access
+        else:
+            redeem._redeem_v2(cs, position)  # pylint: disable=protected-access
+    expected = [] if reason is None else [(True, reason)]
+    assert [(r[3], r[4]) for r in cs.reports] == expected
 
 
 def test_a_v2_open_reads_its_side_from_the_position_ids(

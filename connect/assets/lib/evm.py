@@ -20,7 +20,6 @@
 """Chain access and primitives: the signer's web3, calls, decimals, ERC-20."""
 
 import math
-import re
 import secrets
 import sys
 import time
@@ -40,8 +39,16 @@ _PEARL_SCRIPTS = (
 sys.path.insert(0, str(_PEARL_SCRIPTS))
 try:
     from signer_client import (  # noqa: E402  pylint: disable=wrong-import-position
+        MAY_HAVE_BROADCAST,
+        REFUSED_BEFORE_SIGNING,
+        REVERTED_BEFORE_SIGNING,
+        REVERTED_ON_CHAIN,
+        SIGNER_REFUSALS,
+        SIGNER_SIMULATION_REVERT,
         FeedField,
+        SendOutcome,
         connect,
+        send_outcome,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
     if exc.name != "signer_client":
@@ -523,20 +530,6 @@ def summary(sent: list[Sent]) -> list[str]:
     return [f"{s.what}: {s.tx_hash}" for s in sent]
 
 
-SendOutcome = t.Literal[
-    "It may still have broadcast - check before resending.",
-    "It was mined and reverted.",
-    "The signer refused it before signing; nothing was broadcast.",
-    "It reverted in simulation before signing; nothing was broadcast.",
-]
-(
-    MAY_HAVE_BROADCAST,
-    REVERTED_ON_CHAIN,
-    REFUSED_BEFORE_SIGNING,
-    REVERTED_BEFORE_SIGNING,
-) = t.get_args(SendOutcome)
-
-
 class SendError(SwapError):
     """A send_calls failure: what landed, and how the failing call ended."""
 
@@ -559,39 +552,6 @@ class SendError(SwapError):
     def __str__(self) -> str:
         """Return the message alone."""
         return str(self.args[0])
-
-
-# /safe-transaction refusals raised before signing, the guard's, the intent
-# gate's and a scoped token's; pinned to the server by a test.
-SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
-    400: (
-        "unknown chain '",
-        "no service safe is configured for chain '",
-        "cannot compose the safe call: ",
-        "the safe may not call itself ",
-        "the operator's guardrail settings do not allow the safe to call ",
-        "the guardrail only allows approve(spender=",
-        "refused by the intent gate: ",
-    ),
-    # a scoped token's refusal names its rule: an expired token is a 401
-    401: ("invalid or missing bearer token", "rule 'token-expired': "),
-    403: ("cross-origin requests are not allowed", "rule '"),
-    429: ("too many failed authentication attempts",),
-}
-SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.DOTALL)
-
-
-def send_outcome(exc: Exception) -> SendOutcome:
-    """Say whether a failed send can have broadcast, from the signer's answer."""
-    answer = re.fullmatch(r"signer returned HTTP (\d+): (.*)", str(exc), re.DOTALL)
-    if answer is None:
-        return MAY_HAVE_BROADCAST
-    status, detail = int(answer.group(1)), answer.group(2)
-    if detail.startswith(SIGNER_REFUSALS.get(status, ())):
-        return REFUSED_BEFORE_SIGNING
-    if status == 400 and SIGNER_SIMULATION_REVERT.match(detail):
-        return REVERTED_BEFORE_SIGNING
-    return MAY_HAVE_BROADCAST
 
 
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:

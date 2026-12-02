@@ -48,6 +48,17 @@ import pm_common as pm
 from polymarket.calls import router_redeem_call
 
 POSITIONS_PAGE_LIMIT = 500
+FeedField = pm.signer_client.FeedField
+# a failed redemption card's reason: reverted on chain, or surely never sent
+REDEEM_REVERTED = "The redemption reverted on chain."
+NOT_SENT = {
+    pm.signer_client.REFUSED_BEFORE_SIGNING: (
+        "The redemption was refused before it was signed."
+    ),
+    pm.signer_client.REVERTED_BEFORE_SIGNING: (
+        "The redemption would revert, so it was not sent."
+    ),
+}
 
 
 def _redeemable(cs: pm.ConnectSigner) -> list:
@@ -106,16 +117,7 @@ def _redeem_one(
     # The deployed adapters ignore the index-set argument (they read both
     # position balances themselves); [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    with cs.action("polymarket-redeem") as action_id:
-        # positions are burned for collateral; nothing else may leave the safe
-        tx_hash = cs.safe_transaction(adapter, data, intent={})
-        result = {
-            "condition_id": condition_id,
-            "adapter": adapter,
-            **cs.wait_receipt(tx_hash),
-        }
-        _report_redeemed(cs, action_id, result, [])
-    return result
+    return _redeemed(cs, condition_id, adapter, data, [])
 
 
 def _ensure_router_approval(cs: pm.ConnectSigner) -> list:
@@ -139,27 +141,43 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
+    shares: FeedField = {
+        "label": "Amount",
+        "value": f"{pm.units_to_usd(amount):,.2f} shares",
+    }
+    return _redeemed(cs, condition_id, call.to, call.data, [shares])
+
+
+def _redeemed(
+    cs: pm.ConnectSigner,
+    condition_id: str,
+    to: str,
+    data: str,
+    amount_fields: list[FeedField],
+) -> dict:
+    """Send one redemption and report its card: done, reverted, or surely not sent."""
     with cs.action("polymarket-redeem") as action_id:
-        tx_hash = cs.safe_transaction(call.to, call.data, intent={})
-        result = {
-            "condition_id": condition_id,
-            "adapter": pm.ROUTER,
-            **cs.wait_receipt(tx_hash),
-        }
-        shares = {"label": "Amount", "value": f"{pm.units_to_usd(amount):,.2f} shares"}
-        _report_redeemed(cs, action_id, result, [shares])
+
+        def report(failure: str | None) -> None:
+            market = pm.market_fields(condition_id=condition_id)[0]
+            cs.report_action(
+                action_id, pm.TITLE_REDEEMED, [market, *amount_fields], failure
+            )
+
+        try:
+            # positions are burned for collateral; nothing else may leave the safe
+            tx_hash = cs.safe_transaction(to, data, intent={})
+        except pm.signer_client.SignerRequestError as exc:
+            reason = NOT_SENT.get(pm.signer_client.send_outcome(exc))
+            if reason is not None:  # a possible broadcast gets no card
+                report(reason)
+            raise
+        result = {"condition_id": condition_id, "adapter": to, **cs.wait_receipt(tx_hash)}
+        if result.get("status") == 1:
+            report(None)
+        elif result.get("status") == 0:
+            report(REDEEM_REVERTED)
     return result
-
-
-def _report_redeemed(
-    cs: pm.ConnectSigner, action_id: str, result: dict, amount_fields: list
-) -> None:
-    """Report one redemption to Pearl's feed once its receipt says how it went."""
-    fields = [pm.market_fields(condition_id=result["condition_id"])[0], *amount_fields]
-    if result.get("status") == 1:
-        cs.report_action(action_id, pm.TITLE_REDEEMED, fields)
-    elif result.get("status") == 0:
-        cs.report_action(action_id, pm.TITLE_REDEEMED, fields, "reverted")
 
 
 def cmd_list(cs: pm.ConnectSigner) -> None:
