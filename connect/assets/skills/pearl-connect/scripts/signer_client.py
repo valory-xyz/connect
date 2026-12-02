@@ -61,7 +61,7 @@ MCP_SERVER_NAME = "pearl-connect"
 # the longest field of each kind Pearl's feed takes (POST /feed-event)
 LABEL_LIMIT = 60
 VALUE_LIMIT = 300
-REASON_LIMIT = 500
+REASON_LIMIT = 300
 URL_LIMIT = 500
 FIELDS_LIMIT = 12
 # what stands in for what the feed refuses blank; feed.UNKNOWN_FAILURE's words

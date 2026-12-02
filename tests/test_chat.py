@@ -585,6 +585,8 @@ def test_a_failed_trade_is_a_failed_card(client: TestClient, store_path: Path) -
         {"title": "Changed a setting"},
         {"title": "Sent funds"},
         {"fields": [{"label": "Market", "value": "x", "url": "javascript:alert(1)"}]},
+        {"fields": [{"label": "Market", "value": "  "}]},
+        {"fields": [{"label": " ", "value": "x"}]},
         {"extra": 1},
     ],
 )
@@ -1035,16 +1037,26 @@ def test_a_late_unexpected_error_is_logged_with_its_cause(
     )
 
 
+@pytest.mark.parametrize(("chars", "status"), [(300, 200), (301, 422)])
+def test_a_reason_is_held_to_a_field_value_s_limit(
+    client: TestClient, chars: int, status: int
+) -> None:
+    """A Reason longer than any other field would pass Pearl a card it can't show."""
+    body = report(failed=True, reason="r" * chars)
+    assert client.post("/feed-event", json=body, headers=AUTH).status_code == status
+
+
 @pytest.mark.parametrize(
     "body",
     [
         {"reason": "reverted"},
         {"failed": False, "reason": "x"},
         {"failed": True, "reason": "  "},
+        {"failed": True},
     ],
 )
-def test_a_reason_without_failed_is_refused(client: TestClient, body: dict) -> None:
-    """A reason belongs to a failed card alone: anything else is a 422."""
+def test_a_reason_and_failed_come_together(client: TestClient, body: dict) -> None:
+    """A reason belongs to a failed card alone, and a failed card needs one: else 422."""
     response = client.post("/feed-event", json=report(**body), headers=AUTH)
     assert response.status_code == 422
 

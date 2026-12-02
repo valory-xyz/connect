@@ -68,7 +68,12 @@ sys.path.insert(0, str(_SCRIPTS))
 
 import signer_client  # noqa: E402
 
-from connect.feed import UNKNOWN_FAILURE  # noqa: E402
+from connect.feed import (  # noqa: E402
+    FIELD_LABEL_CHARS,
+    FIELD_URL_CHARS,
+    FIELD_VALUE_CHARS,
+    UNKNOWN_FAILURE,
+)
 from connect.server.chat_routes import FeedEventReport, FeedField  # noqa: E402
 
 ADDR_A = to_checksum_address("0x" + "11" * 20)
@@ -678,7 +683,7 @@ def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
     assert client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
     assert "t9" in capsys.readouterr().err
     assert len(posted) == 1  # only a 503 is sent again
-    assert len(posted[0]["reason"]) == 500
+    assert len(posted[0]["reason"]) == signer_client.REASON_LIMIT == 300
     FeedEventReport.model_validate(posted[0])  # what the server takes
 
 
@@ -770,15 +775,13 @@ def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
 def test_the_client_s_limits_are_the_server_s() -> None:
     """A copy that drifts would have every long report refused."""
     shape = FeedEventReport.model_json_schema()
-    field = shape["$defs"]["FeedField"]["properties"]
-    assert field["label"]["maxLength"] == signer_client.LABEL_LIMIT
-    assert field["value"]["maxLength"] == signer_client.VALUE_LIMIT
-    assert field["url"]["anyOf"][0]["maxLength"] == signer_client.URL_LIMIT
+    assert FIELD_LABEL_CHARS == signer_client.LABEL_LIMIT
+    assert FIELD_VALUE_CHARS == signer_client.VALUE_LIMIT
+    assert FIELD_URL_CHARS == signer_client.URL_LIMIT
     reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
-    assert reason == signer_client.REASON_LIMIT
+    # the Reason is a field of the card, so it is held to a value's limit
+    assert reason == signer_client.REASON_LIMIT == FIELD_VALUE_CHARS
     assert shape["properties"]["fields"]["maxItems"] == signer_client.FIELDS_LIMIT
-    # the server takes no blank label or value: the client never sends one
-    assert field["label"]["minLength"] == field["value"]["minLength"] == 1
     assert signer_client.UNKNOWN_REASON == UNKNOWN_FAILURE
 
 

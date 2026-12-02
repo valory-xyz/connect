@@ -334,7 +334,10 @@ class Feed:
         """Write one card (failed, with `failure`); None for a repeat; raise if unwritten."""
         if failure is not None and not failure.strip():
             raise ValueError("a failed card needs a reason")
-        problems = [p for p in map(field_problem, fields) if p is not None]
+        reason: list[FeedEventField] = (
+            [] if failure is None else [{"label": REASON_LABEL, "value": failure}]
+        )
+        problems = [p for p in map(field_problem, [*fields, *reason]) if p]
         if problems:
             raise ValueError(problems[0])
         with self._lock:
@@ -345,7 +348,7 @@ class Feed:
             else:
                 card = {
                     "title": FAILED_TITLES.get(title, f"{title} failed"),
-                    "fields": [*fields, {"label": REASON_LABEL, "value": failure}],
+                    "fields": [*fields, *reason],
                 }
             if key is not None:
                 card[KEY_FIELD] = key

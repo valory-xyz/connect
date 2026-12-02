@@ -33,6 +33,7 @@ from connect.feed import (
     Counted,
     EVENT_KIND,
     FEED_FILE,
+    FIELD_VALUE_CHARS,
     Feed,
     FeedEventField,
     FeedWriteError,
@@ -184,6 +185,20 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
     ]
     assert second["title"] == "Did a thing failed"
     assert second["fields"] == [{"label": "Reason", "value": "Unknown"}]
+
+
+@pytest.mark.parametrize("chars", [FIELD_VALUE_CHARS, FIELD_VALUE_CHARS + 1])
+def test_a_failed_card_s_reason_is_held_to_a_field_value_s_limit(
+    store_path: Path, chars: int
+) -> None:
+    """The Reason is one of the card's fields, so FIELD_VALUE_CHARS bounds it."""
+    feed = Feed(store_path, seeded(store_path))
+    if chars <= FIELD_VALUE_CHARS:
+        assert feed.event(TITLE_BOUGHT, AMOUNT, failure="r" * chars) is not None
+        return
+    with pytest.raises(ValueError, match="field value"):
+        feed.event(TITLE_BOUGHT, AMOUNT, failure="r" * chars)
+    assert not (store_path / FEED_FILE).exists()
 
 
 @pytest.mark.parametrize("failure", ["", "  "])

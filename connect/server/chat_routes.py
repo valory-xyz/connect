@@ -45,13 +45,12 @@ from connect.chat import (
     respond,
 )
 from connect.feed import (
-    FIELD_LABEL_CHARS,
-    FIELD_URL_CHARS,
     FIELD_VALUE_CHARS,
+    FeedEventField,
     FeedWriteError,
     TRADE_TITLES,
     action_key,
-    is_web_link,
+    field_problem,
 )
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.strict import ActionId, StrictBody
@@ -67,7 +66,7 @@ MIDDLEWARE_CHAT_TIMEOUT_SECONDS = 60.0
 CHAT_TIMEOUT_SECONDS = 55.0
 MAX_MESSAGE_CHARS = 4000
 # what a reported card may carry; the bundled client cuts to the same limits
-REASON_CHARS = 500
+REASON_CHARS = FIELD_VALUE_CHARS  # the Reason is one of the card's fields
 MAX_REPORT_FIELDS = 12
 MAX_CLIENT_ID_CHARS = 200
 
@@ -230,18 +229,20 @@ def _outcome(turn: Turn) -> str:
 
 
 class FeedField(StrictBody):
-    """One label: value line of a reported card."""
+    """One label: value line of a reported card, held to `feed.field_problem`."""
 
-    label: str = Field(min_length=1, max_length=FIELD_LABEL_CHARS)
-    value: str = Field(min_length=1, max_length=FIELD_VALUE_CHARS)
-    url: str | None = Field(default=None, max_length=FIELD_URL_CHARS)
+    label: str
+    value: str
+    url: str | None = None
 
-    @field_validator("url")
-    @classmethod
-    def _web_link(cls, value: str | None) -> str | None:
-        if value is not None and not is_web_link(value):
-            raise ValueError("url must be an https:// link")
-        return value
+    @model_validator(mode="after")
+    def _fit_for_a_card(self) -> "FeedField":
+        problem = field_problem(
+            t.cast(FeedEventField, self.model_dump(exclude_none=True))
+        )
+        if problem is not None:
+            raise ValueError(problem)
+        return self
 
 
 class FeedEventReport(StrictBody):
