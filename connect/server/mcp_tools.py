@@ -49,7 +49,7 @@ from connect.server.auth import (
     is_replay,
     request_token,
 )
-from connect.server.feed_cards import Carding, FeedCards
+from connect.server.feed_cards import Carding, FeedCards, run_send
 from connect.server.receipts import Settled, read_settlement, settled
 from connect.server.strict import ActionId, make_tools_strict
 from connect.settings import SettingsStore
@@ -629,14 +629,6 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         )
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
-    if carding is None:
-        return await asyncio.to_thread(_run)
     return await asyncio.to_thread(
-        carding.cards.track_transfer,
-        chain,
-        address,
-        amount,
-        data,
-        action_id=carding.action_id,
-        send=_run,
+        run_send, carding, chain, address, amount, data, _run
     )

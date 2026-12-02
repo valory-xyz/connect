@@ -38,7 +38,7 @@ from connect.server.auth import (
     refused_route,
     request_token,
 )
-from connect.server.feed_cards import Carding
+from connect.server.feed_cards import Carding, run_send
 from connect.server.receipts import Settled, settled
 from connect.server.strict import ActionId, StrictBody
 from connect.signer import SignerError
@@ -132,16 +132,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
         )
 
     try:
-        if carding is None:
-            return send()
-        return carding.cards.track_transfer(
-            body.chain,
-            address,
-            body.value,
-            body.data,
-            action_id=carding.action_id,
-            send=send,
-        )
+        return run_send(carding, body.chain, address, body.value, body.data, send)
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

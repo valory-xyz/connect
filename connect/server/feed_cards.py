@@ -429,3 +429,19 @@ class Carding(t.NamedTuple):
 
     cards: FeedCards
     action_id: str | None
+
+
+def run_send(
+    carding: Carding | None,
+    chain: str,
+    target: str,
+    value: int,
+    data: str,
+    send: t.Callable[[], Settled],
+) -> Settled:
+    """Run `send`, carded through `track_transfer` unless there is nothing to card."""
+    if carding is None:
+        return send()
+    return carding.cards.track_transfer(
+        chain, target, value, data, action_id=carding.action_id, send=send
+    )
