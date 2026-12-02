@@ -195,16 +195,15 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
 
 def parse_completion(completion: str) -> Reply:
     """Read the model's JSON answer; anything else is a plain reply proposing nothing."""
-    body = completion.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.DOTALL)
-    if fenced:
-        body = fenced.group(1)
+    text = completion.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
+    body = fenced.group(1) if fenced else text
     try:
         answer = json.loads(body)
     except (ValueError, RecursionError):
-        return Reply(completion.strip())
+        return Reply(text)
     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
-        return Reply(completion.strip())
+        return Reply(text)
     return Reply(answer["reply"].strip(), _proposal(answer.get("action")))
 
 
@@ -504,7 +503,7 @@ async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     pending = agent.pending
     if pending is not None and is_decline(text):
         agent.hold(None)
-        return Declined(await run(lambda: DECLINED))
+        return Declined(DECLINED)
     if pending is not None and is_confirm(text):
         agent.hold(None)
         reply, launch = await run(functools.partial(carry_out, state, pending))

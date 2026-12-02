@@ -590,6 +590,8 @@ def test_the_system_prompt_forbids_figures_and_actions() -> None:
             ),
             True,
         ),
+        # OpenZeppelin 5's custom error, decoded by name
+        (SignerError("send failed: ERC20InsufficientBalance(0x1, 0, 5)"), True),
         (SignerError("send failed"), False),
         (SignerError("rule 'over-cap': past the cap"), False),
     ],

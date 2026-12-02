@@ -152,10 +152,10 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
 
 
 def _report_redeemed(
-    cs: pm.ConnectSigner, action_id: str, result: dict, amount: list
+    cs: pm.ConnectSigner, action_id: str, result: dict, amount_fields: list
 ) -> None:
     """Report one redemption to Pearl's feed once its receipt says how it went."""
-    fields = [pm.market_fields(condition_id=result["condition_id"])[0], *amount]
+    fields = [pm.market_fields(condition_id=result["condition_id"])[0], *amount_fields]
     if result.get("status") == 1:
         cs.report_action(action_id, pm.TITLE_REDEEMED, fields)
     elif result.get("status") == 0:

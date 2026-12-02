@@ -212,19 +212,19 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
 def _reported(
     cs: pm.ConnectSigner,
     title: str,
-    fields: t.Callable[[t.Any], list],
+    fields_of: t.Callable[[t.Any], list],
     op: t.Callable,
 ) -> None:
     """Place one market order and report a fill or a sure failure as its card; nothing else."""
     with cs.action("polymarket-trade") as action_id:
-        _place_and_report(cs, action_id, title, fields, op)
+        _place_and_report(cs, action_id, title, fields_of, op)
 
 
 def _place_and_report(
     cs: pm.ConnectSigner,
     action_id: str,
     title: str,
-    fields: t.Callable[[t.Any], list],
+    fields_of: t.Callable[[t.Any], list],
     op: t.Callable,
 ) -> None:
     placed: list = []
@@ -239,13 +239,13 @@ def _place_and_report(
     except Ambiguous:
         raise
     except SystemExit:
-        cs.report_action(action_id, title, fields(None), NOT_PLACED)
+        cs.report_action(action_id, title, fields_of(None), NOT_PLACED)
         raise
     response = placed[-1] if placed else None
     if getattr(response, "status", None) == "matched":
-        cs.report_action(action_id, title, fields(response))
+        cs.report_action(action_id, title, fields_of(response))
     elif not getattr(response, "ok", True):
-        cs.report_action(action_id, title, fields(None), REFUSED)
+        cs.report_action(action_id, title, fields_of(None), REFUSED)
     # live or delayed: accepted, not filled, and may still be killed: no card
 
 

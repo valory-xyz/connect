@@ -48,7 +48,7 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
-MAX_ANSWER_CHARS = 280
+MAX_CARD_TEXT_CHARS = 280
 
 
 def display_amount(amount: Decimal, symbol: str) -> str:
@@ -293,7 +293,7 @@ class FeedCards:
         fields: list[FeedEventField] = [
             {"label": "Agent", "value": short_address(mech) if mech else "Any"}
         ]
-        self._feed.note(TITLE_OFFCHAIN, fields, failure=reason[:MAX_ANSWER_CHARS])
+        self._feed.note(TITLE_OFFCHAIN, fields, failure=reason[:MAX_CARD_TEXT_CHARS])
 
 
 def _transfer(to: str, amount: str) -> list[FeedEventField]:
@@ -331,7 +331,9 @@ def _result_text(delivered: t.Any) -> str | None:
 def _cut(text: str) -> str:
     text = " ".join(text.split())
     return (
-        text if len(text) <= MAX_ANSWER_CHARS else text[: MAX_ANSWER_CHARS - 3] + "..."
+        text
+        if len(text) <= MAX_CARD_TEXT_CHARS
+        else text[: MAX_CARD_TEXT_CHARS - 3] + "..."
     )
 
 
