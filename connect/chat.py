@@ -159,6 +159,10 @@ FAILED = ChatFailure("The agent could not answer this message. Try again.")
 TIMED_OUT = ChatFailure("The agent did not answer in time. Try again.")
 UNPAID = ChatFailure("Not enough funds to send this message.")
 LIMITED = ChatFailure("The chat has reached its daily limit. Try again tomorrow.")
+# a confirmed action past the bound may still take effect: never "try again"
+STILL_ACTING = ChatFailure(
+    "Started, but it is taking a while. Check your coding tool before asking again."
+)
 
 
 class ChatFailed(Exception):
@@ -437,7 +441,7 @@ def ask(state: ChatState, text: str) -> Reply:
 
 
 class Acted(t.NamedTuple):
-    """A confirmed action that ran, and a hand-off's launch."""
+    """A confirmed action carried out, and a hand-off's launch, which may have opened nothing."""
 
     reply: str
     launch: Launch | None
@@ -508,5 +512,10 @@ async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     if pending is not None and is_decline(text):
         return Declined(DECLINED)
     if pending is not None and is_confirm(text):
-        return await run(functools.partial(carry_out, state, pending))
+        try:
+            return await run(functools.partial(carry_out, state, pending))
+        except ChatFailed as e:
+            if e.failure == TIMED_OUT:
+                raise ChatFailed(STILL_ACTING) from e
+            raise
     return await run(lambda: ask(state, text))

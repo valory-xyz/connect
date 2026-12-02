@@ -38,6 +38,7 @@ from connect.chat import (
     LIMITED,
     Reply,
     Runner,
+    STILL_ACTING,
     TIMED_OUT,
     Turn,
     UNAVAILABLE,
@@ -91,6 +92,7 @@ STATUSES: dict[ChatFailure, int] = {
     UNRECORDED: 503,
     APPLIED_UNSAVED: 503,
     DECLINED_UNSAVED: 503,
+    STILL_ACTING: 503,
 }
 
 
@@ -120,9 +122,11 @@ class _Bounded:
         if self._freed:
             return
         self._freed = True
-        if done is not None:
-            self._log_late(done)
-        self._agent.end()
+        try:
+            if done is not None:
+                self._log_late(done)
+        finally:
+            self._agent.end()
 
     def _finished(self, done: asyncio.Future) -> None:
         if self.late:  # in time, the route frees the chat once the answer is shown
@@ -139,10 +143,13 @@ class _Bounded:
                 "late chat for %s failed: %s", self._client_id, logged_cause(error)
             )
         else:
-            logger.info(
+            turn = done.result()
+            # an action the user was told is still running: say how it ended
+            logger.log(
+                logging.WARNING if isinstance(turn, Acted) else logging.INFO,
                 "late chat for %s finished: %s",
                 self._client_id,
-                _outcome(done.result()),
+                _outcome(turn),
             )
 
     async def __call__(self, work: t.Callable[[], T]) -> T:
@@ -156,7 +163,7 @@ class _Bounded:
             logger.warning(
                 "chat for %s passed %ss", self._client_id, CHAT_TIMEOUT_SECONDS
             )
-            if task.done():  # finished as the bound passed: _finished may not run again
+            if task.done():  # its callback may run before `late` was set: free it here too
                 self.release(task)
             raise ChatFailed(TIMED_OUT) from None
 
@@ -183,6 +190,11 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
     try:
         turn = await respond(state, body.text, run)
     except ChatFailed as e:
+        if e.failure == STILL_ACTING:  # `launch` tells Pearl it may have acted
+            return JSONResponse(
+                status_code=STATUSES[STILL_ACTING],
+                content={"error": STILL_ACTING.words, "launch": None},
+            )
         return _error(e.failure)
     except Exception as e:  # pylint: disable=broad-except
         logger.error("chat for %s failed: %s", body.client_id, logged_cause(e))

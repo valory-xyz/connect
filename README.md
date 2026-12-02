@@ -266,21 +266,25 @@ local process, so the spend is bounded by a budget instead: `ChatBudget` admits
 per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past either with a 502 in
 its daily-limit words; each
 frees up as the window rolls past it, and a restart clears it. A
-request carrying a bearer token is a session's, and is refused with a 403. Connect
+request carrying any `Authorization` header (a session's token) is refused with
+a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
 `402 {error: "Not enough funds to send this message."}` when the mech's
 top-up failed and its cause names a balance shortfall (`MechTopUpFailed`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
 after a confirmed action the 503 says the action was done and carries its
-`launch`, and after a decline it says the proposal was cancelled),
+`launch`, and after a decline it says the proposal was cancelled; a confirmed
+action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
+with `launch: null`, so Pearl never offers a resend that would be a new paid
+question),
 and `502`, or `504` past `CHAT_TIMEOUT_SECONDS` or when the mech's own `CHAT_DELIVERY_SECONDS` delivery
 wait ends with the request still pending, on any other failure, always in
 fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past
 `CHAT_TIMEOUT_SECONDS` the work runs on and the chat stays busy (409) until it ends; a paid
 request keeps its watch, a confirmed action completes, and how it ended is
-logged. Each message is a `chat` request to
+logged (a confirmed action's at warning). Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
 paid from the Agent Safe and capped per message at its own cap
 (`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it

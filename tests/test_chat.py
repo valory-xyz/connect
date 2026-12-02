@@ -1064,7 +1064,7 @@ def test_a_reason_and_failed_come_together(client: TestClient, body: dict) -> No
 def test_a_confirm_past_the_bound_is_not_held_again(
     client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slow confirm answers 504, holds nothing, and the next "yes" is a message."""
+    """A slow confirm says it may still act, holds nothing, and the next "yes" is a message."""
     fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 3}))
     say(client, "three minutes")
     monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.05)
@@ -1076,7 +1076,10 @@ def test_a_confirm_past_the_bound_is_not_held_again(
         return real(state, minutes)
 
     monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
-    assert say(client, "yes", "c2").status_code == 504
+    response = say(client, "yes", "c2")
+    # never "try again": a resent "yes" would be a new, paid question
+    assert response.status_code == 503
+    assert response.json() == {"error": chat_module.STILL_ACTING.words, "launch": None}
     agent = client.app.state.chat  # type: ignore[attr-defined]
     assert agent.pending is None
     release.set()
@@ -1320,12 +1323,16 @@ def test_a_late_confirm_is_logged_as_done(
         return real(state, minutes)
 
     monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
-    assert say(client, "yes", "c2").status_code == 504
+    assert say(client, "yes", "c2").status_code == 503
     release.set()
     agent = client.app.state.chat  # type: ignore[attr-defined]
     wait_until_free(agent)
     assert "late chat for c2 finished: acted" in caplog.text
     assert "minutes per run updated: 4" in caplog.text  # where the change is made
+    assert any(
+        r.levelno == logging.WARNING and "finished: acted" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_work_that_ends_as_the_bound_passes_frees_the_chat_at_once(
@@ -1354,3 +1361,20 @@ def test_a_cancelled_late_turn_logs_nothing(caplog: pytest.LogCaptureFixture) ->
     )
     bounded._log_late(future)  # pylint: disable=protected-access
     assert "late chat" not in caplog.text
+
+
+def test_a_late_turn_whose_log_fails_still_frees_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else every later message is answered busy until a restart."""
+    ended: list[bool] = []
+    agent = t.cast(t.Any, type("Agent", (), {"end": lambda self: ended.append(True)})())
+    run = chat_routes._Bounded(agent, "c1")  # pylint: disable=protected-access
+
+    def broken(self: t.Any, done: t.Any) -> None:
+        raise RuntimeError("log failed")
+
+    monkeypatch.setattr(chat_routes._Bounded, "_log_late", broken)  # pylint: disable=protected-access
+    with pytest.raises(RuntimeError):
+        run.release(t.cast(t.Any, object()))
+    assert ended == [True]
