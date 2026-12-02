@@ -363,6 +363,7 @@ def test_an_empty_registry_holds_no_stock_tokens(
         quote("TSLA", "0", "1"),
         quote("TSLA", True, "1"),
         quote("TSLA", "nan", "1"),
+        quote("TSLA", "Infinity", "1"),
         quote("TSLA", "abc", "1"),
         quote("AAPL", "1", "1"),
         {"quotes": []},
@@ -390,6 +391,51 @@ def test_an_unpriceable_stock_token_keeps_the_last_figure(
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd is None
+
+
+def test_a_not_a_number_price_is_said_to_be_no_price(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NaN is refused as a price, not as a failed comparison."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "nan", "1"),
+        }
+    )
+    WalletValuer(config, signer, fetch=fetch).refresh()
+    assert "no price for TSLA" in caplog.text
+
+
+def test_a_stock_token_s_own_decimals_scale_its_balance(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A 6-decimal token is not read as 18."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: 2 * 10**6}),
+            TSLA.lower(): Token("TSLA", 6, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "99", "101"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("400")  # 2 per holder, two holders, at 100
 
 
 @pytest.mark.parametrize(

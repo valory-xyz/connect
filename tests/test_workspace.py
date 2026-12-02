@@ -466,8 +466,10 @@ def test_a_named_harness_never_falls_back(
         return False
 
     monkeypatch.setattr(workspace, "_open_url", refuse)
-    with pytest.raises(workspace.LaunchError, match="change the harness"):
+    with pytest.raises(workspace.LaunchError, match="change the harness") as raised:
         agent_workspace.open_session("claude_code_desktop")
+    # not NoneOpened: changing the coding tool is this user's way out
+    assert raised.value.reason == "not_installed"
     assert len(tried) == 1  # the cli link, the default, was never tried
     assert tried[0].startswith("claude://code/new")
 

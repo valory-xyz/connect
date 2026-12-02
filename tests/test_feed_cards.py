@@ -33,6 +33,7 @@ from web3.exceptions import TransactionNotFound
 from connect import wallet
 from connect.config import AppConfig
 from connect.feed import FEED_FILE, Feed, LifetimeCount
+from connect.mech_budget import payment_asset
 from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
 from connect.server import receipts
@@ -401,6 +402,23 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
     ]
 
 
+@pytest.mark.parametrize(
+    ("label", "chain", "asset"),
+    [
+        ("native", "gnosis", "native"),
+        ("usdc", "base", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+        ("usdc", "gnosis", None),  # mech-client knows no USDC there
+        ("dogecoin", "base", None),
+        (None, "base", None),
+    ],
+)
+def test_a_report_s_payment_label_names_its_asset(
+    label: object, chain: str, asset: str | None
+) -> None:
+    """From mech-client's own token table, not a stand-in."""
+    assert payment_asset(label, chain) == asset
+
+
 def test_a_paid_native_request_names_the_chain_s_coin(
     cards: FeedCards, store_path: Path
 ) -> None:
@@ -698,4 +716,5 @@ def test_a_signer_replay_refusal_is_not_a_failed_transfer(
 def test_a_transfer_with_dirty_address_padding_is_not_a_transfer() -> None:
     """Calldata the ABI does not decode is no transfer, never a guessed one."""
     assert decode_transfer("0xa9059cbb" + "ff" * 32 + "00" * 32) is None
+    assert decode_transfer(transfer_calldata(RECIPIENT, 5) + "00" * 32) is None
     assert decode_transfer(transfer_calldata(RECIPIENT, 5)) == (RECIPIENT, 5)
