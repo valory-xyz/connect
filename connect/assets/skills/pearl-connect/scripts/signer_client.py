@@ -89,6 +89,14 @@ class SignerRequestError(RuntimeError):
     """
 
     status: int | None = None  # the HTTP status, when the signer answered one
+    detail: str | None = None  # what it said, with that status
+
+    @classmethod
+    def answered(cls, status: int, detail: str) -> "SignerRequestError":
+        """Return the error for the signer's own HTTP answer."""
+        error = cls(f"signer returned HTTP {status}: {detail}")
+        error.status, error.detail = status, detail
+        return error
 
 
 SendOutcome = t.Literal[
@@ -127,10 +135,10 @@ SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.D
 
 def send_outcome(exc: Exception) -> SendOutcome:
     """Say whether a failed send can have broadcast, from the signer's answer."""
-    answer = re.fullmatch(r"signer returned HTTP (\d+): (.*)", str(exc), re.DOTALL)
-    if answer is None:
-        return MAY_HAVE_BROADCAST
-    status, detail = int(answer.group(1)), answer.group(2)
+    status = getattr(exc, "status", None)
+    detail = getattr(exc, "detail", None)
+    if not isinstance(status, int) or not isinstance(detail, str):
+        return MAY_HAVE_BROADCAST  # the signer gave no answer: no telling
     if detail.startswith(SIGNER_REFUSALS.get(status, ())):
         return REFUSED_BEFORE_SIGNING
     if status == 400 and SIGNER_SIMULATION_REVERT.match(detail):
@@ -144,9 +152,7 @@ def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
         detail = body.get("detail") or body.get("error")
     except Exception:  # pylint: disable=broad-exception-caught
         detail = None
-    error = SignerRequestError(f"signer returned HTTP {e.code}: {detail or e.reason}")
-    error.status = e.code
-    raise error
+    raise SignerRequestError.answered(e.code, str(detail or e.reason))
 
 
 def _to_int(value: object) -> int:

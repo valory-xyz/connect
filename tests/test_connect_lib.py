@@ -267,7 +267,7 @@ def test_send_calls_names_a_send_that_failed() -> None:
 def test_send_calls_marks_a_refused_send_inert() -> None:
     """A send the signer refused before signing moved nothing."""
     signer = _Signer(
-        error=RuntimeError("signer returned HTTP 401: invalid or missing bearer token")
+        error=evm.SignerRequestError.answered(401, "invalid or missing bearer token")
     )
     with pytest.raises(evm.SendError, match="nothing was broadcast") as caught:
         evm.send_calls(_ReceiptW3(), signer, [evm.weth_deposit_call(WETH, 1)])
@@ -300,34 +300,46 @@ MAY = "may still"
 
 
 @pytest.mark.parametrize(
-    ("error", "outcome"),
+    ("status", "detail", "outcome"),
     [
         *(
-            (f"signer returned HTTP {status}: {prefix}...", REFUSED)
+            (status, f"{prefix}...", REFUSED)
             for status, prefixes in evm.SIGNER_REFUSALS.items()
             for prefix in prefixes
         ),
-        (
-            "signer returned HTTP 400: send failed: ('execution reverted: GS013', '0x')",
-            REVERTED,
-        ),
-        ("signer returned HTTP 400: send failed: read timed out", MAY),
-        ("signer returned HTTP 400: send failed: nonce too low", MAY),
-        ("signer returned HTTP 400: request 'x' is already in flight; retry", MAY),
-        ("signer returned HTTP 400: nope", MAY),
-        ("signer returned HTTP 400: safe may not call itself", MAY),
-        ("signer returned HTTP 401: cross-origin requests are not allowed", MAY),
-        ("signer returned HTTP 409: invalid or missing bearer token", MAY),
-        ("signer returned HTTP 500: execution reverted", MAY),
-        ("signer returned HTTP 500: Internal Server Error", MAY),
-        ("send not confirmed after 3 attempts (timed out)", MAY),
+        (400, "send failed: ('execution reverted: GS013', '0x')", REVERTED),
+        (400, "send failed: read timed out", MAY),
+        (400, "send failed: nonce too low", MAY),
+        (400, "request 'x' is already in flight; retry", MAY),
+        (400, "nope", MAY),
+        (400, "safe may not call itself", MAY),
+        (401, "cross-origin requests are not allowed", MAY),
+        (409, "invalid or missing bearer token", MAY),
+        (500, "execution reverted", MAY),
+        (500, "Internal Server Error", MAY),
     ],
 )
 def test_send_outcome_says_nothing_broadcast_only_for_known_refusals(
-    error: str, outcome: str
+    status: int, detail: str, outcome: str
 ) -> None:
     """Only known refusals and simulation reverts are final."""
-    assert outcome in evm.send_outcome(RuntimeError(error))
+    error = evm.SignerRequestError.answered(status, detail)
+    assert outcome in evm.send_outcome(error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        evm.SignerRequestError("send not confirmed after 3 attempts (timed out)"),
+        # read by its status, never its words
+        RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
+    ],
+)
+def test_an_error_the_signer_did_not_answer_may_have_broadcast(
+    error: Exception,
+) -> None:
+    """No HTTP answer from the signer: nothing tells the send never went out."""
+    assert MAY in evm.send_outcome(error)
 
 
 def test_send_calls_names_a_call_that_never_confirmed() -> None:

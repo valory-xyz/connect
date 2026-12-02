@@ -47,6 +47,7 @@ try:
         SIGNER_REFUSALS,
         SIGNER_SIMULATION_REVERT,
         SendOutcome,
+        SignerRequestError,
         connect,
         send_outcome,
     )
