@@ -341,17 +341,54 @@ def test_the_registry_is_kept_longer_than_a_price(
     assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 2
 
 
-def test_an_empty_registry_holds_no_stock_tokens(
-    account: LocalAccount, store_path: Path
+@pytest.mark.parametrize(
+    ("assets", "usd"),
+    [
+        ([], Decimal("0")),  # nothing listed: no Stock Tokens to hold
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": 1}]}], Decimal("0")),
+        # listings, none usable: not a registry with no tokens
+        (["junk", {"deployments": None}], None),
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": "4663"}]}], None),
+    ],
+)
+def test_a_registry_with_no_usable_listing_holds_no_stock_tokens(
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    assets: list,
+    usd: Decimal | None,
 ) -> None:
-    """A registry with no Robinhood Chain listing reads no balances."""
+    """No listing on the chain is no tokens; only unusable listings is unreadable."""
     signer, config = make_signer(
         account, store_path, {"robinhood": ChainW3({}, balance=0)}
     )
-    fetch = Fetch({ROBINHOOD_ASSETS_URL: {"assets": ["junk", {"deployments": None}]}})
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: {"assets": assets}})
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
-    assert valuer.usd == Decimal("0")
+    assert valuer.usd == usd
+    assert ("unusable Stock Token registry listings" in caplog.text) is (usd is None)
+
+
+def test_a_malformed_listing_costs_only_its_own_token(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One bad address in Robinhood's registry never blanks the whole figure."""
+    multicall = Multicall({TSLA: ETHER})
+    w3 = ChainW3(
+        {wallet.MULTICALL3.lower(): multicall, TSLA.lower(): Token("TSLA", 18, 0)},
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA), ("NVDA", "0xnot-an-address")),
+            "https://api.robinhood.com/rhj/prices/TSLA": quote("TSLA", "10", "10"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    assert valuer.usd == Decimal("20")
+    assert "skipped 1 unusable Stock Token registry listings" in caplog.text
 
 
 @pytest.mark.parametrize(

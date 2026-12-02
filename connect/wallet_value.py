@@ -27,6 +27,7 @@ from collections import Counter
 from decimal import Decimal
 
 import httpx
+from web3 import Web3
 
 from connect import wallet
 from connect.activity import Metric
@@ -312,25 +313,36 @@ def _positive(raw: t.Any, what: str) -> Decimal:
 
 
 def _registry_tokens(document: t.Any, chain_id: int) -> list[StockToken]:
-    """Return each Stock Token listed on Robinhood Chain once per address; raise for no registry."""
+    """Return each Stock Token the registry lists on `chain_id`, once per address.
+
+    An unusable listing is skipped and counted, so one bad entry costs only its
+    own token; a registry with listings but none usable is no registry.
+    """
     assets = document.get("assets") if isinstance(document, dict) else None
     if not isinstance(assets, list):
         raise Unreadable("the Stock Token registry")
     tokens: dict[str, StockToken] = {}
+    skipped = 0
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("tokenSymbol"), str):
+            skipped += 1
             continue
         for deployment in asset.get("deployments") or []:
-            if not (
-                isinstance(deployment, dict)
-                and deployment.get("chainId") == chain_id
-                and isinstance(deployment.get("contractAddress"), str)
-            ):
-                continue
-            address = deployment["contractAddress"]
-            tokens.setdefault(
-                address.lower(), StockToken(address, asset["tokenSymbol"])
-            )
+            listed = deployment.get("chainId") if isinstance(deployment, dict) else None
+            if isinstance(listed, bool) or not isinstance(listed, int):
+                skipped += 1
+            elif listed == chain_id:
+                address = deployment.get("contractAddress")
+                if isinstance(address, str) and Web3.is_address(address):
+                    tokens.setdefault(
+                        address.lower(), StockToken(address, asset["tokenSymbol"])
+                    )
+                else:
+                    skipped += 1
+    if skipped:
+        logger.warning("skipped %d unusable Stock Token registry listings", skipped)
+        if not tokens:
+            raise Unreadable("the Stock Token registry")
     return list(tokens.values())
 
 
