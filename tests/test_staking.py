@@ -454,7 +454,7 @@ class TestRequestMade:
 
 
 class TestReminder:
-    """staking_reminder, for POST /session."""
+    """read_staking_reminder, which POST /session and the tick read."""
 
     def test_the_copy_is_the_adopted_one(self) -> None:
         """Pins the reminder text the brief relays."""
@@ -469,7 +469,7 @@ class TestReminder:
         """Staked and short of the request: the reminder."""
         w3.safe_requests = 9
         assert (
-            staking.staking_reminder(staked_config, test_signer)
+            staking.read_staking_reminder(staked_config, test_signer)
             == staking.STAKING_REMINDER
         )
 
@@ -477,14 +477,14 @@ class TestReminder:
         self, staked_config: AppConfig, test_signer: Signer, w3: StakingW3
     ) -> None:
         """The request made: nothing to say."""
-        assert staking.staking_reminder(staked_config, test_signer) is None
+        assert staking.read_staking_reminder(staked_config, test_signer) is None
         assert w3.calls
 
     def test_silent_while_unstaked(
         self, app_config: AppConfig, test_signer: Signer, w3: StakingW3
     ) -> None:
         """Unstaked: no read at all."""
-        assert staking.staking_reminder(app_config, test_signer) is None
+        assert staking.read_staking_reminder(app_config, test_signer) is None
         assert not w3.calls
 
     def test_read_staking_reminder_raises_what_the_read_raised(
@@ -494,20 +494,6 @@ class TestReminder:
         w3.fail = ConnectionError("down")
         with pytest.raises(ConnectionError):
             staking.read_staking_reminder(staked_config, test_signer)
-
-    def test_a_failed_read_never_reminds(
-        self,
-        staked_config: AppConfig,
-        test_signer: Signer,
-        w3: StakingW3,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """An RPC failure is logged, without the RPC's words, and reminds nothing."""
-        w3.fail = ConnectionError("http://rpc.example/secret-key unreachable")
-        with caplog.at_level(logging.WARNING, logger="agent"):
-            assert staking.staking_reminder(staked_config, test_signer) is None
-        assert "could not read the staking state on testchain" in caplog.text
-        assert "secret-key" not in caplog.text
 
 
 @pytest.fixture
@@ -1003,7 +989,9 @@ class TestSessionNotice:
     ) -> None:
         """A reminder due: written before the session opens."""
         monkeypatch.setattr(
-            staking, "staking_reminder", lambda config, signer: staking.STAKING_REMINDER
+            staking,
+            "read_staking_reminder",
+            lambda config, signer: staking.STAKING_REMINDER,
         )
         assert client.post("/session").json()["launched"] is True
         # there before the session opened, not only after
@@ -1018,7 +1006,7 @@ class TestSessionNotice:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Nothing to say: an earlier session's notice is removed."""
-        monkeypatch.setattr(staking, "staking_reminder", lambda config, signer: None)
+        monkeypatch.setattr(staking, "read_staking_reminder", lambda config, signer: None)
         assert client.get("/healthcheck").json() == {"is_healthy": True}
         self._notice(app_config).write_text("stale", encoding="utf-8")
         assert client.post("/session").json()["launched"] is True
@@ -1095,7 +1083,9 @@ class TestSessionNotice:
     ) -> None:
         """A disk error writing the notice: logged, and the session still opens."""
         monkeypatch.setattr(
-            staking, "staking_reminder", lambda config, signer: staking.STAKING_REMINDER
+            staking,
+            "read_staking_reminder",
+            lambda config, signer: staking.STAKING_REMINDER,
         )
 
         def broken(self: t.Any, notice: str | None) -> None:
@@ -1106,6 +1096,29 @@ class TestSessionNotice:
             assert client.post("/session").json()["launched"] is True
         assert "could not write the session notice" in caplog.text
 
+    def test_a_failed_read_leaves_the_notice_as_it_was(
+        self,
+        client: TestClient,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A blip at launch never removes a reminder that was right: as the tick."""
+
+        rpc_said = "http://rpc.example/secret-key unreachable"
+
+        def down(config: AppConfig, signer: Signer) -> str:
+            raise ConnectionError(rpc_said)  # the log names its frame, never its text
+
+        monkeypatch.setattr(staking, "read_staking_reminder", down)
+        assert client.get("/healthcheck").json() == {"is_healthy": True}
+        self._notice(app_config).write_text("earlier", encoding="utf-8")
+        with caplog.at_level(logging.WARNING, logger="agent"):
+            assert client.post("/session").json()["launched"] is True
+        assert self._notice(app_config).read_text(encoding="utf-8") == "earlier"
+        assert "could not read the staking state" in caplog.text
+        assert "secret-key" not in caplog.text
+
     def test_a_slow_read_never_holds_the_launch(
         self,
         client: TestClient,
@@ -1113,7 +1126,7 @@ class TestSessionNotice:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A read past the time limit: no reminder, an old one cleared, launched."""
+        """A read past the time limit: launched, and the notice left as it was."""
         monkeypatch.setattr(pearl_actions, "REMINDER_READ_SECONDS", 0.01)
         answered = threading.Event()
         read_done = threading.Event()
@@ -1130,7 +1143,7 @@ class TestSessionNotice:
             read_done.set()
             return staking.STAKING_REMINDER
 
-        monkeypatch.setattr(staking, "staking_reminder", slow)
+        monkeypatch.setattr(staking, "read_staking_reminder", slow)
         assert client.get("/healthcheck").json() == {"is_healthy": True}
         self._notice(app_config).write_text("stale", encoding="utf-8")
         try:
@@ -1140,7 +1153,7 @@ class TestSessionNotice:
             answered.set()
         assert read_done.wait(timeout=5)
         assert held == [False]
-        assert not self._notice(app_config).exists()
+        assert self._notice(app_config).read_text(encoding="utf-8") == "stale"
         assert "took over" in caplog.text
 
     def test_hung_reads_leave_one_thread_behind_not_one_per_launch(
@@ -1160,7 +1173,7 @@ class TestSessionNotice:
             released.wait(timeout=5)
             return staking.STAKING_REMINDER
 
-        monkeypatch.setattr(staking, "staking_reminder", hung)
+        monkeypatch.setattr(staking, "read_staking_reminder", hung)
         try:
             for _ in range(3):
                 assert client.post("/session").json()["launched"] is True

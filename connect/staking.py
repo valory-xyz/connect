@@ -164,19 +164,6 @@ def read_staking_reminder(config: AppConfig, signer: Signer) -> str | None:
     return None if made else STAKING_REMINDER
 
 
-def staking_reminder(config: AppConfig, signer: Signer) -> str | None:
-    """Like read_staking_reminder, but a failed read is logged and reminds nothing."""
-    try:
-        return read_staking_reminder(config, signer)
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.warning(
-            "staking reminder skipped: could not read the staking state on %s: %s",
-            config.staking.chain if config.staking else None,
-            logged_cause(e),
-        )
-        return None
-
-
 def _checkpoint_worth_sending(w3: Web3, contract: str) -> bool:
     """Whether checkpoint() is due and worth sending (README, "Staking")."""
     block = _read_block(w3)

@@ -38,6 +38,7 @@ from connect.feed import Feed, TITLE_SETTING
 from connect.launch_errors import LaunchReason, WorkspaceNotReady
 from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
 from connect.signer import Signer
+from connect.signer_errors import logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -60,27 +61,43 @@ class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     feed: Feed
 
 
-def _staking_reminder(state: PearlState) -> str | None:
-    """Read the reminder within REMINDER_READ_SECONDS; past that, there is none."""
+class _Reminder(t.NamedTuple):
+    """The staking reminder read for a launch; `known` is False when it could not tell."""
+
+    known: bool
+    text: str | None = None
+
+
+def _staking_reminder(state: PearlState) -> _Reminder:
+    """Read the reminder within REMINDER_READ_SECONDS."""
     reading = _REMINDER_READER.submit(
-        staking.staking_reminder, state.config, state.signer
+        staking.read_staking_reminder, state.config, state.signer
     )
     try:
-        return reading.result(timeout=REMINDER_READ_SECONDS)
+        return _Reminder(True, reading.result(timeout=REMINDER_READ_SECONDS))
     except FutureTimeout:
         # queued behind a hung read, it would run before the binary could exit
         reading.cancel()
         logger.warning(
-            "staking reminder skipped: the staking state took over %ss to read",
+            "staking reminder left as it was: the staking state took over %ss to read",
             REMINDER_READ_SECONDS,
         )
-        return None
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "staking reminder left as it was: could not read the staking state on %s: %s",
+            state.config.staking.chain if state.config.staking else None,
+            logged_cause(e),
+        )
+    return _Reminder(False)
 
 
 def _write_session_notice(state: PearlState) -> None:
-    """Leave the session its staking reminder, or clear an earlier one."""
+    """Leave the session its staking reminder, or clear an earlier one; "could not tell" leaves it."""
+    reminder = _staking_reminder(state)
+    if not reminder.known:  # as the staking tick: never remove a reminder on a blip
+        return
     try:
-        state.workspace.write_session_notice(_staking_reminder(state))
+        state.workspace.write_session_notice(reminder.text)
     except OSError:
         logger.exception("could not write the session notice")
 
