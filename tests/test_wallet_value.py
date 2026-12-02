@@ -848,6 +848,8 @@ def test_a_price_answer_of_another_shape_names_its_token(
     WalletValuer(config, signer, fetch=Fetch({COINGECKO_URL: answer})).refresh()
     assert "no price for ETH on base" in caplog.text
     assert "AttributeError" not in caplog.text
+    if isinstance(answer, dict):  # a malformed entry is named, not only missing
+        assert "skipped unusable CoinGecko prices: ['ethereum']" in caplog.text
 
 
 def test_a_failed_price_read_is_not_blamed_on_a_chain(

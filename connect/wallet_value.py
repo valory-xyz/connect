@@ -322,13 +322,17 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         if not isinstance(prices, dict):
             raise PriceUnavailable("coingecko")
         usable: dict[str, Decimal] = {}
+        skipped: list[str] = []
         for coin, entry in prices.items():
             try:
                 usable[coin] = _positive(
                     entry.get("usd") if isinstance(entry, dict) else None, coin
                 )
             except PriceUnavailable:
-                continue
+                skipped.append(str(coin))
+        if skipped:
+            # a malformed entry, told apart from a coin CoinGecko does not list
+            logger.warning("skipped unusable CoinGecko prices: %s", sorted(skipped))
         return usable
 
 
