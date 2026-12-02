@@ -29,7 +29,6 @@ from pydantic import Field, field_validator, model_validator
 
 from connect.chat import (
     Acted,
-    Answered,
     ChatAgent,
     ChatFailed,
     ChatFailure,
@@ -37,10 +36,12 @@ from connect.chat import (
     Declined,
     FAILED,
     LIMITED,
+    Reply,
     Runner,
     TIMED_OUT,
     UNAVAILABLE,
     UNPAID,
+    Turn,
     respond,
 )
 from connect.feed import FeedWriteError, TRADE_TITLES, action_key
@@ -205,17 +206,19 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
             content={"error": APPLIED_UNSAVED.words, "launch": launch},
         )
     # held only once the user is shown it: a late or unsaved answer proposes nothing
-    agent.hold(turn.proposal if isinstance(turn, Answered) else None)
+    agent.hold(turn.proposal if isinstance(turn, Reply) else None)
     return {"message": message, "reply": answer_line}
 
 
-def _outcome(turn: t.Any) -> str:
+def _outcome(turn: Turn) -> str:
     """Say how a turn ended for the log: never the reply or the user's words."""
-    if isinstance(turn, Acted) and turn.launch is not None:
-        return "acted: launched={launched}, harness={harness}".format(
-            launched=turn.launch.get("launched"), harness=turn.launch.get("harness")
-        )
-    return type(turn).__name__.lower()
+    if not isinstance(turn, Acted):
+        return "answered" if isinstance(turn, Reply) else "declined"
+    if turn.launch is None:
+        return "acted"
+    return (
+        f"acted: launched={turn.launch['launched']}, harness={turn.launch['harness']}"
+    )
 
 
 class FeedField(StrictBody):

@@ -135,9 +135,9 @@ Proposal = MinutesProposal | SessionProposal
 
 
 class Reply(t.NamedTuple):
-    """The model's answer: what to say, and an action it proposes, if any."""
+    """The model's answer: what to say, and an action it proposes, held once shown."""
 
-    text: str
+    reply: str
     proposal: Proposal | None = None
 
 
@@ -437,11 +437,29 @@ def ask(state: ChatState, text: str) -> Reply:
     return Reply(question, answer.proposal)
 
 
-def carry_out(state: ChatState, proposal: Proposal) -> tuple[str, Launch | None]:
-    """Do what the user confirmed; return the reply and, for a hand-off, its launch."""
+class Acted(t.NamedTuple):
+    """A confirmed action that ran, and a hand-off's launch."""
+
+    reply: str
+    launch: Launch | None
+
+
+class Declined(t.NamedTuple):
+    """A declined proposal: nothing ran."""
+
+    reply: str
+
+
+Turn = Reply | Acted | Declined
+
+
+def carry_out(state: ChatState, proposal: Proposal) -> Acted:
+    """Do what the user confirmed: the reply and, for a hand-off, its launch."""
     if isinstance(proposal, MinutesProposal):
         change_minutes_per_run(state, proposal.minutes)
-        return f"Done. Minutes per run is now {minutes_label(proposal.minutes)}.", None
+        return Acted(
+            f"Done. Minutes per run is now {minutes_label(proposal.minutes)}.", None
+        )
     launch: Launch
     try:
         launch = launch_session(state, prompt=proposal.prompt)
@@ -456,15 +474,15 @@ def carry_out(state: ChatState, proposal: Proposal) -> tuple[str, Launch | None]
             error=NotOpened.message,
         )
     if not launch["launched"]:
-        return "I couldn't open a coding tool, so nothing was started.", launch
+        return Acted("I couldn't open a coding tool, so nothing was started.", launch)
     tool = HARNESS_LABELS[launch["harness"]]
     if launch["harness"] not in DEEP_LINKS:  # a terminal opens without the request
-        return (
+        return Acted(
             f"Opened {tool}. It can't take a typed request, so send it this: "
             f'"{proposal.prompt}"',
             launch,
         )
-    return (
+    return Acted(
         f"Opened {tool} with your request typed in. Send it there to go ahead.",
         launch,
     )
@@ -480,29 +498,6 @@ class Runner(t.Protocol):  # pylint: disable=too-few-public-methods
         """Return `work()`'s result."""
 
 
-class Answered(t.NamedTuple):
-    """The mech's answer, and the proposal to hold once it is shown."""
-
-    reply: str
-    proposal: Proposal | None = None
-
-
-class Acted(t.NamedTuple):
-    """A confirmed action that ran, and a hand-off's launch."""
-
-    reply: str
-    launch: Launch | None
-
-
-class Declined(t.NamedTuple):
-    """A declined proposal: nothing ran."""
-
-    reply: str
-
-
-Turn = Answered | Acted | Declined
-
-
 async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     """Answer one message, its work run by `run`; the caller holds `proposal` once shown.
 
@@ -514,7 +509,5 @@ async def respond(state: ChatState, text: str, run: Runner) -> Turn:
     if pending is not None and is_decline(text):
         return Declined(DECLINED)
     if pending is not None and is_confirm(text):
-        reply, launch = await run(functools.partial(carry_out, state, pending))
-        return Acted(reply, launch)
-    answer = await run(lambda: ask(state, text))
-    return Answered(answer.text, answer.proposal)
+        return await run(functools.partial(carry_out, state, pending))
+    return await run(lambda: ask(state, text))

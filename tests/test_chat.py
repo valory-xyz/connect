@@ -239,7 +239,7 @@ def test_the_model_s_answer_is_parsed_and_bad_actions_dropped(
 ) -> None:
     """Only the two known actions, well formed, are ever proposed."""
     reply = parse_completion(completion)
-    assert reply.text == text
+    assert reply.reply == text
     assert reply.proposal == proposal
 
 
