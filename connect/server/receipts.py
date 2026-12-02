@@ -96,7 +96,11 @@ def settled(
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
 ) -> Settled | None:
-    """Return the settled receipt, or None at MAX_RECEIPT_TIMEOUT or once `stop` is set."""
+    """Return the settled receipt, or None at MAX_RECEIPT_TIMEOUT or `stop`.
+
+    A read already in flight when `stop` is set still returns its receipt,
+    so a caller that must not act after stop checks it again.
+    """
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
     failing = False
     while not stop.is_set() and time.monotonic() < deadline:

@@ -225,7 +225,6 @@ def _proposal(action: t.Any) -> Proposal | None:
             return None
     prompt = action.get("prompt")
     if kind == OPEN_SESSION and isinstance(prompt, str):
-        # a deep link carries the request, so it is cut to what one may hold
         prompt = prompt.strip()[:MAX_PROMPT_CHARS]
         if prompt:
             return SessionProposal(prompt)

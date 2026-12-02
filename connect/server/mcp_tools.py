@@ -625,9 +625,10 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
 ) -> Settled:
     """Validate, run one signer method off the event loop, and settle it.
 
-    The two send tools differ only in which signer method acts and what its
-    address means (EOA recipient vs. the safe's call target); everything else —
-    the value guard, the worker-thread offload, the settle — is shared here.
+    The two send tools differ in which signer method acts, what its address
+    means (EOA recipient vs. the safe's call target) and whether a card is
+    written (`cards`, the safe's sends only); the value guard, the
+    worker-thread offload and the settle are shared here.
     """
     try:
         amount = parse_amount(value)

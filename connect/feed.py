@@ -443,9 +443,5 @@ def tx_key(tx_hash: str) -> str:
 
 
 def mech_key(request_id: str, *, answered: bool) -> str:
-    """Return the feed key of a mech request's card, apart for one with no answer yet.
-
-    A request first carded unanswered keeps its key free for the card a
-    replay writes once the answer is collected.
-    """
+    """Return a mech request card's key; an unanswered one leaves room for its answer's."""
     return f"mech:{request_id}" + ("" if answered else ":unanswered")

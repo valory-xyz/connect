@@ -1207,7 +1207,6 @@ def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
     say(client, "hi")
     assert fake_mech.requests[0]["timeout"] == chat_module.CHAT_DELIVERY_SECONDS
     assert chat_module.CHAT_DELIVERY_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
-    # the scope's row: the chat times out before the middleware does
     assert (
         chat_routes.CHAT_TIMEOUT_SECONDS
         < chat_routes.MIDDLEWARE_CHAT_TIMEOUT_SECONDS

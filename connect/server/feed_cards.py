@@ -374,7 +374,7 @@ class FeedCards:
 
 
 def _agent(mech: str | None) -> FeedEventField:
-    """Name the mech; "Any" only when a failure left none resolved."""
+    """Name the mech, or "Any" when neither the session nor the report named one."""
     return {"label": "Agent", "value": short_address(mech) if mech else "Any"}
 
 
@@ -403,7 +403,7 @@ def _result_text(delivered: t.Any) -> str | None:
             decoded = json.loads(delivered)
         except (ValueError, RecursionError):
             decoded = delivered
-        # a JSON scalar, or no JSON at all, is the answer's text
+        # anything but a JSON object, or no JSON at all, is the answer's text
         delivered = decoded if isinstance(decoded, dict) else {"result": delivered}
     result = delivered.get("result") if isinstance(delivered, dict) else None
     if not isinstance(result, str):

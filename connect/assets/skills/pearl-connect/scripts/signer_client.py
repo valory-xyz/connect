@@ -203,11 +203,7 @@ class FeedField(t.TypedDict, total=False):
 
 
 def _clipped(field: FeedField) -> FeedField:
-    """Fit a field to what the feed takes, so one bad field never costs the card.
-
-    A blank label or value reads BLANK_VALUE, and a link that is not https://
-    or too long is dropped, since a cut one is broken.
-    """
+    """Fit a field to the feed: blank reads BLANK_VALUE, a bad or long link is dropped."""
     clipped: FeedField = {
         "label": (field["label"].strip() or BLANK_VALUE)[:LABEL_LIMIT],
         "value": (field["value"].strip() or BLANK_VALUE)[:VALUE_LIMIT],

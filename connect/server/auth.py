@@ -93,7 +93,8 @@ ACTION_SCOPES: dict[str, Scope] = {
     "sign_message": "tx",
     "feed_event": "tx",
 }
-# `tx` actions held to the scope alone, never to a token's value caps
+# `tx` actions that spend no value, so no value cap draws on them; a
+# value-capped token is still refused sign_message (`authorize`)
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
 
 

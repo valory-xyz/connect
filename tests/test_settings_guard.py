@@ -5268,12 +5268,7 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Past the cap is refused as such, even when the budget would refuse too.
-
-        Only a refusal the caller's budget made is `TopUpBudgetSpent`, the one
-        the chat words as its daily limit; an amount above the request's cap
-        is the request's own failure.
-        """
+        """Only the budget's own refusal is TopUpBudgetSpent, never one past the cap."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18

@@ -79,9 +79,11 @@ OTHER_SIGNATURES = (
     "multicall(bytes[])",
 )
 
+# Multicall3, deployed at one address on every chain Connect runs on
+MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
+
 # the calls Connect's own skills make, named per contract
 MULTICALL3_SIGNATURES = ("aggregate3((address,bool,bytes)[])",)
-MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
 PERMIT2_SIGNATURES = (
     "permit(address,((address,uint160,uint48,uint48),address,uint256),bytes)",
     "approve(address,address,uint160,uint48)",
@@ -195,7 +197,7 @@ MAX_SYMBOL_CHARS = 32
 
 def decode_symbol(raw: bytes) -> str:
     """Decode a symbol() answer, an ABI string or bytes32 as early tokens give; "" else."""
-    if len(raw) == 32:  # bytes32, as MKR and other early tokens answer
+    if len(raw) == 32:  # MKR and other early tokens
         text = raw.rstrip(b"\0")
     elif len(raw) >= 64:  # an ABI string: offset, length, bytes
         text = raw[64 : 64 + int.from_bytes(raw[32:64], "big")]

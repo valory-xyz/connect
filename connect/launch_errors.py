@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Why an agent session would not open, as POST /session reports it."""
+"""Why an agent session would not open, as POST /session or the chat's hand-off reports it."""
 
 import typing as t
 
