@@ -57,19 +57,28 @@ class Settled(TypedDict):
     receipt_error: NotRequired[str]
 
 
-class Mined(TypedDict):
-    """One receipt read: `status` always given, the receipt once it is mined."""
+class Pending(TypedDict):
+    """One receipt read: not mined yet."""
 
     tx_hash: str
-    status: ReceiptStatus
-    receipt: NotRequired[dict]
+    status: t.Literal["pending"]
+
+
+class Receipted(TypedDict):
+    """One receipt read: mined, or reverted, with its receipt."""
+
+    tx_hash: str
+    status: t.Literal["mined", "reverted"]
+    receipt: dict
 
 
 class Unread(str):
-    """Every receipt read failed through the wait: the last failure, as cause_of words it."""
+    """The wait's last receipt read failed: its failure, as cause_of words it."""
 
 
-def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Mined:
+def read_settlement(
+    signer: Signer, chain: str, tx_hash: str
+) -> Pending | Receipted:
     """Read a transaction's receipt once: pending until it is mined; a read error raises."""
     try:
         receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
@@ -117,7 +126,7 @@ def settled(
 
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
-) -> Mined | Unread | None:
+) -> Receipted | Unread | None:
     """Return the settled receipt; at the deadline or `stop`, Unread if its last read failed."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
     failure: Exception | None = None
@@ -153,7 +162,7 @@ def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Settled:
     return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
 
 
-def _status_of(info: dict) -> ReceiptStatus:
+def _status_of(info: dict) -> t.Literal["mined", "reverted"]:
     return "mined" if info["status"] == 1 else "reverted"
 
 

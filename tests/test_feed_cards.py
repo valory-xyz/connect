@@ -1050,6 +1050,26 @@ def test_a_receipt_unreadable_through_the_wait_is_said_so(
     assert SECRET not in caplog.text
 
 
+def test_a_read_error_then_pending_reads_is_unsettled_not_unreadable(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A later read that worked says "not mined yet": the earlier failure no longer stands."""
+    monkeypatch.setattr(receipts, "MAX_RECEIPT_TIMEOUT", 0.05)
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
+    answers: list = [ConnectionError("x"), *[TransactionNotFound("n")] * 100]
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", answer_reads(answers))
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    assert not feed_on_disk(store_path)
+    assert "unsettled after the wait; no card" in caplog.text
+    assert "receipt unreadable" not in caplog.text
+
+
 def test_a_transfer_not_yet_mined_is_no_read_error(
     cards: FeedCards,
     store_path: Path,

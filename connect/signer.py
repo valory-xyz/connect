@@ -845,7 +845,8 @@ class Signer:
                 said = send_failure(
                     e,
                     broadcasting=signed is not None,
-                    knows_hash=lambda: node_knows(state.w3, signed.hash),
+                    knows_hash=lambda: signed is not None
+                    and node_knows(state.w3, signed.hash),
                 )
                 if signed is None or said != SEND_UNKNOWN:
                     self._send_failed(chain, to, value, e, audit=audit)
