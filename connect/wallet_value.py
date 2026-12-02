@@ -144,7 +144,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                 self._holdings = holdings
             self._reading = "prices"
             total = sum(
-                (h.amount * self._price(h) for h in holdings if h.amount),
+                (h.amount * self._priced(h) for h in holdings if h.amount),
                 Decimal(0),
             )
         except PriceUnavailable as e:
@@ -200,7 +200,10 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             total = sum(
                 wallet.asset_balance(w3, asset, holder, chain)[0] for holder in holders
             )
-            symbol = wallet.token_symbol(w3, asset, chain)
+            try:
+                symbol = wallet.token_symbol(w3, asset, chain)
+            except wallet.SymbolUnreadable as e:
+                raise Unreadable(str(e)) from e
             holdings.append(Holding(chain, symbol, wallet.scaled(total, decimals)))
         if chain == ROBINHOOD_CHAIN:
             holdings.extend(self._stock_holdings(chain, info["chain_id"], holders))
@@ -274,6 +277,13 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             REGISTRY_TTL_SECONDS,
             lambda: _registry_tokens(self._fetch(ROBINHOOD_ASSETS_URL), chain_id),
         )
+
+    def _priced(self, holding: Holding) -> Decimal:
+        """Return `holding`'s price; a failure names its token and chain."""
+        try:
+            return self._price(holding)
+        except PriceUnavailable as e:
+            raise PriceUnavailable(f"{holding.symbol} on {holding.chain}") from e
 
     def _price(self, holding: Holding) -> Decimal:
         symbol = holding.symbol.upper()

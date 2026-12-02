@@ -258,6 +258,33 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     }
 
 
+def test_a_token_with_no_symbol_is_named_and_read_again(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An empty symbol() is never cached: the log names the token, the next read retries."""
+    token = Token("", 6, 1_000_000)
+    signer, config = make_signer(account, store_path, {"base": ChainW3({USDC: token})})
+    config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    assert valuer.usd is None
+    assert f"could not read the symbol() of {USDC} on base" in caplog.text
+    token.symbol_ = "USDC"
+    valuer.refresh()
+    assert valuer.usd == Decimal("4002")  # 1 ETH per holder at $2000, 1 USDC each
+
+
+def test_an_unpriced_token_is_named_with_its_chain(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The operator can tell which token on which chain holds the figure back."""
+    w3 = ChainW3({USDC: Token("ODD", 6, 1_000_000)})
+    signer, config = make_signer(account, store_path, {"base": w3})
+    config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
+    WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
+    assert "no price for ODD on base" in caplog.text
+
+
 def test_celo_is_not_counted_twice_through_its_erc20_face(
     account: LocalAccount, store_path: Path
 ) -> None:

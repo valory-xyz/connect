@@ -135,8 +135,15 @@ def token_decimals(w3: Web3, asset: str, chain: str) -> int:
     return _decimals_cache[key]
 
 
+class SymbolUnreadable(ValueError):
+    """A token answered no usable symbol(); names the token and chain."""
+
+
 def token_symbol(w3: Web3, asset: str, chain: str) -> str:
-    """Return an ERC-20's symbol, capped, read once per chain and token."""
+    """Return an ERC-20's symbol, capped, read once per chain and token.
+
+    :raises SymbolUnreadable: when it answers none
+    """
     key = (chain, asset.lower())
     if key not in _symbol_cache:
         try:
@@ -146,6 +153,8 @@ def token_symbol(w3: Web3, asset: str, chain: str) -> str:
                 {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
             )
             symbol = decode_symbol(bytes(raw))
+        if not symbol.strip():  # not cached: a bad read must not stick for the run
+            raise SymbolUnreadable(f"the symbol() of {asset} on {chain}")
         _symbol_cache[key] = symbol[:MAX_SYMBOL_CHARS]
     return _symbol_cache[key]
 
