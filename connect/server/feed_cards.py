@@ -433,11 +433,12 @@ class Carding(t.NamedTuple):
 
 def run_send(
     carding: Carding | None,
+    send: t.Callable[[], Settled],
+    *,
     chain: str,
     target: str,
     value: int,
     data: str,
-    send: t.Callable[[], Settled],
 ) -> Settled:
     """Run `send`, carded through `track_transfer` unless there is nothing to card."""
     if carding is None:
