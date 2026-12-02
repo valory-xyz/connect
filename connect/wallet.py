@@ -131,10 +131,7 @@ class SymbolUnreadable(ValueError):
 
 
 def token_symbol(w3: Web3, asset: str, chain: str) -> str:
-    """Return an ERC-20's symbol, capped, read once per chain and token.
-
-    :raises SymbolUnreadable: when it answers none
-    """
+    """Return an ERC-20's symbol, capped, read once per chain and token; or SymbolUnreadable."""
     key = (chain, asset.lower())
     if key not in _symbol_cache:
         raw = w3.eth.call(

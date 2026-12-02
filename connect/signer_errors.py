@@ -28,8 +28,8 @@ import re
 import traceback
 import typing as t
 
-from mech_client.utils.redaction import redacted_cause
 from hexbytes import HexBytes
+from mech_client.utils.redaction import redacted_cause
 from web3 import Web3
 from web3.exceptions import ContractLogicError, TransactionNotFound, Web3RPCError
 
@@ -52,7 +52,7 @@ class TopUpBudgetSpent(SignerError):
 
 
 class SendUnknown(SignerError):
-    """A broadcast that may have landed, as `tx_hash` (see SEND_UNKNOWN).
+    """A broadcast that may have landed, as `tx_hash` (see `send_failure`).
 
     The hash is the signed bytes', known before the broadcast, so the request
     id it was sent under keeps it (`held`): a retry raises this again rather
@@ -77,8 +77,7 @@ SEND_FAILED = (
     "send failed: the RPC could not take the transaction (the cause is in "
     "Connect's log)"
 )
-# the broadcast failed with no answer, or one saying the transaction is
-# already pooled or mined (a re-broadcast's): it may have landed
+# a broadcast that may have landed: `send_failure` holds the rule
 SEND_UNKNOWN = "send failed while broadcasting: the transaction may have been sent"
 
 

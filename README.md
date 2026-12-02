@@ -59,7 +59,7 @@ other non-aea agent. It:
      the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
      rewriting what the operator chose, and an optional `{"prompt": …}`
-     (at most `workspace.MAX_PROMPT_CHARS` characters) is typed into the session's prompt box in
+     (at most `workspace.MAX_PROMPT_CHARS` characters, else a 400) is typed into the session's prompt box in
      place of the opening question (a terminal harness opens without it)
    - a bearer-authed signing surface: `POST /safe-transaction` (the safe's call:
      `target`, `value`, `data`), `POST /sign-and-send` (the EOA's: `to`,

@@ -650,7 +650,7 @@ def test_a_failed_send_says_whether_it_may_have_been_broadcast(  # pylint: disab
     said: str,
     raised: type[SignerError],
 ) -> None:
-    """Only a send that failed before signing surely went nowhere."""
+    """A send that may have landed is SendUnknown; a definite refusal, signed or not, is not."""
 
     def broken(*_args: t.Any) -> t.Any:
         raise error

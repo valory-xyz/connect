@@ -691,7 +691,7 @@ def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
     cards = FeedCards(feed, test_signer, InlineExecutor())
 
     def read(tx_hash: object) -> dict:
-        cards._stop.set()  # pylint: disable=protected-access
+        cards._stop.set()
         return {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
 
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
@@ -941,9 +941,7 @@ def test_a_signer_failure_of_a_request_is_not_carded(
 def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     """Jobs run on daemon threads; after shutdown nothing runs and submits are refused."""
     pool = DaemonPool(1)
-    assert all(
-        thread.daemon for thread in pool._threads
-    )  # pylint: disable=protected-access
+    assert all(thread.daemon for thread in pool._threads)
     done = threading.Event()
     assert pool.submit(done.set).result(timeout=5) is None
 
@@ -962,9 +960,7 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
         pool.submit(done.set)
     joined = DaemonPool(1)
     joined.shutdown(wait=True)
-    assert not any(
-        thread.is_alive() for thread in joined._threads
-    )  # pylint: disable=protected-access
+    assert not any(thread.is_alive() for thread in joined._threads)
 
 
 def test_a_job_submitted_as_the_pool_shuts_down_is_cancelled_not_stranded() -> None:
@@ -972,7 +968,7 @@ def test_a_job_submitted_as_the_pool_shuts_down_is_cancelled_not_stranded() -> N
     pool = DaemonPool(1)
     gate = threading.Event()
     pool.submit(gate.wait, 5)  # the worker is busy: the next job stays queued
-    jobs = pool._jobs  # pylint: disable=protected-access
+    jobs = pool._jobs
     real_put = jobs.put
     closer = threading.Thread(
         target=pool.shutdown, kwargs={"wait": False, "cancel_futures": True}

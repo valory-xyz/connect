@@ -57,7 +57,6 @@ from connect.settings import (
     MODE_UNRESTRICTED,
     Protected,
     SETTINGS_FILE,
-    UnavailableReason,
     Settings,
     SettingsStore,
     UnavailableReason,

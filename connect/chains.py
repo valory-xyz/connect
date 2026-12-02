@@ -80,14 +80,14 @@ NATIVE_ERC20_FACES: dict[str, str] = {
     "celo": "0x471ece3750da237f93b8e339c536989b8978a438",
 }
 
-# Every MechMarketplace contract a pinned mech-client has named, by Connect's
-# chain name: the guard refuses an agent-facing call to any of them. Connect's
+# Every MechMarketplace contract a pinned mech-client has named, or that a chain's
+# chat mech answers to ahead of one, by Connect's chain name: the guard refuses
+# an agent-facing call to any of them. Connect's
 # own table rather than a read of mech-client's file, so a mech-client install
 # that cannot be read leaves the rule whole, and an address a pin bump moves
 # away from stays refused while a persisted whitelist still holds it. It is
 # append-only: a test fails on a pinned mech-client naming one it does not hold.
 MECH_MARKETPLACES: dict[str, frozenset[str]] = {
-    # Arbitrum and Celo held ahead of a mech-client that names them
     "arbitrum_one": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
     "base": frozenset({"0xf24ee42eda0fc9b33b7d41b06ee8ccd2ef7c5020"}),
     "celo": frozenset({"0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"}),

@@ -149,7 +149,7 @@ class LifetimeCount:
     """max(Safe nonce, the feed's counted cards) when seeded, +1 per successful counted card."""
 
     def __init__(self, store_path: Path) -> None:
-        """Load the saved count, or its backup when the file is damaged."""
+        """Load the saved count, or its backup when the file is damaged or missing."""
         self._path = store_path / LIFETIME_COUNT_FILE
         self._backup = store_path / f"{LIFETIME_COUNT_FILE}.bak"
         self._lock = threading.Lock()

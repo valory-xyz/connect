@@ -992,7 +992,7 @@ def test_the_default_budget_admits_200_messages_a_window() -> None:
 
 
 def test_the_default_budget_window_is_a_day() -> None:
-    """A spend still counts a second before 24 h, and frees at 24 h, as README says."""
+    """A spend still counts a second before 24 h, and frees at 24 h."""
     now = [0.0]
     budget = ChatBudget(10, messages=1, clock=lambda: now[0])
     assert budget.admit()
@@ -1364,7 +1364,7 @@ def test_a_top_up_the_rpc_refused_for_funds_stays_a_shortfall(
     test_signer: Signer, fake_w3: FakeW3
 ) -> None:
     """A definite rejection is not a deposit that may have landed."""
-    fake_w3.eth.fail_broadcast = True  # "insufficient funds for gas * price + value"
+    fake_w3.eth.fail_broadcast = True  # the fake's definite rejection
     payee = "0x" + "aa" * 20
     with pytest.raises(SignerError) as refused:
         test_signer.send("testchain", payee, value=1, intent=pay(payee, 1))
