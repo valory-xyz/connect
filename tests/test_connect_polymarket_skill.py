@@ -5189,7 +5189,7 @@ def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None
     assert queries == [
         {"clob_token_ids": _V1_TOKEN},
         {"position_ids": str(v2), "version": pm.GAMMA_VERSIONS},
-        {"condition_ids": "0x01", "version": pm.GAMMA_VERSIONS},
+        {"condition_ids": "0x01", "closed": "true", "version": pm.GAMMA_VERSIONS},
     ]
 
     def down(url, params=None):
@@ -5207,6 +5207,22 @@ def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None
     assert pm.market_field_for_condition("0x01") == {
         "label": "Market",
         "value": "Polymarket market",
+    }
+
+
+def test_a_redeemed_condition_s_closed_market_is_named(monkeypatch) -> None:
+    """Gamma serves a resolved market only to a query for closed ones."""
+
+    def gamma(url, params=None):
+        if params.get("closed") != "true":
+            return []
+        return [{"question": "Will it rain?", "slug": "rain"}]
+
+    monkeypatch.setattr(pm, "http_get_json", gamma)
+    assert pm.market_field_for_condition("0x01") == {
+        "label": "Market",
+        "value": "Will it rain?",
+        "url": pm.MARKET_URL.format(slug="rain"),
     }
 
 

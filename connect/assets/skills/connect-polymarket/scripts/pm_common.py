@@ -1156,8 +1156,16 @@ def market_fields_for_token(token_id: str) -> list[FeedField]:
 
 
 def market_field_for_condition(condition_id: str) -> FeedField:
-    """Return the Market field of a condition (a redemption's card)."""
-    params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
+    """Return the Market field of a condition (a redemption's card).
+
+    A redeemable position's market has resolved, and Gamma omits closed
+    markets unless asked for them.
+    """
+    params = {
+        "condition_ids": str(condition_id),
+        "closed": "true",
+        "version": GAMMA_VERSIONS,
+    }
     return _market_field(_gamma_market(params, condition_id))
 
 
