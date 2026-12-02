@@ -219,13 +219,14 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
 
 def _outcome(turn: Turn) -> str:
     """Say how a turn ended for the log: never the reply or the user's words."""
+    if isinstance(turn, Reply):
+        return "answered"
     if not isinstance(turn, Acted):
-        return "answered" if isinstance(turn, Reply) else "declined"
-    if turn.launch is None:
+        return "declined"
+    launch = turn.launch
+    if launch is None:
         return "acted"
-    return (
-        f"acted: launched={turn.launch['launched']}, harness={turn.launch['harness']}"
-    )
+    return f"acted: launched={launch['launched']}, harness={launch['harness']}"
 
 
 class FeedField(StrictBody):

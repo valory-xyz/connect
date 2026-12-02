@@ -24,7 +24,7 @@ import json
 import threading
 import time
 import typing as t
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
@@ -33,10 +33,11 @@ from web3.exceptions import BadFunctionCallOutput, TransactionNotFound
 
 from connect import safe, wallet
 from connect.config import AppConfig
-from connect.feed import Feed, LifetimeCount
+from connect.feed import FIELD_VALUE_CHARS, Feed, LifetimeCount
 from connect.mech_budget import payment_asset
 from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
+from connect.server import feed_cards as feed_cards_module
 from connect.server import receipts
 from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
 from connect.server.receipts import Settled
@@ -349,20 +350,6 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
-class _Inline:  # pylint: disable=too-few-public-methods
-    """A watcher pool that runs each job at once, keeping its error as the pool does."""
-
-    @staticmethod
-    def submit(fn: t.Callable, *args: t.Any) -> Future:
-        """Run `fn` now; return its finished future."""
-        future: Future = Future()
-        try:
-            future.set_result(fn(*args))
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            future.set_exception(e)
-        return future
-
-
 def test_a_watch_that_escapes_its_own_handler_is_logged(
     cards: FeedCards, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -372,7 +359,7 @@ def test_a_watch_that_escapes_its_own_handler_is_logged(
         raise RuntimeError("past the watch's handler")
 
     monkeypatch.setattr(cards, "_watch", escaped)
-    monkeypatch.setattr(cards, "_watcher", _Inline())
+    monkeypatch.setattr(cards, "_watcher", InlineExecutor())
     cards.sent("testchain", list, TX, None)
     assert "could not card transfer" in caplog.text
 
@@ -1053,3 +1040,8 @@ def test_an_unexpected_decode_error_is_raised_not_read_as_no_transfer(
     monkeypatch.setattr(safe, "abi_decode", broken)
     with pytest.raises(TypeError):
         decode_transfer(transfer_calldata(RECIPIENT, 5))
+
+
+def test_a_cut_answer_or_reason_fits_a_card_field() -> None:
+    """Feed.event refuses a longer value: a cut must never produce one."""
+    assert feed_cards_module.MAX_CARD_TEXT_CHARS <= FIELD_VALUE_CHARS

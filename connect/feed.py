@@ -210,10 +210,11 @@ class LifetimeCount:
             self._save()
 
     def _save(self) -> None:
+        saved = json.dumps(self._state)
         try:
-            write_private(self._path, json.dumps(self._state))
+            write_private(self._path, saved)
             # read back if the file is ever damaged, so the count never goes down
-            write_private(self._backup, json.dumps(self._state))
+            write_private(self._backup, saved)
         except OSError:
             # the count stands in memory and is saved by the next card
             logger.exception("could not save %s", self._path.name)

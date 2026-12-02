@@ -83,6 +83,7 @@ from tests.conftest import (
     audit_entries,
     audit_kinds,
     feed_cards,
+    feed_on_disk,
     grant_store,
     pay,
 )
@@ -1407,8 +1408,7 @@ class TestMcpTools:
             wait_for_receipt=True,
         )
         assert eoa["status"] == "mined"  # sent, and still no card
-        feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
-        (card,) = [json.loads(line) for line in feed_lines]
+        (card,) = feed_on_disk(store_path)
         assert card["title"] == "Sent funds"
         assert card["fields"][1] == {"label": "Amount", "value": "1.00 native"}
 
@@ -1444,16 +1444,16 @@ class TestMcpTools:
         await tools["mech_request"]("[]", "chat", "testchain")
         with pytest.raises(MechNotSent):
             await tools["mech_request"]("[]", "chat", "testchain")
-        assert not (store_path / "feed.jsonl").exists()
+        assert not feed_on_disk(store_path)
         mech = "0x" + "ab" * 20
         await tools["mech_request"]("q", "prediction", "testchain", priority_mech=mech)
         await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
         for _ in range(7):
             with pytest.raises((MechError, SignerError)):
                 await tools["mech_request"]("q", "prediction", "testchain")
-        feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
-        titles = [json.loads(line)["title"] for line in feed_lines]
-        assert json.loads(feed_lines[0])["fields"] == [
+        cards = feed_on_disk(store_path)
+        titles = [card["title"] for card in cards]
+        assert cards[0]["fields"] == [
             {"label": "Agent", "value": "0xabab...abab"},
             {"label": "Answer", "value": "42"},
             {"label": "Paid", "value": "0 base units"},

@@ -56,6 +56,7 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
+# an answer or a reason is cut to this, within feed.FIELD_VALUE_CHARS
 MAX_CARD_TEXT_CHARS = 280
 # a token's own symbol() is any string its contract returns
 MAX_CARD_SYMBOL_CHARS = 16
@@ -253,7 +254,9 @@ class FeedCards:
                     tx_hash,
                     chain,
                 )
-            elif watch.exception() is not None:  # escaped the watch's own handler
+            elif (
+                watch.exception() is not None
+            ):  # a pool thread: nothing else reports it
                 logger.error(
                     "could not card transfer %s on %s: %s",
                     tx_hash,
@@ -268,27 +271,18 @@ class FeedCards:
     def _watch(
         self, chain: str, fields: t.Callable[[], list[FeedEventField]], tx_hash: str
     ) -> None:
-        try:
-            result = poll_settled(self._signer, chain, tx_hash, self._stop)
-            if self._stop.is_set():  # closed: no card rather than a late one
-                logger.warning(
-                    "transfer %s on %s: shut down while watched; no card",
-                    tx_hash,
-                    chain,
-                )
-            elif result is None:
-                logger.warning(
-                    "transfer %s on %s unsettled after the wait; no card",
-                    tx_hash,
-                    chain,
-                )
-            else:
-                self._settled(chain, fields(), tx_hash, result["status"] == "mined")
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            # a pool thread: nothing else would ever report this
-            logger.error(
-                "could not card transfer %s on %s: %s", tx_hash, chain, logged_cause(e)
+        # a failure here is kept on the pool's future and logged by `dropped`
+        result = poll_settled(self._signer, chain, tx_hash, self._stop)
+        if self._stop.is_set():  # closed: no card rather than a late one
+            logger.warning(
+                "transfer %s on %s: shut down while watched; no card", tx_hash, chain
             )
+        elif result is None:
+            logger.warning(
+                "transfer %s on %s unsettled after the wait; no card", tx_hash, chain
+            )
+        else:
+            self._settled(chain, fields(), tx_hash, result["status"] == "mined")
 
     def _settled(
         self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool

@@ -44,7 +44,7 @@ from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
-from connect.feed import Feed, LifetimeCount
+from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import app as app_module
@@ -328,7 +328,7 @@ def audit_entries(store_path: Path) -> list[dict]:
 
 def feed_on_disk(store_path: Path) -> list[dict]:
     """Read feed.jsonl as the middleware serves it; nothing for a fresh store."""
-    path = store_path / "feed.jsonl"
+    path = store_path / FEED_FILE
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text().splitlines()]

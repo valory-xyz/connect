@@ -183,10 +183,17 @@ def decode_approve(data: str) -> str | None:
     return str(spender)
 
 
+# transfer(address,uint256): its selector and two 32-byte words, in hex
+TRANSFER_CALLDATA_HEX_CHARS = 8 + 2 * 64
+
+
 def decode_transfer(data: str) -> tuple[str, int] | None:
     """Return the recipient and amount of an ERC-20 `transfer(address,uint256)`, else None."""
     calldata = calldata_hex(data)
-    if not calldata.startswith(TRANSFER_SELECTOR) or len(calldata) != 8 + 128:
+    if (
+        not calldata.startswith(TRANSFER_SELECTOR)
+        or len(calldata) != TRANSFER_CALLDATA_HEX_CHARS
+    ):
         return None
     try:
         to, amount = abi_decode(["address", "uint256"], bytes.fromhex(calldata[8:]))

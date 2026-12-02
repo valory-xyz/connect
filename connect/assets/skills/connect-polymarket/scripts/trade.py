@@ -110,8 +110,8 @@ class NotPlaced(SystemExit):
     """An exit that proves the order was not placed; any other exit may have placed it."""
 
 
-def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
-    """Build a DW-funded CLOB client, run op(client, dw), print the result.
+def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> t.Any:
+    """Build a DW-funded CLOB client, run op(client, dw), print and return the result.
 
     Replay-safe operations may rebuild the client and retry once after an
     auth-class failure. Order placement disables that retry: rerunning its
@@ -150,9 +150,8 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
         except _API_ERRORS as e2:
             pm.print_json({"error": str(e2)})
             raise SystemExit(1) from e2
-    if hasattr(result, "model_dump"):
-        result = result.model_dump()
-    pm.print_json(result)
+    pm.print_json(result.model_dump() if hasattr(result, "model_dump") else result)
+    return result
 
 
 def _post(client, order, token_id: str):
@@ -223,20 +222,12 @@ def _reported(
     op: t.Callable,
 ) -> None:
     """Place one market order and report a fill or a sure failure as its card; nothing else."""
-    placed: list = []
-
-    def placing(client, dw):
-        response = op(client, dw)
-        placed.append(response)
-        return response
-
     with cs.action("polymarket-trade") as action:
         try:
-            _run_client(cs, placing, retry_auth=False)
+            response = _run_client(cs, op, retry_auth=False)
         except NotPlaced:
             action.report(title, fields_of(None), NOT_PLACED)
             raise
-        response = placed[-1] if placed else None
         if getattr(response, "status", None) == MATCHED:
             action.report(title, fields_of(response))
         elif not getattr(response, "ok", True):
