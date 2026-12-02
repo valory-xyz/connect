@@ -255,7 +255,10 @@ class Feed:
         """Append `entries`; return False, logged, when the disk refused them."""
         data = "".join(json.dumps(e) + "\n" for e in entries).encode("utf-8")
         try:
-            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            # Windows opens a descriptor in text mode unless told otherwise,
+            # which would turn each "\n" into "\r\n"
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+            fd = os.open(self._path, flags, 0o644)
         except OSError:
             logger.exception("could not write to %s", FEED_FILE)
             return False

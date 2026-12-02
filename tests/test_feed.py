@@ -422,6 +422,26 @@ def test_a_torn_append_is_cut_off_and_the_next_card_reads_back(
     assert titles == [TITLE_SETTING, TITLE_BOUGHT]
 
 
+def test_the_feed_is_opened_in_binary_mode(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the OS has a text mode (Windows), the feed asks for bytes as written."""
+    o_binary = 0x8000  # Windows' value; the flag is absent elsewhere
+    monkeypatch.setattr(feed_module.os, "O_BINARY", o_binary, raising=False)
+    flags: list[int] = []
+    real_open = os.open
+
+    def spy(path: Path, flag: int, mode: int = 0o777, **kwargs: t.Any) -> int:
+        if Path(path).name == FEED_FILE:
+            flags.append(flag)
+        return real_open(path, flag & ~o_binary, mode, **kwargs)
+
+    monkeypatch.setattr(feed_module.os, "open", spy)
+    Feed(store_path, seeded(store_path)).event(TITLE_BOUGHT, AMOUNT)
+    assert flags
+    assert all(flag & o_binary for flag in flags)
+
+
 def test_a_short_write_is_finished(
     store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
