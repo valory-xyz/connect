@@ -159,7 +159,9 @@ def test_anything_longer_is_not_a_confirm(text: str) -> None:
 
 def test_declines_are_recognised() -> None:
     """No, cancel and friends."""
-    assert all(is_decline(t) for t in ("no", "Cancel.", "never mind"))
+    assert all(
+        is_decline(t) for t in ("no", "Cancel.", "never mind", "don't", "Don't!")
+    )
 
 
 def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
@@ -271,6 +273,7 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["top_up_budget"] == agent.budget.top_up
     limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
     assert agent.budget.top_up(limit + 1) is not None
+    assert agent.budget.top_up(200 * CAP) is None  # 200 messages' worth, the window's
     context = json.loads(request["prompt"])[0]["content"]
     assert '"minutes_per_run": 15' in context
     assert '"coding_tool": "Claude Code CLI"' in context
@@ -1349,13 +1352,15 @@ def test_the_wallet_context_holds_amounts_only(
     client.app.state.valuer._holdings = [  # type: ignore[attr-defined]  # pylint: disable=protected-access
         Holding("base", "USDC", Decimal("12.50")),
         Holding("base", "ETH", Decimal(0)),
+        Holding("base", "DAI", Decimal("100.00")),  # never "1E+2"
     ]
     fake_mech.answers.append(answer("ok"))
     say(client, "what's in my wallet?")
     messages = json.loads(fake_mech.requests[0]["prompt"])
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
     held = {"chain": "base", "token": "USDC", "amount": "12.5"}  # nosec B105
-    assert context["wallet"] == [held]
+    whole = {"chain": "base", "token": "DAI", "amount": "100"}  # nosec B105
+    assert context["wallet"] == [held, whole]
 
 
 def test_a_wallet_never_read_reaches_the_context_as_unreadable(
