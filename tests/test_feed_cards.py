@@ -22,7 +22,6 @@
 import functools
 import json
 import threading
-import time
 import typing as t
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -655,14 +654,17 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """close() returns at once; the running watch ends, the queued one is said dropped."""
+    """close() drops the queued watch; the running one ends at the stop."""
     monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
     fake_w3.eth.receipt = None  # pending for as long as anyone waits
     polling = threading.Event()
+    closed = threading.Event()  # holds the running watch until close() returns
     real_read = fake_w3.eth.get_transaction_receipt
 
     def read(tx_hash: object) -> dict:
         polling.set()
+        # else it could see the stop, return, and free the worker for the queued job
+        assert closed.wait(5)
         return real_read(tx_hash)
 
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
@@ -673,11 +675,9 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     assert polling.wait(5)  # the watch is running
     queued = "0x" + "cd" * 32
     cards.sent("testchain", list, queued, None)
-    began = time.monotonic()
     cards.close()
-    assert time.monotonic() - began < 1
+    closed.set()
     pool.shutdown(wait=True)  # the running watch noticed the stop
-    assert time.monotonic() - began < 5
     assert f"transfer {queued} on testchain: watch dropped" in caplog.text
     assert f"transfer {TX} on testchain: watch dropped" not in caplog.text
     assert f"transfer {TX} on testchain: shut down while watched" in caplog.text

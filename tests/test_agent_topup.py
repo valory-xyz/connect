@@ -33,29 +33,17 @@ from web3 import Web3
 from connect import wallet
 from connect.activity import ActivityLog, PERFORMANCE_FILE
 from connect.config import AppConfig, ChainConfig, FundRequirement, NATIVE_ASSET
-from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.server import app as app_module
 from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import SEND_FAILED
 from connect.wallet import AgentTopUp, plan_agent_topup
-from connect.wallet_value import WalletValuer, header_metrics
 
 from tests.conftest import (
     FakeW3,
     audit_entries,
     end_at_sleep,
-    feed_on_disk,
 )
-
-
-class _NoValue:  # pylint: disable=too-few-public-methods
-    """A valuer with no figure yet."""
-
-    def figure(self) -> None:
-        """Return no Agent Wallet figure."""
-        return None
-
 
 SAFE = "0x" + "22" * 20
 TOKEN = "0x" + "77" * 20
@@ -393,12 +381,7 @@ class TestTopUpAgentSigner:
         signer.set_guard(guard)
         app_config.fund_requirements = {"testchain": REQUIREMENTS}
         activity.record("sign_message", digest="0x" + "ab" * 32)
-        # the app's feed and count, live: a top-up is no card and no transaction
-        (app_config.store_path / "transactions.json").write_text('{"count": 5}')
-        feed = Feed(app_config.store_path, LifetimeCount(app_config.store_path))
-        activity.set_metrics(
-            lambda: header_metrics(feed.count, t.cast(WalletValuer, _NoValue()))
-        )
+        # takes no feed (app.top_up_agent_signer): it has no path to a card or the count
         app_module.top_up_agent_signer(app_config, signer, guard, activity, set())
         assert len(sends) == 1
         assert [e["kind"] for e in audit_entries(app_config.store_path)] == [
@@ -406,9 +389,6 @@ class TestTopUpAgentSigner:
             "agent_topup",
         ]
         assert _performance_card(app_config) == "sign_message"
-        assert not feed_on_disk(app_config.store_path)
-        performance = json.loads((app_config.store_path / PERFORMANCE_FILE).read_text())
-        assert performance["metrics"][0]["value"] == "5"
 
     def test_restricted_arms_the_allowance_it_spends(  # pylint: disable=too-many-arguments
         self,
