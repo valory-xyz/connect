@@ -260,6 +260,7 @@ HTTP_TIMEOUT = 30
 # re-exported so the scripts never reach into signer_client
 ConnectError = signer_client.SignerRequestError
 FeedField = signer_client.FeedField
+BLANK_VALUE = signer_client.BLANK_VALUE
 send_outcome = signer_client.send_outcome
 REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
 REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
@@ -1122,7 +1123,7 @@ def trading_ids(market: dict) -> t.Any:
 
 
 def _gamma_market(params: dict, what: str) -> dict:
-    """Return the market Gamma answers `params` with, or {} (said) when it gives none."""
+    """Return the market Gamma answers `params` with, or {} with a stderr warning."""
     try:
         markets = http_get_json(f"{GAMMA_API}/markets", params=params)
         market = markets[0] if isinstance(markets, list) and markets else {}
@@ -1152,20 +1153,16 @@ def market_fields_for_token(token_id: str) -> list[FeedField]:
     tokens = [str(x) for x in ids] if isinstance(ids, list) else []
     outcomes = json_field(market, "outcomes")
     outcomes = outcomes if isinstance(outcomes, list) else []
-    side = (
-        outcomes[tokens.index(str(token_id))]
-        if str(token_id) in tokens and len(outcomes) == len(tokens)
-        else "Unknown"
-    )
-    return [_market_field(market), {"label": "Side", "value": str(side)}]
+    if str(token_id) in tokens and len(outcomes) == len(tokens):
+        side = str(outcomes[tokens.index(str(token_id))])
+    else:
+        print(f"warning: no outcome named for token {token_id}", file=sys.stderr)
+        side = BLANK_VALUE
+    return [_market_field(market), {"label": "Side", "value": side}]
 
 
 def market_field_for_condition(condition_id: str) -> FeedField:
-    """Return the Market field of a condition (a redemption's card).
-
-    A redeemable position's market has resolved, and Gamma omits closed
-    markets unless asked for them.
-    """
+    """Return a redeemed condition's Market field, asking Gamma for closed markets."""
     params = gamma_params(condition_ids=str(condition_id), closed="true")
     return _market_field(_gamma_market(params, condition_id))
 

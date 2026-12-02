@@ -5234,27 +5234,46 @@ def test_a_redeemed_condition_s_closed_market_is_named(monkeypatch) -> None:
         ["not a market"],
     ],
 )
-def test_a_malformed_market_row_still_makes_a_card(monkeypatch, rows) -> None:
+def test_a_malformed_market_row_still_makes_a_card(monkeypatch, capsys, rows) -> None:
     """After a fill, a Gamma row that cannot name the side is Unknown, never a crash."""
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: rows)
     assert pm.market_fields_for_token(_V1_TOKEN) == [
         {"label": "Market", "value": "Polymarket market"},
-        {"label": "Side", "value": "Unknown"},
+        {"label": "Side", "value": pm.BLANK_VALUE},
     ]
+    assert f"no outcome named for token {_V1_TOKEN}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("argv", "command"),
+    [
+        (["wrap"], "cmd_wrap"),
+        (["top-up", "--amount", "1"], "cmd_top_up"),
+        (["sweep"], "cmd_sweep"),
+        (["return-position", "--token-id", "1"], "cmd_return_position"),
+        (["balances"], "cmd_balances"),
+    ],
+)
 def test_funds_moves_carry_an_action_so_they_make_no_sent_funds_card(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, argv, command
 ) -> None:
-    """Wrap, top-up, sweep and return run under one funds action."""
+    """Each funds command runs, and so sends, inside the one funds action."""
     funds = _script("funds")
     cs = pm.ConnectSigner("http://127.0.0.1:8716", "t", tmp_path)
-    seen = []
+    posted: list = []
     monkeypatch.setattr(pm.ConnectSigner, "from_workspace", lambda: cs)
-    monkeypatch.setattr(funds, "cmd_balances", lambda c: seen.append(c.action_id))
-    monkeypatch.setattr(sys, "argv", ["funds.py", "balances"])
+    monkeypatch.setattr(
+        cs, "_post", lambda path, payload: posted.append(payload) or {"tx_hash": "0x1"}
+    )
+
+    def sends(c: pm.ConnectSigner, *_args) -> None:
+        c.send_transaction({"to": "0x" + "11" * 20})
+
+    monkeypatch.setattr(funds, command, sends)
+    monkeypatch.setattr(sys, "argv", ["funds.py", *argv])
     funds.main()
-    assert seen[0].startswith("polymarket-funds-")
+    (sent,) = posted
+    assert sent["action_id"].startswith("polymarket-funds-")
 
 
 @pytest.mark.parametrize(
