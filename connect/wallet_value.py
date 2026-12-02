@@ -231,9 +231,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
     def _stock_holdings(  # pylint: disable=too-many-locals
         self, chain: str, chain_id: int, holders: tuple[str, str]
     ) -> list[Holding]:
-        tokens = self._stock_tokens(chain_id)
-        if not tokens:
-            return []
+        tokens = self._stock_tokens(chain_id)  # never empty: Unreadable instead
         w3 = self._signer.w3(chain)
         addresses = [token.address for token in tokens]
         totals: Counter[str] = Counter()
