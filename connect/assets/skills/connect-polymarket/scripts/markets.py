@@ -230,16 +230,15 @@ def cmd_list(  # pylint: disable=too-many-arguments
     if query:
         markets = _search_markets(query, limit, tag)
     else:
-        params: dict = {
-            "active": "true",
-            "closed": "false",
-            "order": "volumeNum",
-            "ascending": "false",
+        params = pm.gamma_params(
+            active="true",
+            closed="false",
+            order="volumeNum",
+            ascending="false",
             # over-fetch: the version and window filters run client-side, so a
             # page of exactly `limit` could come back short
-            "limit": max(limit * 10, 100),
-            "version": pm.GAMMA_VERSIONS,
-        }
+            limit=max(limit * 10, 100),
+        )
         if tag:
             params["tag_slug"] = tag
         if bounds:
