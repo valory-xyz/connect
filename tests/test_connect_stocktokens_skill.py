@@ -1247,18 +1247,13 @@ class _FakeSigner:
         self.sent: list[dict] = []
         self.signed: list[bytes] = []
         self.reports: list[dict] = []
-        self.action_id: str | None = None
         self.sent_under: list[str | None] = []
         self._safe = safe
 
-    @contextlib.contextmanager
-    def action(self, prefix: str) -> t.Iterator[t.Any]:
-        """Scope an action as the signer client does."""
-        outer, self.action_id = self.action_id, f"{prefix}-1"
-        try:
-            yield signer_client.Action(self.action_id, t.cast(t.Any, self))
-        finally:
-            self.action_id = outer
+    # the real scoping, so its nesting and restore are what runs
+    _action_id: str | None = None
+    action_id = signer_client.SignerClient.action_id
+    action = signer_client.SignerClient.action
 
     def report_action(
         self,

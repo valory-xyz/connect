@@ -35,7 +35,6 @@ are the SDK's own.
 # mypy: ignore-errors
 
 import base64
-import contextlib
 import importlib.util
 import json
 import os
@@ -4706,7 +4705,6 @@ class _SafeChain:
     def __init__(self, monkeypatch, balances: dict, approved=()) -> None:
         """Hold `balances`, (contract, owner, id) -> units, and `approved` pairs."""
         self.intents: list = []  # the intent each safe call carried
-        self.action_id: str | None = None
         self.sent_under: list = []  # the action each safe call was sent under
         self.reports: list = []  # the trade cards posted to Pearl's feed
         self.balances = {_key(*k): units for k, units in balances.items()}
@@ -4718,14 +4716,10 @@ class _SafeChain:
         ):
             monkeypatch.setattr(pm, name, read)
 
-    @contextlib.contextmanager
-    def action(self, prefix):
-        """Scope an action as the signer client does."""
-        outer, self.action_id = self.action_id, f"{prefix}-1"
-        try:
-            yield pm.signer_client.Action(self.action_id, self)
-        finally:
-            self.action_id = outer
+    # the real scoping, so its nesting and restore are what runs
+    _action_id = None
+    action_id = pm.signer_client.SignerClient.action_id
+    action = pm.signer_client.SignerClient.action
 
     def report_action(self, action_id, title, fields, failure=None):
         """Record a trade card the server would take."""
