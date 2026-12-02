@@ -41,6 +41,8 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
+    MechNotSent,
+    MechRefused,
     MechTopUpShortfall,
 )
 from connect.pearl_actions import (
@@ -53,7 +55,12 @@ from connect.pearl_actions import (
 )
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
-from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_chain
+from connect.signer_errors import (
+    SignerError,
+    TopUpBudgetSpent,
+    cause_chain,
+    logged_cause,
+)
 from connect.workspace import takes_prompt, typed_prompt
 
 if t.TYPE_CHECKING:  # pragma: no cover
@@ -64,8 +71,10 @@ logger = logging.getLogger("agent")
 
 MINUTES_PER_RUN = "minutes_per_run"
 OPEN_SESSION = "open_session"
-# the chat mech's own delivery wait, inside the route's bound
-CHAT_DELIVERY_SECONDS = 45.0
+# a turn's time to its answer, counted from its start, inside the route's bound
+CHAT_TURN_SECONDS = 45.0
+# less than this left, a request would only pay for an answer the turn cannot show
+MIN_MECH_SECONDS = 5.0
 DECLINED = "OK, nothing changed."
 CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
 CHAT_MESSAGES_PER_WINDOW = 200
@@ -413,6 +422,7 @@ def chat_context(state: ChatState) -> dict:
 
 def ask(state: ChatState, text: str) -> Reply:
     """Ask the chat mech; return what to say and what is proposed, or raise ChatFailed."""
+    started = time.monotonic()
     mech, budget = state.chat.mech, state.chat.budget
     if mech is None or budget is None:
         raise ChatFailed(UNAVAILABLE)
@@ -424,6 +434,10 @@ def ask(state: ChatState, text: str) -> Reply:
     if history is None:  # not a first message: the model must not answer as one
         context["earlier_messages"] = UNREADABLE
     prompt = build_prompt(context, history or [], text)
+    left = CHAT_TURN_SECONDS - (time.monotonic() - started)
+    if left < MIN_MECH_SECONDS:  # nothing paid yet: no request that cannot finish in time
+        logger.warning("chat message not sent: %.1fs left of the turn", left)
+        raise ChatFailed(TIMED_OUT)
     try:
         payload = state.mech.request(
             prompt,
@@ -431,11 +445,16 @@ def ask(state: ChatState, text: str) -> Reply:
             chain=mech.chain,
             priority_mech=mech.mech,
             max_payment=mech.max_payment,
-            timeout=CHAT_DELIVERY_SECONDS,
+            timeout=left,
             top_up_budget=budget.top_up,
         )
     except MechTopUpShortfall as e:
-        logger.warning("chat message not paid: %s", e)
+        logger.warning(
+            "chat message not paid on %s to %s: %s",
+            mech.chain,
+            mech.mech,
+            logged_cause(e),
+        )
         raise ChatFailed(UNPAID) from e
     except (MechAnswerUnknown, MechDepositUnknown) as e:
         # possibly paid, and an answer may still come: never "not answered"
@@ -451,8 +470,17 @@ def ask(state: ChatState, text: str) -> Reply:
         if any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(e)):
             logger.warning("chat message not paid: the daily top-up budget is spent")
             raise ChatFailed(LIMITED) from e
-        logger.warning("chat message not answered: %s", e)
-        raise ChatFailed(FAILED) from e
+        # only a refusal proves nothing was paid: anything else may have spent,
+        # and "could not answer" would invite a resend that pays again
+        unpaid = isinstance(e, (MechNotSent, MechRefused))
+        logger.warning(
+            "chat message not answered on %s from %s (%s): %s",
+            mech.chain,
+            mech.mech,
+            "nothing paid" if unpaid else "possibly paid",
+            logged_cause(e),
+        )
+        raise ChatFailed(FAILED if unpaid else TIMED_OUT) from e
     completion = payload.get("completion")
     if not isinstance(completion, str) or not completion.strip():
         pending = payload.get("pending_request_ids")

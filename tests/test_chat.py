@@ -63,6 +63,7 @@ from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
     MechDepositUnknown,
+    MechError,
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
@@ -72,7 +73,7 @@ from connect.mech_types import (
 )
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
-from connect.signer_errors import TopUpBudgetSpent, send_failure
+from connect.signer_errors import SendUnknown, TopUpBudgetSpent, send_failure
 from connect.wallet_value import Holding
 from connect.workspace import MAX_PROMPT_CHARS
 
@@ -507,8 +508,13 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
 @pytest.mark.parametrize(
     ("failure", "status", "error"),
     [
+        # only a refusal proves nothing was paid
         (MechNotSent("over max_payment"), 502, FAILED.words),
-        (SignerError("refused"), 502, FAILED.words),
+        (MechRefused("rule 'mech-request-rejected'"), 502, FAILED.words),
+        # raised once mech-client may have paid: a resend could pay twice
+        (SignerError("refused"), 504, TIMED_OUT.words),
+        (SendUnknown("0x" + "cd" * 32, held=False), 504, TIMED_OUT.words),
+        (MechError("mech request failed: socket closed"), 504, TIMED_OUT.words),
         ({"completion": " "}, 502, FAILED.words),
         ({"pending_request_ids": ["1"]}, 504, TIMED_OUT.words),
         # possibly paid, an answer may still come: the same as a pending payload
@@ -1393,14 +1399,31 @@ def test_each_trade_title_is_taken(client: TestClient, title: str) -> None:
     assert response.json() == {"written": True}
 
 
+def slow_context(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Make building the chat's context take `seconds` on the chat's clock."""
+    offset = [0.0]
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(
+        chat_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+    )
+    context = chat_module.chat_context
+
+    def slow(state: t.Any) -> dict:
+        offset[0] += seconds
+        return context(state)
+
+    monkeypatch.setattr(chat_module, "chat_context", slow)
+
+
 def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
-    client: TestClient, fake_mech: FakeMech
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slow delivery ends before the route gives up, so the chat frees in time."""
+    """The mech gets only what the turn has left, so a slow turn ends before the route gives up."""
+    slow_context(monkeypatch, 15.0)
     fake_mech.answers.append(answer("ok"))
     say(client, "hi")
-    assert fake_mech.requests[0]["timeout"] == chat_module.CHAT_DELIVERY_SECONDS
-    assert chat_module.CHAT_DELIVERY_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
+    assert fake_mech.requests[0]["timeout"] <= chat_module.CHAT_TURN_SECONDS - 15.0
+    assert chat_module.CHAT_TURN_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
     assert (
         chat_routes.CHAT_TIMEOUT_SECONDS
         < chat_routes.MIDDLEWARE_CHAT_TIMEOUT_SECONDS
@@ -1624,3 +1647,13 @@ def test_a_late_turn_whose_log_fails_still_frees_the_chat(
     with pytest.raises(RuntimeError):
         run.release(t.cast(t.Any, object()))
     assert ended == [True]
+
+
+def test_a_turn_with_no_time_left_sends_nothing(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Too little of the turn left, nothing is paid for an answer it could not show."""
+    slow_context(monkeypatch, chat_module.CHAT_TURN_SECONDS)
+    response = say(client, "hi")
+    assert response.status_code == 504
+    assert fake_mech.requests == []

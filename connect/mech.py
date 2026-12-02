@@ -339,6 +339,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         A 402 top-up deposits at most ``max_payment`` too, and draws on the
         required ``top_up_budget`` (the calling token's mech session budget;
         None only for a caller with no token) as it is sent.
+        ``timeout`` counts from this call, so the reads before payment spend
+        it too.
 
         Pass a ``request_id`` to make an attempt replayable — see README,
         "Mech requests", for what that covers and what it deliberately does
@@ -352,6 +354,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
         def attempt() -> dict:
             nonlocal planned
+            started = time.monotonic()  # the wait counts the preparing reads too
             plan = self._prepare(
                 tool,
                 chain=chain,
@@ -367,7 +370,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             return self._dispatch(
                 plan,
                 prompt,
-                timeout=timeout,
+                timeout=_clamp_timeout(timeout - (time.monotonic() - started)),
                 request_id=request_id,
             )
 

@@ -7094,6 +7094,44 @@ class TestMech:
             if bound > 1:  # with 1 s, a coarse clock may or may not leave a wait
                 assert waits
 
+    def test_request_timeout_counts_the_reads_before_payment(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Slow reads before payment leave the delivery only what is left of the wait."""
+        waits: list[float] = []
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += 30.0
+            return prepare(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert waits
+        assert all(wait <= 70.0 for wait in waits)
+
     def test_an_on_chain_report_claims_no_off_chain_validity(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
