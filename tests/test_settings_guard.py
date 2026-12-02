@@ -156,7 +156,6 @@ from connect.settings import (
 )
 from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import (
-    BroadcastFailed,
     SEND_FAILED,
     SendUnknown,
     TopUpBudgetSpent,
@@ -5325,23 +5324,13 @@ class TestMech:
         assert refused["reason"] == refusal
         assert "mech_prefund" not in audit_kinds(store_path)
 
-    @pytest.mark.parametrize(
-        "lost_send",
-        [
-            lambda deposit: SendUnknown(deposit, held=False),
-            # a pooled re-broadcast answered "already known" may have landed too
-            lambda deposit: BroadcastFailed(SEND_FAILED, deposit),
-        ],
-        ids=["unanswered", "answered with an error"],
-    )
-    def test_a_prepaid_deposit_the_rpc_never_answered_is_reported(  # pylint: disable=too-many-arguments
+    def test_a_prepaid_deposit_the_rpc_never_answered_is_reported(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         store_path: Path,
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
-        lost_send: t.Callable[[str], Exception],
     ) -> None:
         """A prepaid deposit that may have landed stops the request, named.
 
@@ -5356,7 +5345,7 @@ class TestMech:
 
         def unanswered(amount: int) -> str:
             """Fail the deposit's broadcast the way an unanswered RPC does."""
-            raise _executor_wrapped(lost_send(deposit))
+            raise _executor_wrapped(SendUnknown(deposit, held=False))
 
         monkeypatch.setattr(patched_mech.prepaid, "deposit_native", unanswered)
         with pytest.raises(MechDepositUnknown) as lost:

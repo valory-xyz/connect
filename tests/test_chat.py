@@ -63,6 +63,7 @@ from connect.mech_types import (
     MechTopUpShortfall,
     check_chat_prompt,
     not_bought,
+    top_up_failure,
 )
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
@@ -70,7 +71,7 @@ from connect.signer_errors import TopUpBudgetSpent, send_failure
 from connect.wallet_value import Holding
 from connect.workspace import MAX_PROMPT_CHARS
 
-from tests.conftest import audit_entries, feed_on_disk
+from tests.conftest import FakeW3, audit_entries, feed_on_disk, pay
 
 TOKEN = "tok"  # nosec B105
 MECH = "0x" + "4a" * 20
@@ -1217,6 +1218,21 @@ def test_a_shortfall_in_a_node_s_structured_error_is_found() -> None:
     error.__cause__.args = (
         {"code": -32000, "message": "insufficient funds for gas * price + value"},
     )
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)
+
+
+def test_a_top_up_the_rpc_refused_for_funds_stays_a_shortfall(
+    test_signer: Signer, fake_w3: FakeW3
+) -> None:
+    """A definite rejection is not a deposit that may have landed."""
+    fake_w3.eth.fail_broadcast = True  # "insufficient funds for gas * price + value"
+    payee = "0x" + "aa" * 20
+    with pytest.raises(SignerError) as refused:
+        test_signer.send("testchain", payee, value=1, intent=pay(payee, 1))
+    wrapped = Exception("Safe transaction failed")  # mech-client's executor's wrap
+    wrapped.__cause__ = refused.value
+    error = top_up_failure(wrapped)
+    assert error is refused.value
     assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)
 
 

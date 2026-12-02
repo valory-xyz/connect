@@ -42,7 +42,6 @@ from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
 from connect.server.receipts import Settled
 from connect.signer import Signer
 from connect.signer_errors import (
-    BroadcastFailed,
     ReplayRefused,
     SEND_FAILED,
     SendUnknown,
@@ -450,20 +449,15 @@ def test_a_token_s_terms_are_read_only_after_its_send(
     assert feed_on_disk(store_path)
 
 
-@pytest.mark.parametrize(
-    "error",
-    [SendUnknown(TX, held=False), BroadcastFailed(SEND_FAILED, TX)],
-    ids=["unanswered", "answered-after-broadcast"],
-)
 def test_a_send_that_may_have_landed_gets_no_card(
-    cards: FeedCards, store_path: Path, error: SignerError
+    cards: FeedCards, store_path: Path
 ) -> None:
     """Neither sent nor failed can be shown as fact."""
 
     def unknown() -> Settled:
-        raise error
+        raise SendUnknown(TX, held=False)
 
-    with pytest.raises(type(error)):
+    with pytest.raises(SendUnknown):
         cards.track_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=unknown
         )
@@ -908,11 +902,10 @@ def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) 
     "error",
     [
         SignerError("rule 'x': refused"),
-        BroadcastFailed(SEND_FAILED, TX),
         SendUnknown(TX, held=True),
         ReplayRefused("request 'r' is already in flight; retry shortly"),
     ],
-    ids=["refused", "broadcast-answered", "unanswered", "replay"],
+    ids=["refused", "unanswered", "replay"],
 )
 def test_a_signer_failure_of_a_request_is_not_carded(
     cards: FeedCards, store_path: Path, error: SignerError

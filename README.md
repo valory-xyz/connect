@@ -69,7 +69,8 @@ other non-aea agent. It:
      reaches the caller, on these routes and the MCP tools alike, as Connect's
      own words: a refusal names its rule; a revert in gas estimation keeps the
      contract's reason; an RPC that cannot take the transaction or simulate it
-     is a fixed message (a broadcast it never answered says the transaction
+     is a fixed message (a broadcast it never answered, or answered that it
+     already holds — "already known", "nonce too low" — says the transaction
      may have been sent and names its hash, which the `send_failed` audit
      entry and the log carry with its nonce and `request_id`; a `request_id`
      it was sent under stays held with that hash, so a retry under it sends
@@ -228,9 +229,7 @@ skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
 waited, else from a background receipt wait; a send that may have landed
-(`SendUnknown`, or `BroadcastFailed`: a broadcast the RPC answered with an
-error, which a pooled re-broadcast's "already known" or "nonce too low" can
-be for a transaction that went out), a retry the signer refused as
+(`SendUnknown`), a retry the signer refused as
 `ReplayRefused`, or a send that never settles gets no card, and a send refused
 before it was signed or a revert gets "Sending funds failed". Cards show amounts only, never a value, profit
 or result.
@@ -963,8 +962,8 @@ signer or guard refusal) never reached the mech, so it frees the nonce. A
 signer or guard refusal of the 402 top-up (mech-client's agent executor
 wraps it in a bare exception; Connect unwraps it) is the mech's refusal of a
 posted request: its nonce stays held, and it is audited as
-`mech_request_rejected`. A top-up deposit the RPC
-never answered may have landed: its nonce stays held, and the request fails
+`mech_request_rejected`. A top-up deposit whose broadcast may have landed
+(`SendUnknown`): its nonce stays held, and the request fails
 with an error naming the deposit's
 hash and promising no replay, the deposit is audited as
 `mech_deposit_unconfirmed`, and a caller's `request_id` is held as possibly

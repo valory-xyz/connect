@@ -40,7 +40,6 @@ from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
-    BroadcastFailed,
     ReplayRefused,
     SEND_FAILED,
     SEND_UNKNOWN,
@@ -622,15 +621,21 @@ class TestSignerGate:
     [
         ("broadcast", ConnectionError("read timed out"), SEND_UNKNOWN, SendUnknown),
         ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN, SendUnknown),
-        # the RPC answered, but a pool re-broadcast may have landed it
-        ("broadcast", ValueError("already known"), SEND_FAILED, BroadcastFailed),
-        ("broadcast", ValueError("nonce too low"), SEND_FAILED, BroadcastFailed),
-        # web3 7's node rejection, which is not a ValueError
+        # the RPC answered that it already holds it: a re-broadcast may land it
+        ("broadcast", ValueError("already known"), SEND_UNKNOWN, SendUnknown),
+        ("broadcast", ValueError("nonce too low"), SEND_UNKNOWN, SendUnknown),
+        # web3 7's node rejections, which are not ValueErrors: nothing was taken
         (
             "broadcast",
             Web3RPCError("replacement transaction underpriced"),
             SEND_FAILED,
-            BroadcastFailed,
+            SignerError,
+        ),
+        (
+            "broadcast",
+            Web3RPCError("insufficient funds for gas * price + value"),
+            SEND_FAILED,
+            SignerError,
         ),
         ("estimate", ConnectionError("rpc down"), SEND_FAILED, SignerError),
     ],
@@ -655,8 +660,6 @@ def test_a_failed_send_says_whether_it_may_have_been_broadcast(  # pylint: disab
         test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1))
     assert str(failed.value).startswith(said)
     assert type(failed.value) is raised  # pylint: disable=unidiomatic-typecheck
-    if raised is BroadcastFailed:  # what finds the transaction if it landed
-        assert t.cast(BroadcastFailed, failed.value).tx_hash.startswith("0x")
 
 
 # an RPC key in a URL's path, as a provider puts it there
@@ -844,18 +847,24 @@ def test_a_possibly_sent_broadcast_names_its_hash_nonce_and_id_for_the_operator(
 
 
 @pytest.mark.parametrize("via_safe", [False, True])
+@pytest.mark.parametrize(
+    "answer",
+    [TimeoutError("read timed out"), Web3RPCError("already known")],
+    ids=["timed-out", "already-known"],
+)
 def test_a_retry_of_a_possibly_sent_broadcast_replays_its_hash(
     test_signer: Signer,
     fake_w3: FakeW3,
     monkeypatch: pytest.MonkeyPatch,
     via_safe: bool,
+    answer: Exception,
 ) -> None:
-    """The node took the transaction but the answer timed out: a retry sends nothing."""
+    """The node took the transaction but answered no hash: a retry sends nothing."""
     taken: list[bytes] = []
 
     def timed_out(raw: bytes) -> t.Any:
         taken.append(bytes(raw))  # the node has it
-        raise TimeoutError("read timed out")
+        raise answer
 
     monkeypatch.setattr(fake_w3.eth, "send_raw_transaction", timed_out)
     send = test_signer.send_via_safe if via_safe else test_signer.send
@@ -867,6 +876,7 @@ def test_a_retry_of_a_possibly_sent_broadcast_replays_its_hash(
     with pytest.raises(SendUnknown) as replayed:  # never as a confirmed send
         send("testchain", target, value=1, intent=pay(target, 1), request_id="x")
     (raw,) = taken  # one broadcast, never a second at the next nonce
+    assert failed.value.tx_hash == Web3.keccak(raw).to_0x_hex()
     assert replayed.value.tx_hash == Web3.keccak(raw).to_0x_hex()
     assert str(replayed.value) == str(failed.value)
     # a different call under the held id is refused as one, never handed the

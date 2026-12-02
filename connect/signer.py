@@ -47,7 +47,6 @@ from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.settings import prepaid_balance_trackers
 from connect.signer_errors import (
-    BroadcastFailed,
     ReplayRefused,
     SEND_UNKNOWN,
     SendUnknown,
@@ -859,7 +858,7 @@ class Signer:
                     request_id=request_id,
                 )
                 if said != SEND_UNKNOWN:
-                    raise BroadcastFailed(said, tx_hash) from e
+                    raise SignerError(said) from e
                 raise SendUnknown(tx_hash, held=request_id is not None) from e
             state.next_nonce = tx["nonce"] + 1
         if audit:

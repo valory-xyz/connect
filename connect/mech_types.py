@@ -51,7 +51,6 @@ from mech_client.services.marketplace_service import (
 
 from connect.activity import ActivityLog
 from connect.signer_errors import (
-    BroadcastFailed,
     SendUnknown,
     SignerError,
     cause_chain,
@@ -132,7 +131,7 @@ def top_up_failure(error: Exception) -> Exception:
     """
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, (SendUnknown, BroadcastFailed)):
+        if isinstance(cause, SendUnknown):
             return MechDepositUnknown(cause.tx_hash)
         if isinstance(cause, SignerError):
             return cause

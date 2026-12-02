@@ -425,7 +425,7 @@ class FakeEth:
         """Record the raw tx and return its keccak hash."""
         if self.fail_broadcast:
             # what web3 7 raises for a node's rejection: not a ValueError
-            raise Web3RPCError("nonce too low")
+            raise Web3RPCError("insufficient funds for gas * price + value")
         with self._lock:
             self.sent.append(bytes(raw))
         return HexBytes(Web3.keccak(bytes(raw)))

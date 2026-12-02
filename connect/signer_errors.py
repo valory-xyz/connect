@@ -23,6 +23,7 @@ Split out of connect/signer.py for pylint's line limit; `from connect.signer
 import SignerError` still resolves.
 """
 
+import re
 import traceback
 
 from mech_client.utils.redaction import redacted_cause
@@ -40,30 +41,12 @@ class ReplayRefused(SignerError):
     """A request id refused before anything was signed: in flight, reused or lost."""
 
 
-class BroadcastFailed(SignerError):
-    """A broadcast the RPC answered with an error: it may still have landed, as `tx_hash`.
-
-    A pooled re-broadcast can answer "already known" or "nonce too low" for a
-    transaction that went out.
-    """
-
-    def __init__(self, message: str, tx_hash: str) -> None:
-        """Initialize."""
-        super().__init__(message, tx_hash)
-        self.message = message
-        self.tx_hash = tx_hash
-
-    def __str__(self) -> str:
-        """Return the error a caller reads."""
-        return self.message
-
-
 class TopUpBudgetSpent(SignerError):
     """A mech top-up refused because its caller's budget cannot carry it."""
 
 
 class SendUnknown(SignerError):
-    """A broadcast the RPC never answered: it may have landed, as `tx_hash`.
+    """A broadcast that may have landed, as `tx_hash` (see SEND_UNKNOWN).
 
     The hash is the signed bytes', known before the broadcast, so the request
     id it was sent under keeps it (`held`): a retry raises this again rather
@@ -88,7 +71,8 @@ SEND_FAILED = (
     "send failed: the RPC could not take the transaction (the cause is in "
     "Connect's log)"
 )
-# the broadcast itself failed with no answer from the RPC: it may have landed
+# the broadcast failed with no answer, or one saying the transaction is
+# already pooled or mined (a re-broadcast's): it may have landed
 SEND_UNKNOWN = "send failed while broadcasting: the transaction may have been sent"
 
 
@@ -105,6 +89,10 @@ def _send_unknown_words(tx_hash: str, *, held: bool) -> str:
         "read the hash's receipt (transaction_status) or the account's nonce "
         "before sending again"
     )
+
+
+# an RPC's answer to a transaction it already holds or has mined
+_POOLED = re.compile(r"already known|nonce too low", re.IGNORECASE)
 
 
 def cause_chain(error: BaseException) -> list[BaseException]:
@@ -151,13 +139,17 @@ def send_failure(error: Exception, *, broadcasting: bool) -> str:
     A revert in gas estimation is the contract's own answer, so its reason
     stays (the shipped client reads it as reverted before signing). A
     broadcast that failed without the RPC's answer (a timeout, a dropped
-    connection) is SEND_UNKNOWN; anything else is SEND_FAILED.
+    connection), or with one saying it already holds the transaction, is
+    SEND_UNKNOWN; anything else is SEND_FAILED.
     """
     if isinstance(error, ContractLogicError):
         reason = str(error.message or "execution reverted")
         if "execution reverted" not in reason:
             reason = f"execution reverted: {reason}"
         return f"send failed: {reason}"
-    if broadcasting and not isinstance(error, (Web3RPCError, ValueError)):
+    if broadcasting and (
+        not isinstance(error, (Web3RPCError, ValueError))
+        or any(_POOLED.search(str(link)) for link in cause_chain(error))
+    ):
         return SEND_UNKNOWN
     return SEND_FAILED

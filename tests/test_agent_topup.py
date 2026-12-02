@@ -502,7 +502,7 @@ class TestTopUpAgentSigner:
         (failed,) = _audited(app_config, "agent_topup_failed")
         assert (failed["chain"], failed["tx_hash"]) == ("broken", None)
         assert failed["error"] == SEND_FAILED  # the RPC's own text: log only
-        assert "nonce too low" in caplog.text
+        assert "insufficient funds" in caplog.text
         assert not _audited(app_config, "send_failed")
         assert _performance_card(app_config) is None
 
