@@ -257,9 +257,13 @@ DEFAULT_RELAYER_PROXY_URL = "https://mpp.valory.xyz"
 
 HTTP_TIMEOUT = 30
 
-# Re-export the sibling client's error type so callers can ``except
-# pm.ConnectError`` without importing signer_client themselves.
+# Re-export the sibling client's error, card field and send outcomes, so the
+# scripts read them from here without reaching into signer_client.
 ConnectError = signer_client.SignerRequestError
+FeedField = signer_client.FeedField
+send_outcome = signer_client.send_outcome
+REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
+REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
 
 
 # --- connect signer client ------------------------------------------------------
@@ -1113,49 +1117,49 @@ def trading_ids(market: dict) -> t.Any:
     return json_field(market, "positionIds" if v2 else "clobTokenIds")
 
 
-def market_fields(
-    token_id: str | None = None, condition_id: str | None = None
-) -> list[signer_client.FeedField]:
-    """Return a card's Market (linked when Gamma knows it) and, for a token, Side."""
-    if token_id is not None:
-        params = gamma_token_params(token_id)
-    else:
-        params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
+def _gamma_market(params: dict, what: str) -> dict:
+    """Return the market Gamma answers `params` with, or {} (said) when it gives none."""
     try:
         markets = http_get_json(f"{GAMMA_API}/markets", params=params)
         market = markets[0] if isinstance(markets, list) and markets else {}
         if not market:
-            print(
-                f"warning: Gamma knows no market {token_id or condition_id}",
-                file=sys.stderr,
-            )
+            print(f"warning: Gamma knows no market {what}", file=sys.stderr)
     except (requests.RequestException, ValueError) as e:
-        print(
-            f"warning: no market for {token_id or condition_id} on Gamma ({e})",
-            file=sys.stderr,
-        )
+        print(f"warning: no market for {what} on Gamma ({e})", file=sys.stderr)
         market = {}
-    market = market if isinstance(market, dict) else {}
-    field: signer_client.FeedField = {
+    return market if isinstance(market, dict) else {}
+
+
+def _market_field(market: dict) -> FeedField:
+    """Return a card's Market, linked when Gamma knows it."""
+    field: FeedField = {
         "label": "Market",
         "value": str(market.get("question") or "Polymarket market"),
     }
     if isinstance(market.get("slug"), str) and market["slug"]:
         field["url"] = MARKET_URL.format(slug=market["slug"])
-    fields = [field]
-    if token_id is not None:
-        ids = trading_ids(market)
-        tokens = [str(x) for x in ids] if isinstance(ids, list) else []
-        outcomes = json_field(market, "outcomes")
-        outcomes = outcomes if isinstance(outcomes, list) else []
-        side = (
-            outcomes[tokens.index(str(token_id))]
-            if str(token_id) in tokens and len(outcomes) == len(tokens)
-            else "Unknown"
-        )
-        fields.append({"label": "Side", "value": str(side)})
-    return fields
+    return field
 
+
+def market_fields_for_token(token_id: str) -> list[FeedField]:
+    """Return a traded token's card fields: its Market and the Side it is."""
+    market = _gamma_market(gamma_token_params(token_id), token_id)
+    ids = trading_ids(market)
+    tokens = [str(x) for x in ids] if isinstance(ids, list) else []
+    outcomes = json_field(market, "outcomes")
+    outcomes = outcomes if isinstance(outcomes, list) else []
+    side = (
+        outcomes[tokens.index(str(token_id))]
+        if str(token_id) in tokens and len(outcomes) == len(tokens)
+        else "Unknown"
+    )
+    return [_market_field(market), {"label": "Side", "value": str(side)}]
+
+
+def market_field_for_condition(condition_id: str) -> FeedField:
+    """Return the Market field of a condition (a redemption's card)."""
+    params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
+    return _market_field(_gamma_market(params, condition_id))
 
 if __name__ == "__main__":
     # Reference only — no network, no signer, no workspace. Run it before

@@ -48,14 +48,13 @@ import pm_common as pm
 from polymarket.calls import router_redeem_call
 
 POSITIONS_PAGE_LIMIT = 500
-FeedField = pm.signer_client.FeedField
 # a failed redemption card's reason: reverted on chain, or surely never sent
 REDEEM_REVERTED = "The redemption reverted on chain."
 NOT_SENT = {
-    pm.signer_client.REFUSED_BEFORE_SIGNING: (
+    pm.REFUSED_BEFORE_SIGNING: (
         "The redemption was refused before it was signed."
     ),
-    pm.signer_client.REVERTED_BEFORE_SIGNING: (
+    pm.REVERTED_BEFORE_SIGNING: (
         "The redemption would revert, so it was not sent."
     ),
 }
@@ -141,7 +140,7 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
-    shares: FeedField = {
+    shares: pm.FeedField = {
         "label": "Amount",
         "value": f"{pm.units_to_usd(amount):,.2f} shares",
     }
@@ -153,20 +152,20 @@ def _redeemed(
     condition_id: str,
     to: str,
     data: str,
-    amount_fields: list[FeedField],
+    amount_fields: list[pm.FeedField],
 ) -> dict:
     """Send one redemption and report its card: done, reverted, or surely not sent."""
     with cs.action("polymarket-redeem") as action:
 
         def report(failure: str | None) -> None:
-            market = pm.market_fields(condition_id=condition_id)[0]
+            market = pm.market_field_for_condition(condition_id)
             action.report(pm.TITLE_REDEEMED, [market, *amount_fields], failure)
 
         try:
             # positions are burned for collateral; nothing else may leave the safe
             tx_hash = cs.safe_transaction(to, data, intent={})
-        except pm.signer_client.SignerRequestError as exc:
-            reason = NOT_SENT.get(pm.signer_client.send_outcome(exc))
+        except pm.ConnectError as exc:
+            reason = NOT_SENT.get(pm.send_outcome(exc))
             if reason is not None:  # a possible broadcast gets no card
                 report(reason)
             raise

@@ -58,8 +58,6 @@ from polymarket.errors import (
 )
 from remote_signer import clear_cached_creds, make_clob_client
 
-FeedField = pm.signer_client.FeedField
-
 _API_ERRORS = (
     RequestRejectedError,
     RateLimitError,
@@ -139,7 +137,7 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
                     "submission outcome may be ambiguous; reconcile before retrying"
                 )
                 pm.print_json(error)
-                raise SystemExit(1) from e  # placement uncertain: no card
+                raise SystemExit(1) from e
             pm.print_json(error)
             raise NotPlaced(1) from e
         client = make_clob_client(cs, dw)  # re-derives creds
@@ -162,19 +160,13 @@ def _post(client, order, token_id: str):
     try:
         response = client.post_order(order)
     except (TransportError, UnexpectedResponseError) as e:
-        raise SystemExit(  # placement uncertain: no card
-            _UNCERTAIN.format(e, token_id)
-        ) from e
+        raise SystemExit(_UNCERTAIN.format(e, token_id)) from e
     except RequestRejectedError as e:
         if e.status >= 500 or e.status == 408:  # a timeout may have placed it
-            raise SystemExit(  # placement uncertain: no card
-                _UNCERTAIN.format(e, token_id)
-            ) from e
+            raise SystemExit(_UNCERTAIN.format(e, token_id)) from e
         raise
     if not response.ok and response.code not in _REFUSED_CODES:
-        raise SystemExit(  # placement uncertain: no card
-            _UNCERTAIN.format(response.message, token_id)
-        )
+        raise SystemExit(_UNCERTAIN.format(response.message, token_id))
     return response
 
 
@@ -223,7 +215,7 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
 def _reported(
     cs: pm.ConnectSigner,
     title: str,
-    fields_of: t.Callable[[t.Any], list[FeedField]],
+    fields_of: t.Callable[[t.Any], list[pm.FeedField]],
     op: t.Callable,
 ) -> None:
     """Place one market order and report a fill or a sure failure as its card; nothing else."""
@@ -240,7 +232,6 @@ def _reported(
         except NotPlaced:
             action.report(title, fields_of(None), NOT_PLACED)
             raise
-        # any other exit may have placed the order: no card rather than a wrong one
         response = placed[-1] if placed else None
         if getattr(response, "status", None) == "matched":
             action.report(title, fields_of(response))
@@ -299,10 +290,10 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
         )
         return _post_buy_with_recovery_hint(client, cs, token_id, order)
 
-    def fields(response: t.Any) -> list[FeedField]:
+    def fields(response: t.Any) -> list[pm.FeedField]:
         spent = usd if response is None else response.making_amount
         return [
-            *pm.market_fields(token_id=token_id),
+            *pm.market_fields_for_token(token_id),
             {"label": "Amount", "value": f"{spent:,.2f} pUSD"},
         ]
 
@@ -346,14 +337,14 @@ def cmd_sell(
         )
         return _post(client, order, token_id)
 
-    def fields(response: t.Any) -> list[FeedField]:
+    def fields(response: t.Any) -> list[pm.FeedField]:
         amount = (
             f"{shares:,.2f} shares"
             if response is None
             else f"{response.taking_amount:,.2f} pUSD"  # what the close received
         )
         return [
-            pm.market_fields(token_id=token_id)[0],
+            pm.market_fields_for_token(token_id)[0],
             {"label": "Amount", "value": amount},
         ]
 

@@ -139,8 +139,8 @@ def test_order_commands_proceed_on_a_v1_market(monkeypatch, trade, command) -> N
     monkeypatch.setattr(trade, "_run_client", lambda *a, **k: runs.append(k))
 
     _COMMANDS[command](trade)
-    # the first lookup is the guard; a trade's card may look the market up again
-    assert lookups[0] == {"clob_token_ids": TOKEN_ID}
+    # the guard's one lookup: nothing is placed, so no card looks it up again
+    assert lookups == [{"clob_token_ids": TOKEN_ID}]
     assert len(runs) == 1
     # only the quote, which places nothing, may retry after an auth failure
     assert runs[0].get("retry_auth", True) is (command == "quote")
