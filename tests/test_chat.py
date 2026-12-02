@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from mech_client import is_chat_prompt
-from web3.exceptions import Web3RPCError
+from web3.exceptions import ContractCustomError, Web3RPCError
 
 from connect import chat as chat_module
 from connect import pearl_actions
@@ -66,7 +66,7 @@ from connect.mech_types import (
 )
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
-from connect.signer_errors import TopUpBudgetSpent
+from connect.signer_errors import TopUpBudgetSpent, send_failure
 from connect.wallet_value import Holding
 from connect.workspace import MAX_PROMPT_CHARS
 
@@ -624,8 +624,6 @@ def test_the_system_prompt_forbids_figures_and_actions() -> None:
             ),
             True,
         ),
-        # OpenZeppelin 5's custom error, decoded by name
-        (SignerError("send failed: ERC20InsufficientBalance(0x1, 0, 5)"), True),
         (SignerError("send failed"), False),
         (SignerError("rule 'over-cap': past the cap"), False),
     ],
@@ -636,6 +634,16 @@ def test_only_a_shortfall_is_a_top_up_the_wallet_cannot_pay(
     """402 is for a balance too small, never a cap refusal or an RPC failure."""
     refused = not_bought(cause, "x", posted=True, note="")
     assert isinstance(refused, MechTopUpFailed) is shortfall
+
+
+def test_openzeppelin_5_s_raw_shortfall_revert_is_a_shortfall() -> None:
+    """web3 raises ERC20InsufficientBalance by its selector, as the signer words it."""
+    data = "0xE450D38C" + "00" * 96
+    revert = ContractCustomError(data, data=data)
+    error = SignerError(send_failure(revert, broadcasting=False))
+    error.__cause__ = revert
+    assert str(error).startswith("send failed: execution reverted: 0xE450D38C")
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
 
 
 def test_a_shortfall_named_only_by_the_cause_is_found() -> None:
@@ -805,6 +813,28 @@ def test_the_chat_spends_at_most_its_daily_budget(
     refused = say(client, "again", "c2")
     assert (refused.status_code, refused.json()["error"]) == (502, LIMITED.words)
     assert len(fake_mech.requests) == 1
+
+
+def test_the_chat_stays_busy_until_the_exchange_is_written(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second message meanwhile would read a proposal this answer replaces."""
+    state = client.app.state  # type: ignore[attr-defined]
+    agent, write = state.chat, state.feed.exchange
+    claimed: list[bool] = []
+
+    def exchange(*args: t.Any, **kwargs: t.Any) -> t.Any:
+        claimed.append(agent.begin())
+        if claimed[-1]:
+            agent.end()
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(state.feed, "exchange", exchange)
+    fake_mech.answers.append(answer("hi"))
+    assert say(client, "hi").status_code == 200
+    assert claimed == [False]
+    assert agent.begin()
+    agent.end()
 
 
 def test_a_spent_top_up_budget_answers_the_daily_limit(

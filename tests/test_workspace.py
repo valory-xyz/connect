@@ -555,13 +555,16 @@ def test_a_prompt_is_typed_into_every_deep_link_it_falls_back_to(
     monkeypatch.setattr(workspace, "_open_url", refuse)
     monkeypatch.setattr(workspace, "_resolves", lambda command: True)
     monkeypatch.setattr(workspace, "_open_terminal", terminal)
-    request = "Buy 10 USDG of TSLA"
+    # each of & # = ? would cut the request short or add a parameter, unquoted
+    request = "Buy 10 USDG of TSLA & hold #1 if x=y? path/a"
     opened = agent_workspace.open_session(fallback=True, prompt=request)
     assert opened == "codex_cli"
     assert commands == ["codex"]
+    keys = [set(parse_qs(urlparse(url).query)) for url in tried]
+    assert keys == [{"cwd", "q"}, {"path", "prompt", "mode"}, {"folder", "q"}]
     for url in tried:
         query = parse_qs(urlparse(url).query)
-        assert request in (query.get("q") or query["prompt"])
+        assert (query.get("q") or query["prompt"]) == [request]
 
 
 def codex_config(store_path: Path) -> dict:

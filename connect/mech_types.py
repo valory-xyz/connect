@@ -431,9 +431,10 @@ def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechE
     )
 
 
-# how a balance too small for a send reads, from the node, the token or a tracker
+# how a balance too small for a send reads, from the node, the token or a tracker;
+# e450d38c is OpenZeppelin 5's ERC20InsufficientBalance, which web3 leaves raw
 _SHORTFALL = re.compile(
-    r"insufficient (funds|balance)|exceeds balance|InsufficientBalance", re.IGNORECASE
+    r"insufficient (funds|balance)|exceeds balance|0xe450d38c", re.IGNORECASE
 )
 
 

@@ -508,6 +508,27 @@ class TestHeaderFigures:
                 assert _wait_for(performance.exists)
                 assert _wait_for(lambda: "header figures" in caplog.text)
 
+    def test_the_lifespan_runs_the_real_figures_refresh(  # pylint: disable=too-many-arguments
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The task seeds the app's own count and values the app's own valuer."""
+        monkeypatch.setattr(app_module, "FIGURES_REFRESH_SECONDS", 0.01)
+        monkeypatch.setattr(wallet_module, "safe_nonce", lambda w3, safe: 7)
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        refreshed: list[int] = []
+        monkeypatch.setattr(app.state.valuer, "refresh", lambda: refreshed.append(1))
+        with caplog.at_level(logging.ERROR, logger="agent"):
+            with TestClient(app, base_url="http://127.0.0.1:8716"):
+                assert _wait_for(lambda: app.state.feed.count.value == 7)
+                assert _wait_for(lambda: bool(refreshed))
+        assert "header figures" not in caplog.text
+
     def test_the_count_is_seeded_from_every_safe_s_nonce(
         self,
         test_signer: Signer,
