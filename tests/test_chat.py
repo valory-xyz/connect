@@ -20,6 +20,7 @@
 """Tests for the Pearl chat and the skills' trade reports."""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import threading
@@ -72,6 +73,7 @@ from connect.mech_types import (
     top_up_failure,
 )
 from connect.server import chat_routes
+from connect.settings import HARNESS_OCB_CLI
 from connect.signer import Signer, SignerError
 from connect.signer_errors import SendUnknown, TopUpBudgetSpent, send_failure
 from connect.wallet_value import Holding
@@ -449,6 +451,37 @@ def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
         "not_opened",
         "OCB has no confirmed chat mech on this instance's chain",
     )
+
+
+def test_a_handoff_to_ocb_with_no_chat_mech_is_a_launch_that_did_not_happen(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: Path,
+) -> None:
+    """The real launcher's HarnessUnusable, not a stub's: answered not_opened and audited."""
+    fake_mech.answers.append(
+        answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
+    )
+    say(client, "Start a session to buy 10 USDG of TSLA")
+    store = client.app.state.settings_store  # type: ignore[attr-defined]
+    saved = store.load()
+    monkeypatch.setattr(
+        store, "load", lambda: dataclasses.replace(saved, harness=HARNESS_OCB_CLI)
+    )
+    monkeypatch.setattr(store, "_unavailable", lambda harness: None)
+    agent_workspace = client.app.state.workspace  # type: ignore[attr-defined]
+    monkeypatch.setattr(agent_workspace, "ensure", lambda: True)
+    monkeypatch.setattr(agent_workspace, "_ocb_mech", None)
+
+    response = say(client, "yes", "c2")
+
+    assert response.status_code == 200
+    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    (failed,) = [
+        e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
+    ]
+    assert "no confirmed chat mech" in failed["error"]
 
 
 def test_a_handoff_to_an_unavailable_harness_is_refused_by_the_settings_store(

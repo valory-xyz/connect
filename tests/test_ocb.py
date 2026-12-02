@@ -367,7 +367,7 @@ def test_ocb_is_never_launched_or_installed_without_a_mech(store_path: Path) -> 
         store_path, "tok", None, store_path.parent, record_key=RECORD_KEY
     )  # nosec B106
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
-    with pytest.raises(ValueError, match="chat mech"):
+    with pytest.raises(HarnessUnusable, match="chat mech"):
         agent_workspace.open_session(HARNESS_OCB_CLI)
 
 
