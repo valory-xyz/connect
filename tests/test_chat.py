@@ -1269,27 +1269,43 @@ def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
     )
 
 
-def test_a_long_hand_off_request_is_cut_to_what_a_deep_link_holds() -> None:
-    """Cut, never refused at confirm time."""
-    prompt = "x" * (MAX_PROMPT_CHARS + 5)
+@pytest.mark.parametrize(
+    ("prompt", "proposed"),
+    [
+        ("  fix the tests  ", "fix the tests"),
+        ("x" * MAX_PROMPT_CHARS, "x" * MAX_PROMPT_CHARS),
+        ("x" * (MAX_PROMPT_CHARS + 1), None),  # never cut where the user can't see
+        ("   ", None),
+    ],
+    ids=["stripped", "at-the-limit", "over-the-limit", "blank"],
+)
+def test_a_hand_off_request_is_the_one_a_session_would_type(
+    prompt: str, proposed: str | None
+) -> None:
+    """The proposal goes through workspace.typed_prompt, as POST /session does."""
     reply = parse_completion(
         json.dumps(
             {"reply": "Ok", "action": {"type": "open_session", "prompt": prompt}}
         )
     )
-    assert reply.proposal == SessionProposal("x" * MAX_PROMPT_CHARS)
+    assert reply.proposal == (proposed and SessionProposal(proposed))
 
 
-def test_an_unusable_action_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    """The user's "yes" would otherwise go nowhere with no trace."""
-    parse_completion(
-        json.dumps(
-            {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": -2}}
-        )
-    )
-    parse_completion(json.dumps({"reply": "Ok", "action": {"type": "transfer"}}))
-    assert "unusable minutes_per_run" in caplog.text
-    assert "unusable action of type 'transfer'" in caplog.text
+def test_an_unusable_action_is_logged_without_the_model_s_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The user's "yes" would otherwise go nowhere with no trace; the model's values stay out."""
+    secret = "s3cr3t" * 500
+    for action in (
+        {"type": "minutes_per_run", "minutes": secret},
+        {"type": "open_session", "prompt": secret},
+        {"type": secret},
+    ):
+        parse_completion(json.dumps({"reply": "Ok", "action": action}))
+    assert "unusable minutes per run (a str)" in caplog.text
+    assert "a session with an unusable prompt" in caplog.text
+    assert "unknown action (a str)" in caplog.text
+    assert "s3cr3t" not in caplog.text
 
 
 def test_the_wallet_context_holds_amounts_only(

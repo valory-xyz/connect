@@ -47,7 +47,7 @@ from connect.pearl_actions import (
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
 from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_chain
-from connect.workspace import DEEP_LINKS, MAX_PROMPT_CHARS
+from connect.workspace import DEEP_LINKS, typed_prompt
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from connect.mech import MechService
@@ -224,19 +224,26 @@ def _proposal(action: t.Any) -> Proposal | None:
     """Return a well-formed action as a proposal; a malformed one proposes nothing."""
     if not isinstance(action, dict):
         return None
+    # the model's values are logged by type only, never their text
     kind = action.get("type")
     if kind == MINUTES_PER_RUN:
         try:
             return MinutesProposal(check_target(action.get("minutes")))
-        except ValueError as e:
-            logger.warning("model proposed an unusable %s: %s", kind, e)
+        except ValueError:
+            minutes = type(action.get("minutes")).__name__
+            logger.warning("model proposed unusable minutes per run (a %s)", minutes)
             return None
-    prompt = action.get("prompt")
-    if kind == OPEN_SESSION and isinstance(prompt, str):
-        prompt = prompt.strip()[:MAX_PROMPT_CHARS]
-        if prompt:
-            return SessionProposal(prompt)
-    logger.warning("model proposed an unusable action of type %r", kind)
+    if kind == OPEN_SESSION:
+        prompt = action.get("prompt")
+        try:
+            typed = typed_prompt(prompt) if isinstance(prompt, str) else None
+        except ValueError:
+            typed = None
+        if typed:
+            return SessionProposal(typed)
+        logger.warning("model proposed a session with an unusable prompt")
+        return None
+    logger.warning("model proposed an unknown action (a %s)", type(kind).__name__)
     return None
 
 
