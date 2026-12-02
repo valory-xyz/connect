@@ -128,10 +128,11 @@ class LifetimeCount:
         self._lock = threading.Lock()
         self._through = 0  # the highest feed id the seed's floor read
         self._state = self._load(self._path)
-        if self._state is None and self._path.exists():
+        if self._state is None and (self._path.exists() or self._backup.exists()):
+            # a backup beside no file is a count lost since its save: never lower
             self._state = self._load(self._backup)
             logger.error(
-                "%s is damaged; %s",
+                "%s is damaged or missing; %s",
                 self._path.name,
                 (
                     "its backup holds the count"
@@ -229,6 +230,8 @@ class Feed:
         self._count = count
         self._lock = threading.Lock()
         self._seen: OrderedDict[str, None] = OrderedDict()
+        # False until the file's keys are read: a keyed card is refused till then
+        self._keys_read = False
         self._next_id = self._scan() + 1
 
     def counted(self) -> Counted:
@@ -264,17 +267,26 @@ class Feed:
         return self._count
 
     def _scan(self) -> int:
-        """Return the highest id written, remembering the newest action keys."""
-        last = 0
+        """Return the highest id written, else the clock's seconds, above any."""
         try:
-            for entry in self._entries():
-                last = max(last, entry["id"])
-                if isinstance(entry.get(KEY_FIELD), str):
-                    self._remember(entry[KEY_FIELD])
+            return self._read_keys()
         except OSError:
-            # ids from the clock's seconds stay above any id this file holds
-            logger.exception("could not read %s; ids start from the clock", FEED_FILE)
-            last = int(time.time())
+            logger.exception(
+                "could not read %s; ids start from the clock, and a keyed card "
+                "is refused until the file can be read",
+                FEED_FILE,
+            )
+            return int(time.time())
+
+    def _read_keys(self) -> int:
+        """Remember the file's newest action keys; return its highest id; OSError if unreadable."""
+        last = 0
+        self._seen.clear()
+        for entry in self._entries():
+            last = max(last, entry["id"])
+            if isinstance(entry.get(KEY_FIELD), str):
+                self._remember(entry[KEY_FIELD])
+        self._keys_read = True
         return last
 
     def _append(self, *entries: dict) -> None:
@@ -311,6 +323,14 @@ class Feed:
             logger.error("could not write to %s", FEED_FILE, exc_info=failed)
             raise FeedWriteError(f"could not write to {FEED_FILE}") from failed
 
+    def _retry_keys(self) -> None:
+        """Read the keys a failed start-up scan missed; FeedWriteError while unreadable."""
+        try:
+            self._next_id = max(self._next_id, self._read_keys() + 1)
+        except OSError as e:
+            logger.exception("could not read %s to drop a repeated card", FEED_FILE)
+            raise FeedWriteError(f"could not read {FEED_FILE}") from e
+
     def _remember(self, key: str) -> None:
         self._seen[key] = None
         self._seen.move_to_end(key)
@@ -341,6 +361,8 @@ class Feed:
         if problems:
             raise ValueError(problems[0])
         with self._lock:
+            if key is not None and not self._keys_read:
+                self._retry_keys()
             if key is not None and key in self._seen:
                 return None
             if failure is None:
@@ -377,8 +399,8 @@ class Feed:
             logger.warning(
                 "the %r card (key %s) was not written to %s", title, key, FEED_FILE
             )
-        except ValueError as e:  # a server card built wrong: Connect's own bug
-            logger.error("the %r card (key %s) was refused: %s", title, key, e)
+        except ValueError:  # a server card built wrong: Connect's own bug
+            logger.exception("the %r card (key %s) was refused", title, key)
         return None
 
     def exchange(

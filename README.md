@@ -211,9 +211,12 @@ restarts. A card is `{id, ts, kind: "event", title, fields: [{label, value,
 url?}]}`, values display-ready; a chat line is `{id, ts, kind: "message",
 role, text, client_id}`. The feed starts empty when an instance first runs a
 Connect that writes it: nothing older is backfilled, and a Connect with no
-file shows an empty feed. A card written under an action key carries it as
-`action_key`, which the server reads back at start, so a repeated report is
-dropped across a restart too.
+file shows an empty feed. A keyed card (a skill's trade under its `action_id`,
+a Sent funds card under its transaction, an off-chain request under its mech
+request) carries its key as `card_key`, which the server reads back at start,
+so a repeat is dropped across a restart too; while the file cannot be read
+back, a keyed card is refused (`POST /feed-event` answers 503) rather than
+risk a second one.
 
 | Card | Written by | Fields |
 |---|---|---|
@@ -250,8 +253,8 @@ failed read or price keeps the last value: so does a Stock Token balance read
 for only some holders, while one read for no holder is left out and logged.
 Both are refreshed on their own task every `FIGURES_REFRESH_SECONDS`, one
 refresh at a time, so a slow RPC never holds
-back the file's own rewrite. A damaged `transactions.json` is read from its
-backup (`transactions.json.bak`); without one the count is re-seeded no
+back the file's own rewrite. A damaged or missing `transactions.json` is read
+from its backup (`transactions.json.bak`); without one the count is re-seeded no
 lower than the feed's own successful trade and transfer cards.
 
 ## Pearl chat

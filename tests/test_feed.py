@@ -125,6 +125,29 @@ def test_an_unreadable_feed_starts_ids_from_the_clock(
     assert feed._next_id == 1_000_001  # pylint: disable=protected-access
 
 
+def test_a_keyed_card_waits_for_the_keys_a_failed_scan_missed(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repeat is still dropped after a start-up read failed: never a second card."""
+    count = seeded(store_path, nonce=3)
+    Feed(store_path, count).event(TITLE_BOUGHT, AMOUNT, key="a1")
+    entries = Feed._entries  # pylint: disable=protected-access
+
+    def unreadable(_feed: Feed) -> t.Iterator[dict]:
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(Feed, "_entries", unreadable)
+    feed = Feed(store_path, count)
+    with pytest.raises(FeedWriteError):
+        feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
+    assert feed.event(TITLE_BOUGHT, AMOUNT) is not None  # an unkeyed card is written
+    monkeypatch.setattr(Feed, "_entries", entries)
+    assert feed.event(TITLE_BOUGHT, AMOUNT, key="a1") is None
+    assert feed.event(TITLE_BOUGHT, AMOUNT, key="a2") is not None
+    assert len(feed_on_disk(store_path)) == 3
+    assert count.value == 6
+
+
 def test_a_repeated_key_writes_one_card_and_counts_once(store_path: Path) -> None:
     """A skill reporting the same action twice gets one card."""
     count = seeded(store_path, nonce=3)
@@ -245,7 +268,8 @@ def test_a_card_field_pearl_would_not_show_is_refused_on_any_path(
         feed.event(TITLE_SENT, [field])
     with caplog.at_level("ERROR", logger="agent"):
         assert feed.note(TITLE_SENT, [field]) is None  # never raises
-    assert "was refused" in caplog.text
+    (refused,) = [r for r in caplog.records if "was refused" in r.getMessage()]
+    assert refused.exc_info  # where the bad card was built
     assert not (store_path / FEED_FILE).exists()
 
 
@@ -449,6 +473,25 @@ def test_a_damaged_count_file_never_lowers_the_count(
     assert count.value is None
     count.seed(lambda: 10, floor=lambda: Counted(45, 45))
     assert count.value == 45
+
+
+def test_a_fresh_store_logs_no_damaged_count(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No transactions.json yet is a store not seeded, not a damaged one."""
+    with caplog.at_level("ERROR", logger="agent"):
+        assert LifetimeCount(store_path).value is None
+    assert "damaged" not in caplog.text
+
+
+def test_a_lost_count_file_reads_its_backup(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only the backup left: the count it holds, never a lower re-seed."""
+    LifetimeCount(store_path).seed(lambda: 50, floor=NO_CARDS)
+    (store_path / LIFETIME_COUNT_FILE).unlink()
+    assert LifetimeCount(store_path).value == 50
+    assert "missing" in caplog.text
 
 
 def test_the_feed_counts_its_successful_trade_and_transfer_cards(
