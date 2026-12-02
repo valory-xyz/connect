@@ -781,6 +781,41 @@ def test_a_replay_of_an_answered_request_writes_nothing(
     assert len(feed_on_disk(store_path)) == 1
 
 
+def test_a_replay_with_no_request_id_writes_nothing(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """With no id to key the answer by, a replay cannot tell it was carded."""
+    sent = {"chain": "testchain", "completion": "Yes"}
+    for report in (sent, {**sent, "replayed": True}):
+        cards.track_offchain_request(
+            tool="prediction",
+            chain="testchain",
+            mech=None,
+            request=functools.partial(dict, report),
+        )
+    assert len(feed_on_disk(store_path)) == 1
+
+
+def test_an_unwaited_token_transfer_reads_its_token_on_the_watcher(
+    app_config: AppConfig, test_signer: Signer, fake_w3: FakeW3
+) -> None:
+    """The caller's thread never waits on the token's own reads."""
+    contracts: list[str] = []
+    fake_w3.eth.contract = (  # type: ignore[attr-defined]
+        lambda address, abi: contracts.append(address) or Token()
+    )
+    idle = feed_cards(app_config, test_signer)  # its watcher never runs
+    idle.track_transfer(
+        "testchain",
+        TOKEN,
+        0,
+        transfer_calldata(RECIPIENT, 10**6),
+        action_id=None,
+        send=sends({"tx_hash": TX, "status": "pending"}),
+    )
+    assert not contracts
+
+
 def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
     cards: FeedCards, store_path: Path
 ) -> None:
