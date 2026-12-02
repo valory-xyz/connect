@@ -30,6 +30,7 @@ answered from a table, and the signer's own HTTP surface is stubbed.
 # as bundled assets, not an installed package), which mypy cannot follow.
 # mypy: ignore-errors
 
+import ast
 import http.client
 import io
 import json
@@ -73,6 +74,7 @@ from connect.feed import (  # noqa: E402
     FIELD_LABEL_CHARS,
     FIELD_URL_CHARS,
     FIELD_VALUE_CHARS,
+    TRADE_TITLES,
     UNKNOWN_FAILURE,
 )
 from connect.server.chat_routes import FeedEventFieldBody, FeedEventReport  # noqa: E402
@@ -784,6 +786,30 @@ def test_the_client_s_limits_are_the_server_s() -> None:
     assert reason == signer_client.REASON_LIMIT == FIELD_VALUE_CHARS
     assert shape["properties"]["fields"]["maxItems"] == signer_client.FIELDS_LIMIT
     assert signer_client.UNKNOWN_REASON == UNKNOWN_FAILURE
+
+
+def _titles(script: Path) -> set[str]:
+    """Return the `TITLE_*` strings a skill script assigns, read without importing it."""
+    tree = ast.parse(script.read_text(encoding="utf-8"))
+    return {
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id.startswith("TITLE_")
+            for target in node.targets
+        )
+        and isinstance(node.value, ast.Constant)
+    }
+
+
+def test_the_skills_trade_titles_are_the_server_s() -> None:
+    """A renamed title would have /feed-event refuse every trade card (422)."""
+    skills = _SCRIPTS.parent.parent
+    assert (
+        _titles(skills / "connect-polymarket" / "scripts" / "pm_common.py")
+        | _titles(skills / "connect-stocktokens" / "scripts" / "swap.py")
+    ) == TRADE_TITLES
 
 
 @pytest.mark.parametrize(
