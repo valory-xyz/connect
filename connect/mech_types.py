@@ -97,10 +97,6 @@ class MechTopUpShortfall(MechRefused):
     """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
 
 
-class MechReplayRefused(MechError):
-    """A request id was refused before anything was sent: in flight, spend-uncertain or reused."""
-
-
 class MechDepositUnknown(MechError):
     """The 402 top-up's deposit was broadcast and never answered: it may have landed.
 

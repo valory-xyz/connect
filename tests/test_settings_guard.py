@@ -112,7 +112,6 @@ from connect.mech_types import (
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
-    MechReplayRefused,
     MechTopUpShortfall,
     Prefunded,
     PricedMech,
@@ -3976,7 +3975,7 @@ class TestMech:
         with pytest.raises(MechError, match="cause is in Connect's log"):
             self._job(mech_service, "job-7")
         patched_mech.raises = None
-        with pytest.raises(MechReplayRefused, match="cannot tell whether it was paid"):
+        with pytest.raises(MechError, match="cannot tell whether it was paid"):
             self._job(mech_service, "job-7")
         assert len(patched_mech.calls) == 1
         # the operator reconstructs a run of failed retries from the log; an
@@ -4001,7 +4000,7 @@ class TestMech:
         so a stale reply routed to a new market costs real money.
         """
         self._job(mech_service, "job-8", prompt="will it rain")
-        with pytest.raises(MechReplayRefused, match="different prompt, tool, chain"):
+        with pytest.raises(MechError, match="different prompt, tool, chain"):
             self._job(mech_service, "job-8", prompt="will it snow")
         assert len(patched_mech.calls) == 1
         assert [
@@ -4063,7 +4062,7 @@ class TestMech:
         def run() -> None:
             try:
                 done.append(self._job(mech_service, "race"))
-            except MechReplayRefused as e:
+            except MechError as e:
                 refused.append(str(e))
 
         winner = threading.Thread(target=run)

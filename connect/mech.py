@@ -80,7 +80,6 @@ from connect.mech_types import (
     MechError,
     MechNotSent,
     MechRefused,
-    MechReplayRefused,
     MechUnknownRequest,
     PendingDelivery,
     Prefunded,
@@ -386,7 +385,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             entry = self._requests.reserve(request_id)
         except InFlightError:
             self._refused(request_id, "in-flight", "another call holds this id")
-            raise MechReplayRefused(
+            raise MechError(
                 f"mech request '{request_id}' is already in flight; retry shortly"
             ) from None
         try:
@@ -442,7 +441,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """
         if entry.stamp is not None and entry.stamp != stamp:
             self._refused(request_id, "stamp-mismatch", "reused for a different ask")
-            raise MechReplayRefused(
+            raise MechError(
                 f"request id '{request_id}' was already used for a different "
                 "prompt, tool, chain, mech, flow or context; choose a new id "
                 "rather than replaying this one, which would answer the wrong "
@@ -453,7 +452,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             self._refused(
                 request_id, "spend-uncertain", str(payload.get("error") or "")
             )
-            raise MechReplayRefused(
+            raise MechError(
                 f"request '{request_id}' reached the paying call and then "
                 f"failed ({payload.get('error')}), so this server cannot tell "
                 "whether it was paid for. Sending it again risks a second "

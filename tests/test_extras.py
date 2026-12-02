@@ -67,7 +67,6 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechNotSent,
-    MechReplayRefused,
 )
 from connect.run_goal import RunGoal
 from connect.server import receipts
@@ -1425,7 +1424,7 @@ class TestMcpTools:
             {"chain": "testchain", "completion": "42", "payment": 0},
             {"chain": "testchain", "replayed": True},
             MechNotSent("over max_payment"),
-            MechReplayRefused("already in flight"),
+            MechError("already in flight"),
             MechAnswerUnknown("lost", ["1"]),
             MechDepositUnknown("0x" + "ab" * 32),
             MechError("mech request failed: after paying"),  # spend-uncertain
