@@ -888,7 +888,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                     salt=salt,
                     rate=rate,
                 )
-        payload = {"chain": chain, **result}
+        payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)
         if "deliveries" in result:
             payload["delivery_results"] = delivered

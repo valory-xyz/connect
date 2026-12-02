@@ -2762,6 +2762,7 @@ class TestMech:
         # the resolved chain travels with the result, so a caller that omitted
         # it can still tell which chain was paid
         assert result["chain"] == "testchain"
+        assert result["mech"] == OTHER  # the mech paid, for the feed's card
         assert result["tx_hash"] == patched_mech.result["tx_hash"]
         assert result["delivery_results"] == {"ab": {"answer": "42"}}
         call = patched_mech.calls[0]

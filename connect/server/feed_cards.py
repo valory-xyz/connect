@@ -257,7 +257,10 @@ class FeedCards:
                 self.offchain_request_failed(mech, str(e))
             raise
         if carded and not report.get("replayed"):
-            self.offchain_request(report.get("chain") or chain, mech, report)
+            # the mech the server picked and paid, when the session named none
+            self.offchain_request(
+                report.get("chain") or chain, report.get("mech") or mech, report
+            )
         return report
 
     def offchain_request(
@@ -265,7 +268,7 @@ class FeedCards:
     ) -> None:
         """Card a session's mech request from the report it was answered with."""
         fields: list[FeedEventField] = [
-            {"label": "Agent", "value": short_address(mech) if mech else "Any"},
+            _agent(mech),
             {"label": "Answer", "value": _answer(report)},
             {"label": "Paid", "value": self._paid(chain, report)},
         ]
@@ -290,10 +293,13 @@ class FeedCards:
 
     def offchain_request_failed(self, mech: str | None, reason: str) -> None:
         """Card a session's mech request that failed."""
-        fields: list[FeedEventField] = [
-            {"label": "Agent", "value": short_address(mech) if mech else "Any"}
-        ]
+        fields: list[FeedEventField] = [_agent(mech)]
         self._feed.note(TITLE_OFFCHAIN, fields, failure=reason[:MAX_CARD_TEXT_CHARS])
+
+
+def _agent(mech: str | None) -> FeedEventField:
+    """Name the mech; "Any" only when a failure left none resolved."""
+    return {"label": "Agent", "value": short_address(mech) if mech else "Any"}
 
 
 def _transfer(to: str, amount: str) -> list[FeedEventField]:
@@ -320,6 +326,8 @@ def _result_text(delivered: t.Any) -> str | None:
         try:
             decoded = json.loads(delivered)
         except (ValueError, RecursionError):
+            return delivered.strip() or None
+        if not isinstance(decoded, dict):  # a JSON scalar is the answer's text
             return delivered.strip() or None
         delivered = decoded
     if isinstance(delivered, dict):

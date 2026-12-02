@@ -371,6 +371,9 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0.00 USDG",
         ),
         ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
+        # a JSON scalar is the answer, not a missing one
+        ({"delivery_results": {"1": "42"}}, "42", "0 base units"),
+        ({"delivery_results": {"1": '"Yes"'}}, '"Yes"', "0 base units"),
     ],
 )
 def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disable=too-many-arguments
@@ -562,6 +565,20 @@ def test_an_unreadable_token_logs_no_rpc_url(
     )
     assert "could not read token" in caplog.text
     assert SECRET not in caplog.text
+
+
+def test_a_request_with_no_mech_named_shows_the_mech_paid(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The server picked and paid a mech: the card names it, not "Any"."""
+    cards.track_offchain_request(
+        tool="prediction",
+        chain="testchain",
+        mech=None,
+        request=lambda: {"chain": "testchain", "mech": RECIPIENT, "completion": "hi"},
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
 
 
 def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) -> None:
