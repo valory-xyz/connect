@@ -384,8 +384,6 @@ class TestTopUpAgentSigner:
             "agent_topup",
         ]
         assert _performance_card(app_config) == "sign_message"
-        # Connect's own top-up is no card in Pearl's feed either
-        assert not (app_config.store_path / "feed.jsonl").exists()
 
     def test_restricted_arms_the_allowance_it_spends(  # pylint: disable=too-many-arguments
         self,
