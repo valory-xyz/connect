@@ -597,6 +597,9 @@ def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
         )
     ]
 
+    assert client.report_action("t3", "Sold a Stock Token", [], "")
+    assert (posted[-1]["failed"], posted[-1]["reason"]) == (True, "unknown")
+
     def down(path: str, payload: dict) -> dict:
         raise ConnectionError("refused")
 
