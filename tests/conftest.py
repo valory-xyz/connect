@@ -679,7 +679,7 @@ def make_app(
             # rather than reaching into the app's state to fake a flag
             workspace=Workspace(config.store_path, token, record_key=b"k" * 32),
             feed=Feed(config.store_path, LifetimeCount(config.store_path)),
-            valuer=WalletValuer(config, signer, fetch=_no_prices),
+            valuer=WalletValuer(config, signer, fetch=no_prices),
             chat=ChatAgent(None),
         )
 
@@ -718,8 +718,8 @@ def feed_cards(config: AppConfig, signer: Signer, watch: bool = False) -> FeedCa
     return FeedCards(Feed(store, LifetimeCount(store)), signer, watcher)
 
 
-def _no_prices(url: str, params: dict | None = None) -> t.Any:
-    """Price APIs are never reached from unit tests."""
+def no_prices(url: str, params: dict | None = None) -> t.Any:
+    """Price APIs are never reached from tests."""
     raise ConnectionError(f"no network in tests: {url}")
 
 

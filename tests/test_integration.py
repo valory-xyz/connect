@@ -74,7 +74,7 @@ from connect.signer import Signer
 from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
-from tests.conftest import TEST_PASSWORD, audit_entries, audit_kinds
+from tests.conftest import TEST_PASSWORD, audit_entries, audit_kinds, no_prices
 from tests.forks import AnvilFork, json_rpc
 
 RPC_ENV = "GNOSIS_RPC"
@@ -187,7 +187,7 @@ def _fork_app(
         mech=MechService(signer, config, activity, guard),
         workspace=Workspace(store_path, token, record_key=b"k" * 32),
         feed=Feed(store_path, LifetimeCount(store_path)),
-        valuer=WalletValuer(config, signer),
+        valuer=WalletValuer(config, signer, fetch=no_prices),
         chat=ChatAgent(None),
     )
 
