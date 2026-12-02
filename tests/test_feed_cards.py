@@ -801,9 +801,12 @@ def test_an_unwaited_token_transfer_reads_its_token_on_the_watcher(
 ) -> None:
     """The caller's thread never waits on the token's own reads."""
     contracts: list[str] = []
-    fake_w3.eth.contract = (  # type: ignore[attr-defined]
-        lambda address, abi: contracts.append(address) or Token()
-    )
+
+    def contract(address: str, abi: t.Any) -> Token:
+        contracts.append(address)
+        return Token()
+
+    fake_w3.eth.contract = contract  # type: ignore[attr-defined]
     idle = feed_cards(app_config, test_signer)  # its watcher never runs
     idle.track_transfer(
         "testchain",

@@ -252,7 +252,7 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     # 0.01 + 0.03 ETH at $2000, plus 7 + 3 USDC
     assert valuer.usd == Decimal("90")
     assert valuer.figure() == "$90.00"
-    assert {(h.symbol, h.amount) for h in valuer.holdings()} == {
+    assert {(h.symbol, h.amount) for h in valuer.holdings() or []} == {
         ("ETH", Decimal("0.04")),
         ("USDC", Decimal("10")),
     }
@@ -343,7 +343,7 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     valuer.refresh()
     # 2 tokens per holder, two holders, at 100 x 1.5
     assert valuer.usd == Decimal("600")
-    assert [h.symbol for h in valuer.holdings()] == ["ETH", "TSLA"]
+    assert [h.symbol for h in valuer.holdings() or []] == ["ETH", "TSLA"]
     valuer.refresh()  # registry and price come from the cache
     assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 1
 
@@ -575,7 +575,7 @@ def test_a_safe_on_two_chains_is_valued_on_both(
     valuer.refresh()
     # 1 ETH per holder at $2000, and 2 xDAI per holder at $1
     assert valuer.usd == Decimal("4004")
-    assert sorted((h.chain, h.symbol, h.amount) for h in valuer.holdings()) == [
+    assert sorted((h.chain, h.symbol, h.amount) for h in valuer.holdings() or []) == [
         ("base", "ETH", Decimal("2")),
         ("gnosis", "xDAI", Decimal("4")),
     ]

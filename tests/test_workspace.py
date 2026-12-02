@@ -574,9 +574,12 @@ def test_a_session_with_no_request_opens_on_the_first_question(
     """No request, or a blank one, is the opening question in every link tried."""
     agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
     tried: list[str] = []
-    monkeypatch.setattr(
-        workspace, "_open_url", lambda url, _cwd: tried.append(url) and False
-    )
+
+    def refuse(url: str, _cwd: Path) -> bool:
+        tried.append(url)
+        return False
+
+    monkeypatch.setattr(workspace, "_open_url", refuse)
     monkeypatch.setattr(workspace, "_resolves", lambda command: True)
     monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
     agent_workspace.open_session(fallback=True, prompt=prompt)
