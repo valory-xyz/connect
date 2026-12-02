@@ -269,14 +269,14 @@ def _run_plan(
         amount_field,
     ]
     # the approvals and the swap are one trade: one card, and no Sent funds
-    with signer.action("stocktokens") as action_id:
+    with signer.action("stocktokens") as action:
         try:
             evm.send_calls(w3, signer, plan["calls"])
         except evm.SendError as exc:
             if exc.inert:  # surely refused or reverted; anything else may have landed
-                signer.report_action(action_id, title, fields, _failure_reason(exc))
+                action.report(title, fields, _failure_reason(exc))
             raise
-        signer.report_action(action_id, title, fields)
+        action.report(title, fields)
     return 0
 
 

@@ -85,11 +85,11 @@ class _Signer:
     @contextlib.contextmanager
     def action(self, prefix: str):
         """Scope an action as the signer client does."""
-        self.action_id = f"{prefix}-1"
+        outer, self.action_id = self.action_id, f"{prefix}-1"
         try:
-            yield self.action_id
+            yield pm.signer_client.Action(self.action_id, self)
         finally:
-            self.action_id = None
+            self.action_id = outer
 
     def report_action(self, *args, **kwargs) -> bool:
         """Record one card."""

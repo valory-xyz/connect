@@ -4663,11 +4663,11 @@ class _SafeChain:
     @contextlib.contextmanager
     def action(self, prefix):
         """Scope an action as the signer client does."""
-        self.action_id = f"{prefix}-1"
+        outer, self.action_id = self.action_id, f"{prefix}-1"
         try:
-            yield self.action_id
+            yield pm.signer_client.Action(self.action_id, self)
         finally:
-            self.action_id = None
+            self.action_id = outer
 
     def report_action(self, action_id, title, fields, failure=None):
         """Record a trade card the server would take."""
@@ -5186,7 +5186,11 @@ def test_funds_moves_carry_an_action_so_they_make_no_sent_funds_card(
 
 @pytest.mark.parametrize(
     ("status", "reports"),
-    [(1, [(False, None)]), (0, [(True, "The redemption reverted on chain.")]), (None, [])],
+    [
+        (1, [(False, None)]),
+        (0, [(True, "The redemption reverted on chain.")]),
+        (None, []),
+    ],
 )
 def test_a_redemption_reports_only_what_its_receipt_says(
     monkeypatch, status, reports

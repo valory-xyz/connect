@@ -60,6 +60,7 @@ import evm  # noqa: E402  pylint: disable=wrong-import-position
 import permit  # noqa: E402  pylint: disable=wrong-import-position
 import pools  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
+import signer_client  # noqa: E402  pylint: disable=wrong-import-position
 import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
 import swap  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
@@ -1253,11 +1254,11 @@ class _FakeSigner:
     @contextlib.contextmanager
     def action(self, prefix: str) -> t.Iterator[str]:
         """Scope an action as the signer client does."""
-        self.action_id = f"{prefix}-1"
+        outer, self.action_id = self.action_id, f"{prefix}-1"
         try:
-            yield self.action_id
+            yield signer_client.Action(self.action_id, self)
         finally:
-            self.action_id = None
+            self.action_id = outer
 
     def report_action(
         self,

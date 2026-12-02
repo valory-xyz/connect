@@ -205,10 +205,28 @@ def _clipped(field: FeedField) -> FeedField:
     return clipped
 
 
+class Action(t.NamedTuple):
+    """One action's id, and its card reported under that id alone."""
+
+    id: str
+    client: "SignerClient"
+
+    def report(
+        self, title: str, fields: list[FeedField], failure: str | None = None
+    ) -> bool:
+        """Report this action's card; see SignerClient.report_action."""
+        return self.client.report_action(self.id, title, fields, failure)
+
+
 class SignerClient:
     """SignerClient."""
 
-    action_id: str | None = None
+    _action_id: str | None = None
+
+    @property
+    def action_id(self) -> str | None:
+        """The id the sends carry, inside an `action()` scope."""
+        return self._action_id
 
     def __init__(self, base_url: str, token: str, chain: str) -> None:
         """Initialize."""
@@ -284,13 +302,16 @@ class SignerClient:
         ) from last_error
 
     @contextlib.contextmanager
-    def action(self, prefix: str) -> t.Iterator[str]:
-        """Scope one action: sends inside carry the yielded id, so they make no Sent funds card."""
-        self.action_id = f"{prefix}-{uuid.uuid4()}"
+    def action(self, prefix: str) -> t.Iterator[Action]:
+        """Scope one action: sends inside carry its id, so they make no Sent funds card.
+
+        A nested scope restores the outer one's id on exit.
+        """
+        outer, self._action_id = self._action_id, f"{prefix}-{uuid.uuid4()}"
         try:
-            yield self.action_id
+            yield Action(self._action_id, self)
         finally:
-            self.action_id = None
+            self._action_id = outer
 
     def report_action(
         self,

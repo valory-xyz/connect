@@ -156,13 +156,11 @@ def _redeemed(
     amount_fields: list[FeedField],
 ) -> dict:
     """Send one redemption and report its card: done, reverted, or surely not sent."""
-    with cs.action("polymarket-redeem") as action_id:
+    with cs.action("polymarket-redeem") as action:
 
         def report(failure: str | None) -> None:
             market = pm.market_fields(condition_id=condition_id)[0]
-            cs.report_action(
-                action_id, pm.TITLE_REDEEMED, [market, *amount_fields], failure
-            )
+            action.report(pm.TITLE_REDEEMED, [market, *amount_fields], failure)
 
         try:
             # positions are burned for collateral; nothing else may leave the safe
@@ -172,7 +170,11 @@ def _redeemed(
             if reason is not None:  # a possible broadcast gets no card
                 report(reason)
             raise
-        result = {"condition_id": condition_id, "adapter": to, **cs.wait_receipt(tx_hash)}
+        result = {
+            "condition_id": condition_id,
+            "adapter": to,
+            **cs.wait_receipt(tx_hash),
+        }
         if result.get("status") == 1:
             report(None)
         elif result.get("status") == 0:

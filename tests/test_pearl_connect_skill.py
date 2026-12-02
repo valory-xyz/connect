@@ -618,11 +618,25 @@ def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
         lambda path, payload: posted.append(payload) or {"tx_hash": "0x1"},
     )
     client.send_transaction({"to": "0x" + "11" * 20})
-    with client.action("trade") as action_id:
-        client.send_transaction({"to": "0x" + "11" * 20})
+    with client.action("funds") as outer:
+        with client.action("trade") as inner:
+            client.send_transaction({"to": "0x" + "11" * 20})
+        client.send_transaction({"to": "0x" + "11" * 20})  # the outer scope's again
     client.send_transaction({"to": "0x" + "11" * 20})
-    assert action_id.startswith("trade-")
-    assert [p.get("action_id") for p in posted] == [None, action_id, None]
+    assert inner.id.startswith("trade-")
+    assert [p.get("action_id") for p in posted] == [None, inner.id, outer.id, None]
+
+
+def test_an_action_s_card_is_reported_under_its_own_id(monkeypatch) -> None:
+    """The handle reports under the id its sends carried, never a free string."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
+    posted: list = []
+    monkeypatch.setattr(
+        client, "_post", lambda path, payload: posted.append(payload) or {"written": 1}
+    )
+    with client.action("trade") as action:
+        assert action.report("Opened a position", [], "slippage")
+    assert (posted[0]["action_id"], posted[0]["reason"]) == (action.id, "slippage")
 
 
 def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
@@ -634,11 +648,19 @@ def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
 
     def refused(path: str, payload: dict) -> dict:
         posted.append(payload)
-        raise signer_client.SignerRequestError("signer returned HTTP 422: bad")
+        answer = urllib.error.HTTPError(
+            "http://127.0.0.1:8716/feed-event",
+            422,
+            "Unprocessable",
+            Message(),
+            io.BytesIO(b'{"detail": "bad"}'),
+        )
+        signer_client._raise_with_detail(answer)  # pylint: disable=protected-access
 
     monkeypatch.setattr(client, "_post", refused)
     assert client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
     assert "t9" in capsys.readouterr().err
+    assert len(posted) == 1  # only a 503 is sent again
     assert len(posted[0]["reason"]) == 500
     FeedEventReport.model_validate(posted[0])  # what the server takes
 

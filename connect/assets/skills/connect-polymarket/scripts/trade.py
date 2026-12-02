@@ -58,6 +58,8 @@ from polymarket.errors import (
 )
 from remote_signer import clear_cached_creds, make_clob_client
 
+FeedField = pm.signer_client.FeedField
+
 _API_ERRORS = (
     RequestRejectedError,
     RateLimitError,
@@ -102,8 +104,8 @@ NOT_PLACED = "The order was not placed."
 REFUSED = "The order was refused."
 
 
-class Ambiguous(SystemExit):
-    """An exit after which the order may or may not have been placed."""
+class NotPlaced(SystemExit):
+    """An exit that proves the order was not placed; any other exit may have placed it."""
 
 
 def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
@@ -115,14 +117,17 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
     Cached credentials are still cleared so an explicit operator retry starts
     with freshly derived credentials.
     """
-    dw = dw_or_exit(cs)
+    try:
+        dw = dw_or_exit(cs)
+    except SystemExit as e:  # no DepositWallet: nothing could be placed
+        raise NotPlaced(e.code) from e
     client = make_clob_client(cs, dw)
     try:
         result = op(client, dw)
     except _API_ERRORS as e:
         if not _auth_failed(e):
             pm.print_json({"error": str(e)})
-            raise SystemExit(1) from e
+            raise NotPlaced(1) from e
         clear_cached_creds(cs)
         if not retry_auth:
             error = {
@@ -134,9 +139,9 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> None:
                     "submission outcome may be ambiguous; reconcile before retrying"
                 )
                 pm.print_json(error)
-                raise Ambiguous(1) from e
+                raise SystemExit(1) from e  # placement uncertain: no card
             pm.print_json(error)
-            raise SystemExit(1) from e
+            raise NotPlaced(1) from e
         client = make_clob_client(cs, dw)  # re-derives creds
         try:
             result = op(client, dw)
@@ -157,13 +162,19 @@ def _post(client, order, token_id: str):
     try:
         response = client.post_order(order)
     except (TransportError, UnexpectedResponseError) as e:
-        raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
+        raise SystemExit(  # placement uncertain: no card
+            _UNCERTAIN.format(e, token_id)
+        ) from e
     except RequestRejectedError as e:
         if e.status >= 500 or e.status == 408:  # a timeout may have placed it
-            raise Ambiguous(_UNCERTAIN.format(e, token_id)) from e
+            raise SystemExit(  # placement uncertain: no card
+                _UNCERTAIN.format(e, token_id)
+            ) from e
         raise
     if not response.ok and response.code not in _REFUSED_CODES:
-        raise Ambiguous(_UNCERTAIN.format(response.message, token_id))
+        raise SystemExit(  # placement uncertain: no card
+            _UNCERTAIN.format(response.message, token_id)
+        )
     return response
 
 
@@ -197,7 +208,7 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
         raise
     if not response.ok:
         pm.reject_dw_buy_intent(cs, token_id_int)
-        raise SystemExit(response.message)
+        raise NotPlaced(response.message)
     try:
         pm.confirm_dw_buy_intent(cs, token_id_int)
     except Exception as e:  # noqa: BLE001 - post succeeded; retain pending marker
@@ -212,21 +223,10 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
 def _reported(
     cs: pm.ConnectSigner,
     title: str,
-    fields_of: t.Callable[[t.Any], list],
+    fields_of: t.Callable[[t.Any], list[FeedField]],
     op: t.Callable,
 ) -> None:
     """Place one market order and report a fill or a sure failure as its card; nothing else."""
-    with cs.action("polymarket-trade") as action_id:
-        _place_and_report(cs, action_id, title, fields_of, op)
-
-
-def _place_and_report(
-    cs: pm.ConnectSigner,
-    action_id: str,
-    title: str,
-    fields_of: t.Callable[[t.Any], list],
-    op: t.Callable,
-) -> None:
     placed: list = []
 
     def placing(client, dw):
@@ -234,19 +234,19 @@ def _place_and_report(
         placed.append(response)
         return response
 
-    try:
-        _run_client(cs, placing, retry_auth=False)
-    except Ambiguous:
-        raise
-    except SystemExit:
-        cs.report_action(action_id, title, fields_of(None), NOT_PLACED)
-        raise
-    response = placed[-1] if placed else None
-    if getattr(response, "status", None) == "matched":
-        cs.report_action(action_id, title, fields_of(response))
-    elif not getattr(response, "ok", True):
-        cs.report_action(action_id, title, fields_of(None), REFUSED)
-    # live or delayed: accepted, not filled, and may still be killed: no card
+    with cs.action("polymarket-trade") as action:
+        try:
+            _run_client(cs, placing, retry_auth=False)
+        except NotPlaced:
+            action.report(title, fields_of(None), NOT_PLACED)
+            raise
+        # any other exit may have placed the order: no card rather than a wrong one
+        response = placed[-1] if placed else None
+        if getattr(response, "status", None) == "matched":
+            action.report(title, fields_of(response))
+        elif not getattr(response, "ok", True):
+            action.report(title, fields_of(None), REFUSED)
+        # live or delayed: accepted, not filled, and may still be killed: no card
 
 
 def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) -> None:
@@ -263,7 +263,7 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
     def op(client, dw):
         balance = pm.units_to_usd(pm.erc20_balance_of(cs.w3, pm.PUSD, dw))
         if balance <= 0:
-            raise SystemExit(
+            raise NotPlaced(
                 "the DepositWallet holds no pUSD — run `funds.py top-up` first"
             )
         # Preflight with the SDK's own sizing (see pm.MIN_MARKETABLE_USD) so
@@ -271,7 +271,7 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
         try:
             quote = _quote(client, token_id, usd, balance, ot)
             if quote["blocked"]:
-                raise SystemExit(
+                raise NotPlaced(
                     f"a ${usd:.2f} buy against a {balance:.6f} pUSD balance "
                     f"would be rejected: {quote['blocked_reason']}. "
                     "`trade.py quote` shows these numbers without placing "
@@ -285,7 +285,7 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
             pass
         # dust: the SDK would size the order to nothing
         if balance < pm.MIN_MARKETABLE_USD:
-            raise SystemExit(
+            raise NotPlaced(
                 f"a ${usd:.2f} buy against a {balance:.6f} pUSD balance would be "
                 f"rejected: under the CLOB's ${pm.MIN_MARKETABLE_USD:.0f} "
                 "marketable minimum — run `funds.py top-up` first"
@@ -299,7 +299,7 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
         )
         return _post_buy_with_recovery_hint(client, cs, token_id, order)
 
-    def fields(response: t.Any) -> list:
+    def fields(response: t.Any) -> list[FeedField]:
         spent = usd if response is None else response.making_amount
         return [
             *pm.market_fields(token_id=token_id),
@@ -346,7 +346,7 @@ def cmd_sell(
         )
         return _post(client, order, token_id)
 
-    def fields(response: t.Any) -> list:
+    def fields(response: t.Any) -> list[FeedField]:
         amount = (
             f"{shares:,.2f} shares"
             if response is None

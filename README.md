@@ -222,8 +222,9 @@ dropped across a restart too.
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
-A send carrying an `action_id` (both send tools and both send routes take
-one; a skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
+A safe send carrying an `action_id` (`safe_transaction` and
+`POST /safe-transaction` take one; the EOA's send paths do not, and a
+skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
 waited, else from a background receipt wait; a send that may have landed

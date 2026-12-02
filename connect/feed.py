@@ -165,9 +165,7 @@ class LifetimeCount:
                 lowest = floor()
             except FeedReadError as e:
                 # a repeating EACCES or EIO leaves the figure blank: say why
-                logger.error(
-                    "count not seeded, retried next refresh: %s", cause_of(e)
-                )
+                logger.error("count not seeded, retried next refresh: %s", cause_of(e))
                 return
             self._state = {
                 "count": max(nonce, lowest.cards),

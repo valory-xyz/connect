@@ -124,9 +124,10 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         try:
             # under the lock: an open handle would block _append's rotation on
             # Windows. A line may hold anything the session wrote, bytes included
-            with self._lock, self._path.open(
-                "r", encoding="utf-8", errors="replace"
-            ) as f:
+            with (
+                self._lock,
+                self._path.open("r", encoding="utf-8", errors="replace") as f,
+            ):
                 lines.extend(f)
         except FileNotFoundError:
             return []

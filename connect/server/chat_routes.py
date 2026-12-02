@@ -177,7 +177,9 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
         )
     except FeedWriteError:
         if isinstance(turn, Declined):  # the proposal is gone: "try again" would pay
-            logger.error("chat for %s declined; its lines were not saved", body.client_id)
+            logger.error(
+                "chat for %s declined; its lines were not saved", body.client_id
+            )
             return _error(DECLINED_UNSAVED)
         if not isinstance(turn, Acted):
             return _error(UNRECORDED)
