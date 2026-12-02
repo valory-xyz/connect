@@ -29,6 +29,7 @@ shared conftest puts connect-pons' scripts first on ``sys.path``, where another
 # (the skill is excluded from mypy for the same reason), so skip the file.
 # mypy: ignore-errors
 
+import contextlib
 import importlib.util
 import os
 import sys
@@ -81,10 +82,14 @@ class _Signer:
         """Nothing reported yet."""
         self.reports: list = []
 
-    def begin_action(self, prefix: str) -> str:
-        """Start an action as the signer client does."""
+    @contextlib.contextmanager
+    def action(self, prefix: str):
+        """Scope an action as the signer client does."""
         self.action_id = f"{prefix}-1"
-        return self.action_id
+        try:
+            yield self.action_id
+        finally:
+            self.action_id = None
 
     def report_action(self, *args, **kwargs) -> bool:
         """Record one card."""

@@ -583,7 +583,7 @@ def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
         return {"written": True}
 
     monkeypatch.setattr(client, "_post", post)
-    assert client.report_action("t1", "Sold a Stock Token", [], failed=True)
+    assert client.report_action("t1", "Sold a Stock Token", [], "slippage")
     assert posted == [
         (
             "/feed-event",
@@ -592,7 +592,7 @@ def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
                 "title": "Sold a Stock Token",
                 "fields": [],
                 "failed": True,
-                "reason": "unknown",
+                "reason": "slippage",
             },
         )
     ]
@@ -615,10 +615,11 @@ def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
         lambda path, payload: posted.append(payload) or {"tx_hash": "0x1"},
     )
     client.send_transaction({"to": "0x" + "11" * 20})
-    client.action_id = "trade-1"
+    with client.action("trade") as action_id:
+        client.send_transaction({"to": "0x" + "11" * 20})
     client.send_transaction({"to": "0x" + "11" * 20})
-    assert "action_id" not in posted[0]
-    assert posted[1]["action_id"] == "trade-1"
+    assert action_id.startswith("trade-")
+    assert [p.get("action_id") for p in posted] == [None, action_id, None]
 
 
 def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
@@ -634,7 +635,7 @@ def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
 
     monkeypatch.setattr(client, "_post", refused)
     assert (
-        client.report_action("t9", "Sold a Stock Token", [], True, "x" * 600) is False
+        client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
     )
     assert "t9" in capsys.readouterr().err
     assert len(posted[0]["reason"]) == 500
@@ -663,10 +664,17 @@ def test_an_unreadable_or_dropped_report_answer_is_a_warning(
 
 
 def unavailable() -> Exception:
-    """Return the error a 503 from /feed-event raises in the client."""
-    error = signer_client.SignerRequestError("signer returned HTTP 503: x")
-    error.status = 503
-    return error
+    """Return the error a 503 from /feed-event raises in the client, as it is raised."""
+    answer = urllib.error.HTTPError(
+        "http://127.0.0.1:8716/feed-event",
+        503,
+        "Service Unavailable",
+        Message(),
+        io.BytesIO(b'{"detail": "could not write feed.jsonl"}'),
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        signer_client._raise_with_detail(answer)  # pylint: disable=protected-access
+    return raised.value
 
 
 def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None:
@@ -707,9 +715,16 @@ def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
         lambda path, payload: posted.append(payload) or {"written": True},
     )
     field = {"label": "M" * 70, "value": "q" * 400, "url": "https://polymarket.com/x"}
-    client.report_action("t1", "Opened a position", [field])
+    linked = "https://polymarket.com/" + "s" * (signer_client.URL_LIMIT - 23)
+    too_long = {"label": "Market", "value": "x", "url": linked + "s"}
+    client.report_action(
+        "t1", "Opened a position", [field, {**too_long, "url": linked}, too_long]
+    )
     FeedEventReport.model_validate(posted[0])
-    assert posted[0]["fields"][0]["value"] == "q" * signer_client.VALUE_LIMIT
+    first, kept, dropped = posted[0]["fields"]
+    assert first["value"] == "q" * signer_client.VALUE_LIMIT
+    assert kept["url"] == linked  # at the limit: whole
+    assert "url" not in dropped  # one past it: a cut link is broken
 
 
 def test_the_client_s_limits_are_the_server_s() -> None:
@@ -718,5 +733,6 @@ def test_the_client_s_limits_are_the_server_s() -> None:
     field = shape["$defs"]["FeedField"]["properties"]
     assert field["label"]["maxLength"] == signer_client.LABEL_LIMIT
     assert field["value"]["maxLength"] == signer_client.VALUE_LIMIT
+    assert field["url"]["anyOf"][0]["maxLength"] == signer_client.URL_LIMIT
     reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
     assert reason == signer_client.REASON_LIMIT

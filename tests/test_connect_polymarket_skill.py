@@ -35,6 +35,7 @@ are the SDK's own.
 # mypy: ignore-errors
 
 import base64
+import contextlib
 import importlib.util
 import json
 import os
@@ -4659,14 +4660,19 @@ class _SafeChain:
         ):
             monkeypatch.setattr(pm, name, read)
 
-    def begin_action(self, prefix):
-        """Start an action as the signer client does."""
+    @contextlib.contextmanager
+    def action(self, prefix):
+        """Scope an action as the signer client does."""
         self.action_id = f"{prefix}-1"
-        return self.action_id
+        try:
+            yield self.action_id
+        finally:
+            self.action_id = None
 
-    def report_action(self, action_id, title, fields, failed=False, reason=None):
+    def report_action(self, action_id, title, fields, failure=None):
         """Record a trade card the server would take."""
         body = {"action_id": action_id, "title": title, "fields": fields}
+        failed, reason = failure is not None, failure
         if failed:
             body.update(failed=True, reason=reason)
         FeedEventReport.model_validate(body)
@@ -5144,6 +5150,23 @@ def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None
     )
     assert pm.market_fields(condition_id="0x01") == [
         {"label": "Market", "value": "Polymarket market"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # two tokens, one outcome: the token's index has no outcome to name
+        [{"clobTokenIds": json.dumps(["9", _V1_TOKEN]), "outcomes": '["Yes"]'}],
+        ["not a market"],
+    ],
+)
+def test_a_malformed_market_row_still_makes_a_card(monkeypatch, rows) -> None:
+    """After a fill, a Gamma row that cannot name the side is Unknown, never a crash."""
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: rows)
+    assert pm.market_fields(token_id=_V1_TOKEN) == [
+        {"label": "Market", "value": "Polymarket market"},
+        {"label": "Side", "value": "Unknown"},
     ]
 
 

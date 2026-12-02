@@ -259,23 +259,24 @@ def _run_plan(
         return 0
     buying = token_in == USDG
     title = TITLE_BOUGHT if buying else TITLE_SOLD
-    amount_field = (
+    amount_field: evm.FeedField = (
         {"label": "Amount", "value": f"{args.usdg:,.2f} USDG"}
         if buying
         else {"label": "Amount", "value": f"{args.shares:,.4f} {args.symbol}"}
     )
-    fields: list[t.Any] = [{"label": "Token", "value": args.symbol}, amount_field]
+    fields: list[evm.FeedField] = [
+        {"label": "Token", "value": args.symbol},
+        amount_field,
+    ]
     # the approvals and the swap are one trade: one card, and no Sent funds
-    action_id = signer.begin_action("stocktokens")
-    try:
-        evm.send_calls(w3, signer, plan["calls"])
-    except evm.SendError as exc:
-        if exc.inert:  # surely refused or reverted; anything else may have landed
-            signer.report_action(
-                action_id, title, fields, failed=True, reason=_failure_reason(exc)
-            )
-        raise
-    signer.report_action(action_id, title, fields)
+    with signer.action("stocktokens") as action_id:
+        try:
+            evm.send_calls(w3, signer, plan["calls"])
+        except evm.SendError as exc:
+            if exc.inert:  # surely refused or reverted; anything else may have landed
+                signer.report_action(action_id, title, fields, _failure_reason(exc))
+            raise
+        signer.report_action(action_id, title, fields)
     return 0
 
 

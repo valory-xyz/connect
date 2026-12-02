@@ -215,8 +215,18 @@ def _reported(
     fields: t.Callable[[t.Any], list],
     op: t.Callable,
 ) -> None:
-    """Place one market order and report what is known of it as one card; nothing else."""
-    action_id = cs.begin_action("polymarket-trade")
+    """Place one market order and report a fill or a sure failure as its card; nothing else."""
+    with cs.action("polymarket-trade") as action_id:
+        _place_and_report(cs, action_id, title, fields, op)
+
+
+def _place_and_report(
+    cs: pm.ConnectSigner,
+    action_id: str,
+    title: str,
+    fields: t.Callable[[t.Any], list],
+    op: t.Callable,
+) -> None:
     placed: list = []
 
     def placing(client, dw):
@@ -229,13 +239,13 @@ def _reported(
     except Ambiguous:
         raise
     except SystemExit:
-        cs.report_action(action_id, title, fields(None), failed=True, reason=NOT_PLACED)
+        cs.report_action(action_id, title, fields(None), NOT_PLACED)
         raise
     response = placed[-1] if placed else None
     if getattr(response, "status", None) == "matched":
         cs.report_action(action_id, title, fields(response))
     elif not getattr(response, "ok", True):
-        cs.report_action(action_id, title, fields(None), failed=True, reason=REFUSED)
+        cs.report_action(action_id, title, fields(None), REFUSED)
     # live or delayed: accepted, not filled, and may still be killed: no card
 
 

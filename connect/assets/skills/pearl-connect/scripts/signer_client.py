@@ -42,6 +42,7 @@ the environment; every .mcp.json reader here picks it up (see _signing_token):
                    env={**os.environ, TOKEN_ENV_VAR: token}, check=True)
 """
 
+import contextlib
 import http.client
 import json
 import os
@@ -60,6 +61,7 @@ MCP_SERVER_NAME = "pearl-connect"
 LABEL_LIMIT = 60
 VALUE_LIMIT = 300
 REASON_LIMIT = 500
+URL_LIMIT = 500
 # a 503 from /feed-event leaves the action retryable: the server drops a repeat
 REPORT_ATTEMPTS = 3
 # hands a script a narrower token than .mcp.json's; see _signing_token
@@ -142,12 +144,15 @@ class FeedField(t.TypedDict, total=False):
 
 
 def _clipped(field: FeedField) -> FeedField:
-    """Cut a field to what the feed takes, so a long market name is never refused."""
+    """Cut a field to what the feed takes, so a long market name is never refused.
+
+    A link past the limit is dropped rather than cut, since a cut link is broken.
+    """
     clipped: FeedField = {
         "label": field["label"][:LABEL_LIMIT],
         "value": field["value"][:VALUE_LIMIT],
     }
-    if "url" in field:
+    if "url" in field and len(field["url"]) <= URL_LIMIT:
         clipped["url"] = field["url"]
     return clipped
 
@@ -230,27 +235,33 @@ class SignerClient:
             f"retry with request_id='{request_id}' to avoid double-spending"
         ) from last_error
 
-    def begin_action(self, prefix: str) -> str:
-        """Start one trade: its sends carry the returned id, so they make no Sent funds card."""
+    @contextlib.contextmanager
+    def action(self, prefix: str) -> t.Iterator[str]:
+        """Scope one action: sends inside carry the yielded id, so they make no Sent funds card."""
         self.action_id = f"{prefix}-{uuid.uuid4()}"
-        return self.action_id
+        try:
+            yield self.action_id
+        finally:
+            self.action_id = None
 
-    def report_action(  # pylint: disable=too-many-arguments
+    def report_action(
         self,
         action_id: str,
         title: str,
         fields: list[FeedField],
-        failed: bool = False,
-        reason: str | None = None,
+        failure: str | None = None,
     ) -> bool:
-        """Report one trade's card to Pearl's feed; a failed delivery is a warning."""
+        """Report one action's card to Pearl's feed, failed with `failure`'s reason when set.
+
+        A failed delivery is a warning.
+        """
         payload: dict = {
             "action_id": action_id,
             "title": title,
             "fields": [_clipped(field) for field in fields],
         }
-        if failed:
-            payload.update(failed=True, reason=(reason or "unknown")[:REASON_LIMIT])
+        if failure is not None:
+            payload.update(failed=True, reason=(failure or "unknown")[:REASON_LIMIT])
         attempt = 0
         while True:
             attempt += 1

@@ -34,6 +34,7 @@ our swaps as theirs would be a lie, so parity is asserted up to that suffix.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import runpy
@@ -1249,21 +1250,25 @@ class _FakeSigner:
         self.sent_under: list[str | None] = []
         self._safe = safe
 
-    def begin_action(self, prefix: str) -> str:
-        """Start an action as the signer client does."""
+    @contextlib.contextmanager
+    def action(self, prefix: str) -> t.Iterator[str]:
+        """Scope an action as the signer client does."""
         self.action_id = f"{prefix}-1"
-        return self.action_id
+        try:
+            yield self.action_id
+        finally:
+            self.action_id = None
 
-    def report_action(  # pylint: disable=too-many-arguments
+    def report_action(
         self,
         action_id: str,
         title: str,
         fields: list[dict],
-        failed: bool = False,
-        reason: str | None = None,
+        failure: str | None = None,
     ) -> bool:
         """Record the trade card the skill reports, as the server would take it."""
         body: dict = {"action_id": action_id, "title": title, "fields": fields}
+        failed, reason = failure is not None, failure
         if failed:
             body.update(failed=True, reason=reason)
         FeedEventReport.model_validate(body)
@@ -2635,5 +2640,5 @@ def test_a_failed_trade_s_reason_follows_how_it_failed(
     outcome: str, reason: str
 ) -> None:
     """The send's outcome, not its message text, names the reason."""
-    error = evm.SendError("reverted? refused?", [], True, getattr(evm, outcome))
+    error = evm.SendError("reverted? refused?", [], getattr(evm, outcome))
     assert swap._failure_reason(error) == reason  # pylint: disable=protected-access

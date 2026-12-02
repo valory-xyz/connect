@@ -1115,7 +1115,7 @@ def trading_ids(market: dict) -> t.Any:
 
 def market_fields(
     token_id: str | None = None, condition_id: str | None = None
-) -> list[dict]:
+) -> list[signer_client.FeedField]:
     """Return a card's Market (linked when Gamma knows it) and, for a token, Side."""
     if token_id is not None:
         params = gamma_token_params(token_id)
@@ -1131,7 +1131,7 @@ def market_fields(
         )
         market = {}
     market = market if isinstance(market, dict) else {}
-    field: dict = {
+    field: signer_client.FeedField = {
         "label": "Market",
         "value": str(market.get("question") or "Polymarket market"),
     }
