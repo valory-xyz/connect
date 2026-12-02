@@ -650,9 +650,7 @@ def test_a_v1_buy_whose_wrap_fails_has_nothing_to_unwrap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no wrap landed, the send's own error stands."""
-    error = evm.SendError(
-        "wrap ETH reverted", [], outcome=evm.REVERTED_ON_CHAIN
-    )
+    error = evm.SendError("wrap ETH reverted", [], outcome=evm.REVERTED_ON_CHAIN)
     sent = _failing_send(monkeypatch, [error])
     with pytest.raises(evm.SendError) as caught:
         trade.execute(t.cast(t.Any, None), object(), SAFE, V1_BUY)
@@ -667,9 +665,7 @@ def test_a_v1_buy_that_surely_failed_unwraps_the_wrap(
     sent = _failing_send(
         monkeypatch,
         [
-            evm.SendError(
-                "swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN
-            ),
+            evm.SendError("swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN),
             None,
         ],
     )
@@ -687,12 +683,8 @@ def test_a_v1_buy_whose_unwrap_fails_says_the_weth_is_left(
     _failing_send(
         monkeypatch,
         [
-            evm.SendError(
-                "swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN
-            ),
-            evm.SendError(
-                "unwrap down", [], outcome=evm.REFUSED_BEFORE_SIGNING
-            ),
+            evm.SendError("swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN),
+            evm.SendError("unwrap down", [], outcome=evm.REFUSED_BEFORE_SIGNING),
         ],
     )
     with pytest.raises(

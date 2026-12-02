@@ -634,9 +634,7 @@ def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
         raise signer_client.SignerRequestError("signer returned HTTP 422: bad")
 
     monkeypatch.setattr(client, "_post", refused)
-    assert (
-        client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
-    )
+    assert client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
     assert "t9" in capsys.readouterr().err
     assert len(posted[0]["reason"]) == 500
     FeedEventReport.model_validate(posted[0])  # what the server takes

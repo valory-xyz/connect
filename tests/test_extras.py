@@ -1954,7 +1954,9 @@ class TestPearlRoutesExtras:
         """The lifespan closes the cards, so no watch outlives the server."""
         app = make_app(test_signer, app_config, activity)
         with TestClient(app, base_url="http://127.0.0.1:8716"):
-            assert not app.state.cards._stop.is_set()  # pylint: disable=protected-access
+            assert (
+                not app.state.cards._stop.is_set()
+            )  # pylint: disable=protected-access
         assert app.state.cards._stop.is_set()  # pylint: disable=protected-access
 
     def test_funds_status_cold_cache_computes_right_after_boot(  # pylint: disable=too-many-arguments

@@ -195,9 +195,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
                 )
             return previous
 
-    def _audit_target_change(
-        self, kind: str, old: int, new: int, **extra: str
-    ) -> None:
+    def _audit_target_change(self, kind: str, old: int, new: int, **extra: str) -> None:
         """Audit one minutes-per-run change; a failed audit leaves the change standing."""
         try:
             self._append(
