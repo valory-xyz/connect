@@ -535,10 +535,7 @@ class SendError(SwapError):
     """A send_calls failure: what landed, and how the failing call ended."""
 
     def __init__(self, message: str, landed: list[Sent], outcome: SendOutcome) -> None:
-        """Keep what landed and how the failing call ended.
-
-        :raises ValueError: for an outcome that is not a SendOutcome.
-        """
+        """Keep what landed and how the failing call ended; ValueError for an unknown outcome."""
         if outcome not in t.get_args(SendOutcome):
             raise ValueError(f"unknown send outcome {outcome!r}")
         super().__init__(message, landed, outcome)

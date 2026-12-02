@@ -96,7 +96,8 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         self._run_goal = run_goal or RunGoal(DEFAULT_MINUTES_PER_RUN)
         self._metrics: t.Callable[[], list[Metric]] = list
         self._first_read_back = True
-        # Pearl set a target the file does not hold yet
+        # Pearl set a target the file does not hold yet: until it reaches the
+        # disk, the file's older value must not win
         self._unsaved_target = False
         self._lock = threading.Lock()
         self._count = 0
@@ -129,14 +130,10 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
     def recent_actions(
         self, exclude_tool: str, limit: int = RECENT_ACTIONS_LIMIT
     ) -> list[dict] | None:
-        """Return the newest sessions, transactions and mech requests, oldest first, no amounts.
-
-        None when the log cannot be read, which is not the same as nothing done.
-        """
+        """Return the newest sessions, transactions and mech requests, oldest first, no amounts; None if unreadable."""
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
-            # under the lock: an open handle would block _append's rotation on
-            # Windows. A line may hold anything the session wrote, bytes included
+            # under the lock: an open handle would block a rotation on Windows
             with (
                 self._lock,
                 self._path.open("r", encoding="utf-8", errors="replace") as f,
@@ -196,7 +193,6 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             self._adopt_stored_target()
             previous = self._run_goal.target
             self._run_goal.set_target(minutes)
-            # until it reaches the disk, the file's older value must not win
             self._unsaved_target = True
             try:
                 self._write_performance()
@@ -246,7 +242,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return None
 
     def _adopt_stored_target(self) -> None:
-        if self._unsaved_target:  # Pearl's change wins until it reaches the disk
+        if self._unsaved_target:
             return
         stored = self._stored_target()
         current = self._run_goal.target

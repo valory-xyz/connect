@@ -49,10 +49,7 @@ ReceiptStatus = t.Literal["mined", "reverted", "pending"]
 
 
 class Settled(TypedDict):
-    """A sent transaction's hash, and how it settled once anyone waited.
-
-    typing_extensions' TypedDict: the routes answer it through FastAPI.
-    """
+    """A sent transaction's hash and how it settled; typing_extensions', as FastAPI answers it."""
 
     tx_hash: str
     status: NotRequired[ReceiptStatus]

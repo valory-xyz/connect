@@ -114,10 +114,7 @@ class Multicall:
         holders: dict[str, int] | None = None,
         multipliers: dict[str, int] | None = None,
     ):
-        """Initialize; `holders` scales each holder's balance, keyed by address.
-
-        A token's uiMultiplier is 1e18 unless `multipliers` says otherwise.
-        """
+        """Initialize; `holders` scales each holder's balance; uiMultiplier is 1e18 unless `multipliers` says."""
         self.balances = balances
         self.holders = holders
         self.multipliers = multipliers or {}
@@ -799,7 +796,7 @@ def test_native_coins_are_priced_by_their_chain(
 def test_a_stock_price_is_fetched_again_only_after_its_ttl(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """Within PRICE_TTL_SECONDS the cached price is used."""
+    """The TTL boundary itself is stale: a price exactly PRICE_TTL_SECONDS old is read again."""
     w3 = ChainW3(
         {
             wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),

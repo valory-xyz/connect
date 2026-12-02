@@ -76,7 +76,7 @@ class FeedReadError(Exception):
 
 
 class Counted(t.NamedTuple):
-    """The feed's successful trade and transfer cards, and the last entry id read."""
+    """The feed's successful trade and transfer cards, and the highest entry id read."""
 
     cards: int
     through: int
@@ -102,7 +102,7 @@ class LifetimeCount:
         self._path = store_path / LIFETIME_COUNT_FILE
         self._backup = store_path / f"{LIFETIME_COUNT_FILE}.bak"
         self._lock = threading.Lock()
-        self._through = 0  # the last feed id the seed's floor counted
+        self._through = 0  # the highest feed id the seed's floor read
         self._state = self._load(self._path)
         if self._state is None and self._path.exists():
             self._state = self._load(self._backup)

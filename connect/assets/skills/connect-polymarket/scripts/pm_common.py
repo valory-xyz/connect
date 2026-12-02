@@ -1161,6 +1161,7 @@ def market_field_for_condition(condition_id: str) -> FeedField:
     params = {"condition_ids": str(condition_id), "version": GAMMA_VERSIONS}
     return _market_field(_gamma_market(params, condition_id))
 
+
 if __name__ == "__main__":
     # Reference only — no network, no signer, no workspace. Run it before
     # quoting an address anywhere.

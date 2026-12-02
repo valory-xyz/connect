@@ -48,15 +48,10 @@ import pm_common as pm
 from polymarket.calls import router_redeem_call
 
 POSITIONS_PAGE_LIMIT = 500
-# a failed redemption card's reason: reverted on chain, or surely never sent
 REDEEM_REVERTED = "The redemption reverted on chain."
 NOT_SENT = {
-    pm.REFUSED_BEFORE_SIGNING: (
-        "The redemption was refused before it was signed."
-    ),
-    pm.REVERTED_BEFORE_SIGNING: (
-        "The redemption would revert, so it was not sent."
-    ),
+    pm.REFUSED_BEFORE_SIGNING: "The redemption was refused before it was signed.",
+    pm.REVERTED_BEFORE_SIGNING: "The redemption would revert, so it was not sent.",
 }
 
 

@@ -198,10 +198,7 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
 
 
 def parse_completion(completion: str, where: str = "the chat mech") -> Reply:
-    """Read the model's JSON answer; anything else is a plain reply proposing nothing.
-
-    A plain reply is logged with `where` it came from and why, never its text.
-    """
+    """Read the model's JSON answer; anything else is a plain reply, logged by `where`, never its text."""
     text = completion.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     body = fenced.group(1) if fenced else text

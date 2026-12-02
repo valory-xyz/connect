@@ -2377,7 +2377,7 @@ class TestRecentActions:
     def test_only_the_newest_lines_are_scanned(
         self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Only the newest lines are kept from the log for each chat message."""
+        """A visible line older than RECENT_SCAN_LINES is never reached."""
         activity.record("transaction", chain="testchain")
         activity.record("session_launched", harness="codex_cli", requested="x")
         activity.record("sign_message", digest="0x")

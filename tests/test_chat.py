@@ -820,7 +820,7 @@ def test_the_budget_rolls_and_bounds_top_ups() -> None:
     assert budget.admit()
     assert not budget.admit()
     assert budget.top_up(15) is None
-    assert budget.top_up(6) is not None  # 21 > 2 x 10
+    assert budget.top_up(6) is not None
     now[0] = 100.0
     assert budget.admit()
     assert budget.top_up(20) is None

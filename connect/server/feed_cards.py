@@ -77,8 +77,7 @@ class DaemonPool(Executor):
         """Start the workers."""
         self._jobs: queue.Queue = queue.Queue()
         self._closed = False
-        # one lock over submit's check and put and shutdown's close: no job
-        # lands behind the stop sentinels, where nothing would run or cancel it
+        # one lock over submit and shutdown: no job lands behind the stop sentinels
         self._lock = threading.Lock()
         self._threads = [
             threading.Thread(

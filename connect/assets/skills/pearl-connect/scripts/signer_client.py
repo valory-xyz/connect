@@ -306,10 +306,7 @@ class SignerClient:
 
     @contextlib.contextmanager
     def action(self, prefix: str) -> t.Iterator[Action]:
-        """Scope one action: sends inside carry its id, so they make no Sent funds card.
-
-        A nested scope restores the outer one's id on exit.
-        """
+        """Scope one action: sends inside carry its id (no Sent funds card); a nested scope restores the outer."""
         outer, self._action_id = self._action_id, f"{prefix}-{uuid.uuid4()}"
         try:
             yield Action(self._action_id, self)
