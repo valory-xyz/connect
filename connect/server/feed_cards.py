@@ -30,6 +30,7 @@ from decimal import Decimal
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
 from connect.feed import (
+    FIELD_VALUE_CHARS,
     Feed,
     FeedEventField,
     TITLE_OFFCHAIN,
@@ -55,8 +56,8 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
-# an answer or a reason is cut to this, within feed.FIELD_VALUE_CHARS
-MAX_CARD_TEXT_CHARS = 280
+# an answer or a reason is cut to this: always within the field limit
+MAX_CARD_TEXT_CHARS = FIELD_VALUE_CHARS - 20
 # a token's own symbol() is any string its contract returns
 MAX_CARD_SYMBOL_CHARS = 16
 
