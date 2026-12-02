@@ -255,12 +255,14 @@ lower than the feed's own successful trade and transfer cards.
 
 ## Pearl chat
 
-`POST /api/v1/chat` (origin-gated, no token) is the middleware's chat route:
-it forwards `{text, client_id}` with no Origin and no token, and passes the
-answer through. Nothing Pearl's forward carries can tell it from another local
-process, so the gate is a budget that only a restart resets: `ChatBudget` admits
+`POST /api/v1/chat` (origin-gated, no token: a browser page from another
+origin is refused, a request with no Origin passes) is the middleware's chat
+route: it forwards `{text, client_id}` with no Origin and no token, and passes
+the answer through. Nothing Pearl's forward carries can tell it from another
+local process, so the spend is bounded by a budget instead: `ChatBudget` admits
 `CHAT_MESSAGES_PER_WINDOW` messages, and top-ups up to as many capped prices,
-per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past it with a 502. A
+per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past it with a 502; each
+frees up as the window rolls past it, and a restart clears it. A
 request carrying a bearer token is a session's, and is refused with a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
 `402 {error: "Not enough funds to send this message."}` when the mech's
