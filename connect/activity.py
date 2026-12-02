@@ -122,8 +122,11 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         """Return the newest sessions, transactions and mech requests, oldest first, no amounts."""
         lines: deque[str] = deque(maxlen=RECENT_SCAN_LINES)
         try:
-            # the session's folder: a line may hold anything, bytes included
-            with self._path.open("r", encoding="utf-8", errors="replace") as f:
+            # under the lock: an open handle would block _append's rotation on
+            # Windows. A line may hold anything the session wrote, bytes included
+            with self._lock, self._path.open(
+                "r", encoding="utf-8", errors="replace"
+            ) as f:
                 lines.extend(f)
         except FileNotFoundError:
             return []

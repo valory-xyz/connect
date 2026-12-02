@@ -2339,10 +2339,40 @@ class TestRecentActions:
         assert newest == everything[-1:]
         assert newest[0]["harness"] == "codex_cli"
 
+    def test_an_action_is_stamped_in_utc_minutes_and_names_only_strings(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """The chat reads a fixed time format, and no field the session made odd."""
+        line = {"kind": "transaction", "timestamp": 90061, "chain": 5, "tool": "x"}
+        (store_path / "activity_log.jsonl").write_text(json.dumps(line) + "\n")
+        assert activity.recent_actions("chat") == [
+            {"at": "1970-01-02 01:01 UTC", "what": "on-chain transaction", "tool": "x"}
+        ]
+
+    def test_the_log_is_read_under_the_lock_rotation_takes(
+        self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No handle stays open across a rotation, which Windows would refuse."""
+        activity.record("transaction", chain="testchain")
+        real = activity._path  # pylint: disable=protected-access
+        held: list[bool] = []
+
+        class Probe:  # pylint: disable=too-few-public-methods
+            """The log's path, noting whether the lock is held when it opens."""
+
+            def open(self, *args: t.Any, **kwargs: t.Any) -> t.IO[str]:
+                """Open the real log."""
+                held.append(activity._lock.locked())  # pylint: disable=protected-access
+                return real.open(*args, **kwargs)
+
+        monkeypatch.setattr(activity, "_path", Probe())
+        assert activity.recent_actions("chat")
+        assert held == [True]
+
     def test_only_the_newest_lines_are_scanned(
         self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A long log is never read whole for each chat message."""
+        """Only the newest lines are kept from the log for each chat message."""
         activity.record("transaction", chain="testchain")
         activity.record("session_launched", harness="codex_cli", requested="x")
         activity.record("sign_message", digest="0x")
