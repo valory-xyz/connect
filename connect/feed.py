@@ -144,7 +144,10 @@ class LifetimeCount:
         floor: t.Callable[[], "Counted"],
         chains: str = "its chains",
     ) -> None:
-        """Seed the count from the nonce, never below the feed's counted cards, unless it holds one."""
+        """Seed the count from the nonce, never below the feed's counted cards.
+
+        A count already held is kept.
+        """
         with self._lock:
             if self._state is not None:
                 return

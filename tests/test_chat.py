@@ -711,10 +711,10 @@ def test_work_done_in_the_tick_the_bound_passes_frees_the_chat_once(
     monkeypatch.setattr(chat_routes.asyncio, "wait_for", done_as_it_times_out)
 
     async def turn() -> None:
+        bounded = chat_routes._Bounded(  # pylint: disable=protected-access
+            t.cast(ChatAgent, agent), "c1"
+        )
         with pytest.raises(chat_module.ChatFailed):
-            bounded = chat_routes._Bounded(  # pylint: disable=protected-access
-                t.cast(ChatAgent, agent), "c1"
-            )
             await bounded(lambda: "ok")
         for _ in range(3):
             await asyncio.sleep(0)  # let the queued done-callback run
@@ -862,10 +862,8 @@ def test_a_reported_card_reaches_the_context_whole(
     messages = json.loads(fake_mech.requests[0]["prompt"])
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
     (card,) = context["feed"]
-    assert (card["card"], card["fields"]) == (
-        "Bought a Stock Token",
-        {"Token": "TSLA", "Amount": "10.00 USDG"},
-    )
+    assert card["card"] == "Bought a Stock Token"
+    assert card["fields"] == {"Token": "TSLA", "Amount": "10.00 USDG"}  # nosec B105
     assert (context["chain"], context["transactions"]) == ("testchain", 5)
 
 

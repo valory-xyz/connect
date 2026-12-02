@@ -34,7 +34,6 @@ read by the operator's UI.
 
 import logging
 import time
-import typing as t
 
 from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
