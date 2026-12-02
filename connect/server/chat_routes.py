@@ -44,7 +44,15 @@ from connect.chat import (
     UNPAID,
     respond,
 )
-from connect.feed import FeedWriteError, TRADE_TITLES, action_key
+from connect.feed import (
+    FIELD_LABEL_CHARS,
+    FIELD_URL_CHARS,
+    FIELD_VALUE_CHARS,
+    FeedWriteError,
+    TRADE_TITLES,
+    action_key,
+    is_web_link,
+)
 from connect.server.auth import authorize_route, require_local_origin
 from connect.server.strict import ActionId, StrictBody
 from connect.signer_errors import logged_cause
@@ -59,9 +67,6 @@ MIDDLEWARE_CHAT_TIMEOUT_SECONDS = 60.0
 CHAT_TIMEOUT_SECONDS = 55.0
 MAX_MESSAGE_CHARS = 4000
 # what a reported card may carry; the bundled client cuts to the same limits
-FIELD_LABEL_CHARS = 60
-FIELD_VALUE_CHARS = 300
-FIELD_URL_CHARS = 500
 REASON_CHARS = 500
 MAX_REPORT_FIELDS = 12
 MAX_CLIENT_ID_CHARS = 200
@@ -233,7 +238,7 @@ class FeedField(StrictBody):
     @field_validator("url")
     @classmethod
     def _web_link(cls, value: str | None) -> str | None:
-        if value is not None and not value.startswith("https://"):
+        if value is not None and not is_web_link(value):
             raise ValueError("url must be an https:// link")
         return value
 

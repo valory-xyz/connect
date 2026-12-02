@@ -62,8 +62,13 @@ FAILED_TITLES = {
 }
 REASON_LABEL = "Reason"
 UNKNOWN_FAILURE = "Unknown error"
-EVENT_KIND = "event"
-MESSAGE_KIND = "message"
+# what one field of a card may carry, whoever writes it
+FIELD_LABEL_CHARS = 60
+FIELD_VALUE_CHARS = 300
+FIELD_URL_CHARS = 500
+FeedKind = t.Literal["event", "message"]
+EVENT_KIND: FeedKind = "event"
+MESSAGE_KIND: FeedKind = "message"
 USER_ROLE = "user"
 AGENT_ROLE = "agent"
 # the card's action key, kept on its line so a restart still drops a repeat
@@ -93,6 +98,24 @@ class FeedEventField(t.TypedDict, total=False):
     label: t.Required[str]
     value: t.Required[str]
     url: str
+
+
+def is_web_link(url: str) -> bool:
+    """Return whether `url` may be a card's link: https:// only, never a script."""
+    return url.startswith("https://") and len(url) <= FIELD_URL_CHARS
+
+
+def field_problem(field: FeedEventField) -> str | None:
+    """Name what makes `field` unfit for a card, or None."""
+    label, value = field["label"], field["value"]
+    if not label.strip() or len(label) > FIELD_LABEL_CHARS:
+        return f"a field label must be 1 to {FIELD_LABEL_CHARS} characters"
+    if not value.strip() or len(value) > FIELD_VALUE_CHARS:
+        return f"a field value must be 1 to {FIELD_VALUE_CHARS} characters"
+    url = field.get("url")
+    if url is not None and not is_web_link(url):
+        return f"a field url must be an https:// link of at most {FIELD_URL_CHARS}"
+    return None
 
 
 class LifetimeCount:
@@ -292,7 +315,7 @@ class Feed:
         if len(self._seen) > MAX_SEEN_KEYS:
             self._seen.popitem(last=False)
 
-    def _entry(self, kind: str, fields: dict[str, t.Any]) -> dict:
+    def _entry(self, kind: FeedKind, fields: dict[str, t.Any]) -> dict:
         # the server's own keys last, so no field can replace them
         entry = {**fields, "id": self._next_id, "ts": int(time.time()), "kind": kind}
         self._next_id += 1
@@ -309,6 +332,9 @@ class Feed:
         """Write one card (failed, with `failure`); None for a repeat; raise if unwritten."""
         if failure is not None and not failure.strip():
             raise ValueError("a failed card needs a reason")
+        problems = [p for p in map(field_problem, fields) if p is not None]
+        if problems:
+            raise ValueError(problems[0])
         with self._lock:
             if key is not None and key in self._seen:
                 return None
@@ -346,7 +372,9 @@ class Feed:
             logger.warning(
                 "the %r card (key %s) was not written to %s", title, key, FEED_FILE
             )
-            return None
+        except ValueError as e:  # a server card built wrong: Connect's own bug
+            logger.error("the %r card (key %s) was refused: %s", title, key, e)
+        return None
 
     def exchange(
         self,
@@ -372,7 +400,7 @@ class Feed:
             self._append(message, answer)
         return message, answer
 
-    def recent(self, limit: int, kind: str) -> list[dict] | None:
+    def recent(self, limit: int, kind: FeedKind) -> list[dict] | None:
         """Return the newest `limit` entries of `kind`, oldest first; None if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:

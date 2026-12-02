@@ -197,6 +197,51 @@ def test_a_failed_card_without_a_reason_is_refused(
     assert not (store_path / FEED_FILE).exists()
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"label": "Market", "value": "m", "url": "javascript:alert(1)"},
+        {"label": "Market", "value": "m", "url": "http://polymarket.com/x"},
+        {"label": "Market", "value": "m", "url": "https://x.example/" + "a" * 500},
+        {"label": " ", "value": "m"},
+        {"label": "Market", "value": ""},
+        {"label": "L" * 61, "value": "m"},
+        {"label": "Market", "value": "v" * 301},
+    ],
+    ids=[
+        "script",
+        "http",
+        "long-url",
+        "blank-label",
+        "blank-value",
+        "long-label",
+        "long-value",
+    ],
+)
+def test_a_card_field_pearl_would_not_show_is_refused_on_any_path(
+    store_path: Path, caplog: pytest.LogCaptureFixture, field: FeedEventField
+) -> None:
+    """The route's rules hold for a server card too: no unsafe link reaches Pearl."""
+    feed = Feed(store_path, seeded(store_path))
+    with pytest.raises(ValueError, match="a field"):
+        feed.event(TITLE_SENT, [field])
+    with caplog.at_level("ERROR", logger="agent"):
+        assert feed.note(TITLE_SENT, [field]) is None  # never raises
+    assert "was refused" in caplog.text
+    assert not (store_path / FEED_FILE).exists()
+
+
+def test_a_field_at_each_limit_is_written(store_path: Path) -> None:
+    """The limits are inclusive, as the route's are."""
+    feed = Feed(store_path, seeded(store_path))
+    field: FeedEventField = {
+        "label": "L" * 60,
+        "value": "v" * 300,
+        "url": "https://x.example/" + "a" * (500 - 18),
+    }
+    assert feed.event(TITLE_SENT, [field]) is not None
+
+
 def test_a_note_with_a_blank_reason_still_writes_its_failed_card(
     store_path: Path,
 ) -> None:
