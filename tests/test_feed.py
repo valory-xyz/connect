@@ -46,6 +46,7 @@ from connect.feed import (
     TITLE_SOLD,
     TRADE_TITLES,
     UNKNOWN_FAILURE,
+    mech_key,
     tx_key,
 )
 
@@ -95,6 +96,8 @@ def test_a_bool_id_is_not_an_id(store_path: Path) -> None:
 def test_one_transaction_has_one_key_however_its_hash_is_cased() -> None:
     """The receipt and the watcher may case a hash differently: still one card."""
     assert tx_key("0xABCdef") == tx_key("0xabcDEF") == "tx:0xabcdef"
+    assert mech_key("7", answered=True) == "mech:7"
+    assert mech_key("7", answered=False) == "mech:7:unanswered"
 
 
 def feed_lines_ids(store_path: Path) -> list[int]:

@@ -29,7 +29,14 @@ from decimal import Decimal
 
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
-from connect.feed import Feed, FeedEventField, TITLE_OFFCHAIN, TITLE_SENT, tx_key
+from connect.feed import (
+    Feed,
+    FeedEventField,
+    TITLE_OFFCHAIN,
+    TITLE_SENT,
+    mech_key,
+    tx_key,
+)
 from connect.mech_budget import payment_asset
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
@@ -343,8 +350,8 @@ class FeedCards:
         card lacked writes that answer once, without the payment again.
         """
         ids = report.get("request_ids") or []
-        key = f"mech:{ids[0]}" if ids else None
         answer = _answer(report)
+        key = mech_key(ids[0], answered=answer != NO_ANSWER) if ids else None
         fields: list[FeedEventField] = [
             _agent(mech),
             {"label": "Answer", "value": answer},
@@ -354,8 +361,6 @@ class FeedCards:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
         fields.append({"label": "Paid", "value": self._paid(chain, report)})
-        if key is not None and answer == NO_ANSWER:
-            key += ":unanswered"  # the answer's own card is still to come
         self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
     def _paid(self, chain: str | None, report: t.Mapping[str, t.Any]) -> str:
