@@ -32,6 +32,7 @@ import sys
 import typing as t
 
 from web3 import Web3
+from web3.exceptions import Web3Exception
 
 import _bootstrap  # noqa: F401  pylint: disable=unused-import  # isort: split
 
@@ -63,24 +64,24 @@ def _usdg_balance(w3: Web3, safe: str) -> t.Optional[int]:
     """Read the safe's USDG in base units, or None when it cannot be read."""
     try:
         return evm.raw_balance_of(w3, USDG, safe)
-    except Exception:  # pylint: disable=broad-except
+    except (OSError, ValueError, Web3Exception, evm.SwapError) as exc:
         # only the card's amount depends on it, never the trade
+        print(f"warning: could not read {safe}'s USDG ({exc})", file=sys.stderr)
         return None
 
 
-def _usdg_shown(w3: Web3, amount: int, exact: bool) -> str:
+def _usdg_shown(amount: int, decimals: int, exact: bool) -> str:
     """Format a USDG amount for the card; `~` marks the quote, not what arrived."""
-    usdg = amount / 10 ** evm.token_decimals(w3, USDG)
-    return f"{'' if exact else '~'}{usdg:,.2f} USDG"
+    return f"{'' if exact else '~'}{amount / 10**decimals:,.2f} USDG"
 
 
 def _sell_amount(
-    w3: Web3, before: t.Optional[int], after: t.Optional[int], quoted: int
+    before: t.Optional[int], after: t.Optional[int], quoted: int, decimals: int
 ) -> str:
     """Show the USDG a sell received, from the safe's balance; else the quote."""
     if before is not None and after is not None and after > before:
-        return _usdg_shown(w3, after - before, exact=True)
-    return _usdg_shown(w3, quoted, exact=False)
+        return _usdg_shown(after - before, decimals, exact=True)
+    return _usdg_shown(quoted, decimals, exact=False)
 
 
 MAX_GAP_CEILING_BPS = 1000.0
@@ -293,17 +294,21 @@ def _run_plan(
     # the card's Amount is in USDG: spent on a buy, received on a sell
     spent = f"{args.usdg:,.2f} USDG" if buying else ""
     before = None if buying else _usdg_balance(w3, safe)
+    # read before the send: nothing that only builds the card may fail after it
+    decimals = evm.token_decimals(w3, USDG)
     # the approvals and the swap are one trade: one card, and no Sent funds
     with signer.action("stocktokens") as action:
         try:
             evm.send_calls(w3, signer, plan["calls"])
         except evm.SendError as exc:
             if exc.inert:
-                attempted = spent or _usdg_shown(w3, plan["quoted_out"], exact=False)
+                attempted = spent or _usdg_shown(
+                    plan["quoted_out"], decimals, exact=False
+                )
                 action.report(title, fields(attempted), _failure_reason(exc))
             raise
         received = spent or _sell_amount(
-            w3, before, _usdg_balance(w3, safe), plan["quoted_out"]
+            before, _usdg_balance(w3, safe), plan["quoted_out"], decimals
         )
         action.report(title, fields(received))
     return 0

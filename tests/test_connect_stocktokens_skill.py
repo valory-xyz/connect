@@ -1452,6 +1452,11 @@ def test_a_reverted_call_stops_the_sequence_and_says_what_landed(
     (card,) = signer.reports
     assert card["failed"]
     assert card["reason"] == "A transaction of the trade reverted."
+    assert card["title"] == "Bought a Stock Token"
+    assert card["fields"] == [
+        {"label": "Token", "value": "NVDA"},
+        {"label": "Amount", "value": "1,000.00 USDG"},
+    ]
 
 
 def test_a_trade_whose_fate_is_unknown_reports_no_card(
@@ -2282,6 +2287,27 @@ def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
 ) -> None:
     """The trade still reports; its amount is the quote, marked as one."""
     card = _sell_card(traded, monkeypatch, _BalanceW3(balances))
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
+def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """USDG's decimals are read before the send: a failed read after it can't fail the trade."""
+    traded["quoted"] = int(5 * 249.9 * 10**6)
+    signer = _FakeSigner()
+    monkeypatch.setattr(
+        evm, "connect", lambda _chain: (_BalanceW3([100 * 10**6, None]), signer)
+    )
+
+    def decimals(_w3: t.Any, token: str) -> int:
+        if signer.sent:
+            raise evm.SwapError("rpc down")
+        return 6 if token == USDG else 18
+
+    monkeypatch.setattr(swap.evm, "token_decimals", decimals)
+    assert swap._cmd_sell(_plan_args(shares=5.0)) == 0  # pylint: disable=protected-access
+    (card,) = signer.reports
     assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
 
 
