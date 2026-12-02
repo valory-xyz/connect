@@ -36,6 +36,7 @@ from dataclasses import dataclass
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
+from eth_abi.exceptions import DecodingError
 from web3 import Web3
 
 # Safe v1.x execTransaction(address,uint256,bytes,uint8,uint256,uint256,
@@ -189,7 +190,7 @@ def decode_transfer(data: str) -> tuple[str, int] | None:
         return None
     try:
         to, amount = abi_decode(["address", "uint256"], bytes.fromhex(calldata[8:]))
-    except Exception:  # pylint: disable=broad-exception-caught
+    except (DecodingError, ValueError):  # anything else is a bug, never "not a transfer"
         return None
     return str(to), int(amount)
 

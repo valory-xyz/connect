@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 from web3.exceptions import BadFunctionCallOutput, TransactionNotFound
 
-from connect import wallet
+from connect import safe, wallet
 from connect.config import AppConfig
 from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
@@ -991,3 +991,16 @@ def test_a_transfer_with_dirty_address_padding_is_not_a_transfer() -> None:
     assert decode_transfer("0xa9059cbb" + "ff" * 32 + "00" * 32) is None
     assert decode_transfer(transfer_calldata(RECIPIENT, 5) + "00" * 32) is None
     assert decode_transfer(transfer_calldata(RECIPIENT, 5)) == (RECIPIENT, 5)
+
+
+def test_an_unexpected_decode_error_is_raised_not_read_as_no_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A library bug must not silently drop every ERC-20 Sent funds card."""
+
+    def broken(types: list, data: bytes) -> tuple:
+        raise TypeError("the decoder changed")
+
+    monkeypatch.setattr(safe, "abi_decode", broken)
+    with pytest.raises(TypeError):
+        decode_transfer(transfer_calldata(RECIPIENT, 5))
