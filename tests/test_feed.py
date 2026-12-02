@@ -37,11 +37,13 @@ from connect.feed import (
     FeedWriteError,
     LIFETIME_COUNT_FILE,
     LifetimeCount,
+    REASON_LABEL,
     TITLE_BOUGHT,
     TITLE_SENT,
     TITLE_SETTING,
     TITLE_SOLD,
     TRADE_TITLES,
+    UNKNOWN_FAILURE,
     tx_key,
 )
 
@@ -190,14 +192,27 @@ def test_a_failed_card_without_a_reason_is_refused(
     assert not (store_path / FEED_FILE).exists()
 
 
+def test_a_note_with_a_blank_reason_still_writes_its_failed_card(
+    store_path: Path,
+) -> None:
+    """The action already stands: a missing reason must not raise over its error."""
+    feed = Feed(store_path, seeded(store_path))
+    card = feed.note(TITLE_SENT, AMOUNT, failure=" ")
+    assert card is not None
+    assert card["fields"][-1] == {"label": REASON_LABEL, "value": UNKNOWN_FAILURE}
+
+
 def test_a_card_the_disk_refused_is_named_in_the_log(
     store_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """note() swallows the write failure, but says which card it dropped."""
     feed = Feed(store_path, seeded(store_path))
     monkeypatch.setattr(feed_module.os, "write", ShortWrites(then_full=True))
-    assert feed.note(TITLE_SENT, AMOUNT) is None
-    assert any(TITLE_SENT in r.getMessage() for r in caplog.records)
+    assert feed.note(TITLE_SENT, AMOUNT, key="tx:1") is None
+    assert any(
+        TITLE_SENT in r.getMessage() and "tx:1" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> None:

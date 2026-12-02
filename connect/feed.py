@@ -61,6 +61,7 @@ FAILED_TITLES = {
     TITLE_OFFCHAIN: "Off-chain request failed",
 }
 REASON_LABEL = "Reason"
+UNKNOWN_FAILURE = "Unknown error"
 EVENT_KIND = "event"
 MESSAGE_KIND = "message"
 USER_ROLE = "user"
@@ -333,11 +334,19 @@ class Feed:
         key: str | None = None,
         failure: str | None = None,
     ) -> dict | None:
-        """Write one card as `event` does; a write failure is logged, not raised."""
+        """Write one card as `event` does; a write failure is logged, not raised.
+
+        A blank `failure` reads `UNKNOWN_FAILURE`: the action already stands,
+        so a card's missing reason must not replace its real error.
+        """
+        if failure is not None and not failure.strip():
+            failure = UNKNOWN_FAILURE
         try:
             return self.event(title, fields, key=key, failure=failure)
         except FeedWriteError:
-            logger.warning("the %r card was not written to %s", title, FEED_FILE)
+            logger.warning(
+                "the %r card (key %s) was not written to %s", title, key, FEED_FILE
+            )
             return None
 
     def exchange(
