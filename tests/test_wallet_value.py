@@ -772,8 +772,36 @@ def test_a_failed_read_logs_its_cause_without_the_url(
     WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
     (record,) = [r for r in caplog.records if "kept as it was" in r.getMessage()]
     assert record.levelname == "ERROR"  # no value was ever had: the figure is missing
-    assert "Agent Wallet value kept as it was (reading base)" in caplog.text
+    assert "kept as it was (reading the native coin on base)" in caplog.text
     assert "secret-key" not in caplog.text
+
+
+def test_a_failed_token_read_names_the_token(
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One service ERC-20 that fails is named, not only its chain."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
+
+    def broken(*_args: t.Any) -> int:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(wallet, "token_decimals", broken)
+    WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
+    assert f"kept as it was (reading {USDC} on base)" in caplog.text
+
+
+def test_a_missing_price_says_why(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A source answering junk reads differently from a symbol it does not list."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    WalletValuer(config, signer, fetch=Fetch({COINGECKO_URL: []})).refresh()
+    assert "no price for ETH on base (PriceUnavailable: ETH on base <- " in caplog.text
+    assert "PriceUnavailable: coingecko" in caplog.text
 
 
 def test_a_failed_price_read_is_not_blamed_on_a_chain(

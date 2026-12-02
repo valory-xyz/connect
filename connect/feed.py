@@ -175,7 +175,8 @@ class LifetimeCount:
         try:
             nonce = int(read_nonce())
         except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.warning(
+            # the Transactions figure stays blank until this read succeeds
+            logger.error(
                 "could not read the Agent Safe's nonce on %s to seed the count: %s",
                 chains,
                 logged_cause(e),

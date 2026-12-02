@@ -437,7 +437,10 @@ def test_a_failed_nonce_read_logs_no_rpc_url(
     def leaky() -> int:
         raise ConnectionError(f"failed: https://rpc.example/v2/{secret}")
 
-    count.seed(leaky, floor=NO_CARDS)
+    with caplog.at_level("ERROR", logger="agent"):
+        count.seed(leaky, floor=NO_CARDS)
+    # an error: the figure stays blank while it fails
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
     assert "could not read the Agent Safe's nonce" in caplog.text
     assert secret not in caplog.text
 

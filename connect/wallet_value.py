@@ -35,7 +35,7 @@ from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
-from connect.signer_errors import logged_cause
+from connect.signer_errors import cause_of, logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -148,7 +148,12 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                 Decimal(0),
             )
         except PriceUnavailable as e:
-            self._log_failure("Agent Wallet value kept as it was: no price for %s", e)
+            # the cause tells a source that is down from a symbol it does not list
+            self._log_failure(
+                "Agent Wallet value kept as it was: no price for %s (%s)",
+                e,
+                cause_of(e),
+            )
             return
         except Unreadable as e:
             self._log_failure("Agent Wallet value kept as it was: could not read %s", e)
@@ -175,7 +180,6 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             safe = chain_config.safe_address
             if not safe:
                 continue
-            self._reading = chain
             holdings.extend(self._chain_holdings(chain, (self._signer.address, safe)))
         return holdings
 
@@ -184,6 +188,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         if info is None:
             raise Unreadable(f"{chain}: not a supported chain")
         w3 = self._signer.w3(chain)
+        self._reading = f"the native coin on {chain}"
         native = sum(
             wallet.asset_balance(w3, NATIVE_ASSET, holder, chain)[0]
             for holder in holders
@@ -196,6 +201,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             )
         ]
         for asset in self._erc20_assets(chain):
+            self._reading = f"{asset} on {chain}"
             decimals = wallet.token_decimals(w3, asset, chain)
             total = sum(
                 wallet.asset_balance(w3, asset, holder, chain)[0] for holder in holders
@@ -206,6 +212,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                 raise Unreadable(str(e)) from e
             holdings.append(Holding(chain, symbol, wallet.scaled(total, decimals)))
         if chain == ROBINHOOD_CHAIN:
+            self._reading = f"the Stock Tokens on {chain}"
             holdings.extend(self._stock_holdings(chain, info["chain_id"], holders))
         return holdings
 
