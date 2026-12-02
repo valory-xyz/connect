@@ -251,7 +251,7 @@ def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> Non
         feed.event(name, [])
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as f:
         f.write("junk\n[1]\n")
-    assert [e["title"] for e in feed.recent(2)] == ["b", "c"]
+    assert [e["title"] for e in feed.recent(2) or []] == ["b", "c"]
 
 
 def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> None:

@@ -2330,6 +2330,7 @@ class TestRecentActions:
             f.write(b"[" * 100_000 + b"\n")  # nested past the parser's recursion limit
         activity.record("session_launched", harness="codex_cli", requested="x")
         everything = activity.recent_actions("chat")
+        assert everything is not None
         assert [a["what"] for a in everything] == [
             "on-chain transaction",
             "request to a specialized agent",
@@ -2380,6 +2381,6 @@ class TestRecentActions:
         activity.record("session_launched", harness="codex_cli", requested="x")
         activity.record("sign_message", digest="0x")
         monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 2)
-        assert [a["what"] for a in activity.recent_actions("chat")] == [
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
             "session started"
         ]
