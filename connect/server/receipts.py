@@ -34,7 +34,7 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound
 
 from connect.signer import Signer
-from connect.signer_errors import cause_of
+from connect.signer_errors import cause_of, logged_cause
 
 RECEIPT_POLL_SECONDS = 2
 MAX_RECEIPT_TIMEOUT = 300
@@ -133,7 +133,13 @@ def poll_settled(
             result = read_settlement(signer, chain, tx_hash)
         except Exception as e:  # pylint: disable=broad-exception-caught
             if failure is None:
-                logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
+                # frames too: a bug in Connect's own read must be locatable
+                logger.warning(
+                    "receipt read of %s on %s failed: %s",
+                    tx_hash,
+                    chain,
+                    logged_cause(e),
+                )
             failure = e
         else:
             if result["status"] != "pending":

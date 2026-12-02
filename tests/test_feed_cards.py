@@ -1024,6 +1024,8 @@ def test_a_transient_read_error_keeps_the_watch_going(
     (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert caplog.text.count("receipt read of") == 1
+    assert "on testchain failed" in caplog.text
+    assert "raised at:" in caplog.text  # its frames, for a bug in Connect's own read
     assert SECRET not in caplog.text
 
 
