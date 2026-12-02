@@ -653,4 +653,5 @@ __all__ = [
     "REVERTED_ON_CHAIN",
     "SIGNER_REFUSALS",
     "SIGNER_SIMULATION_REVERT",
+    "SignerRequestError",
 ]

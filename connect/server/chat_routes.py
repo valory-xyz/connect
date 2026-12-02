@@ -39,9 +39,9 @@ from connect.chat import (
     Reply,
     Runner,
     TIMED_OUT,
+    Turn,
     UNAVAILABLE,
     UNPAID,
-    Turn,
     respond,
 )
 from connect.feed import FeedWriteError, TRADE_TITLES, action_key
