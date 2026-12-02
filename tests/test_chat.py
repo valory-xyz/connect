@@ -628,6 +628,85 @@ def test_a_newer_proposal_replaces_the_older_one(
     assert client.get("/settings").json()["minutes_per_run"] == 40
 
 
+def test_a_newer_question_whose_answer_fails_retires_the_older_proposal(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """The user overrode the older proposal, so a later yes cannot apply it."""
+    fake_mech.answers += [
+        answer("Ok.", {"type": "minutes_per_run", "minutes": 1}),
+        MechNotSent("no route"),
+        answer("Yes to what?"),
+    ]
+    say(client, "one minute")
+    assert say(client, "no wait, make it 40", "c2").status_code == 502
+    assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
+    assert client.get("/settings").json()["minutes_per_run"] == 15
+
+
+def test_an_unexpected_error_in_time_is_logged_and_answered_in_fixed_words(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not ChatFailed: a 502 in FAILED's words, its cause in the log, the chat freed."""
+
+    def broken(state: t.Any, text: str) -> t.NoReturn:
+        raise RuntimeError("raw library words")
+
+    monkeypatch.setattr(chat_module, "ask", broken)
+    response = say(client, "hi")
+    assert (response.status_code, response.json()) == (502, {"error": FAILED.words})
+    (record,) = [r for r in caplog.records if "chat for c1 failed" in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert "RuntimeError" in record.getMessage()
+    agent = client.app.state.chat  # type: ignore[attr-defined]
+    assert agent.begin()
+    agent.end()
+
+
+class CountingAgent:
+    """A chat agent that counts its releases."""
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self.ends = 0
+
+    def end(self) -> None:
+        """Count one release."""
+        self.ends += 1
+
+
+def test_work_done_in_the_tick_the_bound_passes_frees_the_chat_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route frees it, and the done-callback queued behind it frees nothing."""
+    agent = CountingAgent()
+    task: list[asyncio.Future] = []
+
+    def pending_future(coroutine: t.Any) -> asyncio.Future:
+        coroutine.close()
+        task.append(asyncio.get_running_loop().create_future())
+        return task[0]
+
+    async def done_as_it_times_out(awaitable: t.Any, timeout: float) -> t.NoReturn:
+        task[0].set_result("ok")  # its done-callbacks are queued, not yet run
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(chat_routes.asyncio, "ensure_future", pending_future)
+    monkeypatch.setattr(chat_routes.asyncio, "wait_for", done_as_it_times_out)
+
+    async def turn() -> None:
+        with pytest.raises(chat_module.ChatFailed):
+            await chat_routes._Bounded(agent, "c1")(  # pylint: disable=protected-access
+                lambda: "ok"
+            )
+        for _ in range(3):
+            await asyncio.sleep(0)  # let the queued done-callback run
+
+    asyncio.run(turn())
+    assert agent.ends == 1
+
+
 def test_a_late_failure_is_logged_and_frees_the_chat_only_then(
     client: TestClient,
     fake_mech: FakeMech,

@@ -34,6 +34,7 @@ from connect.chat import (
     BUSY,
     ChatFailed,
     ChatFailure,
+    FAILED,
     Runner,
     TIMED_OUT,
     TOKENED,
@@ -75,13 +76,21 @@ class _Bounded:
         """Initialize; `late` tells the route who frees the chat."""
         self._agent = agent
         self._client_id = client_id
+        self._freed = False
         self.late = False
 
-    def _finished(self, done: asyncio.Future) -> None:
-        if not self.late:
-            return  # in time: the route frees the chat once the answer is shown
-        self._log_late(done)
+    def release(self, late: asyncio.Future | None = None) -> None:
+        """Free the chat once, whichever side gets here first; log a `late` outcome."""
+        if self._freed:
+            return
+        self._freed = True
+        if late is not None:
+            self._log_late(late)
         self._agent.end()
+
+    def _finished(self, done: asyncio.Future) -> None:
+        if self.late:  # in time, the route frees the chat once the answer is shown
+            self.release(done)
 
     def _log_late(self, done: asyncio.Future) -> None:
         if done.cancelled():
@@ -107,9 +116,8 @@ class _Bounded:
             logger.warning(
                 "chat for %s passed %ss", self._client_id, CHAT_TIMEOUT_SECONDS
             )
-            if task.done():  # it finished as the bound passed: free the chat here
-                self._log_late(task)
-                self._agent.end()
+            if task.done():  # finished as the bound passed: _finished may not run again
+                self.release(task)
             raise ChatFailed(TIMED_OUT) from None
 
 
@@ -127,7 +135,7 @@ async def chat(body: ChatMessage, request: Request) -> t.Any:
         return await _answer(state, body, run)
     finally:
         if not run.late:
-            agent.end()
+            run.release()
 
 
 async def _answer(state: t.Any, body: ChatMessage, run: Runner) -> t.Any:
@@ -136,6 +144,9 @@ async def _answer(state: t.Any, body: ChatMessage, run: Runner) -> t.Any:
         turn = await respond(state, body.text, run)
     except ChatFailed as e:
         return _error(e.failure)
+    except Exception as e:  # pylint: disable=broad-except
+        logger.error("chat for %s failed: %s", body.client_id, logged_cause(e))
+        return _error(FAILED)
     launch = turn.launch if isinstance(turn, Acted) else None
     try:
         message, answer_line = await asyncio.to_thread(

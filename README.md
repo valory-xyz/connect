@@ -285,7 +285,8 @@ recent cards and recent sessions, transactions and session mech requests (no
 amounts). It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in. The server holds the proposal and
-asks the user to confirm; a short "yes" (or "no") is recognised by the
+asks the user to confirm (any other message drops it, even one left
+unanswered); a short "yes" (or "no") is recognised by the
 server without the model, and only then is the action carried out: minutes
 per run through the same code as `PATCH /settings`, a hand-off through the
 same code as `POST /session` with `prompt`. The hand-off reply names the tool
