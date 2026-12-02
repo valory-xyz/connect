@@ -807,11 +807,35 @@ def test_a_missing_price_says_why(
 def test_a_failed_price_read_is_not_blamed_on_a_chain(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Every chain read fine: the log sends the operator to the price API."""
+    """Every chain read fine: the log names the token and sends the operator to the price API."""
     signer, config = make_signer(account, store_path, {"base": ChainW3({})})
     fetch = Fetch({COINGECKO_URL: httpx.ConnectError("down")})
     WalletValuer(config, signer, fetch=fetch).refresh()
-    assert "Agent Wallet value kept as it was (reading prices)" in caplog.text
+    assert (
+        "no price for ETH on base (PriceUnavailable: ETH on base <- ConnectError"
+        in caplog.text
+    )
+
+
+def test_a_delisted_stock_token_is_named_in_the_log(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Robinhood 404 for one ticker names that ticker, not just "prices"."""
+    url = "https://api.robinhood.com/rhj/prices/TSLA"
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    missing = httpx.HTTPStatusError(
+        "404", request=httpx.Request("GET", url), response=httpx.Response(404)
+    )
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)), url: missing})
+    WalletValuer(config, signer, fetch=fetch).refresh()
+    assert "no price for TSLA on robinhood" in caplog.text
 
 
 def test_the_safe_nonce_sums_every_chain_carrying_the_safe(
@@ -1047,3 +1071,29 @@ def test_the_multicall3_and_nonce_abis_encode_what_the_chain_expects() -> None:
     nonce = Web3().eth.contract(abi=wallet.SAFE_NONCE_ABI)
     assert nonce.encode_abi("nonce") == "0xaffed0e0"
     assert get_abi_output_types(wallet.SAFE_NONCE_ABI[0]) == ["uint256"]
+
+
+def test_a_reverted_read_is_left_out_whatever_its_revert_data() -> None:
+    """A revert's Error(string) is over 32 bytes: only `ok` keeps it from reading as a balance."""
+    revert = bytes.fromhex("08c379a0") + eth_abi.encode(["string"], ["paused"])
+    answers = [(False, revert), (True, (7).to_bytes(32, "big"))]
+
+    class Reverting:
+        """A Multicall3 that reverts the first read with an Error(string)."""
+
+        def __init__(self) -> None:
+            """Initialize."""
+            self.functions = self
+
+        def aggregate3(self, calls: list) -> "Reverting":
+            """Take the calls."""
+            assert len(calls) == len(answers)
+            return self
+
+        def call(self) -> list:
+            """Answer the reads."""
+            return answers
+
+    w3 = t.cast(t.Any, type("W3", (), {})())
+    w3.eth = type("Eth", (), {"contract": lambda self, address, abi: Reverting()})()
+    assert wallet.token_balances(w3, [TSLA, USDC], SAFE) == {USDC: 7}

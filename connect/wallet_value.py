@@ -289,7 +289,8 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         """Return `holding`'s price; a failure names its token and chain."""
         try:
             return self._price(holding)
-        except PriceUnavailable as e:
+        except (PriceUnavailable, httpx.HTTPError, ValueError) as e:
+            # an HTTP or body failure would otherwise reach the log naming no token
             raise PriceUnavailable(f"{holding.symbol} on {holding.chain}") from e
 
     def _price(self, holding: Holding) -> Decimal:
