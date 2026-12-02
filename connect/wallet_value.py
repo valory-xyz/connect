@@ -138,6 +138,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
 
     def refresh(self) -> None:
         """Read balances and prices; on any failure keep the last value."""
+        self._reading = "no chain"
         try:
             holdings = self._read_holdings()
             with self._lock:  # the chat shows amounts, so a price failure keeps them
@@ -187,6 +188,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         info = chain_info(chain)
         if info is None:
             raise Unreadable(f"{chain}: not a supported chain")
+        self._reading = f"the RPC of {chain}"
         w3 = self._signer.w3(chain)
         self._reading = f"the native coin on {chain}"
         native = sum(

@@ -394,6 +394,7 @@ def test_the_registry_is_kept_longer_than_a_price(
         # listings, none usable: not a registry with no tokens
         (["junk", {"deployments": None}], None),
         ([{"tokenSymbol": "X", "deployments": [{"chainId": "4663"}]}], None),
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": True}]}], None),
     ],
 )
 def test_a_registry_with_no_usable_listing_holds_no_stock_tokens(
@@ -775,6 +776,25 @@ def test_a_failed_read_logs_its_cause_without_the_url(
     assert record.levelname == "ERROR"  # no value was ever had: the figure is missing
     assert "kept as it was (reading the native coin on base)" in caplog.text
     assert "secret-key" not in caplog.text
+
+
+def test_an_unreachable_rpc_names_its_chain_on_every_refresh(
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chain id read that fails names its chain, not what the last refresh read."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()  # read through to prices
+
+    def unreachable(chain: str) -> t.Any:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(signer, "w3", unreachable)
+    valuer.refresh()
+    assert "kept as it was (reading the RPC of base)" in caplog.text
 
 
 def test_a_failed_token_read_names_the_token(
