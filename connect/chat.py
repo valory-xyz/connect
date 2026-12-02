@@ -35,7 +35,7 @@ from connect.launch_errors import (
     NOT_OPENED_REASON,
     WorkspaceNotReady,
 )
-from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
+from connect.mech_types import CHAT_TOOL, MechError, MechTopUpShortfall
 from connect.pearl_actions import (
     Launch,
     NotLaunched,
@@ -412,7 +412,7 @@ def ask(state: ChatState, text: str) -> Reply:
             timeout=CHAT_DELIVERY_SECONDS,
             top_up_budget=budget.top_up,
         )
-    except MechTopUpFailed as e:
+    except MechTopUpShortfall as e:
         logger.warning("chat message not paid: %s", e)
         raise ChatFailed(UNPAID) from e
     except (MechError, SignerError) as e:

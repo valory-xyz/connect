@@ -270,7 +270,7 @@ request carrying any `Authorization` header (a session's token) is refused with
 a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),
 `402 {error: "Not enough funds to send this message."}` when the mech's
-top-up failed and its cause names a balance shortfall (`MechTopUpFailed`; a
+top-up failed and its cause names a balance shortfall (`MechTopUpShortfall`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
 after a confirmed action the 503 says the action was done and carries its

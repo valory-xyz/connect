@@ -79,7 +79,6 @@ OTHER_SIGNATURES = (
     "multicall(bytes[])",
 )
 
-# Multicall3, deployed at one address on every chain Connect runs on
 MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
 
 # the calls Connect's own skills make, named per contract

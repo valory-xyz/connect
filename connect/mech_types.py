@@ -94,7 +94,7 @@ class MechRefused(MechError):
     """
 
 
-class MechTopUpFailed(MechRefused):
+class MechTopUpShortfall(MechRefused):
     """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
 
 
@@ -426,11 +426,11 @@ def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechE
     Before the POST nothing left Connect (MechNotSent). After it, the failure
     is the 402 top-up's, refused before any deposit was sent: the mech
     refused the request, and its nonce stays held (MechRefused, or
-    MechTopUpFailed when the cause names a balance shortfall).
+    MechTopUpShortfall when the cause names a balance shortfall).
     """
     if not posted:
         return MechNotSent(f"mech request not sent: {said(error, what)}")
-    refused = MechTopUpFailed if _names_a_shortfall(error) else MechRefused
+    refused = MechTopUpShortfall if _names_a_shortfall(error) else MechRefused
     return refused(
         "the mech asked for a top-up (HTTP 402), which failed: "
         f"{said(error, what)}; the nonce stays held until it settles{note}"

@@ -37,6 +37,7 @@ from connect.feed import (
     Feed,
     FeedEventField,
     FeedWriteError,
+    KEY_FIELD,
     LIFETIME_COUNT_FILE,
     LifetimeCount,
     MESSAGE_KIND,
@@ -502,7 +503,7 @@ def test_a_repeat_after_a_restart_is_still_dropped(store_path: Path) -> None:
     assert again.event(TITLE_BOUGHT, AMOUNT, key="action:t1") is None
     assert count.value == 1
     (line,) = feed_on_disk(store_path)
-    assert line["action_key"] == "action:t1"
+    assert line[KEY_FIELD] == "action:t1"
 
 
 def test_no_field_can_replace_the_server_s_keys(store_path: Path) -> None:

@@ -113,7 +113,7 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechReplayRefused,
-    MechTopUpFailed,
+    MechTopUpShortfall,
     Prefunded,
     PricedMech,
     RequestPlan,
@@ -156,8 +156,8 @@ from connect.settings import (
 )
 from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import (
-    SEND_FAILED,
     BroadcastFailed,
+    SEND_FAILED,
     SendUnknown,
     TopUpBudgetSpent,
     cause_chain,
@@ -170,6 +170,7 @@ from tests.conftest import (
     audit_entries,
     audit_kinds,
     feed_cards,
+    feed_on_disk,
     grant_store,
     pay,
 )
@@ -4729,7 +4730,7 @@ class TestMech:
                 "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
         # a refused deposit is not a shortfall: the chat must not ask for funds
-        assert not isinstance(refused.value, MechTopUpFailed)
+        assert not isinstance(refused.value, MechTopUpShortfall)
         assert "nonce stays held" in str(refused.value)
         assert "mech_request_rejected" in audit_kinds(app_config.store_path)
         assert not service._pending  # pylint: disable=protected-access
@@ -9273,15 +9274,6 @@ class TestMech:
         assert held == [False]
 
 
-def feed_events(store_path: Path) -> list[dict]:
-    """Read the cards in feed.jsonl, as Pearl shows them."""
-    path = store_path / "feed.jsonl"
-    if not path.exists():
-        return []
-    lines = [json.loads(line) for line in path.read_text().splitlines()]
-    return [line for line in lines if line["kind"] == "event"]
-
-
 class TestSettingsEndpoints:
     """GET/POST /settings and the UI wiring."""
 
@@ -9944,7 +9936,7 @@ class TestSettingsEndpoints:
         performance = json.loads((store_path / "agent_performance.json").read_text())
         assert performance["activity_goal"]["target"] == 0
         client.patch("/settings", json={"minutes_per_run": 0})  # no change, no card
-        cards = feed_events(store_path)
+        cards = feed_on_disk(store_path)
         assert [c["fields"] for c in cards] == [
             [
                 {"label": "Setting", "value": "Minutes per run"},
@@ -9983,7 +9975,7 @@ class TestSettingsEndpoints:
         """The harness change is carded with the tool's name, a restatement is not."""
         client.patch("/settings", json={"harness": "codex_desktop"})
         client.patch("/settings", json={"harness": "codex_desktop"})
-        (card,) = feed_events(store_path)
+        (card,) = feed_on_disk(store_path)
         assert card["fields"] == [
             {"label": "Setting", "value": "Coding tool"},
             {"label": "New value", "value": "Codex Desktop"},

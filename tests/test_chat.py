@@ -60,7 +60,7 @@ from connect.mech_types import (
     CHAT_TOOL,
     MechNotSent,
     MechRefused,
-    MechTopUpFailed,
+    MechTopUpShortfall,
     check_chat_prompt,
     not_bought,
 )
@@ -431,7 +431,9 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
     client: TestClient, fake_mech: FakeMech, store_path: Path
 ) -> None:
     """The Agent Wallet could not pay: Pearl shows its no-funds message."""
-    fake_mech.answers.append(MechTopUpFailed("the mech asked for a top-up (HTTP 402)"))
+    fake_mech.answers.append(
+        MechTopUpShortfall("the mech asked for a top-up (HTTP 402)")
+    )
     response = say(client, "hi")
     assert response.status_code == 402
     assert response.json() == {"error": "Not enough funds to send this message."}
@@ -654,7 +656,7 @@ def test_only_a_shortfall_is_a_top_up_the_wallet_cannot_pay(
 ) -> None:
     """402 is for a balance too small, never a cap refusal or an RPC failure."""
     refused = not_bought(cause, "x", posted=True, note="")
-    assert isinstance(refused, MechTopUpFailed) is shortfall
+    assert isinstance(refused, MechTopUpShortfall) is shortfall
 
 
 def test_openzeppelin_5_s_raw_shortfall_revert_is_a_shortfall() -> None:
@@ -664,7 +666,7 @@ def test_openzeppelin_5_s_raw_shortfall_revert_is_a_shortfall() -> None:
     error = SignerError(send_failure(revert, broadcasting=False))
     error.__cause__ = revert
     assert str(error).startswith("send failed: execution reverted: 0xE450D38C")
-    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)
 
 
 def test_a_shortfall_named_only_by_the_cause_is_found() -> None:
@@ -673,7 +675,7 @@ def test_a_shortfall_named_only_by_the_cause_is_found() -> None:
     error.__cause__ = ValueError(
         {"message": "insufficient funds for gas * price + value"}
     )
-    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)
 
 
 def test_an_answer_without_an_action_drops_the_held_proposal(
@@ -983,7 +985,8 @@ def test_only_the_newest_cards_reach_the_context(
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
     titles = [card["card"] for card in context["feed"]]
     assert len(titles) == cap
-    assert "card 1" not in titles and f"card {cap + 1}" in titles
+    assert "card 1" not in titles
+    assert f"card {cap + 1}" in titles
 
 
 def test_a_reported_card_reaches_the_context_whole(
@@ -1214,7 +1217,7 @@ def test_a_shortfall_in_a_node_s_structured_error_is_found() -> None:
     error.__cause__.args = (
         {"code": -32000, "message": "insufficient funds for gas * price + value"},
     )
-    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpFailed)
+    assert isinstance(not_bought(error, "x", posted=True, note=""), MechTopUpShortfall)
 
 
 @pytest.mark.parametrize(
@@ -1395,7 +1398,9 @@ def test_a_late_turn_whose_log_fails_still_frees_the_chat(
     def broken(self: t.Any, done: t.Any) -> None:
         raise RuntimeError("log failed")
 
-    monkeypatch.setattr(chat_routes._Bounded, "_log_late", broken)  # pylint: disable=protected-access
+    monkeypatch.setattr(
+        chat_routes._Bounded, "_log_late", broken
+    )  # pylint: disable=protected-access
     with pytest.raises(RuntimeError):
         run.release(t.cast(t.Any, object()))
     assert ended == [True]

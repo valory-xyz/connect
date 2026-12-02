@@ -4730,11 +4730,10 @@ class _SafeChain:
     def report_action(self, action_id, title, fields, failure=None):
         """Record a trade card the server would take."""
         body = {"action_id": action_id, "title": title, "fields": fields}
-        failed, reason = failure is not None, failure
-        if failed:
-            body.update(failed=True, reason=reason)
+        if failure is not None:
+            body.update(failed=True, reason=failure)
         FeedEventReport.model_validate(body)
-        self.reports.append((action_id, title, fields, failed, reason))
+        self.reports.append((action_id, title, fields, failure is not None, failure))
         return True
 
     def safe_transaction(  # pylint: disable=too-many-arguments

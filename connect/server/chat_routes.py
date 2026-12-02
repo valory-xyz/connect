@@ -104,7 +104,10 @@ class ChatMessage(StrictBody):
 
 
 def _error(failure: ChatFailure) -> JSONResponse:
-    return JSONResponse(status_code=STATUSES[failure], content={"error": failure.words})
+    content: dict[str, t.Any] = {"error": failure.words}
+    if failure == STILL_ACTING:  # `launch` tells Pearl it may have acted
+        content["launch"] = None
+    return JSONResponse(status_code=STATUSES[failure], content=content)
 
 
 class _Bounded:
@@ -163,7 +166,9 @@ class _Bounded:
             logger.warning(
                 "chat for %s passed %ss", self._client_id, CHAT_TIMEOUT_SECONDS
             )
-            if task.done():  # its callback may run before `late` was set: free it here too
+            if (
+                task.done()
+            ):  # its callback may run before `late` was set: free it here too
                 self.release(task)
             raise ChatFailed(TIMED_OUT) from None
 
@@ -190,11 +195,6 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
     try:
         turn = await respond(state, body.text, run)
     except ChatFailed as e:
-        if e.failure == STILL_ACTING:  # `launch` tells Pearl it may have acted
-            return JSONResponse(
-                status_code=STATUSES[STILL_ACTING],
-                content={"error": STILL_ACTING.words, "launch": None},
-            )
         return _error(e.failure)
     except Exception as e:  # pylint: disable=broad-except
         logger.error("chat for %s failed: %s", body.client_id, logged_cause(e))
@@ -205,20 +205,14 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
             state.feed.exchange, body.text, body.client_id, turn.reply, launch=launch
         )
     except FeedWriteError:
-        if isinstance(turn, Declined):  # the proposal is gone: "try again" would pay
-            logger.error(
-                "chat for %s declined; its lines were not saved", body.client_id
-            )
-            return _error(DECLINED_UNSAVED)
-        if not isinstance(turn, Acted):
-            logger.error(
-                "chat for %s answered; its lines were not saved", body.client_id
-            )
-            return _error(UNRECORDED)
-        # the action stands: say so, and give Pearl the launch it alerts on
         logger.error(
             "chat for %s %s; its lines were not saved", body.client_id, _outcome(turn)
         )
+        if isinstance(turn, Declined):  # the proposal is gone: "try again" would pay
+            return _error(DECLINED_UNSAVED)
+        if not isinstance(turn, Acted):
+            return _error(UNRECORDED)
+        # the action stands: say so, and give Pearl the launch it alerts on
         return JSONResponse(
             status_code=STATUSES[APPLIED_UNSAVED],
             content={"error": APPLIED_UNSAVED.words, "launch": launch},

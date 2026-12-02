@@ -44,6 +44,8 @@ MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate to .1 beyond this
 ACTIVITY_GOAL_KEY = "activity_goal"
 MINUTES_CHANGED_KIND = "minutes_per_run_changed"
 MINUTES_RESTORED_KIND = "minutes_per_run_restored"
+# who changed minutes per run, as the audit names it
+CHANGED_BY_PEARL = "pearl"
 TRANSACTION_KIND = "transaction"
 SESSION_LAUNCHED_KIND = "session_launched"
 SESSION_LAUNCH_FAILED_KIND = "session_launch_failed"
@@ -181,10 +183,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return self._run_goal.target
 
     def set_minutes_per_run(self, minutes: int) -> int:
-        """Set minutes per run from Pearl, after the session's edit; return the old value.
-
-        :raises ValueError: unless `minutes` is a whole number >= 0.
-        """
+        """Set minutes per run from Pearl, after the session's edit; return the old value."""
         check_target(minutes)
         with self._lock:
             self._adopt_stored_target()
@@ -197,7 +196,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
                 logger.exception("could not persist minutes per run %d", minutes)
             if minutes != previous:
                 self._audit_target_change(
-                    MINUTES_CHANGED_KIND, previous, minutes, by="pearl"
+                    MINUTES_CHANGED_KIND, previous, minutes, by=CHANGED_BY_PEARL
                 )
             return previous
 

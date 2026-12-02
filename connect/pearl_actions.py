@@ -92,7 +92,7 @@ def _staking_reminder(state: PearlState) -> _Reminder:
 
 
 def _write_session_notice(state: PearlState) -> None:
-    """Leave the session its staking reminder, or clear an earlier one; "could not tell" leaves it."""
+    """Leave the session its staking reminder, or clear one; "could not tell" leaves it."""
     reminder = _staking_reminder(state)
     if not reminder.known:  # as the staking tick: never remove a reminder on a blip
         return

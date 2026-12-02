@@ -1104,6 +1104,7 @@ def test_a_string_symbol_is_capped_where_it_is_read() -> None:
     """symbol() is the token's own text: no caller sees more than MAX_SYMBOL_CHARS."""
     long_symbol = "S" * (MAX_SYMBOL_CHARS + 5)
     w3 = ChainW3({USDC: Token(long_symbol, 6, 0)})
-    assert wallet.token_symbol(t.cast(t.Any, w3), USDC, "base") == long_symbol[
-        :MAX_SYMBOL_CHARS
-    ]
+    assert (
+        wallet.token_symbol(t.cast(t.Any, w3), USDC, "base")
+        == long_symbol[:MAX_SYMBOL_CHARS]
+    )

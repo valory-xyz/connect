@@ -1269,17 +1269,16 @@ class _FakeSigner:
     ) -> bool:
         """Record the trade card the skill reports, as the server would take it."""
         body: dict = {"action_id": action_id, "title": title, "fields": fields}
-        failed, reason = failure is not None, failure
-        if failed:
-            body.update(failed=True, reason=reason)
+        if failure is not None:
+            body.update(failed=True, reason=failure)
         FeedEventReport.model_validate(body)
         self.reports.append(
             {
                 "action_id": action_id,
                 "title": title,
                 "fields": fields,
-                "failed": failed,
-                "reason": reason,
+                "failed": failure is not None,
+                "reason": failure,
             }
         )
         return True

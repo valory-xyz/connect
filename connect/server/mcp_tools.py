@@ -29,12 +29,10 @@ import asyncio
 import functools
 import typing as t
 
-from hexbytes import HexBytes
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, ConfigDict, Field, with_config
 from typing_extensions import TypedDict
-from web3.exceptions import TransactionNotFound
 
 from connect import chain_read
 from connect import settings as settings_config
@@ -52,7 +50,7 @@ from connect.server.auth import (
     request_token,
 )
 from connect.server.feed_cards import FeedCards
-from connect.server.receipts import Settled, mined_result, settled
+from connect.server.receipts import Settled, read_settlement, settled
 from connect.server.strict import ActionId, make_tools_strict
 from connect.settings import SettingsStore
 from connect.signer import Signer
@@ -397,15 +395,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         if not valid:
             raise ValueError("tx_hash must be a 0x-prefixed 32-byte hex string")
 
-        def _run() -> dict:
-            w3 = signer.w3(chain)
-            try:
-                receipt = w3.eth.get_transaction_receipt(HexBytes(tx_hash))
-            except TransactionNotFound:
-                return {"tx_hash": tx_hash, "status": "pending"}
-            return dict(mined_result(tx_hash, receipt))
-
-        return await asyncio.to_thread(_run)
+        return dict(await asyncio.to_thread(read_settlement, signer, chain, tx_hash))
 
     @mcp.tool()
     async def sign_message(digest: str) -> dict:

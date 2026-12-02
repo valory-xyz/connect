@@ -49,8 +49,13 @@ class BroadcastFailed(SignerError):
 
     def __init__(self, message: str, tx_hash: str) -> None:
         """Initialize."""
-        super().__init__(message)
+        super().__init__(message, tx_hash)
+        self.message = message
         self.tx_hash = tx_hash
+
+    def __str__(self) -> str:
+        """Return the error a caller reads."""
+        return self.message
 
 
 class TopUpBudgetSpent(SignerError):

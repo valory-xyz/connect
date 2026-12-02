@@ -57,6 +57,24 @@ class Settled(TypedDict):
     receipt_error: NotRequired[str]
 
 
+class Mined(TypedDict):
+    """One receipt read: `status` always given, the receipt once it is mined."""
+
+    tx_hash: str
+    status: ReceiptStatus
+    receipt: NotRequired[dict]
+
+
+def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Mined:
+    """Read a transaction's receipt once: pending until it is mined; a read error raises."""
+    try:
+        receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
+    except TransactionNotFound:
+        return {"tx_hash": tx_hash, "status": "pending"}
+    info = _receipt_to_dict(receipt)
+    return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
+
+
 def settled(
     signer: Signer,
     chain: str,
@@ -95,20 +113,15 @@ def settled(
 
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
-) -> Settled | None:
-    """Return the settled receipt, or None at MAX_RECEIPT_TIMEOUT or `stop`.
-
-    A read already in flight when `stop` is set still returns its receipt,
-    so a caller that must not act after stop checks it again.
-    """
+) -> Mined | None:
+    """Return the settled receipt, or None at the deadline or `stop` (an in-flight read returns)."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
     failing = False
     while not stop.is_set() and time.monotonic() < deadline:
         try:
-            receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
-            return mined_result(tx_hash, receipt)
-        except TransactionNotFound:
-            pass
+            result = read_settlement(signer, chain, tx_hash)
+            if result["status"] != "pending":
+                return result
         except Exception as e:  # pylint: disable=broad-exception-caught
             if not failing:
                 logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
@@ -136,11 +149,11 @@ def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Settled:
     in the receipt for one tool while another surfaces it.
     """
     info = _receipt_to_dict(receipt)
-    return {
-        "tx_hash": tx_hash,
-        "status": "mined" if info["status"] == 1 else "reverted",
-        "receipt": info,
-    }
+    return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
+
+
+def _status_of(info: dict) -> ReceiptStatus:
+    return "mined" if info["status"] == 1 else "reverted"
 
 
 def _receipt_to_dict(receipt: t.Mapping[str, t.Any]) -> dict:

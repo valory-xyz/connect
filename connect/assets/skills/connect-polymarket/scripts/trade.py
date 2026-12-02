@@ -98,9 +98,7 @@ def _definitive_auth_rejection(e: Exception) -> bool:
     return getattr(e, "status", None) == 401
 
 
-# the CLOB's status for an order filled on placement. Its on-chain settlement
-# follows asynchronously and is not awaited, so the card stands for the fill
-# the CLOB reported; a settlement that later fails is not retracted
+# the CLOB's status for a fill on placement; the card is that fill, settlement unawaited
 MATCHED = "matched"
 NOT_PLACED = "The order was not placed."
 REFUSED = "The order was refused."

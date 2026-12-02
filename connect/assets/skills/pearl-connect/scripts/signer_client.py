@@ -64,8 +64,9 @@ VALUE_LIMIT = 300
 REASON_LIMIT = 300
 URL_LIMIT = 500
 FIELDS_LIMIT = 12
-# what stands in for what the feed refuses blank; feed.UNKNOWN_FAILURE's words
+# what stands in for a blank the feed refuses: a reason (feed.UNKNOWN_FAILURE's words)
 UNKNOWN_REASON = "Unknown error"
+# and a label or value
 BLANK_VALUE = "Unknown"
 # a 503 from /feed-event leaves the action retryable: the server drops a repeat
 REPORT_ATTEMPTS = 3

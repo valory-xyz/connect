@@ -37,6 +37,7 @@ from connect.feed import (
     mech_key,
     tx_key,
 )
+from connect.intent import NATIVE
 from connect.mech_budget import payment_asset
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
@@ -183,7 +184,10 @@ class FeedCards:
             if transfer.token is None
             else self._token_amount(chain, transfer.token, transfer.amount)
         )
-        return _transfer(transfer.recipient, amount)
+        return [
+            {"label": "To", "value": short_address(transfer.recipient)},
+            {"label": "Amount", "value": amount},
+        ]
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
         unread = f"{amount} base units of {short_address(token)}"
@@ -256,14 +260,14 @@ class FeedCards:
                     tx_hash,
                     chain,
                 )
-            elif (
-                watch.exception() is not None
-            ):  # a pool thread: nothing else reports it
+                return
+            error = watch.exception()
+            if error is not None:  # a pool thread: nothing else reports it
                 logger.error(
                     "could not card transfer %s on %s: %s",
                     tx_hash,
                     chain,
-                    logged_cause(t.cast(BaseException, watch.exception())),
+                    logged_cause(error),
                 )
 
         self._watcher.submit(self._watch, chain, fields, tx_hash).add_done_callback(
@@ -318,8 +322,7 @@ class FeedCards:
         try:
             report = request()
         except (MechNotSent, MechRefused) as e:
-            # any other failure, a signer's included, may have paid
-            # (`MechService.request` keeps it as spend-uncertain): no card
+            # any other failure, a signer's included, may have paid: no card
             if carded:
                 self.offchain_request_failed(mech, str(e))
             raise
@@ -359,7 +362,7 @@ class FeedCards:
         )
         if asset is None or chain is None:
             return f"{amount} base units"
-        if asset == "native":
+        if asset == NATIVE:
             return _native_amount(chain, amount)
         return self._token_amount(chain, asset, amount)
 
@@ -372,13 +375,6 @@ class FeedCards:
 def _agent(mech: str | None) -> FeedEventField:
     """Name the mech, or "Any" when neither the session nor the report named one."""
     return {"label": "Agent", "value": short_address(mech) if mech else "Any"}
-
-
-def _transfer(to: str, amount: str) -> list[FeedEventField]:
-    return [
-        {"label": "To", "value": short_address(to)},
-        {"label": "Amount", "value": amount},
-    ]
 
 
 def _answer(report: t.Mapping[str, t.Any]) -> str:

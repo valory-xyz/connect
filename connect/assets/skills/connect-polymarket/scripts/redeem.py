@@ -49,7 +49,7 @@ from polymarket.calls import router_redeem_call
 
 POSITIONS_PAGE_LIMIT = 500
 REDEEM_REVERTED = "The redemption reverted on chain."
-NOT_SENT = {
+FAILURE_REASONS = {
     pm.REFUSED_BEFORE_SIGNING: "The redemption was refused before it was signed.",
     pm.REVERTED_BEFORE_SIGNING: "The redemption would revert, so it was not sent.",
 }
@@ -160,7 +160,7 @@ def _redeemed(
             # positions are burned for collateral; nothing else may leave the safe
             tx_hash = cs.safe_transaction(to, data, intent={})
         except pm.ConnectError as exc:
-            reason = NOT_SENT.get(pm.send_outcome(exc))
+            reason = FAILURE_REASONS.get(pm.send_outcome(exc))
             if reason is not None:  # a possible broadcast gets no card
                 report(reason)
             raise

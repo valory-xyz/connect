@@ -1006,7 +1006,9 @@ class TestSessionNotice:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Nothing to say: an earlier session's notice is removed."""
-        monkeypatch.setattr(staking, "read_staking_reminder", lambda config, signer: None)
+        monkeypatch.setattr(
+            staking, "read_staking_reminder", lambda config, signer: None
+        )
         assert client.get("/healthcheck").json() == {"is_healthy": True}
         self._notice(app_config).write_text("stale", encoding="utf-8")
         assert client.post("/session").json()["launched"] is True
@@ -1104,7 +1106,6 @@ class TestSessionNotice:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A blip at launch never removes a reminder that was right: as the tick."""
-
         rpc_said = "http://rpc.example/secret-key unreachable"
 
         def down(config: AppConfig, signer: Signer) -> str:
