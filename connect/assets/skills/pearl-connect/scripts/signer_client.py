@@ -58,7 +58,7 @@ from web3 import HTTPProvider, Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
-# the longest field of each kind Pearl's feed takes (POST /feed-event)
+# what POST /feed-event takes: each field's length, and fields per card
 LABEL_LIMIT = 60
 VALUE_LIMIT = 300
 REASON_LIMIT = 300
@@ -110,12 +110,16 @@ SendOutcome = t.Literal[
     "The signer refused it before signing; nothing was broadcast.",
     "It reverted in simulation before signing; nothing was broadcast.",
 ]
-(
-    MAY_HAVE_BROADCAST,
-    REVERTED_ON_CHAIN,
-    REFUSED_BEFORE_SIGNING,
-    REVERTED_BEFORE_SIGNING,
-) = t.get_args(SendOutcome)
+MAY_HAVE_BROADCAST: t.Final[SendOutcome] = (
+    "It may still have broadcast - check before resending."
+)
+REVERTED_ON_CHAIN: t.Final[SendOutcome] = "It was mined and reverted."
+REFUSED_BEFORE_SIGNING: t.Final[SendOutcome] = (
+    "The signer refused it before signing; nothing was broadcast."
+)
+REVERTED_BEFORE_SIGNING: t.Final[SendOutcome] = (
+    "It reverted in simulation before signing; nothing was broadcast."
+)
 
 
 # /safe-transaction refusals raised before signing, the guard's, the intent

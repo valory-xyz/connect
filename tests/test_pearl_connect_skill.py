@@ -35,6 +35,7 @@ import io
 import json
 import sys
 import time
+import typing as t
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -806,3 +807,28 @@ def test_a_field_the_feed_would_refuse_is_fitted_not_lost(
     """One blank value or plain-http link must not cost the whole card a 422."""
     assert FeedField.model_validate(sent)  # the server takes what is sent
     assert signer_client._clipped(field) == sent  # pylint: disable=protected-access
+
+
+def test_each_send_outcome_names_its_own_words() -> None:
+    """A reordered SendOutcome must not move a meaning to another name."""
+    assert {
+        "MAY_HAVE_BROADCAST": signer_client.MAY_HAVE_BROADCAST,
+        "REVERTED_ON_CHAIN": signer_client.REVERTED_ON_CHAIN,
+        "REFUSED_BEFORE_SIGNING": signer_client.REFUSED_BEFORE_SIGNING,
+        "REVERTED_BEFORE_SIGNING": signer_client.REVERTED_BEFORE_SIGNING,
+    } == {
+        "MAY_HAVE_BROADCAST": "It may still have broadcast - check before resending.",
+        "REVERTED_ON_CHAIN": "It was mined and reverted.",
+        "REFUSED_BEFORE_SIGNING": (
+            "The signer refused it before signing; nothing was broadcast."
+        ),
+        "REVERTED_BEFORE_SIGNING": (
+            "It reverted in simulation before signing; nothing was broadcast."
+        ),
+    }
+    assert set(t.get_args(signer_client.SendOutcome)) == {
+        signer_client.MAY_HAVE_BROADCAST,
+        signer_client.REVERTED_ON_CHAIN,
+        signer_client.REFUSED_BEFORE_SIGNING,
+        signer_client.REVERTED_BEFORE_SIGNING,
+    }
