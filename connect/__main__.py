@@ -220,8 +220,13 @@ def resolve_ocb_mech(config: AppConfig) -> str | None:
 
 def chat_mech(chain: str | None, mech: str | None) -> ChatMech | None:
     """Return the chat mech the Pearl chat pays on `chain`, if it has one and a cap."""
-    cap = CHAT_MECH_MAX_PAYMENT.get(chain or "")
-    if chain is None or mech is None or cap is None:
+    if chain is None or mech is None:
+        return None
+    cap = CHAT_MECH_MAX_PAYMENT.get(chain)
+    if cap is None:
+        logging.getLogger("agent").warning(
+            "the chat is off: %s has a chat mech but no CHAT_MECH_MAX_PAYMENT", chain
+        )
         return None
     return ChatMech(chain, mech, cap)
 

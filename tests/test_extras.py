@@ -331,9 +331,10 @@ class TestMain:
         ("chain", "mech", "cap_listed"),
         [(None, "0xm", True), ("gnosis", None, True), ("ethereum", "0xm", False)],
     )
-    def test_the_chat_needs_a_chain_a_mech_and_a_cap(
+    def test_the_chat_needs_a_chain_a_mech_and_a_cap(  # pylint: disable=too-many-arguments
         self,
         monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
         chain: str | None,
         mech: str | None,
         cap_listed: bool,
@@ -344,6 +345,8 @@ class TestMain:
                 settings_module.CHAT_MECH_MAX_PAYMENT, "ethereum", raising=False
             )
         assert main_module.chat_mech(chain, mech) is None
+        uncapped = "the chat is off: ethereum has a chat mech" in caplog.text
+        assert uncapped is not cap_listed  # a missing cap is said; the rest is ocb's
         assert main_module.chat_mech("gnosis", "0xm") == (
             "gnosis",
             "0xm",

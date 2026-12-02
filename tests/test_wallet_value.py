@@ -27,6 +27,7 @@ from pathlib import Path
 import httpx
 import pytest
 from eth_account.signers.local import LocalAccount
+from eth_utils import to_checksum_address
 from web3 import Web3
 
 from connect import chains, wallet, wallet_value
@@ -71,13 +72,20 @@ class Call:
 
 
 class Token:
-    """An ERC-20 with one balance for every holder."""
+    """An ERC-20 with one balance for every holder, or each holder's own in `held`."""
 
-    def __init__(self, symbol: str, decimals: int, balance: int) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        symbol: str,
+        decimals: int,
+        balance: int,
+        held: dict[str, int] | None = None,
+    ) -> None:
+        """Initialize; `held` is keyed by lowercase holder address."""
         self.symbol_ = symbol
         self.decimals_ = decimals
         self.balance = balance
+        self.held = held
         self.functions = self
 
     def symbol(self) -> Call:
@@ -88,9 +96,9 @@ class Token:
         """Token decimals."""
         return Call(self.decimals_)
 
-    def balanceOf(self, _holder: str) -> Call:  # noqa: N802
+    def balanceOf(self, holder: str) -> Call:  # noqa: N802
         """Token balance."""
-        return Call(self.balance)
+        return Call(self.balance if self.held is None else self.held[holder.lower()])
 
     def nonce(self) -> Call:
         """Answer a safe's nonce, when this stands in for a safe."""
@@ -141,10 +149,19 @@ class Multicall:
 class ChainW3(FakeW3):
     """A fake chain whose contracts are looked up by address."""
 
-    def __init__(self, contracts: dict[str, t.Any], balance: int = ETHER) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        contracts: dict[str, t.Any],
+        balance: int = ETHER,
+        held: dict[str, int] | None = None,
+    ) -> None:
+        """Initialize; `held` gives each address its own native balance, keyed lowercase."""
         super().__init__()
         self.eth.balance = balance
+        if held is not None:
+            self.eth.get_balance = (  # type: ignore[method-assign]
+                lambda address: held[address.lower()]
+            )
         self.eth.contract = (  # type: ignore[attr-defined]
             lambda address, abi: contracts[address.lower()]
         )
@@ -217,8 +234,12 @@ def quote(symbol: str, bid: t.Any, ask: t.Any) -> dict:
 def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """Both wallets count; stablecoins are $1 and ETH comes from CoinGecko."""
-    w3 = ChainW3({USDC: Token("USDC", 6, 5_000_000)}, balance=ETHER // 100)
+    """Each wallet's own balances count once; stablecoins are $1, ETH from CoinGecko."""
+    eoa = account.address.lower()
+    w3 = ChainW3(
+        {USDC: Token("USDC", 6, 0, held={SAFE: 7_000_000, eoa: 3_000_000})},
+        held={SAFE: ETHER // 100, eoa: 3 * ETHER // 100},
+    )
     signer, config = make_signer(account, store_path, {"base": w3})
     config.fund_requirements = {
         "base": {
@@ -231,11 +252,11 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     assert valuer.figure() is None
     valuer.refresh()
-    # 0.02 ETH at $2000 plus 10 USDC
-    assert valuer.usd == Decimal("50")
-    assert valuer.figure() == "$50.00"
+    # 0.01 + 0.03 ETH at $2000, plus 7 + 3 USDC
+    assert valuer.usd == Decimal("90")
+    assert valuer.figure() == "$90.00"
     assert {(h.symbol, h.amount) for h in valuer.holdings()} == {
-        ("ETH", Decimal("0.02")),
+        ("ETH", Decimal("0.04")),
         ("USDC", Decimal("10")),
     }
 
@@ -243,13 +264,23 @@ def test_natives_and_service_tokens_of_safe_and_signer_are_summed(
 def test_celo_is_not_counted_twice_through_its_erc20_face(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """The native coin's ERC-20 face is the same money as the native balance."""
-    face = NATIVE_ERC20_FACES["celo"]
-    signer, config = make_signer(account, store_path, {"celo": ChainW3({})})
-    config.fund_requirements = {"celo": {"safe": {face: {"threshold": 0, "topup": 0}}}}
+    """The face is the native balance however it is cased; a token under two roles is one."""
+    face = to_checksum_address(NATIVE_ERC20_FACES["celo"])
+    usdc = to_checksum_address(USDC)
+    w3 = ChainW3({USDC: Token("USDC", 6, 1_000_000)})
+    signer, config = make_signer(account, store_path, {"celo": w3})
+    config.fund_requirements = {
+        "celo": {
+            "agent": {usdc: {"threshold": 0, "topup": 0}},
+            "safe": {
+                face: {"threshold": 0, "topup": 0},
+                USDC: {"threshold": 0, "topup": 0},
+            },
+        }
+    }
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     valuer.refresh()
-    assert valuer.usd == Decimal("1")  # 2 CELO at $0.50
+    assert valuer.usd == Decimal("3")  # 2 CELO at $0.50, plus 1 USDC per holder
 
 
 def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
@@ -278,6 +309,39 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     assert [h.symbol for h in valuer.holdings()] == ["ETH", "TSLA"]
     valuer.refresh()  # registry and price come from the cache
     assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 1
+
+
+def test_the_registry_is_kept_longer_than_a_price(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A price is read again past its TTL; the registry only past its own."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    price_url = "https://api.robinhood.com/rhj/prices/TSLA"
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA)),
+            price_url: quote("TSLA", "99", "101"),
+        }
+    )
+    now = [0.0]
+    valuer = WalletValuer(config, signer, fetch=fetch, clock=lambda: now[0])
+    valuer.refresh()
+    now[0] = wallet_value.PRICE_TTL_SECONDS
+    valuer.refresh()
+    assert (fetch.calls.count(price_url), fetch.calls.count(ROBINHOOD_ASSETS_URL)) == (
+        2,
+        1,
+    )
+    now[0] = wallet_value.REGISTRY_TTL_SECONDS
+    valuer.refresh()
+    assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 2
 
 
 def test_an_empty_registry_holds_no_stock_tokens(
@@ -502,8 +566,18 @@ def test_a_failed_read_logs_its_cause_without_the_url(
 
     monkeypatch.setattr(signer.w3("base").eth, "get_balance", leaky)
     WalletValuer(config, signer, fetch=Fetch(PRICES)).refresh()
-    assert "Agent Wallet value kept as it was" in caplog.text
+    assert "Agent Wallet value kept as it was (reading base)" in caplog.text
     assert "secret-key" not in caplog.text
+
+
+def test_a_failed_price_read_is_not_blamed_on_a_chain(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chain read fine: the log sends the operator to the price API."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    fetch = Fetch({COINGECKO_URL: httpx.ConnectError("down")})
+    WalletValuer(config, signer, fetch=fetch).refresh()
+    assert "Agent Wallet value kept as it was (reading prices)" in caplog.text
 
 
 def test_the_safe_nonce_sums_every_chain_carrying_the_safe(

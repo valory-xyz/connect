@@ -109,7 +109,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         self._usd: Decimal | None = None
         self._holdings: list[Holding] = []
         self._cache: dict[str, _Cached] = {}
-        self._reading = "no chain"  # the chain a refresh is reading, for its log
+        self._reading = "no chain"  # what a refresh is reading, for its log
 
     @property
     def usd(self) -> Decimal | None:
@@ -131,6 +131,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         """Read balances and prices; on any failure keep the last value."""
         try:
             holdings = self._read_holdings()
+            self._reading = "prices"
             total = sum(
                 (h.amount * self._price(h) for h in holdings if h.amount),
                 Decimal(0),
