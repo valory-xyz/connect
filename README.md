@@ -303,7 +303,9 @@ recent cards and recent sessions, transactions and session mech requests (no
 amounts); a feed or log it cannot read is given as unavailable, never as
 empty. It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
-opening a session with a request typed in. The server holds the proposal and
+opening a session with a request typed in; an action the server cannot use
+is dropped, and the reply says there is nothing to confirm
+(`chat.NOT_PROPOSED`). The server holds the proposal and
 asks the user to confirm (any other message drops it, even one left
 unanswered); a short "yes" (or "no") is recognised by the
 server without the model, and only then is the action carried out: minutes

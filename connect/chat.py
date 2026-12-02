@@ -121,6 +121,8 @@ Context:
 
 
 UNREADABLE = "unavailable: could not be read"
+# appended to a reply whose action could not be used, so no "yes" is asked for
+NOT_PROPOSED = "I couldn't prepare that change, so there is nothing to confirm."
 
 
 class MinutesProposal(t.NamedTuple):
@@ -211,14 +213,21 @@ def parse_completion(completion: str, where: str = "the chat mech") -> Reply:
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     body = fenced.group(1) if fenced else text
     try:
-        answer = json.loads(body)
+        # a model may follow its JSON with prose: the object is the answer
+        answer, _end = json.JSONDecoder().raw_decode(body)
     except (ValueError, RecursionError):
         logger.warning("chat answer from %s shown as is: not JSON", where)
         return Reply(text)
     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
         logger.warning("chat answer from %s shown as is: no string reply", where)
         return Reply(text)
-    return Reply(answer["reply"].strip(), _proposal(answer.get("action")))
+    reply = answer["reply"].strip()
+    action = answer.get("action")
+    proposal = _proposal(action)
+    if action is not None and proposal is None:
+        # the reply was written to go with the action: never ask to confirm nothing
+        return Reply(f"{reply}\n\n{NOT_PROPOSED}".strip())
+    return Reply(reply, proposal)
 
 
 def _proposal(action: t.Any) -> Proposal | None:

@@ -44,7 +44,9 @@ from connect.chat import (
     FAILED,
     LIMITED,
     MinutesProposal,
+    NOT_PROPOSED,
     Proposal,
+    Reply,
     SessionProposal,
     TIMED_OUT,
     UNAVAILABLE,
@@ -200,6 +202,10 @@ def test_an_answer_out_of_format_is_logged_without_its_text(
     assert "private words" not in caplog.text
 
 
+# a dropped action's reply says nothing was proposed
+DROPPED = f"Ok\n\n{NOT_PROPOSED}"
+
+
 @pytest.mark.parametrize(
     ("completion", "text", "proposal"),
     [
@@ -218,7 +224,7 @@ def test_an_answer_out_of_format_is_logged_without_its_text(
             json.dumps(
                 {"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": -1}}
             ),
-            "Ok",
+            DROPPED,
             None,
         ),
         (
@@ -232,11 +238,11 @@ def test_an_answer_out_of_format_is_logged_without_its_text(
             json.dumps(
                 {"reply": "Ok", "action": {"type": "open_session", "prompt": " "}}
             ),
-            "Ok",
+            DROPPED,
             None,
         ),
-        (json.dumps({"reply": "Ok", "action": {"type": "transfer"}}), "Ok", None),
-        (json.dumps({"reply": "Ok", "action": "yes"}), "Ok", None),
+        (json.dumps({"reply": "Ok", "action": {"type": "transfer"}}), DROPPED, None),
+        (json.dumps({"reply": "Ok", "action": "yes"}), DROPPED, None),
         (json.dumps({"reply": 5}), '{"reply": 5}', None),
         (json.dumps({"action": None}), '{"action": null}', None),
         # named: Windows caps the env var pytest puts a test's id in at 32767
@@ -1342,6 +1348,35 @@ def test_an_unusable_action_is_logged_without_the_model_s_text(
     assert "a session with an unusable prompt" in caplog.text
     assert "unknown action (a str)" in caplog.text
     assert "s3cr3t" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "action",
+    [{"type": "minutes_per_run", "minutes": -1}, {"type": "transfer"}, "set it"],
+    ids=["bad-minutes", "unknown-type", "not-an-object"],
+)
+def test_a_reply_whose_action_was_dropped_asks_for_nothing(action: t.Any) -> None:
+    """ "Shall I set it to 40?" with no held proposal would make "yes" a new paid question."""
+    reply = parse_completion(
+        json.dumps({"reply": "Shall I set minutes per run to 40?", "action": action})
+    )
+    assert reply.proposal is None
+    assert reply.reply.endswith(NOT_PROPOSED)
+
+
+def test_a_reply_without_an_action_is_shown_as_written() -> None:
+    """No action, or a null one, is a plain answer: nothing is appended."""
+    for answer in ({"reply": "Hi."}, {"reply": "Hi.", "action": None}):
+        assert parse_completion(json.dumps(answer)) == Reply("Hi.")
+
+
+def test_prose_after_the_json_answer_is_ignored() -> None:
+    """Models often add a closing line; the object is still the answer, action included."""
+    completion = (
+        json.dumps({"reply": "Ok", "action": {"type": "minutes_per_run", "minutes": 40}})
+        + "\n\nLet me know if you need anything else!"
+    )
+    assert parse_completion(completion) == Reply("Ok", MinutesProposal(40))
 
 
 def test_the_wallet_context_holds_amounts_only(
