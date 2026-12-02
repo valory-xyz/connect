@@ -19,6 +19,7 @@
 
 """What Pearl does to the agent, shared by its routes and the chat; `state` is the app's."""
 
+import enum
 import logging
 import typing as t
 from concurrent.futures import ThreadPoolExecutor
@@ -61,20 +62,19 @@ class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     feed: Feed
 
 
-class _Reminder(t.NamedTuple):
-    """The staking reminder read for a launch; `known` is False when it could not tell."""
+class _Unknown(enum.Enum):
+    """A staking reminder that could not be read."""
 
-    known: bool
-    text: str | None = None
+    UNKNOWN = "unknown"
 
 
-def _staking_reminder(state: PearlState) -> _Reminder:
-    """Read the reminder within REMINDER_READ_SECONDS."""
+def _staking_reminder(state: PearlState) -> str | None | t.Literal[_Unknown.UNKNOWN]:
+    """Read the reminder (None: no reminder); a timeout or failed read is UNKNOWN, never None."""
     reading = _REMINDER_READER.submit(
         staking.read_staking_reminder, state.config, state.signer
     )
     try:
-        return _Reminder(True, reading.result(timeout=REMINDER_READ_SECONDS))
+        return reading.result(timeout=REMINDER_READ_SECONDS)
     except FutureTimeout:
         # queued behind a hung read, it would run before the binary could exit
         reading.cancel()
@@ -88,16 +88,16 @@ def _staking_reminder(state: PearlState) -> _Reminder:
             state.config.staking.chain if state.config.staking else None,
             logged_cause(e),
         )
-    return _Reminder(False)
+    return _Unknown.UNKNOWN
 
 
 def _write_session_notice(state: PearlState) -> None:
     """Leave the session its staking reminder, or clear one; "could not tell" leaves it."""
     reminder = _staking_reminder(state)
-    if not reminder.known:  # as the staking tick: never remove a reminder on a blip
+    if reminder is _Unknown.UNKNOWN:
         return
     try:
-        state.workspace.write_session_notice(reminder.text)
+        state.workspace.write_session_notice(reminder)
     except OSError:
         logger.exception("could not write the session notice")
 
@@ -176,6 +176,9 @@ def launch_session(
 
 SETTING_CODING_TOOL = "Coding tool"
 SETTING_MINUTES_PER_RUN = "Minutes per run"
+# the setting card's field labels
+SETTING_LABEL = "Setting"
+NEW_VALUE_LABEL = "New value"
 
 
 def minutes_label(minutes: int) -> str:
@@ -187,8 +190,8 @@ def _setting_card(feed: Feed, setting: str, value: str) -> None:
     feed.note(
         TITLE_SETTING,
         [
-            {"label": "Setting", "value": setting},
-            {"label": "New value", "value": value},
+            {"label": SETTING_LABEL, "value": setting},
+            {"label": NEW_VALUE_LABEL, "value": value},
         ],
     )
 
