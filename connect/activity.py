@@ -171,7 +171,9 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return self._run_goal.target
 
     def set_minutes_per_run(self, minutes: int) -> int:
-        """Set minutes per run from Pearl, after adopting the session's edit; return the old value.
+        """Set minutes per run from Pearl; return the old value.
+
+        The session's edit is adopted first, unless Pearl's last change is unsaved.
 
         :raises ValueError: unless `minutes` is a whole number >= 0.
         """
@@ -184,23 +186,26 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             # until it reaches the disk, the file's older value must not win
             self._unsaved_target = True
             try:
-                self._write_performance(adopt=False)
+                self._write_performance()
             except OSError:
                 logger.exception("could not persist minutes per run %d", minutes)
-            try:
-                if minutes != previous:
-                    self._append(
-                        {
-                            "timestamp": int(time.time()),
-                            "kind": MINUTES_CHANGED_KIND,
-                            "old": previous,
-                            "new": minutes,
-                            "by": "pearl",
-                        }
-                    )
-            except OSError:
-                logger.exception("could not audit minutes per run %d", minutes)
+            if minutes != previous:
+                self._audit_target_change(
+                    MINUTES_CHANGED_KIND, previous, minutes, by="pearl"
+                )
             return previous
+
+    def _audit_target_change(
+        self, kind: str, old: int, new: int, **extra: str
+    ) -> None:
+        """Audit one minutes-per-run change; a failed audit leaves the change standing."""
+        try:
+            self._append(
+                {"timestamp": int(time.time()), "kind": kind, "old": old, "new": new}
+                | extra
+            )
+        except OSError:
+            logger.exception("could not audit minutes per run %d -> %d", old, new)
 
     def _stored_target(self) -> int | None:
         """Return the activity_goal.target on disk, or None if it is unusable.
@@ -239,23 +244,10 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
         # a boot read may hold an edit made while Connect was stopped, so it is
         # audited too, under its own kind: it may equally be an old value
         kind = MINUTES_RESTORED_KIND if restoring else MINUTES_CHANGED_KIND
-        try:
-            self._append(
-                {
-                    "timestamp": int(time.time()),
-                    "kind": kind,
-                    "old": current,
-                    "new": stored,
-                }
-            )
-        except OSError:
-            # the change stands and the performance write still runs
-            logger.exception(
-                "could not audit minutes per run %d -> %d", current, stored
-            )
+        self._audit_target_change(kind, current, stored)
 
-    def _write_performance(self, adopt: bool = True) -> None:
-        if adopt and not self._unsaved_target:
+    def _write_performance(self) -> None:
+        if not self._unsaved_target:
             self._adopt_stored_target()
         payload = {
             "timestamp": int(time.time()),

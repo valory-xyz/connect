@@ -41,6 +41,7 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
+from connect import activity as activity_module
 from connect import ocb
 from connect import settings as settings_module
 from connect import signer as signer_module
@@ -1373,7 +1374,14 @@ class TestMcpTools:
             action_id="trade-1",
             wait_for_receipt=True,
         )
-        await tools["send_transaction"]("testchain", recipient, wait_for_receipt=True)
+        eoa = await tools["send_transaction"](
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            wait_for_receipt=True,
+        )
+        assert eoa["status"] == "mined"  # sent, and still no card
         feed_lines = (store_path / "feed.jsonl").read_text().splitlines()
         (card,) = [json.loads(line) for line in feed_lines]
         assert card["title"] == "Sent funds"
@@ -1933,6 +1941,19 @@ class TestPearlRoutesExtras:
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/funds-status").json() == {"cached": True}
 
+    def test_shutdown_stops_the_feed_s_receipt_watchers(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+    ) -> None:
+        """The lifespan closes the cards, so no watch outlives the server."""
+        app = make_app(test_signer, app_config, activity)
+        with TestClient(app, base_url="http://127.0.0.1:8716"):
+            assert not app.state.cards._stop.is_set()  # pylint: disable=protected-access
+        assert app.state.cards._stop.is_set()  # pylint: disable=protected-access
+
     def test_funds_status_cold_cache_computes_right_after_boot(  # pylint: disable=too-many-arguments
         self,
         test_signer: Signer,
@@ -2198,9 +2219,14 @@ class TestMinutesPerRunFromPearl:
         """Pearl's change replaces what the session last wrote, not an older value."""
         activity.write_performance()
         _session_sets_target(store_path, 40)
-        assert activity.minutes_per_run == 40
         assert activity.set_minutes_per_run(20) == 40
         assert _performance(store_path)["activity_goal"]["target"] == 20
+        changes = [
+            (e["old"], e["new"])
+            for e in audit_entries(store_path)
+            if e["kind"] == "minutes_per_run_changed"
+        ]
+        assert changes == [(15, 40), (40, 20)]
 
     @pytest.mark.parametrize("minutes", [-1, True, 1.5, "15"])
     def test_an_invalid_value_changes_nothing(
@@ -2259,7 +2285,7 @@ class TestMinutesPerRunFromPearl:
             lambda self, entry: (_ for _ in ()).throw(OSError("read-only fs")),
         )
         assert activity.set_minutes_per_run(5) == 15
-        assert "could not audit minutes per run 5" in caplog.text
+        assert "could not audit minutes per run 15 -> 5" in caplog.text
         assert _performance(store_path)["activity_goal"]["target"] == 5
 
 
@@ -2307,3 +2333,15 @@ class TestRecentActions:
         newest = activity.recent_actions("chat", limit=1)
         assert newest == everything[-1:]
         assert newest[0]["harness"] == "codex_cli"
+
+    def test_only_the_newest_lines_are_scanned(
+        self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A long log is never read whole for each chat message."""
+        activity.record("transaction", chain="testchain")
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        activity.record("sign_message", digest="0x")
+        monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 2)
+        assert [a["what"] for a in activity.recent_actions("chat")] == [
+            "session started"
+        ]
