@@ -328,29 +328,30 @@ class TestMain:
         assert app.state.chat.mech is None  # no instance chain, no chat mech
 
     @pytest.mark.parametrize(
-        ("chain", "mech", "cap_listed"),
-        [(None, "0xm", True), ("gnosis", None, True), ("ethereum", "0xm", False)],
+        ("chain", "mech", "uncapped"),
+        [
+            (None, settings_module.CHAT_MECHS["gnosis"].mech, False),
+            ("gnosis", None, False),
+            # an override is another mech: the shipped cap is not its cap
+            ("gnosis", "0x" + "ab" * 20, True),
+        ],
     )
-    def test_the_chat_needs_a_chain_a_mech_and_a_cap(  # pylint: disable=too-many-arguments
+    def test_the_chat_needs_a_chain_a_mech_and_its_cap(  # pylint: disable=too-many-arguments
         self,
-        monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         chain: str | None,
         mech: str | None,
-        cap_listed: bool,
+        uncapped: bool,
     ) -> None:
-        """Any part missing is no chat, never a request at another cap."""
-        if not cap_listed:
-            monkeypatch.delitem(
-                settings_module.CHAT_MECH_MAX_PAYMENT, "ethereum", raising=False
-            )
+        """Any part missing is no chat, never a request at another mech's cap."""
         assert main_module.chat_mech(chain, mech) is None
-        uncapped = "the chat is off: ethereum has a chat mech" in caplog.text
-        assert uncapped is not cap_listed  # a missing cap is said; the rest is ocb's
-        assert main_module.chat_mech("gnosis", "0xm") == (
+        said = "has no CHAT_MECH_MAX_PAYMENT" in caplog.text
+        assert said is uncapped  # a missing cap is said; the rest is ocb's
+        shipped = settings_module.CHAT_MECHS["gnosis"]
+        assert main_module.chat_mech("gnosis", shipped.mech.lower()) == (
             "gnosis",
-            "0xm",
-            settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"],
+            shipped.mech.lower(),
+            shipped.max_payment,
         )
 
     def test_main_wires_the_chat_and_the_header_figures(
@@ -369,8 +370,8 @@ class TestMain:
         state = served[0].config.app.state
         assert state.chat.mech == (
             "gnosis",
-            settings_module.OCB_CHAT_MECHS["gnosis"],
-            settings_module.CHAT_MECH_MAX_PAYMENT["gnosis"],
+            settings_module.CHAT_MECHS["gnosis"].mech,
+            settings_module.CHAT_MECHS["gnosis"].max_payment,
         )
         performance = json.loads((boot_env / "agent_performance.json").read_text())
         assert {"name": "Transactions", "value": "3"}.items() <= performance["metrics"][

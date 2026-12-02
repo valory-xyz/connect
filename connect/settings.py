@@ -110,27 +110,40 @@ DEFAULT_HARNESS = HARNESS_CLAUDE_CODE_CLI
 # OCB's model is a chat mech paid per request through mech_request; the
 # budget matches OCB's own per-session cap on mech spending
 OCB_MODEL_BUDGET_USD = 1
-# chain -> OCB's chat mech (deployed and confirmed on-chain); None would leave
-# "OCB CLI" unavailable on that chain rather than unable to think
-OCB_CHAT_MECHS: dict[str, str | None] = {
-    "gnosis": "0x4a8A3FA1cde489DFec96F8442d65e9526ec3405c",
-    "polygon": "0x364b8238C7d9a05e0F68F87cfF364b6aBD926fEc",
-    "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
-    "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
-    "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
-    "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
-    "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+
+
+class ChatMechDefault(t.NamedTuple):
+    """A chain's chat mech, and the most one Pearl chat message may pay it."""
+
+    mech: str
+    # in its payment asset's base units: 10x the price when set, so a repriced
+    # mech is refused unpaid. A cap holds for this mech's asset only
+    max_payment: int
+
+
+# chain -> its chat mech, deployed and confirmed on-chain
+CHAT_MECHS: dict[str, ChatMechDefault] = {
+    "gnosis": ChatMechDefault(
+        "0x4a8A3FA1cde489DFec96F8442d65e9526ec3405c", 200_000_000_000_000_000
+    ),
+    "polygon": ChatMechDefault("0x364b8238C7d9a05e0F68F87cfF364b6aBD926fEc", 200_000),
+    "robinhood": ChatMechDefault("0xd3f392C8384cAa4D2864ACba826374337d43a100", 200_000),
+    "base": ChatMechDefault("0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91", 200_000),
+    "optimism": ChatMechDefault("0x8122Dcd1E271d0F793827D13410333852DBB9dAb", 200_000),
+    "arbitrum_one": ChatMechDefault(
+        "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6", 200_000
+    ),
+    "celo": ChatMechDefault("0x8F73F6325279c02db659012304D3f30256A2DE1f", 200_000),
 }
-# chain -> the most one Pearl chat message may pay its chat mech, in its payment
-# asset's base units: 10x the price when set, so a repriced mech is refused unpaid
+# chain -> OCB's chat mech; None would leave "OCB CLI" unavailable on that chain
+# rather than unable to think
+OCB_CHAT_MECHS: dict[str, str | None] = {
+    chain: default.mech for chain, default in CHAT_MECHS.items()
+}
+# a chat mech's cap, by its lowercase address: an OCB_CHAT_MECH_<CHAIN> override
+# is another mech, maybe paid in another asset, so it has none
 CHAT_MECH_MAX_PAYMENT: dict[str, int] = {
-    "gnosis": 200_000_000_000_000_000,
-    "polygon": 200_000,
-    "robinhood": 200_000,
-    "base": 200_000,
-    "optimism": 200_000,
-    "arbitrum_one": 200_000,
-    "celo": 200_000,
+    default.mech.lower(): default.max_payment for default in CHAT_MECHS.values()
 }
 # the only reasons GET /settings may give; connect-ui renders each one
 UnavailableReason = t.Literal["windows_unsupported", "model_unavailable"]

@@ -279,8 +279,10 @@ fixed words
 request keeps its watch, a confirmed action completes, and how it ended is
 logged. Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
-paid from the Agent Safe and capped per message at `CHAT_MECH_MAX_PAYMENT`
-(`settings.py` says how each cap is derived); a chain with no chat mech answers 502, and so does a
+paid from the Agent Safe and capped per message at its own cap
+(`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it
+is derived; an `OCB_CHAT_MECH_<CHAIN>` override has no known cap, so the chat
+is off under one, logged); a chain with no chat mech answers 502, and so does a
 chain on which the pinned mech-client names no marketplace, since the request
 cannot be sent there.
 
