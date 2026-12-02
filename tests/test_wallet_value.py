@@ -24,10 +24,12 @@ import typing as t
 from decimal import Decimal
 from pathlib import Path
 
+import eth_abi
 import httpx
 import pytest
 from eth_account.signers.local import LocalAccount
 from eth_utils import to_checksum_address
+from eth_utils.abi import get_abi_output_types
 from web3 import Web3
 
 from connect import chains, wallet, wallet_value
@@ -1000,3 +1002,18 @@ def test_a_fresh_safe_seeds_zero_and_shows_it(store_path: Path) -> None:
     valuer = t.cast(t.Any, type("V", (), {"figure": lambda self: None})())
     (metric,) = header_metrics(count, valuer)
     assert (metric["name"], metric["value"]) == ("Transactions", "0")
+
+
+def test_the_multicall3_and_nonce_abis_encode_what_the_chain_expects() -> None:
+    """The fakes take method names, so only web3 itself can check the ABIs' shapes."""
+    multicall = Web3().eth.contract(abi=wallet.MULTICALL3_ABI)
+    call = (to_checksum_address("0x" + "11" * 20), True, b"\x01")
+    encoded = multicall.encode_abi("aggregate3", args=[[call]])
+    assert (
+        encoded
+        == "0x82ad56cb" + eth_abi.encode(["(address,bool,bytes)[]"], [[call]]).hex()
+    )
+    assert get_abi_output_types(wallet.MULTICALL3_ABI[0]) == ["(bool,bytes)[]"]
+    nonce = Web3().eth.contract(abi=wallet.SAFE_NONCE_ABI)
+    assert nonce.encode_abi("nonce") == "0xaffed0e0"
+    assert get_abi_output_types(wallet.SAFE_NONCE_ABI[0]) == ["uint256"]

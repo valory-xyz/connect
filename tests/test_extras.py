@@ -59,6 +59,7 @@ from connect.config import (
     STORE_PATH_ENV,
     load_config,
 )
+from connect.feed import TITLE_SENT
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechError, MechService
@@ -385,6 +386,16 @@ class TestMain:
         assert {"name": "Transactions", "value": "3"}.items() <= performance["metrics"][
             0
         ].items()
+        # the header reads the feed that cards are written to and the valuer
+        # the app refreshes, not copies of them
+        state.feed.event(TITLE_SENT, [{"label": "To", "value": "0x22...2222"}])
+        monkeypatch.setattr(state.valuer, "figure", lambda: "$1.00")
+        state.activity.write_performance()
+        performance = json.loads((boot_env / "agent_performance.json").read_text())
+        assert [(m["name"], m["value"]) for m in performance["metrics"]] == [
+            ("Transactions", "4"),
+            ("Agent Wallet", "$1.00"),
+        ]
 
     @pytest.mark.usefixtures("tty_stdin")
     def test_main_password_tty_happy_path(
