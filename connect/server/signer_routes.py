@@ -38,7 +38,7 @@ from connect.server.auth import (
     refused_route,
     request_token,
 )
-from connect.server.feed_cards import FeedCards
+from connect.server.feed_cards import Carding
 from connect.server.receipts import Settled, settled
 from connect.server.strict import ActionId, StrictBody
 from connect.signer import SignerError
@@ -86,7 +86,7 @@ class SafeTransactionRequest(_SendBody):
     """
 
     target: str
-    # the skill action the send belongs to: it then makes no Sent funds card
+    # the skill action the send belongs to (FeedCards.track_transfer)
     action_id: ActionId | None = None
 
 
@@ -103,8 +103,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
     address: str,
     *,
     replay_only: bool,
-    cards: FeedCards | None = None,
-    action_id: ActionId | None = None,
+    carding: Carding | None = None,
 ) -> Settled:
     """Run one signer method and map its input errors to a 400.
 
@@ -113,8 +112,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
     meaning the two endpoints deliberately keep distinct. A value-capped
     token's intent is `intent.Capped`: no position may leave under it.
     `replay_only` is set for a retry whose draw was spared (`_authorize`).
-    With `cards` (the safe's sends), a plain transfer sent with no `action_id`
-    is carded in the feed; one under an action is the skill's to report.
+    `carding` (the safe's sends only) hands the send to `FeedCards.track_transfer`.
     """
     state = request.app.state
     intent = state.grants.intent_for(request_token(request), body.intent)
@@ -135,10 +133,15 @@ def _dispatch(  # pylint: disable=too-many-arguments
         )
 
     try:
-        if cards is None:
+        if carding is None:
             return send()
-        return cards.track_transfer(
-            body.chain, address, body.value, body.data, action_id=action_id, send=send
+        return carding.cards.track_transfer(
+            body.chain,
+            address,
+            body.value,
+            body.data,
+            action_id=carding.action_id,
+            send=send,
         )
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -180,8 +183,7 @@ def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
             body,
             body.target,
             replay_only=replay_only,
-            cards=request.app.state.cards,
-            action_id=body.action_id,
+            carding=Carding(request.app.state.cards, body.action_id),
         )
     )
 

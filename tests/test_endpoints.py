@@ -47,7 +47,7 @@ from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
 from connect.wallet_value import WalletValuer
 
-from tests.conftest import FakeW3, audit_entries, audit_kinds, pay
+from tests.conftest import FakeW3, audit_entries, audit_kinds, feed_on_disk, pay
 
 TOKEN = "unit-test-token"  # nosec B105
 
@@ -658,8 +658,11 @@ class TestAuth:
                 "/safe-transaction", json={**body, **extra}, headers=auth()
             )
             assert response.status_code == 200
-        lines = (app_config.store_path / "feed.jsonl").read_text().splitlines()
-        (card,) = [json.loads(line) for line in lines]
+        eoa_send = {**body, "to": body["target"], "request_id": "eoa"}
+        del eoa_send["target"]
+        response = client.post("/sign-and-send", json=eoa_send, headers=auth())
+        assert response.status_code == 200  # an EOA send is never carded
+        (card,) = feed_on_disk(app_config.store_path)
         assert card["title"] == "Sent funds"
         assert count.value == 5
 

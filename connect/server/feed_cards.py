@@ -421,3 +421,10 @@ def _native_amount(chain: str | None, wei: int) -> str:
     info = chain_info(chain) if chain else None
     symbol = info["native_symbol"] if info is not None else "native"
     return display_amount(wallet.scaled(wei, NATIVE_DECIMALS), symbol)
+
+
+class Carding(t.NamedTuple):
+    """A safe send to card: the feed's cards, and the action it belongs to, if any."""
+
+    cards: FeedCards
+    action_id: str | None

@@ -49,7 +49,7 @@ from connect.server.auth import (
     is_replay,
     request_token,
 )
-from connect.server.feed_cards import FeedCards
+from connect.server.feed_cards import Carding, FeedCards
 from connect.server.receipts import Settled, read_settlement, settled
 from connect.server.strict import ActionId, make_tools_strict
 from connect.settings import SettingsStore
@@ -222,8 +222,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 ),
                 wait_for_receipt=wait_for_receipt,
                 timeout=timeout,
-                cards=cards,
-                action_id=action_id,
+                carding=Carding(cards, action_id),
             )
         )
 
@@ -610,14 +609,13 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     replay_only: bool,
     wait_for_receipt: bool,
     timeout: int,
-    cards: FeedCards | None = None,
-    action_id: ActionId | None = None,
+    carding: Carding | None = None,
 ) -> Settled:
     """Validate, run one signer method off the event loop, and settle it.
 
     The two send tools differ in which signer method acts, what its address
     means (EOA recipient vs. the safe's call target) and whether a card is
-    written (`cards`, the safe's sends only); the value guard, the
+    written (`carding`, the safe's sends only); the value guard, the
     worker-thread offload and the settle are shared here.
     """
     try:
@@ -637,14 +635,14 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         )
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
-    if cards is None:
+    if carding is None:
         return await asyncio.to_thread(_run)
     return await asyncio.to_thread(
-        cards.track_transfer,
+        carding.cards.track_transfer,
         chain,
         address,
         amount,
         data,
-        action_id=action_id,
+        action_id=carding.action_id,
         send=_run,
     )
