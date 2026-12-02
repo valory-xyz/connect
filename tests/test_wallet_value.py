@@ -114,7 +114,7 @@ class Multicall:
         holders: dict[str, int] | None = None,
         multipliers: dict[str, int] | None = None,
     ):
-        """Initialize; `holders` scales each holder's balance; uiMultiplier is 1e18 unless `multipliers` says."""
+        """Initialize; `holders` scales each holder's balance, `multipliers` each 1e18 uiMultiplier."""
         self.balances = balances
         self.holders = holders
         self.multipliers = multipliers or {}
@@ -909,3 +909,13 @@ def test_the_robinhood_facts_match_the_stock_token_skill() -> None:
     robinhood = chains.chain_info("robinhood")
     assert robinhood is not None
     assert f"CHAIN_ID = {robinhood['chain_id']}" in skill
+
+
+def test_a_fresh_safe_seeds_zero_and_shows_it(store_path: Path) -> None:
+    """A new instance's figure is "0", not hidden."""
+    count = LifetimeCount(store_path)
+    count.seed(lambda: 0, floor=lambda: Counted(0, 0))
+    assert count.value == 0
+    valuer = t.cast(t.Any, type("V", (), {"figure": lambda self: None})())
+    (metric,) = header_metrics(count, valuer)
+    assert (metric["name"], metric["value"]) == ("Transactions", "0")

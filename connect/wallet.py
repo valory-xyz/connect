@@ -28,6 +28,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import Decimal
 
+from eth_abi import encode as abi_encode
 from web3 import Web3
 
 from connect.chain_read import MULTICALL3, selector_bytes
@@ -160,7 +161,7 @@ def _uint_calls(w3: Web3, tokens: t.Sequence[str], data: bytes) -> dict[str, int
 
 def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
     """Return `holder`'s balance of each token, failed reads left out."""
-    holder_word = bytes.fromhex(holder.removeprefix("0x").rjust(64, "0"))
+    holder_word = abi_encode(["address"], [Web3.to_checksum_address(holder)])
     return _uint_calls(w3, tokens, BALANCE_OF_SELECTOR + holder_word)
 
 

@@ -44,16 +44,11 @@ from connect.feed import (
     TRADE_TITLES,
     tx_key,
 )
-from connect.wallet_value import header_metrics
+
+from tests.conftest import feed_on_disk
 
 NO_CARDS = lambda: Counted(0, 0)  # noqa: E731  # an empty feed's floor
 AMOUNT: list[FeedEventField] = [{"label": "Amount", "value": "25.00 USDG"}]
-
-
-def feed_lines(store_path: Path) -> list[dict]:
-    """Read feed.jsonl as the middleware reads it."""
-    path = store_path / FEED_FILE
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def seeded(store_path: Path, nonce: int = 5) -> LifetimeCount:
@@ -67,7 +62,7 @@ def test_a_card_is_one_feed_line_in_the_contract_shape(store_path: Path) -> None
     """id, ts, kind, title and display-ready fields, as Pearl renders them."""
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_BOUGHT, AMOUNT)
-    (line,) = feed_lines(store_path)
+    (line,) = feed_on_disk(store_path)
     assert line["id"] == 1
     assert isinstance(line["ts"], int)
     assert line["kind"] == "event"
@@ -127,7 +122,7 @@ def test_a_repeated_key_writes_one_card_and_counts_once(store_path: Path) -> Non
     feed = Feed(store_path, count)
     assert feed.event(TITLE_BOUGHT, AMOUNT, key="a1") is not None
     assert feed.event(TITLE_BOUGHT, AMOUNT, key="a1") is None
-    assert len(feed_lines(store_path)) == 1
+    assert len(feed_on_disk(store_path)) == 1
     assert count.value == 4
 
 
@@ -174,7 +169,7 @@ def test_a_failed_card_takes_the_failed_title_and_the_reason(
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_SENT, AMOUNT, failure="the transaction reverted")
     feed.event("Did a thing", [], failure="Unknown")
-    first, second = feed_lines(store_path)
+    first, second = feed_on_disk(store_path)
     assert first["title"] == "Sending funds failed"
     assert first["fields"] == [
         *AMOUNT,
@@ -209,7 +204,7 @@ def test_an_exchange_writes_both_lines_with_the_client_id(store_path: Path) -> N
     """The user's line and the reply share the client id; extra reply fields ride along."""
     feed = Feed(store_path, seeded(store_path))
     message, reply = feed.exchange("hi", "c1", "hello", launch={"launched": True})
-    assert feed_lines(store_path) == [message, reply]
+    assert feed_on_disk(store_path) == [message, reply]
     assert (message["role"], message["client_id"]) == ("user", "c1")
     assert (reply["role"], reply["client_id"]) == ("agent", "c1")
     assert reply["launch"] == {"launched": True}
@@ -337,11 +332,14 @@ def test_a_failed_nonce_read_logs_no_rpc_url(
     """A keyed RPC URL in the error never reaches the log."""
     count = LifetimeCount(store_path)
 
+    secret = "secret" + "-key"  # never whole in a line the log's frames may quote
+
     def leaky() -> int:
-        raise ConnectionError("failed: https://rpc.example/v2/secret-key")
+        raise ConnectionError(f"failed: https://rpc.example/v2/{secret}")
 
     count.seed(leaky, floor=NO_CARDS)
-    assert "secret-key" not in caplog.text
+    assert "could not read the Agent Safe's nonce" in caplog.text
+    assert secret not in caplog.text
 
 
 def test_an_unsavable_count_stays_in_memory(
@@ -362,7 +360,7 @@ def test_a_repeat_after_a_restart_is_still_dropped(store_path: Path) -> None:
     again = Feed(store_path, count)
     assert again.event(TITLE_BOUGHT, AMOUNT, key="action:t1") is None
     assert count.value == 1
-    (line,) = feed_lines(store_path)
+    (line,) = feed_on_disk(store_path)
     assert line["action_key"] == "action:t1"
 
 
@@ -439,7 +437,7 @@ def test_a_torn_append_is_cut_off_and_the_next_card_reads_back(
     monkeypatch.undo()
     assert (store_path / FEED_FILE).read_bytes().endswith(b"}\n")
     feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
-    titles = [line["title"] for line in feed_lines(store_path)]
+    titles = [line["title"] for line in feed_on_disk(store_path)]
     assert titles == [TITLE_SETTING, TITLE_BOUGHT]
 
 
@@ -486,7 +484,7 @@ def test_a_short_write_is_finished(
     feed = Feed(store_path, seeded(store_path))
     monkeypatch.setattr(feed_module.os, "write", ShortWrites(then_full=False))
     feed.event(TITLE_BOUGHT, AMOUNT)
-    assert [line["title"] for line in feed_lines(store_path)] == [TITLE_BOUGHT]
+    assert [line["title"] for line in feed_on_disk(store_path)] == [TITLE_BOUGHT]
 
 
 def test_a_card_written_as_the_count_seeds_is_counted_once(store_path: Path) -> None:
@@ -533,13 +531,3 @@ def test_the_floor_is_read_under_the_count_s_lock(store_path: Path) -> None:
     count.seed(lambda: 7, floor=floor)
     assert held == [True]
     assert count.value == 9
-
-
-def test_a_fresh_safe_seeds_zero_and_shows_it(store_path: Path) -> None:
-    """A new instance's figure is "0", not hidden."""
-    count = LifetimeCount(store_path)
-    count.seed(lambda: 0, floor=NO_CARDS)
-    assert count.value == 0
-    valuer = t.cast(t.Any, type("V", (), {"figure": lambda self: None})())
-    (metric,) = header_metrics(count, valuer)
-    assert (metric["name"], metric["value"]) == ("Transactions", "0")

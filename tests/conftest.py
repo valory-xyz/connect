@@ -326,6 +326,14 @@ def audit_entries(store_path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def feed_on_disk(store_path: Path) -> list[dict]:
+    """Read feed.jsonl as the middleware serves it; nothing for a fresh store."""
+    path = store_path / "feed.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
 def audit_kinds(store_path: Path) -> list[str]:
     """Return the recorded kinds, in order."""
     return [entry["kind"] for entry in audit_entries(store_path)]

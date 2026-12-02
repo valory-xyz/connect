@@ -70,6 +70,10 @@ def short_address(address: str) -> str:
 WATCHERS = 2
 
 
+P = t.ParamSpec("P")
+R = t.TypeVar("R")
+
+
 class DaemonPool(Executor):
     """A few daemon threads: a receipt wait still running never holds the process at exit."""
 
@@ -100,11 +104,11 @@ class DaemonPool(Executor):
                 except Exception as e:  # pylint: disable=broad-exception-caught
                     future.set_exception(e)
 
-    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
-        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
-    ) -> Future:
+    def submit(
+        self, fn: t.Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
         """Queue `fn(*args, **kwargs)`; refused once shut down."""
-        future: Future = Future()
+        future: Future[R] = Future()
         with self._lock:
             if self._closed:
                 raise RuntimeError("the receipt watcher is closed")

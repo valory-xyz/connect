@@ -29,7 +29,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 
 from connect.private_files import write_private
-from connect.signer_errors import cause_of
+from connect.signer_errors import cause_of, logged_cause
 
 logger = logging.getLogger("agent")
 
@@ -141,7 +141,7 @@ class LifetimeCount:
         self,
         read_nonce: t.Callable[[], int],
         *,
-        floor: t.Callable[[], "Counted"],
+        floor: t.Callable[[], Counted],
         chains: str = "its chains",
     ) -> None:
         """Seed the count once from the nonce, never below the feed's counted cards."""
@@ -154,7 +154,7 @@ class LifetimeCount:
             logger.warning(
                 "could not read the Agent Safe's nonce on %s to seed the count: %s",
                 chains,
-                cause_of(e),
+                logged_cause(e),
             )
             return
         with self._lock:
@@ -205,7 +205,7 @@ class Feed:
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._next_id = self._scan() + 1
 
-    def counted(self) -> "Counted":
+    def counted(self) -> Counted:
         """Count the successful trade and transfer cards; FeedReadError if unreadable."""
         cards = through = 0
         try:

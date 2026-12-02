@@ -306,7 +306,7 @@ class SignerClient:
 
     @contextlib.contextmanager
     def action(self, prefix: str) -> t.Iterator[Action]:
-        """Scope one action: sends inside carry its id (no Sent funds card); a nested scope restores the outer."""
+        """Scope one action: its sends carry its id, so no Sent funds card; nesting restores."""
         outer, self._action_id = self._action_id, f"{prefix}-{uuid.uuid4()}"
         try:
             yield Action(self._action_id, self)
@@ -327,23 +327,25 @@ class SignerClient:
             "fields": [_clipped(field) for field in fields],
         }
         if failure is not None:
-            payload.update(failed=True, reason=(failure or "unknown")[:REASON_LIMIT])
-        attempt = 0
-        while True:
-            attempt += 1
+            # the server takes no blank reason
+            reason = failure.strip() or "unknown"
+            payload.update(failed=True, reason=reason[:REASON_LIMIT])
+        problem: Exception | None = None
+        for attempt in range(1, REPORT_ATTEMPTS + 1):
             try:
                 return bool(self._post("/feed-event", payload).get("written"))
             except SignerRequestError as e:
+                problem = e
                 if e.status == 503 and attempt < REPORT_ATTEMPTS:
                     continue
-                problem: Exception = e
             except (OSError, ValueError, http.client.HTTPException) as e:
                 problem = e
-            print(
-                f"warning: could not report {title!r} ({action_id}) to Pearl: {problem}",
-                file=sys.stderr,
-            )
-            return False
+            break
+        print(
+            f"warning: could not report {title!r} ({action_id}) to Pearl: {problem}",
+            file=sys.stderr,
+        )
+        return False
 
     def mint_token(self, grant: dict) -> str:
         """Mint a token no wider than this client's, and return it.

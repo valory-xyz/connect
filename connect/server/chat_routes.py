@@ -252,9 +252,14 @@ class FeedEventReport(StrictBody):
             raise ValueError(f"title must be one of {sorted(TRADE_TITLES)}")
         return value
 
+    @field_validator("reason")
+    @classmethod
+    def _blank_is_no_reason(cls, value: str | None) -> str | None:
+        return value if value is None or value.strip() else None
+
     @model_validator(mode="after")
     def _reason_exactly_when_failed(self) -> "FeedEventReport":
-        if self.failed != bool(self.reason and self.reason.strip()):
+        if self.failed != bool(self.reason):
             raise ValueError("reason is set exactly when failed is true")
         return self
 

@@ -32,7 +32,7 @@ from web3.exceptions import TransactionNotFound
 
 from connect import wallet
 from connect.config import AppConfig
-from connect.feed import FEED_FILE, Feed, LifetimeCount
+from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
 from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
@@ -42,7 +42,7 @@ from connect.server.receipts import Settled
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused, SendUnknown, SignerError
 
-from tests.conftest import FakeW3, InlineExecutor, feed_cards
+from tests.conftest import FakeW3, InlineExecutor, feed_cards, feed_on_disk
 
 RECIPIENT = "0x" + "ab" * 20
 TOKEN = "0x" + "33" * 20
@@ -99,14 +99,6 @@ def cards_fixture(
     return feed_cards(app_config, test_signer, watch=True)
 
 
-def cards_on_disk(store_path: Path) -> list[dict]:
-    """Read the cards as the middleware serves them."""
-    path = store_path / FEED_FILE
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines()]
-
-
 def sends(result: dict) -> t.Callable[[], Settled]:
     """Return a send that answers `result`."""
     return lambda: t.cast(Settled, result)
@@ -141,7 +133,7 @@ def test_a_native_transfer_is_one_sent_funds_card(
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
     assert result["tx_hash"] == TX
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert card["fields"][:2] == [
         {"label": "To", "value": "0xabab...abab"},
@@ -168,7 +160,7 @@ def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][1] == {"label": "Amount", "value": "25.00 USDG"}
     assert card["fields"][2]["url"] == f"https://x/tx/{TX}"
 
@@ -199,7 +191,7 @@ def test_a_token_s_own_symbol_is_tidied_and_capped(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == shown
 
 
@@ -217,7 +209,7 @@ def test_an_unreadable_token_still_cards_the_transfer(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == "7 base units of 0x3333...3333"
 
 
@@ -242,7 +234,7 @@ def test_other_calls_get_no_card(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
 
 
 @pytest.mark.parametrize("action_id", ["trade-1", ""])
@@ -258,7 +250,7 @@ def test_a_transfer_under_a_skill_action_gets_no_card(
         action_id=action_id,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
 
 
 def test_a_reverted_transfer_is_a_failed_card(
@@ -273,7 +265,7 @@ def test_a_reverted_transfer_is_a_failed_card(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "reverted"}),
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sending funds failed"
     assert card["fields"][-1] == {
         "label": "Reason",
@@ -294,7 +286,7 @@ def test_a_retry_of_the_same_transaction_writes_one_card(
             action_id=None,
             send=sends({"tx_hash": TX, "status": "mined"}),
         )
-    assert len(cards_on_disk(store_path)) == 1
+    assert len(feed_on_disk(store_path)) == 1
 
 
 def test_an_unwaited_transfer_is_carded_once_mined(
@@ -305,7 +297,7 @@ def test_an_unwaited_transfer_is_carded_once_mined(
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
 
 
@@ -328,7 +320,7 @@ def test_an_unwaited_transfer_with_no_receipt_gets_no_card(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "pending"}),
     )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
     assert "unsettled after the wait; no card" in caplog.text
 
 
@@ -344,10 +336,10 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
         cards.track_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=refuse
         )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][-1]["value"] == "rule 'x': refused"
     cards.send_failed([], "reverted: " + "r" * 400)  # a contract's own string
-    assert len(cards_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
+    assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
 def test_a_send_that_may_have_landed_gets_no_card(
@@ -362,7 +354,7 @@ def test_a_send_that_may_have_landed_gets_no_card(
         cards.track_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=unknown
         )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
 
 
 @pytest.mark.parametrize(
@@ -432,7 +424,7 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
         ),
     )
     cards.offchain_request("testchain", RECIPIENT, report)
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Off-chain request"
     assert card["fields"] == [
         {"label": "Agent", "value": "0xabab...abab"},
@@ -465,7 +457,7 @@ def test_a_paid_native_request_names_the_chain_s_coin(
     cards.offchain_request(
         "gnosis", None, {"payment": 2 * 10**16, "payment_info": {"type": "native"}}
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][0]["value"] == "Any"
     assert card["fields"][2]["value"] == "0.02 xDAI"
 
@@ -476,7 +468,7 @@ def test_a_failed_offchain_request_is_a_failed_card(
     """Off-chain request failed, with the reason."""
     cards.offchain_request_failed(None, "price above max_payment")
     cards.offchain_request_failed(None, "z" * 300)
-    card, long_one = cards_on_disk(store_path)
+    card, long_one = feed_on_disk(store_path)
     assert long_one["fields"][-1]["value"] == "z" * 280
     assert card["title"] == "Off-chain request failed"
     assert card["fields"] == [
@@ -502,7 +494,7 @@ def test_a_watched_transfer_that_cannot_be_carded_is_logged(
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
     assert "could not card transfer" in caplog.text
 
 
@@ -519,7 +511,7 @@ def test_the_recipient_is_the_to_field_of_a_token_transfer(
         action_id=None,
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][0] == {"label": "To", "value": "0x1234...5678"}
 
 
@@ -531,7 +523,7 @@ def test_a_watched_transfer_that_reverts_is_a_failed_card(
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sending funds failed"
 
 
@@ -568,7 +560,7 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     assert f"transfer {queued} on testchain: watch dropped" in caplog.text
     assert f"transfer {TX} on testchain: watch dropped" not in caplog.text
     assert f"transfer {TX} on testchain: shut down while watched" in caplog.text
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
     with pytest.raises(RuntimeError):
         cards.sent("testchain", [], TX, None)
 
@@ -589,7 +581,7 @@ def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
 
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
     cards.sent("testchain", [], TX, None)
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
 
 
 def test_a_transfer_sent_during_shutdown_still_answers_its_send(
@@ -637,7 +629,7 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
         mech=None,
         request=lambda: {"chain": "testchain", "mech": RECIPIENT, "completion": "hi"},
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
 
 
@@ -656,7 +648,7 @@ def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
             "payment_info": {"type": "native"},
         },
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
 
 
@@ -667,7 +659,7 @@ def test_a_request_with_no_chain_known_is_paid_in_base_units(
     cards.offchain_request(
         None, RECIPIENT, {"payment": 7, "payment_info": {"type": "native"}}
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"][2] == {"label": "Paid", "value": "7 base units"}
 
 
@@ -681,7 +673,7 @@ def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) 
         cards.track_offchain_request(
             tool="prediction", chain="testchain", mech=None, request=refused
         )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Off-chain request failed"
 
 
@@ -693,7 +685,11 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     )  # pylint: disable=protected-access
     done = threading.Event()
     assert pool.submit(done.set).result(timeout=5) is None
-    assert pool.submit(lambda a, *, b: a - b, 5, b=2).result(timeout=5) == 3
+
+    def minus(a: int, *, b: int) -> int:
+        return a - b
+
+    assert pool.submit(minus, 5, b=2).result(timeout=5) == 3
     assert pool.submit(lambda: 1 / 0).exception(timeout=5) is not None
     gate = threading.Event()
     pool.submit(gate.wait, 5)
@@ -764,7 +760,7 @@ def test_a_transient_read_error_keeps_the_watch_going(
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert caplog.text.count("receipt read of") == 1
     assert SECRET not in caplog.text
@@ -787,7 +783,7 @@ def test_a_transfer_not_yet_mined_is_no_read_error(
     cards.track_transfer(
         "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
     )
-    (card,) = cards_on_disk(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert "receipt read of" not in caplog.text
 
@@ -804,7 +800,7 @@ def test_a_signer_replay_refusal_is_not_a_failed_transfer(
         cards.track_transfer(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=in_flight
         )
-    assert not cards_on_disk(store_path)
+    assert not feed_on_disk(store_path)
 
 
 def test_a_transfer_with_dirty_address_padding_is_not_a_transfer() -> None:

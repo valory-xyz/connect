@@ -68,7 +68,7 @@ from connect.signer import Signer, SignerError
 from connect.wallet_value import Holding
 from connect.workspace import MAX_PROMPT_CHARS
 
-from tests.conftest import audit_entries
+from tests.conftest import audit_entries, feed_on_disk
 
 TOKEN = "tok"  # nosec B105
 MECH = "0x" + "4a" * 20
@@ -130,12 +130,14 @@ def say(client: TestClient, text: str, client_id: str = "c1") -> t.Any:
     return client.post("/api/v1/chat", json={"text": text, "client_id": client_id})
 
 
-def feed(store_path: Path) -> list[dict]:
-    """Read feed.jsonl."""
-    path = store_path / FEED_FILE
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines()]
+def wait_until_free(agent: ChatAgent) -> None:
+    """Wait for a late worker to free the chat; fail if it never does."""
+    for _ in range(100):
+        if agent.begin():
+            agent.end()
+            return
+        threading.Event().wait(0.05)
+    pytest.fail("the chat stayed busy after the worker ended")
 
 
 @pytest.mark.parametrize("text", ["yes", "Yes!", "  ok. ", "Go ahead", "do it"])
@@ -255,7 +257,7 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert body["message"]["client_id"] == "c1"
     assert body["reply"]["text"] == "I run for 15 minutes."
     assert body["reply"]["client_id"] == "c1"
-    assert feed(store_path) == [body["message"], body["reply"]]
+    assert feed_on_disk(store_path) == [body["message"], body["reply"]]
     (request,) = fake_mech.requests
     assert request["tool"] == CHAT_TOOL
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
@@ -301,7 +303,7 @@ def test_minutes_per_run_needs_a_confirm(
     assert done.json()["reply"]["text"] == "Done. Minutes per run is now 30 minutes."
     assert client.get("/settings").json()["minutes_per_run"] == 30
     assert len(fake_mech.requests) == 1  # the confirm costs nothing
-    titles = [e.get("title") for e in feed(store_path) if e["kind"] == "event"]
+    titles = [e.get("title") for e in feed_on_disk(store_path) if e["kind"] == "event"]
     assert titles == ["Changed a setting"]
     # the proposal is spent: another yes is just a message
     fake_mech.answers.append(answer("Nothing to confirm."))
@@ -420,7 +422,7 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
     response = say(client, "hi")
     assert response.status_code == 402
     assert response.json() == {"error": "Not enough funds to send this message."}
-    assert not feed(store_path)
+    assert not feed_on_disk(store_path)
 
 
 @pytest.mark.parametrize(
@@ -524,7 +526,7 @@ def test_a_skill_reports_a_trade_once(client: TestClient, store_path: Path) -> N
     first = client.post("/feed-event", json=report(), headers=AUTH)
     again = client.post("/feed-event", json=report(), headers=AUTH)
     assert (first.json(), again.json()) == ({"written": True}, {"written": False})
-    (card,) = feed(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Bought a Stock Token"
     assert card["fields"][1] == {"label": "Amount", "value": "10.00 USDG"}
 
@@ -541,7 +543,7 @@ def test_a_trade_card_may_link_its_market(client: TestClient, store_path: Path) 
         json=report(title="Opened a position", fields=[link]),
         headers=AUTH,
     )
-    (card,) = feed(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["fields"] == [link]
 
 
@@ -566,7 +568,7 @@ def test_a_failed_trade_is_a_failed_card(client: TestClient, store_path: Path) -
         headers=AUTH,
     )
     assert response.status_code == 200
-    (card,) = feed(store_path)
+    (card,) = feed_on_disk(store_path)
     assert card["title"] == "Buying a Stock Token failed"
     assert card["fields"][-1] == {"label": "Reason", "value": "slippage"}
 
@@ -602,7 +604,7 @@ def test_a_trade_report_needs_a_trading_token(
         "/feed-event", json=report(), headers={"Authorization": f"Bearer {minted}"}
     )
     assert refused.status_code == 403
-    assert not feed(store_path)
+    assert not feed_on_disk(store_path)
     assert any(e["kind"] == "refusal" for e in audit_entries(store_path))
 
 
@@ -775,13 +777,7 @@ def test_a_late_failure_is_logged_and_frees_the_chat_only_then(
     assert say(client, "again", "c2").status_code == 409  # still paying
     release.set()
     agent = client.app.state.chat  # type: ignore[attr-defined]
-    for _ in range(100):
-        if agent.begin():
-            agent.end()
-            break
-        threading.Event().wait(0.05)
-    else:
-        pytest.fail("the chat stayed busy after the worker ended")
+    wait_until_free(agent)
     (late,) = [r for r in caplog.records if "late chat for c1 failed" in r.getMessage()]
     assert late.levelname == "WARNING"  # a ChatFailed: its words are already fixed
 
@@ -969,13 +965,7 @@ def test_a_late_unexpected_error_is_logged_with_its_cause(
     assert say(client, "hi").status_code == 504
     release.set()
     agent = client.app.state.chat  # type: ignore[attr-defined]
-    for _ in range(100):
-        if agent.begin():
-            agent.end()
-            break
-        threading.Event().wait(0.05)
-    else:
-        pytest.fail("the chat stayed busy after the worker ended")
+    wait_until_free(agent)
     assert any(
         r.levelname == "ERROR" and "RuntimeError" in r.getMessage()
         for r in caplog.records
@@ -1015,13 +1005,7 @@ def test_a_confirm_past_the_bound_is_not_held_again(
     agent = client.app.state.chat  # type: ignore[attr-defined]
     assert agent.pending is None
     release.set()
-    for _ in range(100):
-        if agent.begin():
-            agent.end()
-            break
-        threading.Event().wait(0.05)
-    else:
-        pytest.fail("the chat stayed busy after the worker ended")
+    wait_until_free(agent)
     monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 55.0)
     fake_mech.answers.append(answer("Yes to what?"))
     assert say(client, "yes", "c3").json()["reply"]["text"] == "Yes to what?"
@@ -1235,13 +1219,7 @@ def test_a_late_confirm_is_logged_as_done(
     assert say(client, "yes", "c2").status_code == 504
     release.set()
     agent = client.app.state.chat  # type: ignore[attr-defined]
-    for _ in range(100):
-        if agent.begin():
-            agent.end()
-            break
-        threading.Event().wait(0.05)
-    else:
-        pytest.fail("the chat stayed busy after the worker ended")
+    wait_until_free(agent)
     assert "late chat for c2 finished: acted" in caplog.text
     assert "minutes per run updated: 4" in caplog.text  # where the change is made
 
