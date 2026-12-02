@@ -9920,6 +9920,21 @@ class TestSettingsEndpoints:
         assert response.status_code == (400 if minutes is None else 422)
         assert client.get("/settings").json()["minutes_per_run"] == 15
 
+    def test_minutes_per_run_follows_the_run_goal_s_own_rule(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tighter rule is a 422 at the schema, never a 500 past it."""
+
+        def at_most_60(target: object) -> int:
+            if not isinstance(target, int) or target > 60:
+                raise ValueError("too long")
+            return target
+
+        monkeypatch.setattr(settings_routes, "check_target", at_most_60)
+        response = client.patch("/settings", json={"minutes_per_run": 61})
+        assert response.status_code == 422
+        assert client.get("/settings").json()["minutes_per_run"] == 15
+
     def test_a_coding_tool_change_writes_one_card(
         self, client: TestClient, store_path: Path
     ) -> None:

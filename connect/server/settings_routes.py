@@ -37,7 +37,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
 
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
@@ -46,6 +46,7 @@ from connect.pearl_actions import (
     change_minutes_per_run,
     coding_tool_changed,
 )
+from connect.run_goal import check_target
 from connect.server.strict import StrictBody
 from connect.settings import SettingsPersistError
 from connect.signer import SignerError
@@ -97,7 +98,13 @@ class SettingsPatch(BaseModel):
     password: str | None = None  # required iff `protected` is present
     protected: ProtectedPatch | None = None
     harness: str | None = None
-    minutes_per_run: StrictInt | None = Field(default=None, ge=0)
+    minutes_per_run: StrictInt | None = None
+
+    @field_validator("minutes_per_run")
+    @classmethod
+    def _minutes(cls, value: int | None) -> int | None:
+        """Hold the change to run_goal's own rule, so a refusal is a 422."""
+        return None if value is None else check_target(value)
 
 
 def _settings_view(state: PearlState) -> dict:
