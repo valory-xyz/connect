@@ -387,26 +387,49 @@ def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
     assert titles == TRADE_TITLES
 
 
+class ShortWrites:
+    """write(2) on a filling disk: the first call writes half and returns its count."""
+
+    def __init__(self, then_full: bool) -> None:
+        """Initialize; with `then_full` the next call fails, else it writes the rest."""
+        self.then_full = then_full
+        self.calls = 0
+        self.real = os.write
+
+    def __call__(self, fd: int, data: bytes) -> int:
+        """Write as the kernel would."""
+        self.calls += 1
+        if self.calls == 1:
+            return self.real(fd, bytes(data[: len(data) // 2]))
+        if self.then_full:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return self.real(fd, bytes(data))
+
+
 def test_a_torn_append_is_cut_off_and_the_next_card_reads_back(
     store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A real file, a disk that fills half-way: no fragment for the next line to join."""
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_SETTING, [])
-    real_write = os.write
-
-    def half_then_full(fd: int, data: bytes) -> int:
-        real_write(fd, bytes(data[: len(data) // 2]))
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(feed_module.os, "write", half_then_full)
+    monkeypatch.setattr(feed_module.os, "write", ShortWrites(then_full=True))
     with pytest.raises(FeedWriteError):
         feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
-    monkeypatch.setattr(feed_module.os, "write", real_write)
-    assert (store_path / FEED_FILE).read_bytes().endswith(b"}\n")  # nothing torn
+    monkeypatch.undo()
+    assert (store_path / FEED_FILE).read_bytes().endswith(b"}\n")
     feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
     titles = [line["title"] for line in feed_lines(store_path)]
     assert titles == [TITLE_SETTING, TITLE_BOUGHT]
+
+
+def test_a_short_write_is_finished(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write the kernel took in two parts is one whole line."""
+    feed = Feed(store_path, seeded(store_path))
+    monkeypatch.setattr(feed_module.os, "write", ShortWrites(then_full=False))
+    feed.event(TITLE_BOUGHT, AMOUNT)
+    assert [line["title"] for line in feed_lines(store_path)] == [TITLE_BOUGHT]
 
 
 def test_a_card_written_as_the_count_seeds_is_counted_once(store_path: Path) -> None:

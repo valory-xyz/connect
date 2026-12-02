@@ -76,7 +76,7 @@ class FeedReadError(Exception):
 
 
 class Counted(t.NamedTuple):
-    """The feed's successful trade and transfer cards, read up to card id `through`."""
+    """The feed's successful trade and transfer cards, and the last entry id read."""
 
     cards: int
     through: int
@@ -144,10 +144,7 @@ class LifetimeCount:
         floor: t.Callable[[], "Counted"],
         chains: str = "its chains",
     ) -> None:
-        """Seed the count from the nonce, never below the feed's counted cards.
-
-        A count already held is kept.
-        """
+        """Seed the count once from the nonce, never below the feed's counted cards."""
         with self._lock:
             if self._state is not None:
                 return
@@ -167,7 +164,10 @@ class LifetimeCount:
             try:
                 lowest = floor()
             except FeedReadError as e:
-                logger.warning("count not seeded, retried next refresh: %s", e)
+                # a repeating EACCES or EIO leaves the figure blank: say why
+                logger.error(
+                    "count not seeded, retried next refresh: %s", cause_of(e)
+                )
                 return
             self._state = {
                 "count": max(nonce, lowest.cards),
@@ -208,28 +208,31 @@ class Feed:
         self._next_id = self._scan() + 1
 
     def counted(self) -> "Counted":
-        """Count the feed's successful trade and transfer cards, and say how far it read.
-
-        :raises FeedReadError: the feed could not be read; a floor of 0 would be wrong.
-        """
+        """Count the successful trade and transfer cards; FeedReadError if unreadable."""
         cards = through = 0
         try:
-            with self._path.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    entry = _parse_line(line)
-                    if entry is None:
-                        continue
-                    through = max(through, entry["id"])
-                    if (
-                        entry.get("kind") == EVENT_KIND
-                        and entry.get("title") in COUNTED_TITLES
-                    ):
-                        cards += 1
-        except FileNotFoundError:
-            pass
-        except OSError as e:
+            for entry in self._entries():
+                through = max(through, entry["id"])
+                if (
+                    entry.get("kind") == EVENT_KIND
+                    and entry.get("title") in COUNTED_TITLES
+                ):
+                    cards += 1
+        except OSError as e:  # a floor of 0 would be wrong
             raise FeedReadError(f"could not read {FEED_FILE}") from e
         return Counted(cards, through)
+
+    def _entries(self) -> t.Iterator[dict]:
+        """Yield each well-formed entry; nothing for a fresh store; OSError if unreadable."""
+        try:
+            f = self._path.open("r", encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return  # a fresh store: nothing written yet
+        with f:
+            for line in f:
+                entry = _parse_line(line)
+                if entry is not None:
+                    yield entry
 
     @property
     def count(self) -> LifetimeCount:
@@ -240,16 +243,10 @@ class Feed:
         """Return the highest id written, remembering the newest action keys."""
         last = 0
         try:
-            with self._path.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    entry = _parse_line(line)
-                    if entry is None:
-                        continue
-                    last = max(last, entry["id"])
-                    if isinstance(entry.get(KEY_FIELD), str):
-                        self._remember(entry[KEY_FIELD])
-        except FileNotFoundError:
-            pass  # a fresh store: nothing written yet, ids start at 1
+            for entry in self._entries():
+                last = max(last, entry["id"])
+                if isinstance(entry.get(KEY_FIELD), str):
+                    self._remember(entry[KEY_FIELD])
         except OSError:
             # ids from the clock's seconds stay above any id this file holds
             logger.exception("could not read %s; ids start from the clock", FEED_FILE)
@@ -305,18 +302,13 @@ class Feed:
         with self._lock:
             if key is not None and key in self._seen:
                 return None
-            card: dict[str, t.Any] = {
-                "title": (
-                    title
-                    if failure is None
-                    else FAILED_TITLES.get(title, f"{title} failed")
-                ),
-                "fields": (
-                    list(fields)
-                    if failure is None
-                    else [*fields, {"label": REASON_LABEL, "value": failure}]
-                ),
-            }
+            if failure is None:
+                card: dict[str, t.Any] = {"title": title, "fields": list(fields)}
+            else:
+                card = {
+                    "title": FAILED_TITLES.get(title, f"{title} failed"),
+                    "fields": [*fields, {"label": REASON_LABEL, "value": failure}],
+                }
             if key is not None:
                 card[KEY_FIELD] = key
             entry = self._entry(EVENT_KIND, card)
@@ -367,20 +359,11 @@ class Feed:
                 raise FeedWriteError(f"could not write to {FEED_FILE}")
         return message, answer
 
-    def recent(self, limit: int | None) -> list[dict]:
+    def recent(self, limit: int) -> list[dict]:
         """Return the newest `limit` entries, oldest first; none if unreadable."""
         lines: deque[dict] = deque(maxlen=limit)
         try:
-            with self._path.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        entry = json.loads(line)
-                    except (ValueError, RecursionError):
-                        continue
-                    if isinstance(entry, dict):
-                        lines.append(entry)
-        except FileNotFoundError:
-            return []
+            lines.extend(self._entries())
         except OSError:
             logger.exception("could not read %s", FEED_FILE)
             return []
