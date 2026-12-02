@@ -309,17 +309,29 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             return Decimal(1)
         if symbol in COINGECKO_IDS:
             prices = self._cached("coingecko", PRICE_TTL_SECONDS, self._coingecko)
-            return _positive(prices.get(COINGECKO_IDS[symbol], {}).get("usd"), symbol)
+            price = prices.get(COINGECKO_IDS[symbol])
+            if price is None:
+                raise PriceUnavailable(symbol)
+            return price
         raise PriceUnavailable(symbol)
 
-    def _coingecko(self) -> dict:
+    def _coingecko(self) -> dict[str, Decimal]:
+        """Return each id's usable USD price; an entry of any other shape is left out."""
         prices = self._fetch(
             COINGECKO_URL,
             {"ids": ",".join(sorted(COINGECKO_IDS.values())), "vs_currencies": "usd"},
         )
         if not isinstance(prices, dict):
             raise PriceUnavailable("coingecko")
-        return prices
+        usable: dict[str, Decimal] = {}
+        for coin, entry in prices.items():
+            try:
+                usable[coin] = _positive(
+                    entry.get("usd") if isinstance(entry, dict) else None, coin
+                )
+            except PriceUnavailable:
+                continue
+        return usable
 
 
 def _positive(raw: t.Any, what: str) -> Decimal:
@@ -358,8 +370,9 @@ def _registry_tokens(document: t.Any, chain_id: int) -> list[StockToken]:
                     skipped += 1
     if skipped:
         logger.warning("skipped %d unusable Stock Token registry listings", skipped)
-        if not tokens:
-            raise Unreadable("the Stock Token registry")
+    if not tokens:
+        # Stock Tokens may be held: a figure without them would be too low
+        raise Unreadable(f"the Stock Token registry (no listing on chain {chain_id})")
     return list(tokens.values())
 
 

@@ -20,6 +20,7 @@
 """Tests for the Agent Wallet figure and the token reads it shares."""
 
 import threading
+import json
 import typing as t
 from decimal import Decimal
 from pathlib import Path
@@ -387,32 +388,33 @@ def test_the_registry_is_kept_longer_than_a_price(
 
 
 @pytest.mark.parametrize(
-    ("assets", "usd"),
+    ("assets", "skipped"),
     [
-        ([], Decimal("0")),  # nothing listed: no Stock Tokens to hold
-        ([{"tokenSymbol": "X", "deployments": [{"chainId": 1}]}], Decimal("0")),
-        # listings, none usable: not a registry with no tokens
-        (["junk", {"deployments": None}], None),
-        ([{"tokenSymbol": "X", "deployments": [{"chainId": "4663"}]}], None),
-        ([{"tokenSymbol": "X", "deployments": [{"chainId": True}]}], None),
+        ([], False),
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": 1}]}], False),
+        (["junk", {"deployments": None}], True),
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": "4663"}]}], True),
+        ([{"tokenSymbol": "X", "deployments": [{"chainId": True}]}], True),
     ],
+    ids=["empty", "other-chain", "junk", "string-id", "bool-id"],
 )
-def test_a_registry_with_no_usable_listing_holds_no_stock_tokens(
+def test_a_registry_with_no_usable_listing_keeps_the_figure(
     account: LocalAccount,
     store_path: Path,
     caplog: pytest.LogCaptureFixture,
     assets: list,
-    usd: Decimal | None,
+    skipped: bool,
 ) -> None:
-    """No listing on the chain is no tokens; only unusable listings is unreadable."""
+    """No listing on the chain is unreadable, not "no Stock Tokens": some may be held."""
     signer, config = make_signer(
         account, store_path, {"robinhood": ChainW3({}, balance=0)}
     )
     fetch = Fetch({ROBINHOOD_ASSETS_URL: {"assets": assets}})
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
-    assert valuer.usd == usd
-    assert ("unusable Stock Token registry listings" in caplog.text) is (usd is None)
+    assert valuer.usd is None
+    assert "Stock Token registry (no listing on chain 4663)" in caplog.text
+    assert ("unusable Stock Token registry listings" in caplog.text) is skipped
 
 
 def test_a_malformed_listing_costs_only_its_own_token(
@@ -825,6 +827,29 @@ def test_a_missing_price_says_why(
     assert "PriceUnavailable: coingecko" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"ethereum": 3100},
+        {"ethereum": None},
+        {"ethereum": {"usd": "x"}},
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+    ],
+    ids=["number", "null", "not-a-price", "not-json"],
+)
+def test_a_price_answer_of_another_shape_names_its_token(
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    answer: t.Any,
+) -> None:
+    """A reshaped or non-JSON price body is a missing price for ETH on base, never a crash."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    WalletValuer(config, signer, fetch=Fetch({COINGECKO_URL: answer})).refresh()
+    assert "no price for ETH on base" in caplog.text
+    assert "AttributeError" not in caplog.text
+
+
 def test_a_failed_price_read_is_not_blamed_on_a_chain(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1021,7 +1046,7 @@ def test_only_robinhood_chain_listings_are_valued(
     """A listing on another chain is not a Stock Token held here."""
     w3 = ChainW3(
         {
-            wallet.MULTICALL3.lower(): Multicall({NVDA: ETHER}),
+            wallet.MULTICALL3.lower(): Multicall({NVDA: ETHER, TSLA: 0}),
             NVDA.lower(): Token("NVDA", 18, 0),
         },
         balance=0,
@@ -1032,7 +1057,12 @@ def test_only_robinhood_chain_listings_are_valued(
             {
                 "tokenSymbol": "NVDA",
                 "deployments": [{"chainId": 1, "contractAddress": NVDA}],
-            }
+            },
+            # one listing here, held at zero, so the registry is not unreadable
+            {
+                "tokenSymbol": "TSLA",
+                "deployments": [{"chainId": 4663, "contractAddress": TSLA}],
+            },
         ]
     }
     valuer = WalletValuer(config, signer, fetch=Fetch({ROBINHOOD_ASSETS_URL: listed}))
