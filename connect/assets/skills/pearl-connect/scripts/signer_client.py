@@ -63,6 +63,9 @@ LABEL_LIMIT = 60
 VALUE_LIMIT = 300
 REASON_LIMIT = 500
 URL_LIMIT = 500
+# what stands in for what the feed refuses blank; feed.UNKNOWN_FAILURE's words
+UNKNOWN_REASON = "Unknown error"
+BLANK_VALUE = "Unknown"
 # a 503 from /feed-event leaves the action retryable: the server drops a repeat
 REPORT_ATTEMPTS = 3
 # hands a script a narrower token than .mcp.json's; see _signing_token
@@ -199,13 +202,18 @@ class FeedField(t.TypedDict, total=False):
 
 
 def _clipped(field: FeedField) -> FeedField:
-    """Cut a field to what the feed takes; a link too long is dropped, since a cut one is broken."""
+    """Fit a field to what the feed takes, so one bad field never costs the card.
+
+    A blank label or value reads BLANK_VALUE, and a link that is not https://
+    or too long is dropped, since a cut one is broken.
+    """
     clipped: FeedField = {
-        "label": field["label"][:LABEL_LIMIT],
-        "value": field["value"][:VALUE_LIMIT],
+        "label": (field["label"].strip() or BLANK_VALUE)[:LABEL_LIMIT],
+        "value": (field["value"].strip() or BLANK_VALUE)[:VALUE_LIMIT],
     }
-    if "url" in field and len(field["url"]) <= URL_LIMIT:
-        clipped["url"] = field["url"]
+    url = field.get("url")
+    if url and url.startswith("https://") and len(url) <= URL_LIMIT:
+        clipped["url"] = url
     return clipped
 
 
@@ -329,7 +337,7 @@ class SignerClient:
         }
         if failure is not None:
             # the server takes no blank reason
-            reason = failure.strip() or "unknown"
+            reason = failure.strip() or UNKNOWN_REASON
             payload.update(failed=True, reason=reason[:REASON_LIMIT])
         problem: Exception | None = None
         for attempt in range(1, REPORT_ATTEMPTS + 1):

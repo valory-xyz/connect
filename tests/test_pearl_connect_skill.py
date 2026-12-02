@@ -68,7 +68,8 @@ sys.path.insert(0, str(_SCRIPTS))
 
 import signer_client  # noqa: E402
 
-from connect.server.chat_routes import FeedEventReport  # noqa: E402
+from connect.feed import UNKNOWN_FAILURE  # noqa: E402
+from connect.server.chat_routes import FeedEventReport, FeedField  # noqa: E402
 
 ADDR_A = to_checksum_address("0x" + "11" * 20)
 ADDR_B = to_checksum_address("0x" + "22" * 20)
@@ -599,7 +600,10 @@ def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
 
     for blank in ("", "  "):  # the server refuses a blank reason
         assert client.report_action("t3", "Sold a Stock Token", [], blank)
-        assert (posted[-1][1]["failed"], posted[-1][1]["reason"]) == (True, "unknown")
+        assert (posted[-1][1]["failed"], posted[-1][1]["reason"]) == (
+            True,
+            signer_client.UNKNOWN_REASON,
+        )
 
     def down(path: str, payload: dict) -> dict:
         raise ConnectionError("refused")
@@ -760,3 +764,29 @@ def test_the_client_s_limits_are_the_server_s() -> None:
     assert field["url"]["anyOf"][0]["maxLength"] == signer_client.URL_LIMIT
     reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
     assert reason == signer_client.REASON_LIMIT
+    # the server takes no blank label or value: the client never sends one
+    assert field["label"]["minLength"] == field["value"]["minLength"] == 1
+    assert signer_client.UNKNOWN_REASON == UNKNOWN_FAILURE
+
+
+@pytest.mark.parametrize(
+    ("field", "sent"),
+    [
+        ({"label": "Side", "value": " "}, {"label": "Side", "value": "Unknown"}),
+        ({"label": "", "value": "x"}, {"label": "Unknown", "value": "x"}),
+        (
+            {"label": "Market", "value": "m", "url": "http://polymarket.com/x"},
+            {"label": "Market", "value": "m"},
+        ),
+        (
+            {"label": "Market", "value": "m", "url": "https://polymarket.com/x"},
+            {"label": "Market", "value": "m", "url": "https://polymarket.com/x"},
+        ),
+    ],
+)
+def test_a_field_the_feed_would_refuse_is_fitted_not_lost(
+    field: dict, sent: dict
+) -> None:
+    """One blank value or plain-http link must not cost the whole card a 422."""
+    assert FeedField.model_validate(sent)  # the server takes what is sent
+    assert signer_client._clipped(field) == sent  # pylint: disable=protected-access
