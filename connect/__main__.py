@@ -222,7 +222,7 @@ def chat_mech(chain: str | None, mech: str | None) -> ChatMech | None:
     """Return the chat mech the Pearl chat pays on `chain`, if it has one and a cap."""
     if chain is None or mech is None:
         return None
-    cap = CHAT_MECH_MAX_PAYMENT.get(mech.lower())
+    cap = CHAT_MECH_MAX_PAYMENT.get((chain, mech.lower()))
     if cap is None:
         # an override's cap in another mech's asset would be no cap at all
         logging.getLogger("agent").warning(

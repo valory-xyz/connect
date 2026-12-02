@@ -281,8 +281,9 @@ logged. Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
 paid from the Agent Safe and capped per message at its own cap
 (`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it
-is derived; an `OCB_CHAT_MECH_<CHAIN>` override has no known cap, so the chat
-is off under one, logged); a chain with no chat mech answers 502, and so does a
+is derived; a cap holds only for its own chain's mech, so an
+`OCB_CHAT_MECH_<CHAIN>` override, even another chain's shipped mech, has none
+and the chat is off under one, logged); a chain with no chat mech answers 502, and so does a
 chain on which the pinned mech-client names no marketplace, since the request
 cannot be sent there.
 
@@ -450,8 +451,8 @@ safe) has a chat mech: `OCB_CHAT_MECH_<CHAIN>` if set (e.g.
 `OCB_CHAT_MECH_GNOSIS=0x...`, a QA override Pearl never sets; anything but an
 address is a configuration error), else that chain's entry in
 `OCB_CHAT_MECHS` (`connect/settings.py`), which ships the deployed chat mech
-for each chain it lists (a `None` entry would mean
-no confirmed chat mech on that chain). `__main__.resolve_ocb_mech` resolves it once at boot, and both
+for each chain it lists (a chain missing from `CHAT_MECHS` has no
+confirmed chat mech). `__main__.resolve_ocb_mech` resolves it once at boot, and both
 this rule and the launch line read that value. When it finds none it logs
 why: no single chain carries a safe, or the instance chain has no confirmed
 mech and no override; an override for any other chain is logged as having no

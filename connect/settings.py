@@ -116,8 +116,7 @@ class ChatMechDefault(t.NamedTuple):
     """A chain's chat mech, and the most one Pearl chat message may pay it."""
 
     mech: str
-    # in its payment asset's base units: 10x the price when set, so a repriced
-    # mech is refused unpaid. A cap holds for this mech's asset only
+    # base units of this mech's payment asset, 10x its price when set
     max_payment: int
 
 
@@ -135,15 +134,17 @@ CHAT_MECHS: dict[str, ChatMechDefault] = {
     ),
     "celo": ChatMechDefault("0x8F73F6325279c02db659012304D3f30256A2DE1f", 200_000),
 }
-# chain -> OCB's chat mech; None would leave "OCB CLI" unavailable on that chain
-# rather than unable to think
+# chain -> OCB's chat mech; a chain missing here leaves "OCB CLI" unavailable
+# on it rather than unable to think
 OCB_CHAT_MECHS: dict[str, str | None] = {
     chain: default.mech for chain, default in CHAT_MECHS.items()
 }
-# a chat mech's cap, by its lowercase address: an OCB_CHAT_MECH_<CHAIN> override
-# is another mech, maybe paid in another asset, so it has none
-CHAT_MECH_MAX_PAYMENT: dict[str, int] = {
-    default.mech.lower(): default.max_payment for default in CHAT_MECHS.values()
+# a chat mech's cap, by (chain, lowercase address): a cap is in that chain's
+# payment asset, so an OCB_CHAT_MECH_<CHAIN> override, even another chain's
+# shipped mech, has none
+CHAT_MECH_MAX_PAYMENT: dict[tuple[str, str], int] = {
+    (chain, default.mech.lower()): default.max_payment
+    for chain, default in CHAT_MECHS.items()
 }
 # the only reasons GET /settings may give; connect-ui renders each one
 UnavailableReason = t.Literal["windows_unsupported", "model_unavailable"]

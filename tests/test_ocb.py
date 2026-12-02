@@ -190,10 +190,14 @@ def test_every_chat_mech_carries_a_per_message_cap() -> None:
     """The Pearl chat pays each chain's chat mech at most 10x its price."""
     caps = settings_module.CHAT_MECH_MAX_PAYMENT
     assert set(caps) == {
-        mech.lower() for mech in settings_module.OCB_CHAT_MECHS.values() if mech
+        (chain, mech.lower())
+        for chain, mech in settings_module.OCB_CHAT_MECHS.items()
+        if mech
     }
-    assert caps[settings_module.CHAT_MECHS["gnosis"].mech.lower()] == 10 * 2 * 10**16
-    assert caps[settings_module.CHAT_MECHS["celo"].mech.lower()] == 10 * 20_000
+    gnosis = settings_module.CHAT_MECHS["gnosis"].mech.lower()
+    celo = settings_module.CHAT_MECHS["celo"].mech.lower()
+    assert caps["gnosis", gnosis] == 10 * 2 * 10**16
+    assert caps["celo", celo] == 10 * 20_000
 
 
 @pytest.mark.parametrize(

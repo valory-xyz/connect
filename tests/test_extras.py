@@ -334,6 +334,8 @@ class TestMain:
             ("gnosis", None, False),
             # an override is another mech: the shipped cap is not its cap
             ("gnosis", "0x" + "ab" * 20, True),
+            # another chain's shipped mech: its cap is in that chain's asset
+            ("polygon", settings_module.CHAT_MECHS["gnosis"].mech, True),
         ],
     )
     def test_the_chat_needs_a_chain_a_mech_and_its_cap(  # pylint: disable=too-many-arguments
