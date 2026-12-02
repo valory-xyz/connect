@@ -186,18 +186,20 @@ class FeedCards:
         return _transfer(transfer.recipient, amount)
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
-        shown = ""
+        unread = f"{amount} base units of {short_address(token)}"
         try:
             w3 = self._signer.w3(chain)
             decimals = wallet.token_decimals(w3, token, chain)
             shown = " ".join(wallet.token_symbol(w3, token, chain).split())
+            if not shown or len(shown) > MAX_CARD_SYMBOL_CHARS:
+                return unread
+            # inside the try: a token's own decimals() may be absurd
+            return display_amount(wallet.scaled(amount, decimals), shown)
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.warning(
                 "could not read token %s on %s: %s", token, chain, cause_of(e)
             )
-        if not shown or len(shown) > MAX_CARD_SYMBOL_CHARS:
-            return f"{amount} base units of {short_address(token)}"
-        return display_amount(wallet.scaled(amount, decimals), shown)
+            return unread
 
     def track_transfer(  # pylint: disable=too-many-arguments
         self,

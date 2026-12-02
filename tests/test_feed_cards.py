@@ -70,11 +70,14 @@ def transfer_calldata(to: str, amount: int) -> str:
 class Token:
     """An ERC-20 answering its symbol and decimals, or failing them."""
 
-    def __init__(self, fail: bool = False, symbol: str = "USDG") -> None:
+    def __init__(
+        self, fail: bool = False, symbol: str = "USDG", decimals: int = 6
+    ) -> None:
         """Initialize."""
         self.fail = fail
         self.functions = self
         self._symbol = symbol
+        self._decimals = decimals
 
     def symbol(self) -> "Token":
         """Answer the token's symbol."""
@@ -83,7 +86,7 @@ class Token:
 
     def decimals(self) -> "Token":
         """Answer the token's decimals."""
-        self._value = 6
+        self._value = self._decimals
         return self
 
     def call(self) -> t.Any:
@@ -201,6 +204,32 @@ def test_a_token_s_own_symbol_is_tidied_and_capped(
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == shown
+
+
+@pytest.mark.parametrize("status", ["mined", "refused"])
+def test_a_token_with_absurd_decimals_still_cards_in_base_units(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3, status: str
+) -> None:
+    """decimals() is the token's own answer: one past any scale is no 500."""
+    fake_w3.eth.contract = lambda address, abi: Token(decimals=2**64)  # type: ignore[attr-defined]
+
+    def refused() -> Settled:
+        raise SignerError("refused")
+
+    send = sends({"tx_hash": TX, "status": "mined"}) if status == "mined" else refused
+    try:
+        cards.track_transfer(
+            "testchain",
+            TOKEN,
+            0,
+            transfer_calldata(RECIPIENT, 7),
+            action_id=None,
+            send=send,
+        )
+    except SignerError:
+        assert status == "refused"
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][1]["value"] == "7 base units of 0x3333...3333"
 
 
 def test_an_unreadable_token_still_cards_the_transfer(
