@@ -274,6 +274,26 @@ def test_send_calls_marks_a_refused_send_inert() -> None:
     assert caught.value.inert
 
 
+@pytest.mark.parametrize(
+    ("outcome", "inert"),
+    [
+        ("MAY_HAVE_BROADCAST", False),
+        ("REVERTED_ON_CHAIN", True),
+        ("REFUSED_BEFORE_SIGNING", True),
+        ("REVERTED_BEFORE_SIGNING", True),
+    ],
+)
+def test_only_a_possible_broadcast_is_not_inert(outcome: str, inert: bool) -> None:
+    """Inertness follows the outcome alone, so the two cannot disagree."""
+    assert evm.SendError("x", [], getattr(evm, outcome)).inert is inert
+
+
+def test_an_unknown_send_outcome_is_refused() -> None:
+    """A free string could make a possible broadcast read as a failed card."""
+    with pytest.raises(ValueError, match="unknown send outcome"):
+        evm.SendError("x", [], t.cast(t.Any, "It failed somehow."))
+
+
 REFUSED = "refused it before"
 REVERTED = "reverted in simulation"
 MAY = "may still"

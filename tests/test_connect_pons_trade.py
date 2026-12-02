@@ -651,7 +651,7 @@ def test_a_v1_buy_whose_wrap_fails_has_nothing_to_unwrap(
 ) -> None:
     """With no wrap landed, the send's own error stands."""
     error = evm.SendError(
-        "wrap ETH reverted", [], inert=True, outcome=evm.REVERTED_ON_CHAIN
+        "wrap ETH reverted", [], outcome=evm.REVERTED_ON_CHAIN
     )
     sent = _failing_send(monkeypatch, [error])
     with pytest.raises(evm.SendError) as caught:
@@ -668,7 +668,7 @@ def test_a_v1_buy_that_surely_failed_unwraps_the_wrap(
         monkeypatch,
         [
             evm.SendError(
-                "swap reverted.", WRAPPED, inert=True, outcome=evm.REVERTED_ON_CHAIN
+                "swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN
             ),
             None,
         ],
@@ -688,10 +688,10 @@ def test_a_v1_buy_whose_unwrap_fails_says_the_weth_is_left(
         monkeypatch,
         [
             evm.SendError(
-                "swap reverted.", WRAPPED, inert=True, outcome=evm.REVERTED_ON_CHAIN
+                "swap reverted.", WRAPPED, outcome=evm.REVERTED_ON_CHAIN
             ),
             evm.SendError(
-                "unwrap down", [], inert=True, outcome=evm.REFUSED_BEFORE_SIGNING
+                "unwrap down", [], outcome=evm.REFUSED_BEFORE_SIGNING
             ),
         ],
     )
@@ -713,7 +713,6 @@ def test_a_v1_buy_of_unknown_fate_is_not_unwrapped(
             evm.SendError(
                 "swap has not confirmed.",
                 WRAPPED,
-                inert=False,
                 outcome=evm.MAY_HAVE_BROADCAST,
             )
         ],
