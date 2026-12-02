@@ -55,7 +55,7 @@ from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, MECH_REQUEST_KIND
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
 from connect.idempotency import InFlightError, LedgerEntry, RequestLedger
@@ -672,7 +672,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         finally:  # nothing more is signed for this request, sent or not
             self._allowances.revoke(plan.armed)
         self._activity.record(
-            "mech_request",
+            MECH_REQUEST_KIND,
             chain=plan.chain,
             tool=plan.tool,
             request_id=request_id,
