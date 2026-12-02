@@ -41,7 +41,7 @@ from connect.intent import NATIVE
 from connect.mech_budget import payment_asset
 from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
 from connect.safe import calldata_hex, decode_transfer
-from connect.server.receipts import ReceiptStatus, Settled, poll_settled
+from connect.server.receipts import ReceiptStatus, Settled, Unread, poll_settled
 from connect.signer import Signer
 from connect.signer_errors import (
     ReplayRefused,
@@ -284,6 +284,13 @@ class FeedCards:
         elif result is None:
             logger.warning(
                 "transfer %s on %s unsettled after the wait; no card", tx_hash, chain
+            )
+        elif isinstance(result, Unread):
+            logger.warning(
+                "transfer %s on %s: receipt unreadable through the wait (%s); no card",
+                tx_hash,
+                chain,
+                result.cause,
             )
         else:
             self._settled(chain, fields(), tx_hash, result["status"] == "mined")

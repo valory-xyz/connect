@@ -1034,6 +1034,30 @@ def test_a_transient_read_error_keeps_the_watch_going(
     assert SECRET not in caplog.text
 
 
+def test_a_receipt_unreadable_through_the_wait_is_said_so(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not "unsettled": a transfer that may have landed was never readable, and why."""
+    monkeypatch.setattr(receipts, "MAX_RECEIPT_TIMEOUT", 0.05)
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
+
+    def down(_tx_hash: t.Any) -> t.Any:
+        raise ConnectionError("https://rpc.example/v2/" + SECRET + " down")
+
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", down)
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    assert not feed_on_disk(store_path)
+    assert "receipt unreadable through the wait (ConnectionError" in caplog.text
+    assert "unsettled after the wait" not in caplog.text
+    assert SECRET not in caplog.text
+
+
 def test_a_transfer_not_yet_mined_is_no_read_error(
     cards: FeedCards,
     store_path: Path,

@@ -49,7 +49,7 @@ ReceiptStatus = t.Literal["mined", "reverted", "pending"]
 
 
 class Settled(TypedDict):
-    """A sent transaction's hash and how it settled; typing_extensions', as FastAPI answers it."""
+    """A sent transaction's hash and how it settled."""
 
     tx_hash: str
     status: NotRequired[ReceiptStatus]
@@ -63,6 +63,12 @@ class Mined(TypedDict):
     tx_hash: str
     status: ReceiptStatus
     receipt: NotRequired[dict]
+
+
+class Unread(t.NamedTuple):
+    """Every receipt read failed through the wait: the last failure, as cause_of words it."""
+
+    cause: str
 
 
 def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Mined:
@@ -113,21 +119,23 @@ def settled(
 
 def poll_settled(
     signer: Signer, chain: str, tx_hash: str, stop: threading.Event
-) -> Mined | None:
-    """Return the settled receipt, or None at the deadline or `stop` (an in-flight read returns)."""
+) -> Mined | Unread | None:
+    """Return the settled receipt; at the deadline or `stop`, Unread if the last read failed, else None."""
     deadline = time.monotonic() + MAX_RECEIPT_TIMEOUT
-    failing = False
+    failure: Exception | None = None
     while not stop.is_set() and time.monotonic() < deadline:
         try:
             result = read_settlement(signer, chain, tx_hash)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            if failure is None:
+                logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
+            failure = e
+        else:
             if result["status"] != "pending":
                 return result
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            if not failing:
-                logger.warning("receipt read of %s failed: %s", tx_hash, cause_of(e))
-            failing = True
+            failure = None
         stop.wait(RECEIPT_POLL_SECONDS)
-    return None
+    return None if failure is None else Unread(cause_of(failure))
 
 
 def wait_mined(w3: Web3, tx_hash: str) -> None:
@@ -142,12 +150,7 @@ def wait_mined(w3: Web3, tx_hash: str) -> None:
 
 
 def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Settled:
-    """Return a settled receipt with `mined`/`reverted` lifted to a top-level status.
-
-    Every tool that hands back a mined receipt goes through here, so a caller
-    reads one field to tell success from a revert — the 0/1 is never left buried
-    in the receipt for one tool while another surfaces it.
-    """
+    """Return a settled receipt with `mined`/`reverted` lifted to a top-level status."""
     info = _receipt_to_dict(receipt)
     return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
 
