@@ -166,9 +166,8 @@ class _Bounded:
             logger.warning(
                 "chat for %s passed %ss", self._client_id, CHAT_TIMEOUT_SECONDS
             )
-            if (
-                task.done()
-            ):  # its callback may run before `late` was set: free it here too
+            # its callback may run before `late` was set: free it here too
+            if task.done():
                 self.release(task)
             raise ChatFailed(TIMED_OUT) from None
 

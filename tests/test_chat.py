@@ -1139,7 +1139,6 @@ def test_a_confirm_past_the_bound_is_not_held_again(
 
     monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
     response = say(client, "yes", "c2")
-    # never "try again": a resent "yes" would be a new, paid question
     assert response.status_code == 503
     assert response.json() == {"error": chat_module.STILL_ACTING.words, "launch": None}
     agent = client.app.state.chat  # type: ignore[attr-defined]

@@ -437,9 +437,7 @@ def test_a_seed_that_lost_the_race_keeps_the_first(store_path: Path) -> None:
     count = LifetimeCount(store_path)
 
     def read() -> int:
-        count.seed(
-            lambda: 9, floor=NO_CARDS
-        )  # another refresh seeds while this one reads
+        count.seed(lambda: 9, floor=NO_CARDS)
         return 1
 
     count.seed(read, floor=NO_CARDS)

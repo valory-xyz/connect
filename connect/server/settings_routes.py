@@ -109,7 +109,7 @@ class SettingsPatch(BaseModel):
 
 
 def _settings_view(state: PearlState) -> dict:
-    """Return the enforced settings, which harnesses this instance can use, and minutes per run."""
+    """Return what GET and PATCH /settings both answer, so the two cannot drift."""
     store = state.settings_store
     return {
         **store.load().to_dict(),

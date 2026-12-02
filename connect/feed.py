@@ -71,7 +71,8 @@ EVENT_KIND: FeedKind = "event"
 MESSAGE_KIND: FeedKind = "message"
 USER_ROLE = "user"
 AGENT_ROLE = "agent"
-# the card's action key, kept on its line so a restart still drops a repeat
+# a keyed card's key (an action id, tx_key, mech_key), kept on its line so a
+# restart still drops a repeat
 KEY_FIELD = "card_key"
 # how many of the newest action keys are kept, and read back at start
 MAX_SEEN_KEYS = 4096

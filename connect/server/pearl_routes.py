@@ -88,12 +88,7 @@ class SessionRequest(BaseModel):
 
 @router.post("/session", dependencies=[Depends(require_local_origin)])
 def start_session(request: Request, body: SessionRequest | None = None) -> Launch:
-    """Open an agent session on demand (README, `POST /session`).
-
-    A launch that does not open answers 200 with its fixed-words `error`; a bad
-    request does not: 503 before the workspace is ready, 400 on an unknown or
-    unusable harness or an over-long `prompt`, 403 cross-origin.
-    """
+    """Open an agent session on demand (README, `POST /session`, holds its statuses)."""
     try:
         return launch_session(
             request.app.state,

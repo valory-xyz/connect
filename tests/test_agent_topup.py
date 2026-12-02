@@ -381,7 +381,6 @@ class TestTopUpAgentSigner:
         signer.set_guard(guard)
         app_config.fund_requirements = {"testchain": REQUIREMENTS}
         activity.record("sign_message", digest="0x" + "ab" * 32)
-        # takes no feed (app.top_up_agent_signer): it has no path to a card or the count
         app_module.top_up_agent_signer(app_config, signer, guard, activity, set())
         assert len(sends) == 1
         assert [e["kind"] for e in audit_entries(app_config.store_path)] == [
