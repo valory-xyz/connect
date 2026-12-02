@@ -71,6 +71,8 @@ class Holding(t.NamedTuple):
 
     chain: str
     symbol: str
+    # in token units, a Stock Token's too, as its trade cards and the skill's
+    # `--shares` count it; the shares it represents are amount x multiplier
     amount: Decimal
     # a Stock Token's uiMultiplier as a factor (1 before any split); None otherwise
     multiplier: Decimal | None = None
