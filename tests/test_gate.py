@@ -655,6 +655,8 @@ def test_a_failed_send_says_whether_it_may_have_been_broadcast(  # pylint: disab
         test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1))
     assert str(failed.value).startswith(said)
     assert type(failed.value) is raised  # pylint: disable=unidiomatic-typecheck
+    if raised is BroadcastFailed:  # what finds the transaction if it landed
+        assert t.cast(BroadcastFailed, failed.value).tx_hash.startswith("0x")
 
 
 # an RPC key in a URL's path, as a provider puts it there

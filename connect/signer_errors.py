@@ -41,12 +41,16 @@ class ReplayRefused(SignerError):
 
 
 class BroadcastFailed(SignerError):
-    """A broadcast the RPC answered with an error: it may still have landed.
+    """A broadcast the RPC answered with an error: it may still have landed, as `tx_hash`.
 
-    A re-broadcast inside the RPC pool can answer "already known" or "nonce
-    too low" for a transaction that went out, so nothing may report this
-    send as surely not made.
+    A pooled re-broadcast can answer "already known" or "nonce too low" for a
+    transaction that went out.
     """
+
+    def __init__(self, message: str, tx_hash: str) -> None:
+        """Initialize."""
+        super().__init__(message)
+        self.tx_hash = tx_hash
 
 
 class TopUpBudgetSpent(SignerError):

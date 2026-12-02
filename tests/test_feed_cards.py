@@ -420,7 +420,7 @@ def test_a_token_s_terms_are_read_only_after_its_send(
 
 @pytest.mark.parametrize(
     "error",
-    [SendUnknown(TX, held=False), BroadcastFailed(SEND_FAILED)],
+    [SendUnknown(TX, held=False), BroadcastFailed(SEND_FAILED, TX)],
     ids=["unanswered", "answered-after-broadcast"],
 )
 def test_a_send_that_may_have_landed_gets_no_card(
@@ -875,7 +875,7 @@ def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) 
     "error",
     [
         SignerError("rule 'x': refused"),
-        BroadcastFailed(SEND_FAILED),
+        BroadcastFailed(SEND_FAILED, TX),
         SendUnknown(TX, held=True),
         ReplayRefused("request 'r' is already in flight; retry shortly"),
     ],

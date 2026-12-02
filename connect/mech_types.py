@@ -50,7 +50,13 @@ from mech_client.services.marketplace_service import (
 )
 
 from connect.activity import ActivityLog
-from connect.signer_errors import SendUnknown, SignerError, cause_chain, logged_cause
+from connect.signer_errors import (
+    BroadcastFailed,
+    SendUnknown,
+    SignerError,
+    cause_chain,
+    logged_cause,
+)
 
 logger = logging.getLogger("agent")
 
@@ -122,11 +128,11 @@ def top_up_failure(error: Exception) -> Exception:
 
     mech-client's agent-mode executor wraps every Safe send failure, the 402
     top-up's included, in a bare Exception, which no `not_sent` can name: a
-    deposit the RPC never answered becomes MechDepositUnknown.
+    deposit that may have landed becomes MechDepositUnknown.
     """
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, SendUnknown):
+        if isinstance(cause, (SendUnknown, BroadcastFailed)):
             return MechDepositUnknown(cause.tx_hash)
         if isinstance(cause, SignerError):
             return cause

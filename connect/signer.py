@@ -843,10 +843,8 @@ class Signer:
                 # next send resyncs from the node's pending count.
                 state.next_nonce = None
                 said = send_failure(e, broadcasting=signed is not None)
-                if signed is None or said != SEND_UNKNOWN:
+                if signed is None:
                     self._send_failed(chain, to, value, e, audit=audit)
-                    if signed is not None:
-                        raise BroadcastFailed(said) from e
                     raise SignerError(said) from e
                 # what the operator needs to find a broadcast that may have landed
                 tx_hash = signed.hash.to_0x_hex()
@@ -860,6 +858,8 @@ class Signer:
                     nonce=tx["nonce"],
                     request_id=request_id,
                 )
+                if said != SEND_UNKNOWN:
+                    raise BroadcastFailed(said, tx_hash) from e
                 raise SendUnknown(tx_hash, held=request_id is not None) from e
             state.next_nonce = tx["nonce"] + 1
         if audit:
