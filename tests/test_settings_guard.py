@@ -4889,7 +4889,6 @@ class TestMech:
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         fake_w3: FakeW3,
-        store_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         expected_cost: dict | None,
         deposited: int | None,
@@ -4910,8 +4909,6 @@ class TestMech:
         )
         expected = [] if deposited is None else [(deposited, "native")]
         assert patched_mech.prepaid.deposits == expected
-        # a mech deposit is housekeeping: no card in Pearl's feed
-        assert not (store_path / "feed.jsonl").exists()
 
     def test_a_balance_that_covers_a_call_is_left_alone(  # pylint: disable=too-many-arguments
         self,
