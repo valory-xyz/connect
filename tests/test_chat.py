@@ -1259,7 +1259,7 @@ def test_a_wallet_never_read_reaches_the_context_as_unreadable(
 def test_the_context_says_when_now_is_in_the_feed_s_time_format(
     client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """"What did you do today?" needs today, written as the cards' times are."""
+    """ "What did you do today?" needs today, written as the cards' times are."""
     monkeypatch.setattr(chat_module.time, "time", lambda: 86_400.5)
     fake_mech.answers.append(answer("ok"))
     say(client, "what did you do today?")
