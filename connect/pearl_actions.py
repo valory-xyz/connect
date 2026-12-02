@@ -193,13 +193,12 @@ def _setting_card(feed: Feed, setting: str, value: str) -> None:
     )
 
 
-def change_minutes_per_run(state: PearlState, minutes: int) -> int:
-    """Set minutes per run from Pearl and card a change; return the value replaced."""
+def change_minutes_per_run(state: PearlState, minutes: int) -> None:
+    """Set minutes per run from Pearl and card a change."""
     previous = state.activity.set_minutes_per_run(minutes)
     if minutes != previous:
         _setting_card(state.feed, SETTING_MINUTES_PER_RUN, minutes_label(minutes))
         logger.info("minutes per run updated: %d", minutes)
-    return previous
 
 
 def coding_tool_changed(feed: Feed, harness: str) -> None:

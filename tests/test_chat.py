@@ -1071,9 +1071,9 @@ def test_a_confirm_past_the_bound_is_not_held_again(
     release = threading.Event()
     real = chat_module.change_minutes_per_run
 
-    def slow(state: t.Any, minutes: int) -> int:
+    def slow(state: t.Any, minutes: int) -> None:
         release.wait(5)
-        return real(state, minutes)
+        real(state, minutes)
 
     monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
     response = say(client, "yes", "c2")
@@ -1318,9 +1318,9 @@ def test_a_late_confirm_is_logged_as_done(
     release = threading.Event()
     real = chat_module.change_minutes_per_run
 
-    def slow(state: t.Any, minutes: int) -> int:
+    def slow(state: t.Any, minutes: int) -> None:
         release.wait(5)
-        return real(state, minutes)
+        real(state, minutes)
 
     monkeypatch.setattr(chat_module, "change_minutes_per_run", slow)
     assert say(client, "yes", "c2").status_code == 503

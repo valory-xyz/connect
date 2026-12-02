@@ -1146,6 +1146,11 @@ def _market_field(market: dict) -> FeedField:
     return field
 
 
+def market_field_for_token(token_id: str) -> FeedField:
+    """Return a traded token's Market field alone, for a card that shows no Side."""
+    return _market_field(_gamma_market(gamma_token_params(token_id), token_id))
+
+
 def market_fields_for_token(token_id: str) -> list[FeedField]:
     """Return a traded token's card fields: its Market and the Side it is."""
     market = _gamma_market(gamma_token_params(token_id), token_id)

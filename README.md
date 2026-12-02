@@ -309,7 +309,7 @@ same code as `POST /session` with `prompt`. The hand-off reply names the tool
 that actually opened (Codex CLI and OCB open blank, so the reply carries the
 request) and its `launch` field is the `POST /session` answer, so Pearl can
 raise its launch-failure alert; a hand-off that never reached a launcher answers
-`reason: not_opened` (`launch_errors.NotOpened`).
+`reason: not_opened` (`launch_errors.NOT_OPENED_REASON`).
 
 ## Codex
 

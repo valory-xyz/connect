@@ -169,17 +169,7 @@ def require_password(request: Request, password: str | None, purpose: str) -> No
 
 @router.patch("/settings")
 def patch_settings(body: SettingsPatch, request: Request) -> dict:
-    """Merge-patch the settings; the password gates the `protected` object.
-
-    Omitted fields keep their current value. Changing `protected`
-    (mode/whitelist) proves knowledge of the keystore password first; the
-    `harness` preference needs no password — the file's MAC guards it
-    against edits on disk, and this route stays open to a local origin: the
-    worst a change can do is open the workspace in another harness (ocb_cli
-    included, which installs OCB on first use). `minutes_per_run` needs none
-    either: it is the run window the user sets in Pearl (README, "Run
-    window"). Origin locality applies to everything via the router dependency.
-    """
+    """Merge-patch the settings; only the `protected` object needs the password."""
     state = request.app.state
     if body.protected is None and body.harness is None and body.minutes_per_run is None:
         raise HTTPException(status_code=400, detail="nothing to update")

@@ -339,7 +339,7 @@ def cmd_sell(
             else f"{response.taking_amount:,.2f} pUSD"  # what the close received
         )
         return [
-            pm.market_fields_for_token(token_id)[0],
+            pm.market_field_for_token(token_id),
             {"label": "Amount", "value": amount},
         ]
 

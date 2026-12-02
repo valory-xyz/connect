@@ -30,7 +30,11 @@ from collections import deque
 
 from connect.activity import chat_time
 from connect.feed import EVENT_KIND, MESSAGE_KIND, USER_ROLE
-from connect.launch_errors import NotOpened, WorkspaceNotReady
+from connect.launch_errors import (
+    NOT_OPENED_MESSAGE,
+    NOT_OPENED_REASON,
+    WorkspaceNotReady,
+)
 from connect.mech_types import CHAT_TOOL, MechError, MechTopUpFailed
 from connect.pearl_actions import (
     Launch,
@@ -473,8 +477,8 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
             launched=False,
             harness=harness,
             requested=harness,
-            reason=NotOpened.reason,
-            error=NotOpened.message,
+            reason=NOT_OPENED_REASON,
+            error=NOT_OPENED_MESSAGE,
         )
     if not launch["launched"]:
         return Acted("I couldn't open a coding tool, so nothing was started.", launch)

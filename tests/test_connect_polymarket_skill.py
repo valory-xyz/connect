@@ -5244,6 +5244,17 @@ def test_a_malformed_market_row_still_makes_a_card(monkeypatch, capsys, rows) ->
     assert f"no outcome named for token {_V1_TOKEN}" in capsys.readouterr().err
 
 
+def test_a_sell_card_s_market_field_warns_of_no_side(monkeypatch, capsys) -> None:
+    """A close shows no Side, so an unnameable one is not the user's concern."""
+    rows = [{"clobTokenIds": json.dumps(["9", _V1_TOKEN]), "outcomes": '["Yes"]'}]
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: rows)
+    assert pm.market_field_for_token(_V1_TOKEN) == {
+        "label": "Market",
+        "value": "Polymarket market",
+    }
+    assert "no outcome named" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("argv", "command"),
     [
