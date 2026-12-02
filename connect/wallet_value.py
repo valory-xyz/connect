@@ -23,6 +23,7 @@ import logging
 import threading
 import time
 import typing as t
+from collections import Counter
 from decimal import Decimal
 
 import httpx
@@ -58,6 +59,10 @@ AGENT_WALLET_DESCRIPTION = "The USD value of the tokens in your Agent Wallet."
 
 class PriceUnavailable(Exception):
     """A token the wallet holds could not be priced."""
+
+
+class Unreadable(Exception):
+    """A read the value needs, other than a price, gave nothing usable; names the read."""
 
 
 class Holding(t.NamedTuple):
@@ -142,6 +147,9 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         except PriceUnavailable as e:
             self._log_failure("Agent Wallet value kept as it was: no price for %s", e)
             return
+        except Unreadable as e:
+            self._log_failure("Agent Wallet value kept as it was: could not read %s", e)
+            return
         except Exception as e:  # pylint: disable=broad-exception-caught
             # where it failed, and its cause redacted: an RPC URL may carry a key
             self._log_failure(
@@ -172,7 +180,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
     def _chain_holdings(self, chain: str, holders: tuple[str, str]) -> list[Holding]:
         info = chain_info(chain)
         if info is None:
-            raise PriceUnavailable(chain)
+            raise Unreadable(f"{chain}: not a supported chain")
         w3 = self._signer.w3(chain)
         native = sum(
             wallet.asset_balance(w3, NATIVE_ASSET, holder, chain)[0]
@@ -214,14 +222,12 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             return []
         w3 = self._signer.w3(chain)
         addresses = [token.address for token in tokens]
-        totals: dict[str, int] = {}
-        reads: dict[str, int] = {}
+        totals: Counter[str] = Counter()
+        reads: Counter[str] = Counter()
         for holder in holders:
-            for address, balance in wallet.token_balances(
-                w3, addresses, holder
-            ).items():
-                totals[address] = totals.get(address, 0) + balance
-                reads[address] = reads.get(address, 0) + 1
+            balances = wallet.token_balances(w3, addresses, holder)
+            totals.update(balances)
+            reads.update(balances.keys())
         # a token read for only some holders would be valued at a part of its balance
         partial = [
             token.symbol
@@ -229,7 +235,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             if 0 < reads.get(token.address, 0) < len(holders)
         ]
         if partial:
-            raise PriceUnavailable(f"the balances of {partial}")
+            raise Unreadable(f"the Stock Token balances of {partial} for every holder")
         unread = [token.symbol for token in tokens if token.address not in reads]
         if unread:
             logger.warning("Stock Token balances unread, not valued: %s", unread)
@@ -239,7 +245,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         for token in held:
             multiplier = multipliers.get(token.address)
             if not multiplier:
-                raise PriceUnavailable(token.symbol)
+                raise Unreadable(f"the uiMultiplier() of {token.symbol}")
             decimals = wallet.token_decimals(w3, token.address, chain)
             holdings.append(
                 Holding(
@@ -262,7 +268,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
 
     def _stock_tokens(self, chain_id: int) -> list[StockToken]:
         return self._cached(
-            "registry",
+            f"registry:{chain_id}",
             REGISTRY_TTL_SECONDS,
             lambda: _registry_tokens(self._fetch(ROBINHOOD_ASSETS_URL), chain_id),
         )
@@ -309,7 +315,7 @@ def _registry_tokens(document: t.Any, chain_id: int) -> list[StockToken]:
     """Return each Stock Token listed on Robinhood Chain once per address; raise for no registry."""
     assets = document.get("assets") if isinstance(document, dict) else None
     if not isinstance(assets, list):
-        raise PriceUnavailable("the Stock Token registry")
+        raise Unreadable("the Stock Token registry")
     tokens: dict[str, StockToken] = {}
     for asset in assets:
         if not isinstance(asset, dict) or not isinstance(asset.get("tokenSymbol"), str):

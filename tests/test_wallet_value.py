@@ -459,25 +459,97 @@ def test_a_failed_price_keeps_the_last_figure(
     valuer = WalletValuer(config, signer, fetch=fetch, clock=lambda: next(clock))
     valuer.refresh()
     assert valuer.figure() == "$4,000.00"
+    before = valuer.holdings()
     fetch.answers = prices
+    signer.w3("base").eth.balance = 5 * ETHER  # type: ignore[attr-defined]
     valuer.refresh()  # the cache has expired: CoinGecko is asked again
     assert valuer.figure() == "$4,000.00"
+    assert valuer.holdings() == before  # what the chat reads stays with the figure
     (record,) = [r for r in caplog.records if "kept as it was" in r.getMessage()]
     assert record.levelname == "WARNING"  # the last figure still shows
 
 
 def test_an_unknown_token_or_chain_is_never_priced(
-    account: LocalAccount, store_path: Path
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Nothing is guessed: a token with no price source leaves no figure."""
     signer, config = make_signer(account, store_path, {"testchain": ChainW3({})})
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
     valuer.refresh()
     assert valuer.usd is None
+    assert "could not read testchain: not a supported chain" in caplog.text
     with pytest.raises(wallet_value.PriceUnavailable):
         valuer._price(
             Holding("base", "DOGE", Decimal(1))
         )  # pylint: disable=protected-access
+
+
+def test_a_safe_on_two_chains_is_valued_on_both(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Every chain carrying the safe adds its holdings: none replaces another."""
+    signer, config = make_signer(
+        account,
+        store_path,
+        {"base": ChainW3({}, balance=ETHER), "gnosis": ChainW3({}, balance=2 * ETHER)},
+    )
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    # 1 ETH per holder at $2000, and 2 xDAI per holder at $1
+    assert valuer.usd == Decimal("4004")
+    assert sorted((h.chain, h.symbol, h.amount) for h in valuer.holdings()) == [
+        ("base", "ETH", Decimal("2")),
+        ("gnosis", "xDAI", Decimal("4")),
+    ]
+
+
+def test_each_stock_token_is_priced_by_its_own_ticker(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Two Stock Tokens at two quotes: each cached under its own symbol."""
+    w3 = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: ETHER, NVDA: 3 * ETHER}),
+            TSLA.lower(): Token("TSLA", 18, 0),
+            NVDA.lower(): Token("NVDA", 18, 0),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(account, store_path, {"robinhood": w3})
+    tsla_url = "https://api.robinhood.com/rhj/prices/TSLA"
+    nvda_url = "https://api.robinhood.com/rhj/prices/NVDA"
+    fetch = Fetch(
+        {
+            ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA), ("NVDA", NVDA)),
+            tsla_url: quote("TSLA", "10", "10"),
+            nvda_url: quote("NVDA", "100", "100"),
+        }
+    )
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    valuer.refresh()
+    # two holders: 2 TSLA at $10 and 6 NVDA at $100
+    assert valuer.usd == Decimal("620")
+    assert (fetch.calls.count(tsla_url), fetch.calls.count(nvda_url)) == (1, 1)
+
+
+def test_the_registry_is_cached_per_chain(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A second chain's listings are its own, not the first chain's cached ones."""
+    signer, config = make_signer(account, store_path, {"robinhood": ChainW3({})})
+    listed = registry(("TSLA", TSLA))
+    listed["assets"].append(
+        {
+            "tokenSymbol": "NVDA",
+            "deployments": [{"chainId": 1, "contractAddress": NVDA}],
+        }
+    )
+    fetch = Fetch({ROBINHOOD_ASSETS_URL: listed})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    # pylint: disable=protected-access
+    assert [token.symbol for token in valuer._stock_tokens(4663)] == ["TSLA"]
+    assert [token.symbol for token in valuer._stock_tokens(1)] == ["NVDA"]
 
 
 def test_chains_without_a_safe_are_not_valued(
@@ -599,7 +671,7 @@ def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
     valuer2 = WalletValuer(config, signer, fetch=fetch)
     valuer2.refresh()
     assert valuer2.usd is None
-    assert "no price for the Stock Token registry" in caplog.text
+    assert "could not read the Stock Token registry" in caplog.text
 
 
 def test_a_failed_read_logs_its_cause_without_the_url(
@@ -650,7 +722,10 @@ def test_the_safe_nonce_sums_every_chain_carrying_the_safe(
 
 @pytest.mark.parametrize("multiplier", [0, None])
 def test_a_held_stock_token_without_a_multiplier_keeps_the_last_figure(
-    account: LocalAccount, store_path: Path, multiplier: int | None
+    account: LocalAccount,
+    store_path: Path,
+    multiplier: int | None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A zero or unread uiMultiplier is never priced at 1."""
 
@@ -674,6 +749,9 @@ def test_a_held_stock_token_without_a_multiplier_keeps_the_last_figure(
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd is None
+    # the read failed, not the price: the log says which
+    assert "could not read the uiMultiplier() of TSLA" in caplog.text
+    assert "no price for" not in caplog.text
 
 
 def test_an_unread_stock_token_balance_is_logged(
@@ -749,7 +827,10 @@ def test_a_stock_price_is_fetched_again_only_after_its_ttl(
 
 
 def test_a_token_read_for_one_holder_only_keeps_the_last_figure(
-    account: LocalAccount, store_path: Path, monkeypatch: pytest.MonkeyPatch
+    account: LocalAccount,
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Half a balance is no balance to value."""
     w3 = ChainW3(
@@ -776,6 +857,7 @@ def test_a_token_read_for_one_holder_only_keeps_the_last_figure(
     valuer = WalletValuer(config, signer, fetch=fetch)
     valuer.refresh()
     assert valuer.usd is None
+    assert "could not read the Stock Token balances of ['TSLA']" in caplog.text
 
 
 def test_only_robinhood_chain_listings_are_valued(
