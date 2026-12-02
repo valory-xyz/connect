@@ -2402,9 +2402,19 @@ class TestRecentActions:
             "session started",
         ]
         monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 1)
+        real_tail = activity_module._tail  # pylint: disable=protected-access
+        read: list[str] = []
+
+        def tail(path: Path) -> t.Any:
+            read.append(path.name)
+            return real_tail(path)
+
+        monkeypatch.setattr(activity_module, "_tail", tail)
         assert [a["what"] for a in activity.recent_actions("chat") or []] == [
             "session started"
-        ]  # a full current log needs no older one
+        ]
+        # a full current log needs no older one: the rotated file is never opened
+        assert read == ["activity_log.jsonl"]
 
     def test_only_the_newest_lines_are_scanned(
         self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch

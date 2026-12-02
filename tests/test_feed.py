@@ -220,6 +220,7 @@ def test_a_failed_card_without_a_reason_is_refused(
         {"label": "Market", "value": "m", "url": "https://x.example/" + "a" * 500},
         {"label": " ", "value": "m"},
         {"label": "Market", "value": ""},
+        {"label": "Market", "value": "  "},
         {"label": "L" * 61, "value": "m"},
         {"label": "Market", "value": "v" * 301},
     ],
@@ -229,6 +230,7 @@ def test_a_failed_card_without_a_reason_is_refused(
         "long-url",
         "blank-label",
         "blank-value",
+        "whitespace-value",
         "long-label",
         "long-value",
     ],
@@ -287,6 +289,27 @@ def test_a_close_that_fails_is_a_write_failure_note_swallows(
         assert feed.note(TITLE_BOUGHT, AMOUNT) is None
     assert f"could not write to {FEED_FILE}" in caplog.text
     assert len(closes) == 2  # each descriptor closed once, the failure included
+
+
+def test_a_write_error_outranks_a_later_close_error(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write's cause is what an operator needs: the close's comes second."""
+    feed = Feed(store_path, seeded(store_path))
+    real_close = os.close
+
+    def no_space(fd: int, data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def failing_close(fd: int) -> None:
+        real_close(fd)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(feed_module.os, "write", no_space)
+    monkeypatch.setattr(feed_module.os, "close", failing_close)
+    with pytest.raises(FeedWriteError) as failed:
+        feed.event(TITLE_BOUGHT, AMOUNT)
+    assert t.cast(OSError, failed.value.__cause__).errno == errno.ENOSPC
 
 
 def test_a_card_the_disk_refused_is_named_in_the_log(

@@ -373,7 +373,11 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
             "testchain", RECIPIENT, 1, "0x", action_id=None, send=refuse
         )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][-1]["value"] == "rule 'x': refused"
+    assert card["fields"] == [
+        {"label": "To", "value": "0xabab...abab"},
+        {"label": "Amount", "value": "<0.00000001 native"},
+        {"label": "Reason", "value": "rule 'x': refused"},
+    ]
     cards.send_failed([], "reverted: " + "r" * 400)
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 

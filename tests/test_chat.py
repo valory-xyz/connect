@@ -965,6 +965,27 @@ def test_a_record_it_cannot_read_is_unavailable_not_empty(
     assert [m["content"] for m in messages[1:]] == ["what did you do?"]
 
 
+def test_only_the_newest_cards_reach_the_context(
+    client: TestClient, fake_mech: FakeMech, store_path: Path
+) -> None:
+    """Each prompt is paid: at most MAX_FEED_CARDS cards, the newest kept."""
+    cap = chat_module.MAX_FEED_CARDS
+    lines = [
+        {"id": n, "ts": 1, "kind": "event", "title": f"card {n}", "fields": []}
+        for n in range(1, cap + 2)
+    ]
+    (store_path / FEED_FILE).write_text(
+        "".join(json.dumps(line) + "\n" for line in lines)
+    )
+    fake_mech.answers.append(answer("ok"))
+    assert say(client, "hi").status_code == 200
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    titles = [card["card"] for card in context["feed"]]
+    assert len(titles) == cap
+    assert "card 1" not in titles and f"card {cap + 1}" in titles
+
+
 def test_a_reported_card_reaches_the_context_whole(
     client: TestClient, fake_mech: FakeMech
 ) -> None:

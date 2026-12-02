@@ -5163,6 +5163,8 @@ def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
         (card,) = clob.reports
         assert card["failed"] is True
         assert card["reason"] == reasons[command[0]]
+        if command is _SELL:  # nothing was received: the shares it tried to sell
+            assert card["fields"][-1] == {"label": "Amount", "value": "12.50 shares"}
     else:
         assert not clob.reports
 

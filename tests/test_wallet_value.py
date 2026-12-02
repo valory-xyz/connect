@@ -34,6 +34,7 @@ from web3 import Web3
 
 from connect import chains, wallet, wallet_value
 from connect.activity import ActivityLog
+from connect.chain_read import MAX_SYMBOL_CHARS
 from connect.chains import NATIVE_ERC20_FACES
 from connect.config import AppConfig, ChainConfig
 from connect.feed import Counted, LifetimeCount
@@ -1097,3 +1098,12 @@ def test_a_reverted_read_is_left_out_whatever_its_revert_data() -> None:
     w3 = t.cast(t.Any, type("W3", (), {})())
     w3.eth = type("Eth", (), {"contract": lambda self, address, abi: Reverting()})()
     assert wallet.token_balances(w3, [TSLA, USDC], SAFE) == {USDC: 7}
+
+
+def test_a_string_symbol_is_capped_where_it_is_read() -> None:
+    """symbol() is the token's own text: no caller sees more than MAX_SYMBOL_CHARS."""
+    long_symbol = "S" * (MAX_SYMBOL_CHARS + 5)
+    w3 = ChainW3({USDC: Token(long_symbol, 6, 0)})
+    assert wallet.token_symbol(t.cast(t.Any, w3), USDC, "base") == long_symbol[
+        :MAX_SYMBOL_CHARS
+    ]
