@@ -43,7 +43,12 @@ from connect import settings as settings_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.launch_errors import InstallError, InstallPending, OcbLaunchError
+from connect.launch_errors import (
+    HarnessUnusable,
+    InstallError,
+    InstallPending,
+    OcbLaunchError,
+)
 from connect.ocb import OcbInstaller
 from connect.settings import (
     DEFAULT_HARNESS,
@@ -279,6 +284,18 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
     previous, updated = elsewhere.patch({"protected": {"mode": "restricted"}})
     assert (previous.harness, updated.harness) == (DEFAULT_HARNESS, DEFAULT_HARNESS)
     assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
+
+
+@pytest.mark.parametrize("reason", ["windows_unsupported", "model_unavailable"])
+def test_require_available_names_why_a_harness_is_unusable(
+    store_path: Path, account: LocalAccount, activity: ActivityLog, reason: str
+) -> None:
+    """HarnessUnusable, which the chat's hand-off catches, and still a ValueError (400)."""
+    store = store_with(store_path, account, activity, reason)
+    with pytest.raises(HarnessUnusable, match=f"ocb_cli is unavailable: {reason}"):
+        store.require_available(HARNESS_OCB_CLI)
+    assert issubclass(HarnessUnusable, ValueError)
+    store.require_available(DEFAULT_HARNESS)  # an available one passes
 
 
 def test_patching_to_an_unavailable_ocb_is_refused(

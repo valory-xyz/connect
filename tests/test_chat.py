@@ -450,6 +450,35 @@ def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
     )
 
 
+def test_a_handoff_to_an_unavailable_harness_is_refused_by_the_settings_store(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: Path,
+) -> None:
+    """require_available's own HarnessUnusable: no launcher is reached, the miss audited."""
+
+    def opened(self: t.Any, harness: str, **kwargs: t.Any) -> str:
+        raise AssertionError("an unavailable harness must not reach a launcher")
+
+    monkeypatch.setattr(workspace_module.Workspace, "open_session", opened)
+    fake_mech.answers.append(
+        answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
+    )
+    say(client, "Start a session to buy 10 USDG of TSLA")
+    store = client.app.state.settings_store  # type: ignore[attr-defined]
+    monkeypatch.setattr(store, "_unavailable", lambda harness: "windows_unsupported")
+
+    response = say(client, "yes", "c2")
+
+    assert response.status_code == 200
+    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    (failed,) = [
+        e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
+    ]
+    assert "is unavailable: windows_unsupported" in failed["error"]
+
+
 def test_a_handoff_s_own_bug_is_not_read_as_a_tool_that_would_not_open(
     client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
