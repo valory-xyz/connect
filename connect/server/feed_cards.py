@@ -291,7 +291,7 @@ class FeedCards:
             if carded and not isinstance(e, ReplayRefused):
                 self.offchain_request_failed(mech, str(e))
             raise
-        if carded and not report.get("replayed"):
+        if carded:
             # the mech the server picked and paid, when the session named none
             self.offchain_request(
                 report.get("chain") or chain, report.get("mech") or mech, report
@@ -301,13 +301,26 @@ class FeedCards:
     def offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
-        """Card a session's mech request from the report it was answered with."""
+        """Card a session's mech request from the report it was answered with.
+
+        Keyed by its request id: a replay that collects an answer its first
+        card lacked writes that answer once, without the payment again.
+        """
+        ids = report.get("request_ids") or []
+        key = f"mech:{ids[0]}" if ids else None
+        answer = _answer(report)
         fields: list[FeedEventField] = [
             _agent(mech),
-            {"label": "Answer", "value": _answer(report)},
-            {"label": "Paid", "value": self._paid(chain, report)},
+            {"label": "Answer", "value": answer},
         ]
-        self._feed.note(TITLE_OFFCHAIN, fields)
+        if report.get("replayed"):
+            if answer != NO_ANSWER and key is not None:
+                self._feed.note(TITLE_OFFCHAIN, fields, key=key)
+            return
+        fields.append({"label": "Paid", "value": self._paid(chain, report)})
+        if key is not None and answer == NO_ANSWER:
+            key += ":unanswered"  # the answer's own card is still to come
+        self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
     def _paid(self, chain: str | None, report: t.Mapping[str, t.Any]) -> str:
         """Return what the request was charged, in its payment asset."""

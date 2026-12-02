@@ -406,6 +406,13 @@ def test_a_send_that_may_have_landed_gets_no_card(
         ({"completion": " \n "}, "No answer", "0 base units"),
         ({"delivery_results": {"1": "  "}}, "No answer", "0 base units"),
         ({"delivery_results": {"1": {"result": " \t"}}}, "No answer", "0 base units"),
+        # nested past the recursion limit: text, never an error after paying
+        pytest.param(
+            {"delivery_results": {"1": "[" * 100_000}},
+            "[" * 277 + "...",
+            "0 base units",
+            id="nested-past-recursion",
+        ),
     ],
 )
 def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disable=too-many-arguments
@@ -631,6 +638,58 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
+
+
+def test_an_answer_collected_by_a_replay_is_carded_once(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Pending, then replayed with the answer: the paid answer reaches the feed."""
+    sent = {"chain": "testchain", "mech": RECIPIENT, "request_ids": ["7"]}
+    for report in (
+        {**sent, "pending_request_ids": ["7"], "payment": 5},
+        {**sent, "replayed": True, "pending_request_ids": ["7"]},  # still waiting
+        {**sent, "replayed": True, "delivery_results": {"7": "Yes"}},
+        {**sent, "replayed": True, "delivery_results": {"7": "Yes"}},  # once
+    ):
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=lambda r=report: r
+        )
+    first, answered = feed_on_disk(store_path)
+    assert [f["value"] for f in first["fields"]] == [
+        "0xabab...abab",
+        "No answer",
+        "5 base units",
+    ]
+    assert answered["fields"] == [
+        {"label": "Agent", "value": "0xabab...abab"},
+        {"label": "Answer", "value": "Yes"},
+    ]
+
+
+def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The session must not read a paid, answered request as an error."""
+    report = {"chain": "testchain", "delivery_results": {"1": "[" * 100_000}}
+    assert (
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=lambda: report
+        )
+        is report
+    )
+    assert len(feed_on_disk(store_path)) == 1
+
+
+def test_a_replay_of_an_answered_request_writes_nothing(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """Its first card already holds the answer and the payment."""
+    sent = {"chain": "testchain", "request_ids": ["8"], "completion": "Yes"}
+    for report in (sent, {**sent, "replayed": True}):
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=lambda r=report: r
+        )
+    assert len(feed_on_disk(store_path)) == 1
 
 
 def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
