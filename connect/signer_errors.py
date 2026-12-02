@@ -40,6 +40,10 @@ class ReplayRefused(SignerError):
     """A request id refused before anything was signed: in flight, reused or lost."""
 
 
+class TopUpBudgetSpent(SignerError):
+    """A mech top-up refused because its caller's budget cannot carry it."""
+
+
 class SendUnknown(SignerError):
     """A broadcast the RPC never answered: it may have landed, as `tx_hash`.
 

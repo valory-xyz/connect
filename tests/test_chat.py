@@ -59,12 +59,14 @@ from connect.mech import MechService
 from connect.mech_types import (
     CHAT_TOOL,
     MechNotSent,
+    MechRefused,
     MechTopUpFailed,
     check_chat_prompt,
     not_bought,
 )
 from connect.server import chat_routes
 from connect.signer import Signer, SignerError
+from connect.signer_errors import TopUpBudgetSpent
 from connect.wallet_value import Holding
 from connect.workspace import MAX_PROMPT_CHARS
 
@@ -805,6 +807,17 @@ def test_the_chat_spends_at_most_its_daily_budget(
     assert len(fake_mech.requests) == 1
 
 
+def test_a_spent_top_up_budget_answers_the_daily_limit(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """A retry would use another of the day's messages and fail the same way."""
+    refused = MechRefused("the mech asked for a top-up (HTTP 402), which failed")
+    refused.__cause__ = TopUpBudgetSpent("the chat's top-up budget for today is spent")
+    fake_mech.answers.append(refused)
+    response = say(client, "hi")
+    assert (response.status_code, response.json()["error"]) == (502, LIMITED.words)
+
+
 def test_the_budget_rolls_and_bounds_top_ups() -> None:
     """Messages and top-ups free up only once the window has passed."""
     now = [0.0]
@@ -814,6 +827,8 @@ def test_the_budget_rolls_and_bounds_top_ups() -> None:
     assert not budget.admit()
     assert budget.top_up(15) is None
     assert budget.top_up(6) is not None
+    assert budget.top_up(5) is None  # exactly to the cap is admitted
+    assert budget.top_up(1) is not None
     now[0] = 100.0
     assert budget.admit()
     assert budget.top_up(20) is None

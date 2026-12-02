@@ -42,7 +42,7 @@ from connect.pearl_actions import (
 )
 from connect.run_goal import check_target
 from connect.settings import HARNESS_LABELS
-from connect.signer_errors import SignerError
+from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_chain
 from connect.workspace import DEEP_LINKS, MAX_PROMPT_CHARS
 
 if t.TYPE_CHECKING:  # pragma: no cover
@@ -409,6 +409,9 @@ def ask(state: ChatState, text: str) -> Reply:
         logger.warning("chat message not paid: %s", e)
         raise ChatFailed(UNPAID) from e
     except (MechError, SignerError) as e:
+        if any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(e)):
+            logger.warning("chat message not paid: the daily top-up budget is spent")
+            raise ChatFailed(LIMITED) from e
         logger.warning("chat message not answered: %s", e)
         raise ChatFailed(FAILED) from e
     completion = payload.get("completion")

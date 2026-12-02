@@ -261,7 +261,8 @@ route: it forwards `{text, client_id}` with no Origin and no token, and passes
 the answer through. Nothing Pearl's forward carries can tell it from another
 local process, so the spend is bounded by a budget instead: `ChatBudget` admits
 `CHAT_MESSAGES_PER_WINDOW` messages, and top-ups up to as many capped prices,
-per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past it with a 502; each
+per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past either with a 502 in
+its daily-limit words; each
 frees up as the window rolls past it, and a restart clears it. A
 request carrying a bearer token is a session's, and is refused with a 403. Connect
 answers `200 {message, reply}` (both feed lines, also written to the feed),

@@ -155,7 +155,7 @@ from connect.settings import (
     token_approve_targets,
 )
 from connect.signer import Signer, SignerError, _ChainState
-from connect.signer_errors import SEND_FAILED, SendUnknown
+from connect.signer_errors import SEND_FAILED, SendUnknown, TopUpBudgetSpent, cause_chain
 
 from tests.conftest import (
     FakeW3,
@@ -5229,6 +5229,32 @@ class TestMech:
             e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
         ]
         assert refused["amount"] == str(cap)
+
+    def test_a_402_top_up_the_budget_refuses_says_so(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A spent budget is its own refusal, so the chat can name its daily limit."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        patched_mech.top_up = 10**16
+        with pytest.raises(MechRefused) as refused:
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=lambda amount: "spent",
+            )
+        assert any(
+            isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
+        )
+        assert not fake_w3.eth.sent
 
     def test_a_prepaid_deposit_the_budget_refuses_leaves_the_402_path(  # pylint: disable=too-many-arguments
         self,

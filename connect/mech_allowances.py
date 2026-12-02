@@ -54,7 +54,7 @@ from connect.safe import (
     safe_message_hash,
 )
 from connect.settings import MODE_RESTRICTED
-from connect.signer_errors import SignerError, cause_of
+from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_of
 from connect.wallet import asset_balance
 
 logger = logging.getLogger("agent")
@@ -638,7 +638,7 @@ class MechAllowances:
             return
         amount = call.value + (decode_deposit(call.data) or 0)
         remaining = top_up.cap - top_up.deposited
-        refusal = None
+        refusal, refused = None, SignerError
         if amount > remaining:
             refusal = (
                 f"the top-up of {amount} is above the {remaining} this request "
@@ -647,7 +647,7 @@ class MechAllowances:
                 "yourself or raise max_payment"
             )
         elif top_up.budget is not None:
-            refusal = top_up.budget(amount)
+            refusal, refused = top_up.budget(amount), TopUpBudgetSpent
         if refusal is not None:
             self._activity.record(
                 "mech_deposit_refused",
@@ -656,7 +656,7 @@ class MechAllowances:
                 amount=str(amount),
                 reason=refusal,
             )
-            raise SignerError(refusal)
+            raise refused(refusal)
         # what the budget is down by, so a deposit that moves nothing can
         # give it back (`_return_drawn`)
         self._top_ups[chain] = top_up._replace(drawn=top_up.drawn + amount)
