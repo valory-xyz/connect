@@ -760,6 +760,37 @@ def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
     assert "could not read the Stock Token registry" in caplog.text
 
 
+def test_a_token_s_symbol_is_read_once_across_refreshes(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A symbol read once is cached: no RPC read per refresh for every ERC-20."""
+    reads: list[str] = []
+
+    class Counted(Token):
+        def symbol(self) -> Call:
+            reads.append(self.symbol_)
+            return super().symbol()
+
+    signer, config = make_signer(
+        account, store_path, {"base": ChainW3({USDC.lower(): Counted("USDC", 6, 0)})}
+    )
+    config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    valuer.refresh()
+    assert reads == ["USDC"]
+
+
+def test_a_price_read_that_fails_unexpectedly_is_logged_as_reading_prices(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chain read fine: the log names the price step, not a chain."""
+    signer, config = make_signer(account, store_path, {"base": ChainW3({})})
+    fetch = Fetch({COINGECKO_URL: TypeError("unexpected")})
+    WalletValuer(config, signer, fetch=fetch).refresh()
+    assert "kept as it was (reading prices)" in caplog.text
+
+
 def test_a_failed_read_logs_its_cause_without_the_url(
     account: LocalAccount,
     store_path: Path,

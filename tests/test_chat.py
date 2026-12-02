@@ -984,6 +984,13 @@ def test_a_spent_top_up_budget_answers_the_daily_limit(
     assert (response.status_code, response.json()["error"]) == (502, LIMITED.words)
 
 
+def test_the_default_budget_admits_200_messages_a_window() -> None:
+    """The chat's spend bound, written as a literal: no token gates this route."""
+    budget = ChatBudget(10, clock=lambda: 0.0)
+    assert all(budget.admit() for _ in range(200))
+    assert not budget.admit()
+
+
 def test_the_default_budget_window_is_a_day() -> None:
     """A spend still counts a second before 24 h, and frees at 24 h, as README says."""
     now = [0.0]

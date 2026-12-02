@@ -260,7 +260,11 @@ def test_a_failed_card_without_a_reason_is_refused(
     [
         {"label": "Market", "value": "m", "url": "javascript:alert(1)"},
         {"label": "Market", "value": "m", "url": "http://polymarket.com/x"},
-        {"label": "Market", "value": "m", "url": "https://x.example/" + "a" * 500},
+        {
+            "label": "Market",
+            "value": "m",
+            "url": "https://x.example/" + "a" * (500 - 18 + 1),
+        },
         {"label": " ", "value": "m"},
         {"label": "Market", "value": ""},
         {"label": "Market", "value": "  "},
