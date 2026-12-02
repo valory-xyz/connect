@@ -2254,10 +2254,9 @@ def _sell_card(traded: dict, monkeypatch: pytest.MonkeyPatch, w3: _ReceiptW3) ->
     monkeypatch.setattr(
         swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
     )
-    try:
+    # a failed sell re-raises after reporting its card: the card is what is checked
+    with contextlib.suppress(evm.SendError):
         swap._cmd_sell(_plan_args(shares=5.0))  # pylint: disable=protected-access
-    except evm.SendError:
-        pass
     (card,) = signer.reports
     assert card["fields"][0] == {"label": "Token", "value": "NVDA"}
     return card
