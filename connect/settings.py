@@ -96,17 +96,9 @@ HARNESS_CLAUDE_CODE_DESKTOP = "claude_code_desktop"
 HARNESS_CODEX_CLI = "codex_cli"
 HARNESS_CODEX_DESKTOP = "codex_desktop"
 HARNESS_OCB_CLI = "ocb_cli"
-# display order: the UI lists GET /settings' `harnesses` in this order,
-# desktop before CLI within each tool
-HARNESSES = (
-    HARNESS_CLAUDE_CODE_DESKTOP,
-    HARNESS_CLAUDE_CODE_CLI,
-    HARNESS_CODEX_DESKTOP,
-    HARNESS_CODEX_CLI,
-    HARNESS_OCB_CLI,
-)
-DEFAULT_HARNESS = HARNESS_CLAUDE_CODE_CLI
-# how Pearl names each harness to the user, in the chat and on feed cards
+# how Pearl names each harness, in the chat and on feed cards. Its order is
+# GET /settings' `harnesses` (desktop before CLI within each tool), and
+# HARNESSES derives from it, so no harness is accepted without a label
 HARNESS_LABELS = {
     HARNESS_CLAUDE_CODE_DESKTOP: "Claude Desktop",
     HARNESS_CLAUDE_CODE_CLI: "Claude Code CLI",
@@ -114,6 +106,8 @@ HARNESS_LABELS = {
     HARNESS_CODEX_CLI: "Codex CLI",
     HARNESS_OCB_CLI: "OCB CLI",
 }
+HARNESSES = tuple(HARNESS_LABELS)
+DEFAULT_HARNESS = HARNESS_CLAUDE_CODE_CLI
 
 # OCB's model is a chat mech paid per request through mech_request; the
 # budget matches OCB's own per-session cap on mech spending
