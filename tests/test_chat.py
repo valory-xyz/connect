@@ -827,13 +827,20 @@ def test_the_budget_rolls_and_bounds_top_ups() -> None:
 
 
 def test_an_answer_the_feed_cannot_save_is_503_and_proposes_nothing(
-    client: TestClient, fake_mech: FakeMech, store_path: Path
+    client: TestClient,
+    fake_mech: FakeMech,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The user never saw it, so its proposal is not held."""
-    fake_mech.answers.append(answer("Ok.", {"type": "minutes_per_run", "minutes": 1}))
+    """The user never saw it, so its proposal is not held; the paid answer is traceable."""
+    fake_mech.answers.append(
+        answer("Shall I set one minute?", {"type": "minutes_per_run", "minutes": 1})
+    )
     (store_path / FEED_FILE).mkdir()
-    assert say(client, "one minute").status_code == 503
+    assert say(client, "one minute", "c9").status_code == 503
     assert client.app.state.chat.pending is None  # type: ignore[attr-defined]
+    assert "chat for c9 answered; its lines were not saved" in caplog.text
+    assert "Shall I set" not in caplog.text
 
 
 def test_a_decline_clears_the_proposal_and_frees_the_chat(
@@ -1041,7 +1048,8 @@ def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(
     assert response.status_code == 503
     assert response.json()["error"] == chat_routes.APPLIED_UNSAVED.words
     assert response.json()["launch"]["launched"] is True
-    assert "its lines were not saved" in caplog.text
+    assert "chat for c2 acted: launched=True, harness=" in caplog.text
+    assert "TSLA" not in caplog.text  # neither the reply nor the user's request
 
 
 def test_a_decline_the_feed_cannot_save_says_it_was_cancelled(
@@ -1234,8 +1242,8 @@ def test_a_late_confirm_is_logged_as_done(
         threading.Event().wait(0.05)
     else:
         pytest.fail("the chat stayed busy after the worker ended")
-    assert "late chat for c2 finished" in caplog.text
-    assert "4 minutes" in caplog.text
+    assert "late chat for c2 finished: acted" in caplog.text
+    assert "minutes per run updated: 4" in caplog.text  # where the change is made
 
 
 def test_work_that_ends_as_the_bound_passes_frees_the_chat_at_once(

@@ -132,7 +132,11 @@ class _Bounded:
                 "late chat for %s failed: %s", self._client_id, logged_cause(error)
             )
         else:
-            logger.info("late chat for %s finished: %s", self._client_id, done.result())
+            logger.info(
+                "late chat for %s finished: %s",
+                self._client_id,
+                _outcome(done.result()),
+            )
 
     async def __call__(self, work: t.Callable[[], T]) -> T:
         """Return `work()`'s result, or raise ChatFailed(TIMED_OUT) past the bound."""
@@ -188,10 +192,13 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
             )
             return _error(DECLINED_UNSAVED)
         if not isinstance(turn, Acted):
+            logger.error(
+                "chat for %s answered; its lines were not saved", body.client_id
+            )
             return _error(UNRECORDED)
         # the action stands: say so, and give Pearl the launch it alerts on
         logger.error(
-            "chat for %s did %r; its lines were not saved", body.client_id, turn.reply
+            "chat for %s %s; its lines were not saved", body.client_id, _outcome(turn)
         )
         return JSONResponse(
             status_code=STATUSES[APPLIED_UNSAVED],
@@ -200,6 +207,15 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
     # held only once the user is shown it: a late or unsaved answer proposes nothing
     agent.hold(turn.proposal if isinstance(turn, Answered) else None)
     return {"message": message, "reply": answer_line}
+
+
+def _outcome(turn: t.Any) -> str:
+    """Say how a turn ended for the log: never the reply or the user's words."""
+    if isinstance(turn, Acted) and turn.launch is not None:
+        return "acted: launched={launched}, harness={harness}".format(
+            launched=turn.launch.get("launched"), harness=turn.launch.get("harness")
+        )
+    return type(turn).__name__.lower()
 
 
 class FeedField(StrictBody):
