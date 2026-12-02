@@ -103,6 +103,13 @@ class Card(t.NamedTuple):
     fields: dict[str, str]
 
 
+class Message(t.NamedTuple):
+    """A chat line as a reader shows it: who said it (USER_ROLE or AGENT_ROLE), and what."""
+
+    role: str
+    text: str
+
+
 class FeedReadError(Exception):
     """The feed could not be read."""
 
@@ -509,6 +516,18 @@ class Feed:
         if entries is None:
             return None
         return [card for card in map(_card, entries) if card is not None]
+
+    def recent_messages(self, limit: int) -> list[Message] | None:
+        """Return the newest `limit` chat lines, oldest first, a malformed one left out."""
+        entries = self.recent(limit, MESSAGE_KIND)
+        if entries is None:
+            return None
+        return [
+            Message(entry["role"], entry["text"])
+            for entry in entries
+            if entry.get("role") in (USER_ROLE, AGENT_ROLE)
+            and isinstance(entry.get("text"), str)
+        ]
 
 
 def _card(entry: dict) -> Card | None:

@@ -30,6 +30,7 @@ import pytest
 
 from connect import feed as feed_module
 from connect.feed import (
+    AGENT_ROLE,
     Counted,
     EVENT_KIND,
     FEED_FILE,
@@ -42,6 +43,7 @@ from connect.feed import (
     LIFETIME_COUNT_FILE,
     LifetimeCount,
     MESSAGE_KIND,
+    Message,
     REASON_LABEL,
     TITLE_BOUGHT,
     TITLE_SENT,
@@ -49,6 +51,7 @@ from connect.feed import (
     TITLE_SOLD,
     TRADE_TITLES,
     UNKNOWN_FAILURE,
+    USER_ROLE,
     mech_key,
     tx_key,
 )
@@ -429,6 +432,18 @@ def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> Non
         feed.exchange("hi", f"c{turn}", "hello")
     assert [e["title"] for e in feed.recent(2, EVENT_KIND) or []] == ["b", "c"]
     assert [e["text"] for e in feed.recent(1, MESSAGE_KIND) or []] == ["hello"]
+
+
+def test_recent_messages_reads_back_what_exchange_wrote(store_path: Path) -> None:
+    """The chat's history in its typed shape; a line Feed would not write is left out."""
+    feed = Feed(store_path, seeded(store_path))
+    feed.exchange("hi", "c1", "hello")
+    with (store_path / FEED_FILE).open("a", encoding="utf-8") as stray:
+        stray.write(json.dumps({"id": 99, "ts": 0, "kind": MESSAGE_KIND}) + "\n")
+    assert feed.recent_messages(10) == [
+        Message(USER_ROLE, "hi"),
+        Message(AGENT_ROLE, "hello"),
+    ]
 
 
 @pytest.mark.parametrize("block", [1, 7, 64 * 1024])

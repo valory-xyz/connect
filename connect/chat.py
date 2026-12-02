@@ -29,7 +29,7 @@ import typing as t
 from collections import deque
 
 from connect.activity import chat_time
-from connect.feed import Card, MESSAGE_KIND, USER_ROLE
+from connect.feed import Card, Message, USER_ROLE
 from connect.launch_errors import (
     HarnessUnusable,
     NOT_OPENED_MESSAGE,
@@ -225,14 +225,16 @@ def is_decline(text: str) -> bool:
     return _words(text) in DECLINE_WORDS
 
 
-def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str) -> str:
+def build_prompt(
+    context: t.Mapping[str, t.Any], history: list[Message], text: str
+) -> str:
     """Return the chat tool's prompt from the context, earlier chat lines and the message."""
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT + json.dumps(context, indent=1)}
     ]
     for line in history[-MAX_HISTORY_MESSAGES:]:
-        role = "user" if line.get("role") == USER_ROLE else "assistant"
-        messages.append({"role": role, "content": str(line.get("text", ""))})
+        role = "user" if line.role == USER_ROLE else "assistant"
+        messages.append({"role": role, "content": line.text})
     messages.append({"role": "user", "content": text})
     return json.dumps(messages)
 
@@ -442,7 +444,7 @@ def ask(state: ChatState, text: str) -> Reply:
     if not budget.admit():
         logger.warning("chat message refused: the daily message budget is spent")
         raise ChatFailed(LIMITED)
-    history = state.feed.recent(MAX_HISTORY_MESSAGES, MESSAGE_KIND)
+    history = state.feed.recent_messages(MAX_HISTORY_MESSAGES)
     context = chat_context(state)
     if history is None:  # not a first message: the model must not answer as one
         context["earlier_messages"] = UNREADABLE

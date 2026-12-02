@@ -58,7 +58,7 @@ from connect.chat import (
     parse_completion,
 )
 from connect.config import AppConfig
-from connect.feed import Counted, FEED_FILE
+from connect.feed import AGENT_ROLE, Counted, FEED_FILE, Message, USER_ROLE
 from connect.launch_errors import HarnessUnusable
 from connect.mech import MechService
 from connect.mech_types import (
@@ -174,10 +174,7 @@ def test_declines_are_recognised() -> None:
 
 def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
     """System instructions with the context, then history, then the message."""
-    history = [
-        {"role": "user", "text": "hi"},
-        {"role": "agent", "text": "hello"},
-    ]
+    history = [Message(USER_ROLE, "hi"), Message(AGENT_ROLE, "hello")]
     messages = json.loads(build_prompt({"chain": "base"}, history, "what now?"))
     assert messages[0]["role"] == "system"
     assert '"chain": "base"' in messages[0]["content"]
@@ -187,7 +184,7 @@ def test_the_prompt_is_a_chat_with_context_history_and_message() -> None:
 
 def test_the_prompt_passes_mech_client_s_chat_gate(tmp_path: Path) -> None:
     """The real service reads a completion only for a prompt mech-client calls a chat."""
-    history = [{"role": "user", "text": "hi"}, {"role": "agent", "text": "hello"}]
+    history = [Message(USER_ROLE, "hi"), Message(AGENT_ROLE, "hello")]
     prompt = build_prompt({"chain": "base"}, history, "what now?")
     assert is_chat_prompt(prompt)
     check_chat_prompt(  # refuses, raising, a prompt the chat tool would charge for
@@ -1604,8 +1601,7 @@ def test_the_context_says_when_now_is_in_the_feed_s_time_format(
 def test_only_the_newest_messages_are_history() -> None:
     """At most MAX_HISTORY_MESSAGES, the newest kept."""
     history = [
-        {"role": "user", "text": str(n)}
-        for n in range(chat_module.MAX_HISTORY_MESSAGES + 3)
+        Message(USER_ROLE, str(n)) for n in range(chat_module.MAX_HISTORY_MESSAGES + 3)
     ]
     messages = json.loads(build_prompt({}, history, "now"))
     kept = [m["content"] for m in messages[1:-1]]
