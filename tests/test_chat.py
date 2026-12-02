@@ -931,6 +931,14 @@ def test_the_context_skips_cards_it_cannot_read_and_holds_no_usd(
         {"id": 3, "kind": "event", "ts": 1, "title": "odd", "fields": ["x"]},
         {"id": 4, "kind": "event", "ts": True, "title": "bool", "fields": []},
         {"id": 5, "kind": "event", "ts": 1, "title": "bad", "fields": "x"},
+        {"id": 7, "kind": "event", "ts": 1, "title": 7, "fields": []},
+        {
+            "id": 8,
+            "kind": "event",
+            "ts": 1,
+            "title": "mixed",
+            "fields": [{"label": "A", "value": "1"}, {"label": "B", "value": 2}],
+        },
         {
             "id": 6,
             "kind": "message",
@@ -946,8 +954,10 @@ def test_the_context_skips_cards_it_cannot_read_and_holds_no_usd(
     assert say(client, "hi").status_code == 200
     messages = json.loads(fake_mech.requests[0]["prompt"])
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
-    assert [card["card"] for card in context["feed"]] == ["odd"]
+    assert [card["card"] for card in context["feed"]] == ["odd", "mixed"]
     assert context["feed"][0]["fields"] == {}
+    assert context["feed"][1]["fields"] == {"A": "1"}
+    assert "earlier_messages" not in context  # read, so said only when it is not
     assert "agent_wallet_usd" not in context
     assert [m["content"] for m in messages[1:]] == ["earlier", "hi"]
 
@@ -965,6 +975,7 @@ def test_a_record_it_cannot_read_is_unavailable_not_empty(
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
     assert context["feed"] == chat_module.UNREADABLE
     assert context["other_activity"] == chat_module.UNREADABLE
+    assert context["earlier_messages"] == chat_module.UNREADABLE
     assert [m["content"] for m in messages[1:]] == ["what did you do?"]
 
 

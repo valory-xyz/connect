@@ -29,7 +29,7 @@ import typing as t
 from collections import deque
 
 from connect.activity import chat_time
-from connect.feed import EVENT_KIND, MESSAGE_KIND, USER_ROLE
+from connect.feed import Card, MESSAGE_KIND, USER_ROLE
 from connect.launch_errors import (
     NOT_OPENED_MESSAGE,
     NOT_OPENED_REASON,
@@ -345,27 +345,18 @@ class ChatState(PearlState, t.Protocol):  # pylint: disable=too-few-public-metho
     valuer: "WalletValuer"
 
 
-def _card_view(card: dict) -> dict | None:
-    """Return a feed card as the chat sees it; None for a line it cannot read."""
-    at = chat_time(card.get("ts"))
-    fields = card.get("fields")
-    if at is None or not isinstance(fields, list):
+def _card_view(card: Card) -> dict | None:
+    """Return a feed card as the chat sees it; None for a time it cannot show."""
+    at = chat_time(card.ts)
+    if at is None:
         return None
-    return {
-        "at": at,
-        "card": card.get("title"),
-        "fields": {
-            f["label"]: f.get("value")
-            for f in fields
-            if isinstance(f, dict) and isinstance(f.get("label"), str)
-        },
-    }
+    return {"at": at, "card": card.title, "fields": card.fields}
 
 
 def chat_context(state: ChatState) -> dict:
     """Return what the chat knows about this instance: amounts, never values."""
     harness = state.settings_store.load().harness
-    cards = state.feed.recent(MAX_FEED_CARDS, EVENT_KIND)
+    cards = state.feed.recent_cards(MAX_FEED_CARDS)
     actions = state.activity.recent_actions(exclude_tool=CHAT_TOOL)
     holdings = state.valuer.holdings()
     mech = state.chat.mech
@@ -407,8 +398,11 @@ def ask(state: ChatState, text: str) -> Reply:
     if not budget.admit():
         logger.warning("chat message refused: the daily message budget is spent")
         raise ChatFailed(LIMITED)
-    history = state.feed.recent(MAX_HISTORY_MESSAGES, MESSAGE_KIND) or []
-    prompt = build_prompt(chat_context(state), history, text)
+    history = state.feed.recent(MAX_HISTORY_MESSAGES, MESSAGE_KIND)
+    context = chat_context(state)
+    if history is None:  # not a first message: the model must not answer as one
+        context["earlier_messages"] = UNREADABLE
+    prompt = build_prompt(context, history or [], text)
     try:
         payload = state.mech.request(
             prompt,

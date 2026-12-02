@@ -77,6 +77,14 @@ KEY_FIELD = "card_key"
 MAX_SEEN_KEYS = 4096
 
 
+class Card(t.NamedTuple):
+    """A card line as a reader shows it: when, its title, its fields by label."""
+
+    ts: int
+    title: str
+    fields: dict[str, str]
+
+
 class FeedReadError(Exception):
     """The feed could not be read."""
 
@@ -436,6 +444,33 @@ class Feed:
             logger.exception("could not read %s", FEED_FILE)
             return None
         return list(lines)
+
+    def recent_cards(self, limit: int) -> list[Card] | None:
+        """Return the newest `limit` cards, oldest first, a malformed one left out."""
+        entries = self.recent(limit, EVENT_KIND)
+        if entries is None:
+            return None
+        return [card for card in map(_card, entries) if card is not None]
+
+
+def _card(entry: dict) -> Card | None:
+    """Return an event line's parts; None for one Feed would not have written."""
+    ts, title, fields = entry.get("ts"), entry.get("title"), entry.get("fields")
+    if isinstance(ts, bool) or not isinstance(ts, int):
+        return None
+    if not isinstance(title, str) or not isinstance(fields, list):
+        return None
+    return Card(
+        ts,
+        title,
+        {
+            f["label"]: f["value"]
+            for f in fields
+            if isinstance(f, dict)
+            and isinstance(f.get("label"), str)
+            and isinstance(f.get("value"), str)
+        },
+    )
 
 
 def _last_byte(fd: int, size: int) -> bytes:
