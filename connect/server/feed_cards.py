@@ -133,6 +133,25 @@ class DaemonPool(Executor):
                 thread.join()
 
 
+class PlainTransfer(t.NamedTuple):
+    """A plain transfer's recipient, token (None: the native coin) and amount."""
+
+    recipient: str
+    token: str | None
+    amount: int
+
+
+def plain_transfer(target: str, value: int, data: str) -> PlainTransfer | None:
+    """Return the plain transfer a safe call makes, from its bytes alone, or None."""
+    if not calldata_hex(data) and value > 0:
+        return PlainTransfer(target, None, value)
+    transfer = None if value else decode_transfer(data)
+    if transfer is None:
+        return None
+    recipient, amount = transfer
+    return PlainTransfer(recipient, target, amount)
+
+
 class FeedCards:
     """Writes the server's own cards to the feed."""
 
@@ -148,17 +167,14 @@ class FeedCards:
         self._stop.set()
         self._watcher.shutdown(wait=False, cancel_futures=True)
 
-    def transfer_fields(
-        self, chain: str, target: str, value: int, data: str
-    ) -> list[FeedEventField] | None:
-        """Return a plain transfer's To and Amount, or None for any other call."""
-        if not calldata_hex(data) and value > 0:
-            return _transfer(target, _native_amount(chain, value))
-        transfer = None if value else decode_transfer(data)
-        if transfer is None:
-            return None
-        recipient, amount = transfer
-        return _transfer(recipient, self._token_amount(chain, target, amount))
+    def _fields(self, chain: str, transfer: PlainTransfer) -> list[FeedEventField]:
+        """Return a plain transfer's To and Amount, reading a token's own terms."""
+        amount = (
+            _native_amount(chain, transfer.amount)
+            if transfer.token is None
+            else self._token_amount(chain, transfer.token, transfer.amount)
+        )
+        return _transfer(transfer.recipient, amount)
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
         try:
@@ -185,23 +201,28 @@ class FeedCards:
         action_id: str | None,
         send: t.Callable[[], Settled],
     ) -> Settled:
-        """Run `send`, the safe's settled call; card a plain transfer not under an action."""
-        fields = (
-            None
-            if action_id is not None
-            else self.transfer_fields(chain, target, value, data)
-        )
-        if fields is None:
+        """Run `send`, the safe's settled call; card a plain transfer not under an action.
+
+        The token's decimals and symbol are read only after the send: a slow
+        token delays its card, never the signed send.
+        """
+        transfer = None if action_id is not None else plain_transfer(target, value, data)
+        if transfer is None:
             return send()
         try:
             result = send()
         except (SendUnknown, ReplayRefused):
             raise  # may have landed, or already carded: no card rather than a wrong one
         except SignerError as e:
-            self.send_failed(fields, str(e))
+            self.send_failed(self._fields(chain, transfer), str(e))
             raise
         try:
-            self.sent(chain, fields, result["tx_hash"], result.get("status"))
+            self.sent(
+                chain,
+                lambda: self._fields(chain, transfer),
+                result["tx_hash"],
+                result.get("status"),
+            )
         except RuntimeError:  # closed while the send went out: the send still stands
             logger.warning(
                 "transfer %s sent during shutdown; no card", result["tx_hash"]
@@ -211,13 +232,17 @@ class FeedCards:
     def sent(
         self,
         chain: str,
-        fields: list[FeedEventField],
+        fields: t.Callable[[], list[FeedEventField]],
         tx_hash: str,
         status: ReceiptStatus | None,
     ) -> None:
-        """Card a broadcast transfer once it settles: mined, reverted, or watched."""
+        """Card a broadcast transfer once it settles: mined, reverted, or watched.
+
+        `fields` runs where the card is written: on the watcher for a send
+        nobody waited on, so its token reads never hold the caller.
+        """
         if status in ("mined", "reverted"):
-            self._settled(chain, fields, tx_hash, status == "mined")
+            self._settled(chain, fields(), tx_hash, status == "mined")
             return
 
         def dropped(watch: Future) -> None:
@@ -232,7 +257,9 @@ class FeedCards:
             dropped
         )
 
-    def _watch(self, chain: str, fields: list[FeedEventField], tx_hash: str) -> None:
+    def _watch(
+        self, chain: str, fields: t.Callable[[], list[FeedEventField]], tx_hash: str
+    ) -> None:
         try:
             result = poll_settled(self._signer, chain, tx_hash, self._stop)
             if self._stop.is_set():  # closed: no card rather than a late one
@@ -248,7 +275,7 @@ class FeedCards:
                     chain,
                 )
             else:
-                self._settled(chain, fields, tx_hash, result["status"] == "mined")
+                self._settled(chain, fields(), tx_hash, result["status"] == "mined")
         except Exception as e:  # pylint: disable=broad-exception-caught
             # a pool thread: nothing else would ever report this
             logger.error(

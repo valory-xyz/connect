@@ -342,6 +342,34 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
     assert len(feed_on_disk(store_path)[-1]["fields"][-1]["value"]) == 280
 
 
+def test_a_token_s_terms_are_read_only_after_its_send(
+    cards: FeedCards, store_path: Path, fake_w3: FakeW3
+) -> None:
+    """A slow token delays its card, never the signed send."""
+    order: list[str] = []
+
+    def contract(address: str, abi: t.Any) -> Token:
+        order.append("read")
+        return Token()
+
+    def send() -> Settled:
+        order.append("send")
+        return t.cast(Settled, {"tx_hash": TX, "status": "mined"})
+
+    fake_w3.eth.contract = contract  # type: ignore[attr-defined]
+    token = "0x" + "45" * 20  # read by no other test, so never cached
+    cards.track_transfer(
+        "testchain",
+        token,
+        0,
+        transfer_calldata(RECIPIENT, 1),
+        action_id=None,
+        send=send,
+    )
+    assert order[0] == "send" and "read" in order
+    assert feed_on_disk(store_path)
+
+
 def test_a_send_that_may_have_landed_gets_no_card(
     cards: FeedCards, store_path: Path
 ) -> None:
@@ -555,10 +583,10 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     feed = Feed(store_path, LifetimeCount(store_path))
     pool = ThreadPoolExecutor(max_workers=1)
     cards = FeedCards(feed, test_signer, pool)
-    cards.sent("testchain", [], TX, None)
+    cards.sent("testchain", list, TX, None)
     assert polling.wait(5)  # the watch is running
     queued = "0x" + "cd" * 32
-    cards.sent("testchain", [], queued, None)
+    cards.sent("testchain", list, queued, None)
     began = time.monotonic()
     cards.close()
     assert time.monotonic() - began < 1
@@ -569,7 +597,7 @@ def test_closing_stops_a_running_watch_and_drops_queued_ones(
     assert f"transfer {TX} on testchain: shut down while watched" in caplog.text
     assert not feed_on_disk(store_path)
     with pytest.raises(RuntimeError):
-        cards.sent("testchain", [], TX, None)
+        cards.sent("testchain", list, TX, None)
 
 
 def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
@@ -587,7 +615,7 @@ def test_a_receipt_that_lands_as_the_stop_is_set_writes_no_card(
         return {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
 
     monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
-    cards.sent("testchain", [], TX, None)
+    cards.sent("testchain", list, TX, None)
     assert not feed_on_disk(store_path)
 
 
