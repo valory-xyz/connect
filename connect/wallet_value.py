@@ -235,7 +235,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                     chain,
                     token.symbol,
                     wallet.scaled(totals[token.address], decimals),
-                    Decimal(multiplier) / wallet.MULTIPLIER_SCALE,
+                    Decimal(multiplier) / wallet.UI_MULTIPLIER_SCALE,
                 )
             )
         return holdings

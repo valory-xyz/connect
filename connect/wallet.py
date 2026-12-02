@@ -75,7 +75,8 @@ BALANCE_OF_SELECTOR = selector_bytes("balanceOf(address)")
 UI_MULTIPLIER_SELECTOR = selector_bytes("uiMultiplier()")
 # a native coin's decimals on every chain Connect runs on
 NATIVE_DECIMALS = 18
-MULTIPLIER_SCALE = 10**18
+# a Stock Token's uiMultiplier() is scaled by 1e18, as the stocktokens skill reads it
+UI_MULTIPLIER_SCALE = 10**18
 MULTICALL3_ABI = [
     {
         "name": "aggregate3",

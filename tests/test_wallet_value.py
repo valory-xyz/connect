@@ -774,7 +774,7 @@ def test_the_robinhood_facts_match_the_stock_token_skill() -> None:
     assert 'SEL_UI_MULTIPLIER = selector("uiMultiplier()")' in skill
     assert wallet.UI_MULTIPLIER_SELECTOR == UI_MULTIPLIER
     assert wallet.BALANCE_OF_SELECTOR == BALANCE_OF
-    assert wallet.MULTIPLIER_SCALE == 10**18
+    assert wallet.UI_MULTIPLIER_SCALE == 10**18
     robinhood = chains.chain_info("robinhood")
     assert robinhood is not None
     assert f"CHAIN_ID = {robinhood['chain_id']}" in skill

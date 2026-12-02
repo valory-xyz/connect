@@ -190,14 +190,14 @@ COMMON_SIGNATURES = (
 )
 
 
-def selector_of(signature: str) -> str:
-    """Return the 0x-hex 4-byte selector of a function signature."""
-    return "0x" + keccak(text=signature)[:4].hex()
-
-
 def selector_bytes(signature: str) -> bytes:
     """Return the 4-byte selector of a function signature, as bytes."""
     return keccak(text=signature)[:4]
+
+
+def selector_of(signature: str) -> str:
+    """Return the 0x-hex 4-byte selector of a function signature."""
+    return "0x" + selector_bytes(signature).hex()
 
 
 SELECTORS: dict[str, list[str]] = {}
