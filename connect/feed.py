@@ -262,6 +262,7 @@ class Feed:
         except OSError as e:
             logger.exception("could not write to %s", FEED_FILE)
             raise FeedWriteError(f"could not write to {FEED_FILE}") from e
+        failed: OSError | None = None
         try:
             start = os.fstat(fd).st_size
             if start and _last_byte(fd, start) != b"\n":
@@ -276,10 +277,14 @@ class Feed:
                 os.ftruncate(fd, start)
                 raise
         except OSError as e:
-            logger.exception("could not write to %s", FEED_FILE)
-            raise FeedWriteError(f"could not write to {FEED_FILE}") from e
-        finally:
-            os.close(fd)
+            failed = e
+        try:
+            os.close(fd)  # a network filesystem may report the write's failure here
+        except OSError as e:
+            failed = failed or e
+        if failed is not None:
+            logger.error("could not write to %s", FEED_FILE, exc_info=failed)
+            raise FeedWriteError(f"could not write to {FEED_FILE}") from failed
 
     def _remember(self, key: str) -> None:
         self._seen[key] = None

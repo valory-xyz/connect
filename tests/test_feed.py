@@ -207,6 +207,28 @@ def test_a_note_with_a_blank_reason_still_writes_its_failed_card(
     assert card["fields"][-1] == {"label": REASON_LABEL, "value": UNKNOWN_FAILURE}
 
 
+def test_a_close_that_fails_is_a_write_failure_note_swallows(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A filesystem may report a failed write only at close: never a bare OSError."""
+    feed = Feed(store_path, seeded(store_path))
+    real_close = os.close
+    closes: list[int] = []
+
+    def failing_close(fd: int) -> None:
+        closes.append(fd)
+        real_close(fd)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(feed_module.os, "close", failing_close)
+    with pytest.raises(FeedWriteError):
+        feed.event(TITLE_BOUGHT, AMOUNT)
+    with caplog.at_level("ERROR", logger="agent"):
+        assert feed.note(TITLE_BOUGHT, AMOUNT) is None
+    assert f"could not write to {FEED_FILE}" in caplog.text
+    assert len(closes) == 2  # each descriptor closed once, the failure included
+
+
 def test_a_card_the_disk_refused_is_named_in_the_log(
     store_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
