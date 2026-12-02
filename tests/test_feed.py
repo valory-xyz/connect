@@ -205,7 +205,7 @@ def test_an_unwritable_card_is_not_remembered_or_counted(
     with pytest.raises(FeedWriteError):
         feed.event(TITLE_BOUGHT, AMOUNT, key="a1")
     assert count.value == 1
-    assert feed.note(TITLE_BOUGHT, AMOUNT, key="a1") is None  # logged, not raised
+    assert feed.note(TITLE_BOUGHT, AMOUNT, key="a1") is None
     assert "could not write" in caplog.text
     (store_path / FEED_FILE).rmdir()
     assert feed.event(TITLE_BOUGHT, AMOUNT, key="a1") is not None

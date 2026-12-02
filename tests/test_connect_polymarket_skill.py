@@ -4946,13 +4946,12 @@ def test_v2_position_claim_by_position_id(monkeypatch, capsys) -> None:
     condition = bytes.fromhex(_V2_RESOLVED[2:])[:31]
     claim = _calldata("redeem(bytes31,uint256,uint256)", condition, 1, 2_000_000)
     assert cs.sent == [_ROUTER_APPROVAL, (_ROUTER, claim)]
-    # one Redeemed a position card, its claim sent under the card's action
     ((action_id, title, fields, failed, _),) = cs.reports
     assert (title, failed) == ("Redeemed a position", False)
     assert fields[0]["label"] == "Market"
     assert fields[-1] == {"label": "Amount", "value": "2.00 shares"}
     assert action_id.startswith("polymarket-redeem-")
-    assert cs.sent_under[-1] == action_id  # the claim went out under the card's action
+    assert cs.sent_under[-1] == action_id
 
 
 @pytest.mark.parametrize(

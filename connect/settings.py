@@ -96,9 +96,7 @@ HARNESS_CLAUDE_CODE_DESKTOP = "claude_code_desktop"
 HARNESS_CODEX_CLI = "codex_cli"
 HARNESS_CODEX_DESKTOP = "codex_desktop"
 HARNESS_OCB_CLI = "ocb_cli"
-# how Pearl names each harness, in the chat and on feed cards. Its order is
-# GET /settings' `harnesses` (desktop before CLI within each tool), and
-# HARNESSES derives from it, so no harness is accepted without a label
+# each harness's name in the chat and on cards, in GET /settings' order; HARNESSES derives from it
 HARNESS_LABELS = {
     HARNESS_CLAUDE_CODE_DESKTOP: "Claude Desktop",
     HARNESS_CLAUDE_CODE_CLI: "Claude Code CLI",

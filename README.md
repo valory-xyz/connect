@@ -271,8 +271,8 @@ after a confirmed action the 503 says the action was done and carries its
 and `502`, or `504` past `CHAT_TIMEOUT_SECONDS` or when the mech's own `CHAT_DELIVERY_SECONDS` delivery
 wait ends with the request still pending, on any other failure, always in
 fixed words
-— never 400/404/405, which the middleware reads as "no chat". Past 55
-seconds the work runs on and the chat stays busy (409) until it ends; a paid
+— never 400/404/405, which the middleware reads as "no chat". Past
+`CHAT_TIMEOUT_SECONDS` the work runs on and the chat stays busy (409) until it ends; a paid
 request keeps its watch, a confirmed action completes, and how it ended is
 logged. Each message is a `chat` request to
 the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,

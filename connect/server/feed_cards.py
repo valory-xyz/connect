@@ -111,7 +111,7 @@ class DaemonPool(Executor):
         return future
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        """Stop taking jobs; with `cancel_futures` drop the queued ones; with `wait` join."""
+        """Stop as `Executor.shutdown` does."""
         with self._lock:
             self._closed = True
             while cancel_futures:
@@ -229,7 +229,7 @@ class FeedCards:
             result = poll_settled(self._signer, chain, tx_hash, self._stop)
             if result is not None and not self._stop.is_set():
                 self._settled(chain, fields, tx_hash, result["status"] == "mined")
-            else:  # unknown is not failed: no card rather than a wrong one
+            else:  # unsettled, or settled after close(): no card rather than a wrong one
                 logger.warning("transfer %s on %s unsettled; no card", tx_hash, chain)
         except Exception as e:  # pylint: disable=broad-exception-caught
             # a pool thread: nothing else would ever report this

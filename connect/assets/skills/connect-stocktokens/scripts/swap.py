@@ -269,7 +269,7 @@ def _run_plan(
         try:
             evm.send_calls(w3, signer, plan["calls"])
         except evm.SendError as exc:
-            if exc.inert:  # surely refused or reverted; anything else may have landed
+            if exc.inert:
                 action.report(title, fields, _failure_reason(exc))
             raise
         action.report(title, fields)

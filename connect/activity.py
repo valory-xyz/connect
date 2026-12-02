@@ -174,9 +174,7 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
             return self._run_goal.target
 
     def set_minutes_per_run(self, minutes: int) -> int:
-        """Set minutes per run from Pearl; return the old value.
-
-        The session's edit is adopted first, unless Pearl's last change is unsaved.
+        """Set minutes per run from Pearl, after the session's edit; return the old value.
 
         :raises ValueError: unless `minutes` is a whole number >= 0.
         """

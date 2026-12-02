@@ -58,7 +58,7 @@ from web3 import HTTPProvider, Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
-# the longest label, value and failure reason Pearl's feed takes (POST /feed-event)
+# the longest field of each kind Pearl's feed takes (POST /feed-event)
 LABEL_LIMIT = 60
 VALUE_LIMIT = 300
 REASON_LIMIT = 500
@@ -192,10 +192,7 @@ class FeedField(t.TypedDict, total=False):
 
 
 def _clipped(field: FeedField) -> FeedField:
-    """Cut a field to what the feed takes, so a long market name is never refused.
-
-    A link past the limit is dropped rather than cut, since a cut link is broken.
-    """
+    """Cut a field to what the feed takes; a link too long is dropped, since a cut one is broken."""
     clipped: FeedField = {
         "label": field["label"][:LABEL_LIMIT],
         "value": field["value"][:VALUE_LIMIT],
@@ -320,10 +317,7 @@ class SignerClient:
         fields: list[FeedField],
         failure: str | None = None,
     ) -> bool:
-        """Report one action's card to Pearl's feed, failed with `failure`'s reason when set.
-
-        A failed delivery is a warning.
-        """
+        """Report one action's card, failed with `failure` when set; a failed delivery only warns."""
         payload: dict = {
             "action_id": action_id,
             "title": title,
