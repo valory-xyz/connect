@@ -332,7 +332,7 @@ class _Answered(Exception):
 
     def __init__(self, status: int, detail: str) -> None:
         """Initialize."""
-        super().__init__(detail)
+        super().__init__(status, detail)
         self.status, self.detail = status, detail
 
 

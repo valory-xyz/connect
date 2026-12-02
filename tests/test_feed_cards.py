@@ -19,6 +19,7 @@
 
 """Tests for the cards the server writes: Sent funds and Off-chain request."""
 
+import functools
 import json
 import threading
 import time
@@ -419,7 +420,8 @@ def test_a_token_s_terms_are_read_only_after_its_send(
         action_id=None,
         send=send,
     )
-    assert order[0] == "send" and "read" in order
+    assert order[0] == "send"
+    assert "read" in order
     assert feed_on_disk(store_path)
 
 
@@ -733,7 +735,10 @@ def test_an_answer_collected_by_a_replay_is_carded_once(
         {**sent, "replayed": True, "delivery_results": {"7": "Yes"}},  # once
     ):
         cards.track_offchain_request(
-            tool="prediction", chain="testchain", mech=None, request=lambda r=report: r
+            tool="prediction",
+            chain="testchain",
+            mech=None,
+            request=functools.partial(dict, report),
         )
     first, answered = feed_on_disk(store_path)
     assert [f["value"] for f in first["fields"]] == [
@@ -768,7 +773,10 @@ def test_a_replay_of_an_answered_request_writes_nothing(
     sent = {"chain": "testchain", "request_ids": ["8"], "completion": "Yes"}
     for report in (sent, {**sent, "replayed": True}):
         cards.track_offchain_request(
-            tool="prediction", chain="testchain", mech=None, request=lambda r=report: r
+            tool="prediction",
+            chain="testchain",
+            mech=None,
+            request=functools.partial(dict, report),
         )
     assert len(feed_on_disk(store_path)) == 1
 
