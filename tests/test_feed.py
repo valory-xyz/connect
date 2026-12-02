@@ -42,6 +42,7 @@ from connect.feed import (
     TITLE_SETTING,
     TITLE_SOLD,
     TRADE_TITLES,
+    tx_key,
 )
 from connect.wallet_value import header_metrics
 
@@ -82,6 +83,17 @@ def test_ids_keep_increasing_across_restarts(store_path: Path) -> None:
         f.write('not json\n{"id": true}\n["list"]\n{"id": 7, "kind": "event"}\n')
     Feed(store_path, count).event(TITLE_SETTING, [])
     assert feed_lines_ids(store_path) == [1, 7, 8]
+
+
+def test_a_bool_id_is_not_an_id(store_path: Path) -> None:
+    """A feed holding only `{"id": true}` starts at 1, not after True."""
+    (store_path / FEED_FILE).write_text('{"id": true}\n', encoding="utf-8")
+    assert Feed(store_path, seeded(store_path)).event(TITLE_SETTING, [])["id"] == 1
+
+
+def test_one_transaction_has_one_key_however_its_hash_is_cased() -> None:
+    """The receipt and the watcher may case a hash differently: still one card."""
+    assert tx_key("0xABCdef") == tx_key("0xabcDEF") == "tx:0xabcdef"
 
 
 def feed_lines_ids(store_path: Path) -> list[int]:
@@ -329,12 +341,14 @@ def test_a_repeat_after_a_restart_is_still_dropped(store_path: Path) -> None:
     assert line["action_key"] == "action:t1"
 
 
-def test_a_reply_field_cannot_replace_the_server_s_keys(store_path: Path) -> None:
-    """The id, ts and kind are the server's, whatever the launch holds."""
+def test_no_field_can_replace_the_server_s_keys(store_path: Path) -> None:
+    """The id, ts and kind are the server's, whatever the fields hold."""
     feed = Feed(store_path, seeded(store_path))
-    _, reply = feed.exchange("hi", "c1", "ok", launch={"id": 99})
-    assert reply["id"] == 2
-    assert reply["launch"] == {"id": 99}
+    entry = feed._entry(  # pylint: disable=protected-access
+        "message", {"id": 99, "ts": 1, "kind": "event", "text": "hi"}
+    )
+    assert (entry["id"], entry["kind"], entry["text"]) == (1, "message", "hi")
+    assert entry["ts"] > 1
 
 
 @pytest.mark.parametrize(

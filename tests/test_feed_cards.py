@@ -28,6 +28,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from web3.exceptions import TransactionNotFound
 
 from connect import wallet
 from connect.config import AppConfig
@@ -585,6 +586,7 @@ def test_the_daemon_pool_runs_jobs_and_drops_the_queued_ones_on_close() -> None:
     )  # pylint: disable=protected-access
     done = threading.Event()
     assert pool.submit(done.set).result(timeout=5) is None
+    assert pool.submit(lambda a, *, b: a - b, 5, b=2).result(timeout=5) == 3
     assert pool.submit(lambda: 1 / 0).exception(timeout=5) is not None
     gate = threading.Event()
     pool.submit(gate.wait, 5)
@@ -611,7 +613,7 @@ def test_a_transient_read_error_keeps_the_watch_going(
     """A read that fails is one failed poll, logged without the RPC's text."""
     monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
     answers: list = [
-        ConnectionError("https://rpc.example/v2/secret-key down"),
+        ConnectionError("https://rpc.example/v2/" + SECRET + " down"),
         ConnectionError("again"),
         {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []},
     ]
@@ -629,7 +631,36 @@ def test_a_transient_read_error_keeps_the_watch_going(
     (card,) = cards_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert caplog.text.count("receipt read of") == 1
-    assert "secret-key" not in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_a_transfer_not_yet_mined_is_no_read_error(
+    cards: FeedCards,
+    store_path: Path,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not found is the usual answer while it waits, and is not logged."""
+    monkeypatch.setattr(receipts, "RECEIPT_POLL_SECONDS", 0.01)
+    answers: list = [
+        TransactionNotFound("not mined yet"),
+        {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []},
+    ]
+
+    def read(tx_hash: object) -> dict:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(fake_w3.eth, "get_transaction_receipt", read)
+    cards.track_transfer(
+        "testchain", RECIPIENT, 1, "0x", action_id=None, send=sends({"tx_hash": TX})
+    )
+    (card,) = cards_on_disk(store_path)
+    assert card["title"] == "Sent funds"
+    assert "receipt read of" not in caplog.text
 
 
 def test_a_signer_replay_refusal_is_not_a_failed_transfer(
