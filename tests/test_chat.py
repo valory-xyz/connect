@@ -54,6 +54,7 @@ from connect.chat import (
     build_prompt,
     is_confirm,
     is_decline,
+    Parsed,
     parse_completion,
 )
 from connect.config import AppConfig
@@ -258,9 +259,9 @@ def test_the_model_s_answer_is_parsed_and_bad_actions_dropped(
     completion: str, text: str, proposal: Proposal | None
 ) -> None:
     """Only the two known actions, well formed, are ever proposed."""
-    reply = parse_completion(completion)
-    assert reply.reply == text
-    assert reply.proposal == proposal
+    parsed = parse_completion(completion)
+    assert parsed.text == text
+    assert parsed.proposal == proposal
 
 
 def test_a_question_is_answered_and_both_lines_reach_the_feed(
@@ -327,6 +328,20 @@ def test_minutes_per_run_needs_a_confirm(
     # the proposal is spent: another yes holds nothing, answered without the mech
     assert say(client, "yes", "c3").json()["reply"]["text"] == chat_module.NOTHING_HELD
     assert len(fake_mech.requests) == 1
+
+
+def test_a_blank_reply_with_a_proposal_is_asked_in_the_server_s_words(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """The server words the question, so a model that only proposes still gets a paid answer."""
+    fake_mech.answers.append(answer("", {"type": "minutes_per_run", "minutes": 30}))
+    proposed = say(client, "Run for 30 minutes")
+    assert proposed.status_code == 200
+    assert proposed.json()["reply"]["text"] == (
+        'Change minutes per run from 15 minutes to 30 minutes? Reply "yes" to confirm.'
+    )
+    say(client, "yes", "c2")
+    assert client.get("/settings").json()["minutes_per_run"] == 30
 
 
 def test_a_no_with_nothing_held_is_asked_of_the_model(
@@ -1514,13 +1529,13 @@ def test_a_reply_whose_action_was_dropped_asks_for_nothing(action: t.Any) -> Non
         json.dumps({"reply": "Shall I set minutes per run to 40?", "action": action})
     )
     assert reply.proposal is None
-    assert reply.reply.endswith(NOT_PROPOSED)
+    assert reply.text.endswith(NOT_PROPOSED)
 
 
 def test_a_reply_without_an_action_is_shown_as_written() -> None:
     """No action, or a null one, is a plain answer: nothing is appended."""
     for answer in ({"reply": "Hi."}, {"reply": "Hi.", "action": None}):
-        assert parse_completion(json.dumps(answer)) == Reply("Hi.")
+        assert parse_completion(json.dumps(answer)) == Parsed("Hi.")
 
 
 def test_prose_after_the_json_answer_is_ignored() -> None:
@@ -1531,7 +1546,7 @@ def test_prose_after_the_json_answer_is_ignored() -> None:
         )
         + "\n\nLet me know if you need anything else!"
     )
-    assert parse_completion(completion) == Reply("Ok", MinutesProposal(40))
+    assert parse_completion(completion) == Parsed("Ok", MinutesProposal(40))
 
 
 def test_the_wallet_context_holds_amounts_only(

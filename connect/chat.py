@@ -159,8 +159,19 @@ class SessionProposal(t.NamedTuple):
 Proposal = MinutesProposal | SessionProposal
 
 
+class Parsed(t.NamedTuple):
+    """The model's answer as read: its text, and an action it proposes, never yet shown."""
+
+    text: str
+    proposal: Proposal | None = None
+
+
 class Reply(t.NamedTuple):
-    """The model's answer: what to say, and an action it proposes, held once shown."""
+    """What the chat says, and the proposal it asks to confirm, held once shown.
+
+    A proposal rides only with the words `proposal_question` built for it,
+    never the model's, so the "yes" runs what the user was asked.
+    """
 
     reply: str
     proposal: Proposal | None = None
@@ -226,7 +237,7 @@ def build_prompt(context: t.Mapping[str, t.Any], history: list[dict], text: str)
     return json.dumps(messages)
 
 
-def parse_completion(completion: str, where: str = "the chat mech") -> Reply:
+def parse_completion(completion: str, where: str = "the chat mech") -> Parsed:
     """Read the model's JSON answer; else a plain reply, logged by `where`, never its text."""
     text = completion.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
@@ -236,17 +247,17 @@ def parse_completion(completion: str, where: str = "the chat mech") -> Reply:
         answer, _end = json.JSONDecoder().raw_decode(body)
     except (ValueError, RecursionError):
         logger.warning("chat answer from %s shown as is: not JSON", where)
-        return Reply(text)
+        return Parsed(text)
     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
         logger.warning("chat answer from %s shown as is: no string reply", where)
-        return Reply(text)
+        return Parsed(text)
     reply = answer["reply"].strip()
     action = answer.get("action")
     proposal = _proposal(action)
     if action is not None and proposal is None:
         # the reply was written to go with the action: never ask to confirm nothing
-        return Reply(f"{reply}\n\n{NOT_PROPOSED}".strip())
-    return Reply(reply, proposal)
+        return Parsed(f"{reply}\n\n{NOT_PROPOSED}".strip())
+    return Parsed(reply, proposal)
 
 
 def _proposal(action: t.Any) -> Proposal | None:
@@ -276,18 +287,20 @@ def _proposal(action: t.Any) -> Proposal | None:
     return None
 
 
-def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> str:
-    """Return the question that asks the user to confirm `proposal`."""
+def proposal_question(proposal: Proposal, minutes_now: int, tool: str) -> Reply:
+    """Return the reply that asks the user to confirm `proposal`, holding it."""
     if isinstance(proposal, MinutesProposal):
-        return (
+        question = (
             f"Change minutes per run from {minutes_label(minutes_now)} to "
             f"{minutes_label(proposal.minutes)}? "
             'Reply "yes" to confirm.'
         )
-    return (
-        f"That needs your coding tool. Open {tool} with this request typed in: "
-        f'"{proposal.prompt}"? Reply "yes" to confirm.'
-    )
+    else:
+        question = (
+            f"That needs your coding tool. Open {tool} with this request typed in: "
+            f'"{proposal.prompt}"? Reply "yes" to confirm.'
+        )
+    return Reply(question, proposal)
 
 
 class ChatBudget:
@@ -494,17 +507,16 @@ def ask(state: ChatState, text: str) -> Reply:
         )
         raise ChatFailed(TIMED_OUT if pending else FAILED)
     answer = parse_completion(completion, f"{mech.mech} on {mech.chain}")
-    if answer.proposal is None and not answer.reply:
+    if answer.proposal is None and not answer.text:
         logger.warning("chat answer from %s on %s is empty", mech.mech, mech.chain)
         raise ChatFailed(FAILED)
     if answer.proposal is None:
-        return answer
-    question = proposal_question(
+        return Reply(answer.text)
+    return proposal_question(
         answer.proposal,
         state.activity.minutes_per_run,
         HARNESS_LABELS[state.settings_store.load().harness],
     )
-    return Reply(question, answer.proposal)
 
 
 class Acted(t.NamedTuple):
