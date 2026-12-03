@@ -75,6 +75,22 @@ def client(
         yield client
 
 
+@pytest.fixture(params=[PRODUCTION, TEST_INTERFACE], ids=["pearl", "test-interface"])
+def any_client(
+    request: pytest.FixtureRequest,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+) -> t.Iterator[TestClient]:
+    """HTTP client over an app at each switch set, for what both answer alike."""
+    app = make_app(
+        test_signer, app_config, activity, token=TOKEN, switches=request.param
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+        yield client
+
+
 def _rpc(client: TestClient, method: str, params: dict) -> dict:
     """Send one JSON-RPC request to the MCP mount and return its message."""
     response = client.post(
@@ -99,11 +115,11 @@ def _tool_error(client: TestClient, name: str, arguments: dict) -> str:
 
 
 def test_a_guardrail_refusal_reads_as_its_constant_through_the_transport(
-    client: TestClient, fake_w3: FakeW3
+    any_client: TestClient, fake_w3: FakeW3
 ) -> None:
     """A self-call reaches the client as the reference text, nothing prepended."""
     text = _tool_error(
-        client, "safe_transaction", {"chain": "testchain", "target": SAFE}
+        any_client, "safe_transaction", {"chain": "testchain", "target": SAFE}
     )
     assert text == texts.GUARD_NO_SELF_CALL
     assert not fake_w3.eth.sent
@@ -147,9 +163,81 @@ def test_a_no_intent_send_is_held_to_strict_through_the_transport(
     assert not fake_w3.eth.sent
 
 
-def test_an_unknown_tool_is_named_through_the_transport(client: TestClient) -> None:
+def test_an_unknown_tool_is_named_through_the_transport(
+    any_client: TestClient,
+) -> None:
     """The mount passes an unknown name on, and the client reads the reference."""
-    assert _tool_error(client, "no_such_tool", {}) == texts.UNKNOWN_TOOL("no_such_tool")
+    assert _tool_error(any_client, "no_such_tool", {}) == texts.UNKNOWN_TOOL(
+        "no_such_tool"
+    )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (
+            {"chain": "testchain", "target": "0x12"},
+            "target must be a 0x address (40 hex digits), got '0x12'",
+        ),
+        (
+            {"chain": "testchain"},
+            "invalid request: ValidationError: target: Field required",
+        ),
+    ],
+    ids=["bad-address", "missing-target"],
+)
+def test_an_input_refusal_reads_its_exact_text_through_the_transport(
+    any_client: TestClient, fake_w3: FakeW3, arguments: dict, expected: str
+) -> None:
+    """The mount answers the tool's own check as the tool would, nothing prepended."""
+    assert _tool_error(any_client, "safe_transaction", arguments) == expected
+    assert not fake_w3.eth.sent
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (InputError("unknown chain 'x'"), "unknown chain 'x'"),
+        (ValueError("a library's words"), texts.tool_failed("safe_transaction")),
+    ],
+    ids=["connect-s-own", "a-library-s"],
+)
+def test_an_error_inside_a_tool_reads_its_exact_text_through_the_transport(
+    any_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    expected: str,
+) -> None:
+    """Connect's own error passes through verbatim; a library's is the fixed line."""
+
+    def raise_it(*_: t.Any, **__: t.Any) -> str:
+        raise error
+
+    monkeypatch.setattr(Signer, "send_via_safe", raise_it)
+    text = _tool_error(
+        any_client, "safe_transaction", {"chain": "testchain", "target": RECIPIENT}
+    )
+    assert text == expected
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_the_listing_over_the_transport_is_the_in_process_one(
+    make_mcp: t.Callable[..., FastMCP],
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    switches: Switches,
+) -> None:
+    """tools/list through /mcp is what ConnectMCP.list_tools publishes, in each position."""
+    expected = {
+        tool.name: tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+        for tool in await make_mcp(switches).list_tools()
+    }
+    app = make_app(test_signer, app_config, activity, token=TOKEN, switches=switches)
+    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+        listed = _rpc(client, "tools/list", {})["result"]["tools"]
+    assert {tool["name"]: tool for tool in listed} == expected
 
 
 @pytest.mark.parametrize("expose_mode", [False, True])
@@ -201,10 +289,12 @@ async def test_an_unknown_tool_is_named_in_the_reference_s_words(
     assert str(raised.value) == texts.UNKNOWN_TOOL("no_such_tool")
 
 
-def test_initialize_reports_the_reference_s_server_info(client: TestClient) -> None:
+def test_initialize_reports_the_reference_s_server_info(
+    any_client: TestClient,
+) -> None:
     """The initialize answer carries the reference's serverInfo and no instructions."""
     result = _rpc(
-        client,
+        any_client,
         "initialize",
         {
             "protocolVersion": "2025-03-26",
@@ -305,12 +395,38 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         exact_json_ints=False,
     )
     assert PRODUCTION.no_intent_policy == "strict"
+    assert PRODUCTION.strict_parameters
+    assert not TEST_INTERFACE.strict_parameters
     assert PRODUCTION.extra_tool_parameters
     assert PRODUCTION.rich_intent_schema
     assert PRODUCTION.rest_signing_routes
     assert PRODUCTION.agent_topup_at_boot
     assert PRODUCTION.eoa_preflight
     assert PRODUCTION.exact_json_ints
+
+
+async def test_rich_intent_schema_alone_decides_how_intent_is_listed(
+    make_mcp: t.Callable[..., FastMCP],
+) -> None:
+    """Off on an otherwise Pearl set: intent is a bare object, the extras still listed."""
+    tools = {
+        tool.name: tool.inputSchema
+        for tool in await make_mcp(Switches(rich_intent_schema=False)).list_tools()
+    }
+    assert tools["safe_transaction"]["properties"]["intent"] == {"type": "object"}
+    assert "$defs" not in tools["safe_transaction"]
+    assert "wait_for_receipt" in tools["safe_transaction"]["properties"]
+
+
+def test_no_intent_policy_alone_decides_a_no_intent_send(
+    signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+) -> None:
+    """Simulate-only on an otherwise Pearl set: an undeclared approval mines."""
+    token, spender = "0x" + "70" * 20, "0x" + "5e" * 20
+    fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
+    signer = signer_with(Switches(no_intent_policy="simulate-only"))
+    signer.send_via_safe("testchain", token, data="0x12345678")
+    assert len(fake_w3.eth.sent) == 1
 
 
 async def test_request_context_warns_that_it_may_be_published(mcp: FastMCP) -> None:
