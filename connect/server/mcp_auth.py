@@ -101,7 +101,9 @@ class AuthMiddleware:
         if not origin_is_local(headers.get("origin")):
             # audited, never brake-counted — see RequireAuth for the rationale
             self._activity.record("auth_failed", path=path, reason="cross-origin")
-            await _send_json(send, 403, {"error": "cross-origin requests are not allowed"})
+            await _send_json(
+                send, 403, {"error": "cross-origin requests are not allowed"}
+            )
             return
         if self._limiter.blocked():
             await _send_json(send, 429, {"error": RATE_LIMIT_MESSAGE})
