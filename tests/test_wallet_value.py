@@ -329,7 +329,7 @@ def test_an_unpriced_token_is_named_with_its_chain(
 def test_the_tokens_the_skills_keep_in_the_safe_are_valued(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """pUSD and USDC.e on Polygon, USDG and WETH on Robinhood, whatever the service funds."""
+    """The Polygon pUSD and USDC.e, and the Robinhood USDG and WETH, whatever is funded."""
     safe_only = {SAFE: 0, account.address.lower(): 0}
     polygon = ChainW3(
         {
@@ -420,7 +420,12 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     valuer.refresh()
     # 2 tokens per holder, two holders, at 100 x 1.5
     assert valuer.usd == Decimal("600")
-    assert [h.symbol for h in valuer.holdings() or []] == ["ETH", "WETH", "USDG", "TSLA"]
+    assert [h.symbol for h in valuer.holdings() or []] == [
+        "ETH",
+        "WETH",
+        "USDG",
+        "TSLA",
+    ]
     valuer.refresh()  # registry and price come from the cache
     assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 1
 
