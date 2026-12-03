@@ -1138,3 +1138,19 @@ def test_an_unexpected_decode_error_is_raised_not_read_as_no_transfer(
     monkeypatch.setattr(safe, "abi_decode", broken)
     with pytest.raises(TypeError):
         decode_transfer(transfer_calldata(RECIPIENT, 5))
+
+
+@pytest.mark.parametrize(
+    ("label", "word"),
+    [
+        (TO_LABEL, "To"),
+        (AMOUNT_LABEL, "Amount"),
+        (TRANSACTION_LABEL, "Transaction"),
+        (AGENT_LABEL, "Agent"),
+        (ANSWER_LABEL, "Answer"),
+        (PAID_LABEL, "Paid"),
+    ],
+)
+def test_each_card_label_is_the_word_pearl_shows(label: str, word: str) -> None:
+    """The labels are user-facing words the README documents, not free strings."""
+    assert label == word
