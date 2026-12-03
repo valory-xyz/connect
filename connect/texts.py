@@ -137,6 +137,22 @@ GuardRule = t.Literal[
 GUARD_RULES: tuple[GuardRule, ...] = t.get_args(GuardRule)
 
 
+# every intent-gate rule id
+GateRule = t.Literal[
+    "reverts",
+    "bad-intent",
+    "overspend",
+    "receive-min",
+    "undeclared-recipient",
+    "undeclared-approval",
+    "simulation-unavailable",
+    "token-cap-positions",
+    "approve-hash",
+    "bad-exec-transaction",
+    "bad-calldata",
+]
+
+
 # a guardrail refusal built by `guard_refusal`, the only text `GuardError`
 # takes, so a refusal without a typed rule id fails the type check
 GuardText = t.NewType("GuardText", str)
@@ -264,7 +280,7 @@ REQUEST_CONTEXT_NOTE = (
 )
 
 
-def GATE_PROBLEM(rule: str, detail: str) -> str:
+def GATE_PROBLEM(rule: GateRule, detail: str) -> str:
     """Return one intent-gate problem, as the gate's refusal joins them."""
     return f"intent gate: rule '{rule}' ({detail})"
 

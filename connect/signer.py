@@ -43,7 +43,7 @@ from connect import intent as intent_module
 from connect import safe as safe_module
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.guard import Guard, GuardError, exec_floor, floor
+from connect.guard import Guard, GuardError, checked_exec, floor
 from connect.safe import OPERATION_CALL, Operation
 from connect.send_cache import (
     IdempotencyCache,
@@ -60,7 +60,7 @@ from connect.signer_errors import (
     send_failure,
 )
 from connect.switches import PRODUCTION, Switches
-from connect.texts import VALUE_REFUSED
+from connect.texts import VALUE_REFUSED, GateRule
 
 logger = logging.getLogger("agent")
 
@@ -88,7 +88,7 @@ SERVER_BUILT = _ServerBuilt()
 class _GateRefused(Exception):
     """A call the intent gate refuses before simulating it: `problem` says why."""
 
-    def __init__(self, rule: intent_module.Rule, detail: str) -> None:
+    def __init__(self, rule: GateRule, detail: str) -> None:
         """Initialize."""
         super().__init__(rule, detail)
         self.problem = intent_module.Problem(rule=rule, detail=detail)
@@ -435,7 +435,7 @@ class Signer:
         :raises _GateRefused: what the gate cannot hold to an intent — the
             safe's approveHash (it pre-approves a transaction by hash, which
             anyone may then execute), and an execTransaction that also carries
-            EOA value or pays a gas refund, and what `exec_floor` refuses.
+            EOA value or pays a gas refund, and what `guard.checked_exec` refuses.
         """
         calldata = safe_module.calldata_hex(data)
         if calldata.startswith(safe_module.APPROVE_HASH_SELECTOR):
@@ -453,9 +453,8 @@ class Signer:
             or not safe_module.is_exec_transaction(data)
         ):
             return own
-        try:  # exec_floor's rules, worded as the send's guardrail words them
-            # is_exec_transaction held above, so exec_floor decodes a call
-            exec_call = t.cast(safe_module.SafeExec, exec_floor(chain, to, data))
+        try:  # the floor's rules, worded as the send's guardrail words them
+            exec_call = checked_exec(chain, to, data)
         except GuardError as e:
             raise _GateRefused("bad-exec-transaction", str(e)) from e
         if value:

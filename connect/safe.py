@@ -61,8 +61,7 @@ EXEC_TRANSACTION_TYPES = [
     "bytes",  # signatures
 ]
 OPERATION_CALL: t.Final = 0
-OPERATION_DELEGATECALL: t.Final = 1
-# the operations a Safe has; the floor refuses every one but CALL
+# the operations a Safe has (CALL, DELEGATECALL); the floor refuses every one but CALL
 Operation = t.Literal[0, 1]
 ZERO_ADDRESS = "0x" + "00" * 20
 

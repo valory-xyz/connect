@@ -153,9 +153,12 @@ DepositGrant = _DepositAllowance
 
 
 def exec_floor(chain: str, to: str, data: str) -> SafeExec | None:
-    """Enforce the floor's execTransaction rules; return the call it decoded."""
-    if not is_exec_transaction(data):
-        return None
+    """Enforce the floor's execTransaction rules; return the call, None if not one."""
+    return checked_exec(chain, to, data) if is_exec_transaction(data) else None
+
+
+def checked_exec(chain: str, to: str, data: str) -> SafeExec:
+    """Decode an execTransaction and enforce the floor's rules on it, or refuse it."""
     try:
         exec_call = decode_exec(data, chain=chain, to=to)
     except ValueError as e:

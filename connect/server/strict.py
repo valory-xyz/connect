@@ -80,6 +80,8 @@ def unknown_parameters_message(
 
 
 UNKNOWN_PARAMETER_RULE = "unknown-parameter"
+# set on an unknown-parameter error whose refusal `on_refusal` already recorded
+AUDITED = "audited"
 
 OnRefusal = t.Callable[[str], None]
 
@@ -112,7 +114,9 @@ def _check_known(
             if on_refusal is not None:
                 on_refusal(message)
             # typed, so the HTTP audit finds its own refusals by type, not text
-            raise PydanticCustomError(UNKNOWN_PARAMETER_RULE, message)
+            raise PydanticCustomError(
+                UNKNOWN_PARAMETER_RULE, message, {AUDITED: on_refusal is not None}
+            )
     return data
 
 
@@ -179,6 +183,13 @@ def unknown_parameter_errors(
 ) -> list[t.Mapping[str, t.Any]]:
     """Return the validation errors that are unknown-parameter refusals."""
     return [e for e in errors if e.get("type") == UNKNOWN_PARAMETER_RULE]
+
+
+def already_audited(errors: t.Iterable[t.Mapping[str, t.Any]]) -> bool:
+    """Whether a refusal among `errors` was recorded where it was refused."""
+    return any(
+        (e.get("ctx") or {}).get(AUDITED) for e in unknown_parameter_errors(errors)
+    )
 
 
 def audit_unknown_parameters(

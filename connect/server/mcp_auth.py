@@ -148,8 +148,9 @@ class AuthMiddleware:
             # authorized as the tool will read them: an unread extra is
             # not something the cap may count
             arguments = self._check(name, arguments)
-            if self._grants.authorize(token, name, arguments):
-                replays.add((name, str(arguments["request_id"])))
+            spared = self._grants.authorize(token, name, arguments)
+            if spared is not None:
+                replays.add((name, spared))
         except ToolError as e:
             if not isinstance(e, AuditedRefusal):  # else recorded where refused
                 self._refuse(INPUT_REFUSED_RULE, str(e), tool=name)

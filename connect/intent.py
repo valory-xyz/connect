@@ -20,7 +20,7 @@
 """The intent gate: simulate a send at head and check it against its intent.
 
 The rules, what the asset diff is read from and what it cannot see are in
-the README, "Intent gate"; `Rule` is the full list of rule names.
+the README, "Intent gate"; `texts.GateRule` is the full list of rule names.
 """
 
 import re
@@ -32,6 +32,7 @@ from connect.safe import ZERO_ADDRESS, calldata_hex
 from connect.texts import (
     AMOUNT_INEXACT,
     GATE_PROBLEM,
+    GateRule,
     NOT_SENT_SUFFIX,
     bounded,
     gate_overspend,
@@ -79,20 +80,7 @@ EIP7702_DELEGATION_LENGTH = 23
 # native ERC-20 faces (Celo's CELO): their Transfer logs are native moves
 NATIVE_ERC20_FACES = frozenset(_FACES.values())
 
-Rule = t.Literal[
-    "reverts",
-    "bad-intent",
-    "overspend",
-    "receive-min",
-    "undeclared-recipient",
-    "undeclared-approval",
-    "simulation-unavailable",
-    "token-cap-positions",
-    "approve-hash",
-    "bad-exec-transaction",
-    "bad-calldata",
-]
-RULES: tuple[str, ...] = t.get_args(Rule)
+RULES: tuple[str, ...] = t.get_args(GateRule)
 
 
 class IntentApproval(t.TypedDict):
@@ -136,7 +124,7 @@ AgentIntent = dict | Capped | None
 class Problem(t.TypedDict):
     """One rule a simulated transaction broke."""
 
-    rule: Rule
+    rule: GateRule
     detail: str
 
 

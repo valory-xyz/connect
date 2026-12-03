@@ -24,6 +24,7 @@ import re
 import typing as t
 
 import pytest
+from pydantic import ValidationError
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
@@ -36,7 +37,10 @@ from connect.input_errors import ADDRESS_ARGUMENTS, HEX_ARGUMENTS
 from connect.intent import parse_intent
 from connect.mech import MechService
 from connect.server.strict import (
+    StrictBody,
+    already_audited,
     audit_unknown_parameters,
+    strict_arg_model,
     unknown_parameters_message,
 )
 from connect.signer import Signer
@@ -117,6 +121,23 @@ def test_message_falls_back_to_the_closest_name_or_none() -> None:
         "unknown parameter 'zzz'; this call takes value"
     )
     assert unknown_parameters_message({"value"}, {"value"}) is None
+
+
+def test_only_a_refusal_recorded_where_refused_reads_as_audited() -> None:
+    """The mount skips its own audit only for a refusal the strict model recorded."""
+
+    class Body(StrictBody):
+        """An HTTP body: refused by name, recorded by nobody."""
+
+        value: int = 0
+
+    recorded: list[str] = []
+    tool_model = strict_arg_model(Body, recorded.append, {"value"})
+    for model, audited in ((Body, False), (tool_model, True)):
+        with pytest.raises(ValidationError) as refused:
+            model.model_validate({"valeu": 1})
+        assert already_audited(refused.value.errors()) is audited
+    assert len(recorded) == 1
 
 
 def test_message_cuts_each_name_and_counts_past_the_limit() -> None:

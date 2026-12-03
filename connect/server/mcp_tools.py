@@ -61,9 +61,9 @@ from connect.server.auth import (
 from connect.server.receipts import settled, settlement
 from connect.server.strict import (
     AuditedRefusal,
+    already_audited,
     argument_names,
     make_tools_strict,
-    unknown_parameter_errors,
 )
 from connect.settings import SettingsStore
 from connect.signer import Signer, SignerError
@@ -275,8 +275,7 @@ class ConnectMCP(FastMCP):
         except InputError as e:
             raise ToolError(str(e)) from e
         except ValidationError as e:
-            audited = bool(unknown_parameter_errors(e.errors()))
-            refusal = AuditedRefusal if audited else ToolError
+            refusal = AuditedRefusal if already_audited(e.errors()) else ToolError
             raise refusal(
                 INVALID_REQUEST(type(e).__name__, argument_problems(e))
             ) from e

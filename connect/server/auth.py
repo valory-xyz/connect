@@ -417,11 +417,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         arguments: t.Mapping[str, t.Any],
         *,
         draw: bool = True,
-    ) -> bool:
-        """Refuse what `token` may not do; return whether a retry's draw was spared.
-
-        The rules are the README's ("Scoped tokens"); `draw=False` is a dry run.
-        """
+    ) -> str | None:
+        """Refuse what `token` may not do; return the request id a retry's draw spared."""
         grant = self._live(token)
         scope = ACTION_SCOPES.get(action)
         if scope is None or scope not in grant.scopes:
@@ -442,7 +439,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
             return self._check_value(
                 _key(token), grant, action=action, arguments=arguments, draw=draw
             )
-        return False
+        return None
 
     def intent_for(
         self, token: str | None, intent: dict | None
@@ -543,8 +540,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         action: str,
         arguments: t.Mapping[str, t.Any],
         draw: bool,
-    ) -> bool:
-        """Hold a send to the caps; return whether a retry's draw was relieved."""
+    ) -> str | None:
+        """Hold a send to the caps; return the request id whose draw was relieved."""
         declared, approvals = _declared(  # refuses malformed first
             arguments, strict_parameters=self._strict_parameters
         )
@@ -601,14 +598,14 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                             f"{amount} (spend and approvals)",
                         )
             if not draw:
-                return bool(paid)
+                return _spared(id_key, paid)
             for holder, _ in capped:
                 spent = self._spent.setdefault(holder, {})
                 for asset, amount in owed.items():
                     spent[asset] = spent.get(asset, 0) + amount
             if id_key is not None and capped:
                 self._remember(id_key, paid, drawn)
-        return bool(paid)
+        return _spared(id_key, paid)
 
     def _remember(
         self, key: tuple[str, str, str], paid: dict[str, int], drawn: dict[str, int]
@@ -778,6 +775,11 @@ def require_local_origin(request: Request) -> None:
         )
 
 
+def _spared(id_key: tuple[str, str, str] | None, paid: dict[str, int]) -> str | None:
+    """Return the request id a retry's draw was spared on, or None."""
+    return id_key[2] if id_key is not None and paid else None
+
+
 def authorize_route(
     request: Request, activity: ActivityLog, action: str, arguments: dict
 ) -> bool:
@@ -789,9 +791,10 @@ def authorize_route(
     """
     grants: GrantStore = request.app.state.grants
     try:
-        return grants.authorize(getattr(request.state, AUTH_TOKEN), action, arguments)
+        spared = grants.authorize(getattr(request.state, AUTH_TOKEN), action, arguments)
     except GrantRefused as e:
         raise refused_route(request, activity, e) from e
+    return spared is not None
 
 
 def refused_route(
