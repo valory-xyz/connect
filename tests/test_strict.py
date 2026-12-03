@@ -197,10 +197,15 @@ async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
 
 
 @pytest.mark.parametrize("action_id", ["a", "a" * MAX_ACTION_ID_CHARS])
-def test_an_action_id_at_either_limit_is_taken_on_every_surface(
-    action_id: str,
+async def test_an_action_id_at_either_limit_is_taken_on_every_surface(
+    mcp: FastMCP, fake_w3: FakeW3, action_id: str
 ) -> None:
     """The shortest and the longest id both pass, wherever an id is given."""
+    await mcp.call_tool(
+        "safe_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
+    )
+    assert len(fake_w3.eth.sent) == 1
     report = {"title": "Bought a Stock Token", "fields": [], "action_id": action_id}
     assert FeedEventReport.model_validate(report).action_id == action_id
     send = {"chain": "c", "target": RECIPIENT, "action_id": action_id}
