@@ -2227,27 +2227,30 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
 
 
 class _BalanceW3(_ReceiptW3):
-    """Answers the safe's USDG balance from a queue: one read before, one after."""
+    """Answers the safe's USDG balance: the first until `signer` sends, then the second."""
 
     def __init__(self, balances: list[t.Optional[int]]) -> None:
-        """Answer balanceOf with these, in order; None fails the read."""
+        """Answer balanceOf with these, before and after the trade; None fails the read."""
         super().__init__()
         self.balances = balances
+        self.signer: t.Optional[_FakeSigner] = None  # whose send moves the balance
 
     def call(self, tx: dict) -> bytes:
-        """Answer a USDG balanceOf with the next balance; anything else as before."""
+        """Answer a USDG balanceOf as the chain stands; anything else as before."""
         if bytes(tx["data"])[:4] == evm.SEL_BALANCE_OF and tx["to"] == USDG:
-            balance = self.balances.pop(0)
+            assert self.signer is not None
+            balance = self.balances[1 if self.signer.sent else 0]
             if balance is None:
                 raise ConnectionError("rpc down")
             return balance.to_bytes(32, "big")
         return super().call(tx)
 
 
-def _sell_card(traded: dict, monkeypatch: pytest.MonkeyPatch, w3: _ReceiptW3) -> dict:
+def _sell_card(traded: dict, monkeypatch: pytest.MonkeyPatch, w3: _BalanceW3) -> dict:
     """Sell 5 NVDA quoted at 1,249.50 USDG and return the one card it reports."""
     traded["quoted"] = int(5 * 249.9 * 10**6)
     signer = _FakeSigner()
+    w3.signer = signer
     monkeypatch.setattr(evm, "connect", lambda _chain: (w3, signer))
     monkeypatch.setattr(
         swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
@@ -2289,9 +2292,9 @@ def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
     """A failed read after the send can't fail the trade: USDG's decimals come first."""
     traded["quoted"] = int(5 * 249.9 * 10**6)
     signer = _FakeSigner()
-    monkeypatch.setattr(
-        evm, "connect", lambda _chain: (_BalanceW3([100 * 10**6, None]), signer)
-    )
+    w3 = _BalanceW3([100 * 10**6, None])
+    w3.signer = signer
+    monkeypatch.setattr(evm, "connect", lambda _chain: (w3, signer))
 
     def decimals(_w3: t.Any, token: str) -> int:
         if signer.sent:
