@@ -7395,7 +7395,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         assert patched_mech.calls[-1]["nonce_mode"] == MECH_NONCE_MODE_EXPLICIT
@@ -7807,12 +7807,24 @@ class TestMech:
         assert done["delivery_results"] == {"ab": {"a": 1}}
         assert "pending_request_ids" not in done
         patched_mech.contract.nonce += 1
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        send = patched_mech.send_request
+
+        async def slow_send(**kwargs: object) -> dict:
+            offset[0] += 31.0  # the send spends the whole budget
+            return await send(**kwargs)
+
+        monkeypatch.setattr(patched_mech, "send_request", slow_send)
         short = mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=0.5,
+            timeout=30,
             top_up_budget=None,
         )
         assert short["pending_request_ids"] == ["ab"]  # no time left to resume
@@ -8827,6 +8839,14 @@ class TestMech:
             "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
         )
         monkeypatch.setattr(mech_nonces_module, "POLL_SECONDS", 0.01, raising=True)
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        exclusive = nonces.exclusive
+
+        def brief(*args: t.Any, timeout: float, **kwargs: t.Any) -> t.Any:
+            # a short lock wait, so the request's own budget is not what runs out
+            return exclusive(*args, timeout=0.05, **kwargs)
+
+        monkeypatch.setattr(nonces, "exclusive", brief)
         with pytest.raises(MechError, match="rule 'mech-in-flight'"):
             mech_service.request(
                 "q",
@@ -8834,7 +8854,7 @@ class TestMech:
                 chain="testchain",
                 priority_mech=OTHER,
                 legacy_on_chain=True,
-                timeout=1,
+                timeout=30,
                 top_up_budget=None,
             )
         patched_mech.contract.nonce += 1  # the off-chain one settled
@@ -9050,7 +9070,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,  # the wait runs out before the delivery arrives
+            timeout=30,  # _watch answers nothing: the wait ends with no delivery
             top_up_budget=None,
         )
         assert out["pending_request_ids"] == ["ab"]
@@ -9113,12 +9133,16 @@ class TestMech:
         ) -> None:
             """Free the slot, then let the next request take the freed nonce."""
             free(chain, sender, slots)
+            # the read's watch is done: the next request's own wait sees nothing
+            monkeypatch.setattr(
+                mech_module.MechService, "_watch", staticmethod(nothing)
+            )
             mech_service.request(
                 "q",
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                timeout=1,  # its own delivery is read later
+                timeout=30,  # its own delivery is read later
                 top_up_budget=None,
             )
 
@@ -9147,7 +9171,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         monkeypatch.setattr(mech_module.MechService, "_watch", staticmethod(late))
@@ -9191,7 +9215,7 @@ class TestMech:
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                timeout=1,
+                timeout=30,
                 top_up_budget=None,
             )
             return report(chain)
@@ -9208,7 +9232,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         monkeypatch.setattr(mech_module.MechService, "_watch", staticmethod(late))
