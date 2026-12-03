@@ -74,7 +74,11 @@ from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
 from connect.mech_types import (
+    DEFAULT_DELIVERY_TIMEOUT,
+    DEFAULT_RESULT_TIMEOUT,
     ExplicitSend,
+    MAX_DELIVERY_TIMEOUT,
+    MIN_DELIVERY_WAIT,
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
@@ -88,6 +92,7 @@ from connect.mech_types import (
     RequestPlan,
     SPEND_UNCERTAIN,
     check_chat_prompt,
+    clamp_timeout,
     delivery_outcomes,
     lost_answer,
     merge_outcomes,
@@ -107,31 +112,11 @@ from connect.signer_errors import cause_of
 logger = logging.getLogger("agent")
 
 DEFAULT_MECH_CHAIN = "gnosis"
-DEFAULT_DELIVERY_TIMEOUT = 300.0
-# A tool call must not pin its worker forever, and waiting longer than the mech
-# itself was given cannot help: mech-client writes responseTimeout=300 into the
-# request, so past that the mech is out of time by the request's own terms.
-# 900s matches mech-client's own delivery-watcher default and leaves room past
-# responseTimeout for settlement and log indexing.
-MAX_DELIVERY_TIMEOUT = 900.0
-# mech_result resumes a wait rather than starting one, so it polls briefly by
-# default: the caller decides when to give up, and a long block here buys
-# nothing a second call would not.
-DEFAULT_RESULT_TIMEOUT = 30.0
 # how long an off-chain send waits for a delivery under the nonce lock;
 # positive, since mech-client reads 0 as its 300 s default
 ACK_WAIT_SECONDS = 1.0
 DEFAULT_MECH_PAGE_SIZE = 20
 MAX_MECH_PAGE_SIZE = 100
-
-
-# by default, nothing is paid once the reads have used up the whole timeout
-MIN_DELIVERY_WAIT = 0.0
-
-
-def _clamp_timeout(timeout: float) -> float:
-    """Clamp a caller-supplied wait to [1, MAX_DELIVERY_TIMEOUT] seconds."""
-    return min(max(float(timeout), 1.0), MAX_DELIVERY_TIMEOUT)
 
 
 class MechService:  # pylint: disable=too-many-instance-attributes
@@ -355,7 +340,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         check_chat_prompt(  # before anything is reserved, deposited or signed
             prompt, tool, activity=self._activity, chain=chain, request_id=request_id
         )
-        timeout = _clamp_timeout(timeout)
+        timeout = clamp_timeout(timeout)
         planned: RequestPlan | None = None
 
         def attempt() -> dict:
@@ -379,13 +364,12 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             if left < min_wait:
                 self._blocked(plan.chain, tool, "no-time-left", f"{left:.1f}s left")
                 raise MechNoTimeLeft(
-                    f"only {max(left, 0.0):.1f}s of the {timeout:.0f}s timeout left "
-                    "to wait for an answer; nothing was sent"
+                    f"only {max(left, 0.0):.1f}s left; nothing was sent"
                 )
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
             return self._dispatch(
-                plan, prompt, timeout=_clamp_timeout(left), request_id=request_id
+                plan, prompt, timeout=clamp_timeout(left), request_id=request_id
             )
 
         if request_id is None:
@@ -923,7 +907,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         need the flow, the chain and the request's own block to look in the
         right place, and none of that survives a restart.
         """
-        timeout = _clamp_timeout(timeout)
+        timeout = clamp_timeout(timeout)
         key = request_key(request_id)
         with self._lock:
             pending = self._pending.get(key)

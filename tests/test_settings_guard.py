@@ -7248,7 +7248,7 @@ class TestMech:
                 chain="testchain",
                 legacy_on_chain=True,
                 timeout=100,
-                **({"min_wait": min_wait} if min_wait else {}),
+                min_wait=min_wait,
                 priority_mech=OTHER,
                 top_up_budget=None,
             )

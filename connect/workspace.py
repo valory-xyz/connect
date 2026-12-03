@@ -83,7 +83,7 @@ CODEX_CONFIG_FILE = Path(".codex") / "config.toml"
 # 5-minute idle window. This one field raises all three, for our server alone —
 # a mech request already paid for on-chain must not be abandoned mid-flight.
 #
-# The budget is TWICE mech.MAX_DELIVERY_TIMEOUT plus margin, because
+# The budget is TWICE mech_types.MAX_DELIVERY_TIMEOUT plus margin, because
 # mech-client's on-chain watcher spends that timeout twice in sequence: it
 # waits for the marketplace to name a delivering mech, then restarts its clock
 # to scan that mech's logs. A budget covering only one pass would abort inside

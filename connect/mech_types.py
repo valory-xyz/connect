@@ -59,6 +59,25 @@ from connect.signer_errors import (
 
 logger = logging.getLogger("agent")
 
+DEFAULT_DELIVERY_TIMEOUT = 300.0
+# A tool call must not pin its worker forever, and waiting longer than the mech
+# itself was given cannot help: mech-client writes responseTimeout=300 into the
+# request, so past that the mech is out of time by the request's own terms.
+# 900s matches mech-client's own delivery-watcher default and leaves room past
+# responseTimeout for settlement and log indexing.
+MAX_DELIVERY_TIMEOUT = 900.0
+# mech_result resumes a wait rather than starting one, so it polls briefly by
+# default: the caller decides when to give up, and a long block here buys
+# nothing a second call would not.
+DEFAULT_RESULT_TIMEOUT = 30.0
+# by default, nothing is paid once the reads have used up the whole timeout
+MIN_DELIVERY_WAIT = 0.0
+
+
+def clamp_timeout(timeout: float) -> float:
+    """Clamp a caller-supplied wait to [1, MAX_DELIVERY_TIMEOUT] seconds."""
+    return min(max(float(timeout), 1.0), MAX_DELIVERY_TIMEOUT)
+
 
 # what one request armed, each entry withdrawing one grant (MechAllowances.revoke)
 Armed = list[t.Callable[[], None]]

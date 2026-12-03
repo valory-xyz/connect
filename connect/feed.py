@@ -45,7 +45,9 @@ TradeTitle = t.Literal[
     "Sold a Stock Token",
 ]
 # every card the feed writes; a failed one takes its FAILED_TITLES form
-FeedTitle = t.Literal[TradeTitle, "Sent funds", "Off-chain request", "Changed a setting"]
+FeedTitle = t.Literal[
+    TradeTitle, "Sent funds", "Off-chain request", "Changed a setting"
+]
 TITLE_OPENED: FeedTitle = "Opened a position"
 TITLE_CLOSED: FeedTitle = "Closed a position"
 TITLE_REDEEMED: FeedTitle = "Redeemed a position"
