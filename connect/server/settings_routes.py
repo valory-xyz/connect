@@ -39,7 +39,7 @@ from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
 
-from connect.activity import HARNESS_CHANGED_KIND
+from connect.activity import HARNESS_CHANGED_KIND, SETTINGS_CHANGED_KIND
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
 from connect.pearl_actions import (
@@ -205,7 +205,7 @@ def _patch_store(state: PearlState, body: SettingsPatch) -> None:
     # values is a no-op, and an audit trail claiming guardrail changes that
     # never happened is worse than no entry at all
     if settings.protected != previous.protected:
-        state.activity.record("settings_changed", mode=settings.protected.mode)
+        state.activity.record(SETTINGS_CHANGED_KIND, mode=settings.protected.mode)
         logger.info("settings updated: mode=%s", settings.protected.mode)
     if settings.harness != previous.harness:
         state.activity.record(HARNESS_CHANGED_KIND, harness=settings.harness)

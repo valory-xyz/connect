@@ -45,6 +45,7 @@ ACTIVITY_GOAL_KEY = "activity_goal"
 MINUTES_CHANGED_KIND = "minutes_per_run_changed"
 MINUTES_RESTORED_KIND = "minutes_per_run_restored"
 HARNESS_CHANGED_KIND = "harness_changed"
+SETTINGS_CHANGED_KIND = "settings_changed"
 # who changed minutes per run, as the audit names it
 CHANGED_BY_PEARL = "pearl"
 TRANSACTION_KIND = "transaction"
