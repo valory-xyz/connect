@@ -279,8 +279,9 @@ answers `200 {message, reply}` (both feed lines, also written to the feed),
 top-up failed and its cause names a balance shortfall (`MechTopUpShortfall`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
-after a confirmed action the 503 says the action was done, or for a hand-off
-that opened nothing that nothing was opened, and carries its `launch`, and after a decline it says the proposal was cancelled; a confirmed
+after a confirmed action the 503 says the action was done (or, for a hand-off
+that opened nothing, that nothing was opened) and carries its `launch`; after a
+decline it says the proposal was cancelled; a confirmed
 action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
 with `launch: null`, so Pearl never offers a resend that would be a new paid
 question),
@@ -309,7 +310,8 @@ cannot be sent there.
 The chat's context is this instance only: chain, coding tool, minutes per
 run, the Transactions figure, wallet holdings (amounts, never a USD value),
 recent cards and recent sessions, transactions and session mech requests (no
-amounts); a feed or log it cannot read is given as unavailable, never as
+amounts); a feed, log or wallet it cannot read, or wallet balances too old to
+be current (`WALLET_MAX_AGE_SECONDS`), is given as unavailable, never as
 empty. It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in; an action the server cannot use
