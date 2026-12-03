@@ -48,28 +48,30 @@ logger = logging.getLogger("agent")
 ReceiptStatus = t.Literal["mined", "reverted", "pending"]
 
 
-class Settled(TypedDict):
-    """A sent transaction's hash and how it settled."""
+class Unwaited(TypedDict):
+    """A sent transaction whose receipt the caller did not wait for."""
 
     tx_hash: str
-    status: NotRequired[ReceiptStatus]
-    receipt: NotRequired[dict]
-    receipt_error: NotRequired[str]
 
 
 class Pending(TypedDict):
-    """One receipt read: not mined yet."""
+    """Not mined yet; `receipt_error` when its receipt could not be read."""
 
     tx_hash: str
     status: t.Literal["pending"]
+    receipt_error: NotRequired[str]
 
 
 class Receipted(TypedDict):
-    """One receipt read: mined, or reverted, with its receipt."""
+    """Mined, or reverted, with its receipt."""
 
     tx_hash: str
     status: t.Literal["mined", "reverted"]
     receipt: dict
+
+
+# a sent transaction's hash and how it settled
+Settled = Unwaited | Pending | Receipted
 
 
 class Unread(str):
@@ -160,7 +162,7 @@ def wait_mined(w3: Web3, tx_hash: str) -> None:
         raise RuntimeError("the transaction reverted")
 
 
-def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Settled:
+def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> Receipted:
     """Return a settled receipt with `mined`/`reverted` lifted to a top-level status."""
     info = _receipt_to_dict(receipt)
     return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
