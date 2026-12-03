@@ -281,9 +281,13 @@ after a confirmed action the 503 says the action was done and carries its
 action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
 with `launch: null`, so Pearl never offers a resend that would be a new paid
 question),
-and `502`, or `504` past `CHAT_TIMEOUT_SECONDS`, or when the turn's `CHAT_TURN_SECONDS`
-(counted from the turn's start, the mech's reads included) end with the request still pending, on any other failure, always in
-fixed words
+`502` when a mech failure proves nothing was paid (`MechNotSent`,
+`MechRefused`, the refusals before payment included), when the delivered
+answer has no usable reply, or when the chain has no chat mech, and `504` past
+`CHAT_TIMEOUT_SECONDS`, when the turn has less than `MIN_MECH_SECONDS` of its
+`CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then),
+or on any other mech failure, which may have paid (a lost answer, a deposit or
+send that may have landed, an answer still pending), always in fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past
 `CHAT_TIMEOUT_SECONDS` the work runs on and the chat stays busy (409) until it ends; a paid
 request keeps its watch, a confirmed action completes, and how it ended is
@@ -305,9 +309,7 @@ empty. It never acts on its
 own. The model may propose one of two actions: a new minutes per run, or
 opening a session with a request typed in; an action the server cannot use
 is dropped, and the reply says there is nothing to confirm
-(`chat.NOT_PROPOSED`); a failure answers as not answered only when it
-proves nothing was paid (`MechNotSent`, `MechRefused`), and any other
-(a lost answer, a deposit or send that may have landed) as a timeout. The server holds the proposal and
+(`chat.NOT_PROPOSED`); its failures answer as the status contract above says. The server holds the proposal and
 asks the user to confirm (any other message drops it, even one left
 unanswered); a short "yes" (or "no") is recognised by the
 server without the model, and only then is the action carried out (a "yes"
