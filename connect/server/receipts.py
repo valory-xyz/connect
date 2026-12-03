@@ -48,12 +48,14 @@ logger = logging.getLogger("agent")
 ReceiptStatus = t.Literal["mined", "reverted", "pending"]
 
 
+@t.final  # so mypy narrows a Settled on its keys
 class Unwaited(TypedDict):
     """A sent transaction whose receipt the caller did not wait for."""
 
     tx_hash: str
 
 
+@t.final
 class Pending(TypedDict):
     """Not mined yet; `receipt_error` when its receipt could not be read."""
 
@@ -62,6 +64,7 @@ class Pending(TypedDict):
     receipt_error: NotRequired[str]
 
 
+@t.final
 class Receipted(TypedDict):
     """Mined, or reverted, with its receipt."""
 

@@ -238,7 +238,7 @@ class FeedCards:
                 chain,
                 lambda: self._fields(chain, transfer),
                 result["tx_hash"],
-                t.cast(ReceiptStatus | None, result.get("status")),
+                result["status"] if "status" in result else None,
             )
         except RuntimeError:  # closed while the send went out: the send still stands
             logger.warning(
