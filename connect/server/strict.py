@@ -91,12 +91,7 @@ def _check_known(
     on_refusal: OnRefusal | None = None,
     listed: t.Collection[str] | None = None,
 ) -> t.Any:
-    """Before-validator body: refuse a mapping that carries unknown keys.
-
-    `listed` is what this position publishes (every field when None); a field
-    it does not list counts as unknown, unless it is kept out of the schema on
-    purpose (`SkipJsonSchema`), which is taken but never named.
-    """
+    """Refuse keys `listed` lacks (None: every field), except `SkipJsonSchema` ones."""
     if isinstance(data, dict):
         names = {field.alias or name: field for name, field in cls.model_fields.items()}
         skipped = {

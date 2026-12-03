@@ -952,10 +952,17 @@ async def test_the_test_interface_takes_an_amount_as_the_reference_does(
 
 
 async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
+    make_mcp: t.Callable[..., FastMCP], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With exact_json_ints off, an intent's spend past 2^53 is read as sent."""
-    content = await make_mcp(TEST_INTERFACE).call_tool(
+    """With exact_json_ints off, an intent's spend past 2^53 reaches the gate exactly."""
+    seen: list[t.Any] = []
+
+    def simulate(*_args: t.Any, **kwargs: t.Any) -> dict:
+        seen.append(kwargs["intent"])
+        return {}
+
+    monkeypatch.setattr(Signer, "simulate", simulate)
+    await make_mcp(TEST_INTERFACE).call_tool(
         "simulate_transaction",
         {
             "chain": "testchain",
@@ -963,8 +970,27 @@ async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
             "intent": {"spend": {"native": 10**18 + 1}},
         },
     )
-    assert "problems" in json.loads(content[0].text)  # type: ignore[index]
-    assert not fake_w3.eth.sent
+    ((intent,),) = seen
+    assert intent["spend"] == {"native": str(10**18 + 1)}
+
+
+@pytest.mark.parametrize("approvals", [5, True, "x"])
+async def test_a_malformed_approvals_list_is_an_invalid_request_in_pearl(
+    mcp: FastMCP, approvals: t.Any
+) -> None:
+    """exact_json_ints reads the intent before the model; a bad shape is still the model's."""
+    with pytest.raises(ToolError) as refused:
+        await mcp.call_tool(
+            "simulate_transaction",
+            {
+                "chain": "testchain",
+                "target": RECIPIENT,
+                "intent": {"approvals": approvals},
+            },
+        )
+    assert str(refused.value).startswith(
+        "invalid request: ValidationError: intent.approvals"
+    )
 
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
@@ -1253,6 +1279,20 @@ def test_an_ignored_argument_is_logged_once_per_call_over_the_transport(
     assert lines == [
         "ignored ['via_safe'] on simulate_transaction: not read in this position"
     ]
+
+
+async def test_to_as_target_is_read_not_logged_as_ignored(
+    make_mcp: t.Callable[..., FastMCP],
+    fake_w3: FakeW3,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The safe-call tools read `to` as `target`, so it is never reported ignored."""
+    with caplog.at_level("WARNING", logger="agent"):
+        await make_mcp(TEST_INTERFACE).call_tool(
+            "safe_transaction", {"chain": "testchain", "to": RECIPIENT}
+        )
+    assert len(fake_w3.eth.sent) == 1
+    assert "ignored" not in caplog.text
 
 
 async def test_an_unknown_argument_is_logged_by_name_when_ignored(

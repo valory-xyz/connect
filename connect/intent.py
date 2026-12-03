@@ -27,9 +27,10 @@ import re
 import typing as t
 
 from connect.chains import NATIVE_ERC20_FACES as _FACES
-from connect.input_errors import is_exact_float
+from connect.input_errors import InputError, MAX_EXACT_JSON_INT, is_exact_float
 from connect.safe import ZERO_ADDRESS, calldata_hex
 from connect.texts import (
+    AMOUNT_INEXACT,
     GATE_PROBLEM,
     NOT_SENT_SUFFIX,
     gate_overspend,
@@ -41,7 +42,6 @@ from connect.texts import (
 TokenKey = str  # an ERC-20 address, lower-case, or "native"
 NATIVE = "native"
 MAX_UINT256 = 2**256 - 1
-# an amount string: ASCII decimal digits, or 0x and ASCII hex digits
 _DECIMAL_AMOUNT = re.compile(r"[0-9]+", re.ASCII)
 _HEX_AMOUNT = re.compile(r"0x[0-9a-fA-F]+", re.ASCII)
 # traceTransfers reports native value as Transfer logs from this address
@@ -738,15 +738,7 @@ def _address(value: t.Any) -> str:
 
 
 def parse_amount(value: t.Any) -> int:
-    """Parse an amount in base units as the reference does: 0 to 2^256 - 1.
-
-    An int, a decimal or 0x-hex string of ASCII digits, or a whole float of at
-    most 2^53 (a fractional one is refused, not truncated: 0.9 must not become
-    a minimum of 0); None and "" are 0, and a bool is refused.
-
-    :raises TypeError: not a whole number. :raises ValueError: negative, past
-        2^256 - 1, or a string that is not a number.
-    """
+    """Parse an amount in base units as the reference does: 0 to 2^256 - 1."""
     if value is None or value == "":
         return 0
     if isinstance(value, bool) or (
@@ -766,6 +758,32 @@ def parse_amount(value: t.Any) -> int:
     if parsed > MAX_UINT256:
         raise ValueError("an amount must be at most 2^256 - 1")
     return parsed
+
+
+def check_exact_json_ints(arguments: t.Mapping[str, t.Any]) -> None:
+    """Refuse a JSON integer past 2^53 - 1 in `value` or the intent, as inexact."""
+    for amount in _call_amounts(arguments):
+        if (
+            isinstance(amount, int)
+            and not isinstance(amount, bool)
+            and amount > MAX_EXACT_JSON_INT
+        ):
+            raise InputError(AMOUNT_INEXACT(amount))
+
+
+def _call_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
+    """Yield `value` and every amount the intent names, whatever shape it was sent in."""
+    yield arguments.get("value")
+    raw = arguments.get("intent")
+    if not isinstance(raw, dict):
+        return
+    for key in ("spend", "receive_min"):
+        if isinstance(raw.get(key), dict):
+            yield from raw[key].values()
+    approvals = raw.get("approvals")
+    for approval in approvals if isinstance(approvals, list) else []:
+        if isinstance(approval, dict):
+            yield approval.get("amount")
 
 
 def balance_key(key: t.Any) -> TokenKey:

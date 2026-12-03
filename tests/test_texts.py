@@ -272,6 +272,13 @@ CONNECT_OWN = [
         "decimal or 0x-hex string",
     ),
     (texts.VALUE_REFUSED, "value must be a non-negative amount in wei"),
+    (
+        texts.TRANSACTION_STATUS_DESCRIPTION,
+        "Settlement of a transaction hash you already hold: success (mined, with "
+        "its block), reverted, pending (sent but not yet mined) or not_found "
+        "(which, right after a send, may mean the node has not seen it yet: do "
+        "not resend).",
+    ),
     (texts.BODY_TOO_DEEP, "parse error: the request nests too deeply"),
     (texts.CHAIN_REQUIRED, "chain is required: this instance runs on no single chain"),
     (

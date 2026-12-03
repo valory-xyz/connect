@@ -824,10 +824,7 @@ class TestAuth:
     def test_safe_transaction_malformed_input_is_refused_not_500(
         self, client: TestClient, fake_w3: FakeW3
     ) -> None:
-        """A bad target is a compose-time 400; a value past 2^256 - 1, the amount rule's 403.
-
-        Neither may leak out as an unhandled 500.
-        """
+        """A bad target is a compose-time 400; a value past 2^256 - 1, the amount rule's 403."""
         bad_target = client.post(
             "/safe-transaction",
             json={"chain": "testchain", "target": "0x1234"},

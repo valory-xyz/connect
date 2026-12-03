@@ -94,34 +94,3 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
 def is_exact_float(value: float) -> bool:
     """Whether a float is a whole number the reference takes as an amount."""
     return value.is_integer() and value <= MAX_EXACT_FLOAT
-
-
-def check_exact_json_ints(arguments: t.Mapping[str, t.Any]) -> None:
-    """Refuse a JSON integer past 2^53 - 1 that a call spends or bounds its intent by.
-
-    `arguments` as the tool reads them, a JSON-string intent decoded. A cap
-    (`max_payment`) is never spent, so it takes an integer of any size.
-
-    :raises InputError: the first such integer, as an inexact amount.
-    """
-    for amount in _spent_amounts(arguments):
-        if (
-            isinstance(amount, int)
-            and not isinstance(amount, bool)
-            and amount > MAX_EXACT_JSON_INT
-        ):
-            raise InputError(AMOUNT_INEXACT(amount))
-
-
-def _spent_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
-    """Yield `value` and every amount of the call's intent, whatever its shape."""
-    yield arguments.get("value")
-    intent = arguments.get("intent")
-    if not isinstance(intent, dict):
-        return
-    for key in ("spend", "receive_min"):
-        if isinstance(intent.get(key), dict):
-            yield from intent[key].values()
-    for approval in intent.get("approvals") or []:
-        if isinstance(approval, dict):
-            yield approval.get("amount")

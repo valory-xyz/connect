@@ -44,11 +44,9 @@ class Switches:
     rest_signing_routes: bool = True
     # the native top-up from the safe to the agent EOA at startup
     agent_topup_at_boot: bool = True
-    # preflight_transaction's `via_safe: false` asks about the EOA's send;
-    # off, it is ignored and every preflight answers about the safe's call
+    # preflight_transaction's `via_safe: false` asks about the EOA's send
     eoa_preflight: bool = True
-    # refuse a JSON integer past 2^53 - 1 that a call spends, which a client
-    # may have rounded, as an inexact amount; off, it is taken as sent
+    # refuse a JSON integer past 2^53 - 1 in `value` or the intent, as inexact
     exact_json_ints: bool = True
 
     @property

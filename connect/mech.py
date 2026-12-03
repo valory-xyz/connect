@@ -987,10 +987,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
     def _priced_mech(
         self, service: MarketplaceService, chain: str, priority_mech: str | None
     ) -> PricedMech:
-        """Resolve the mech to pay and its price; unnamed, the most active one.
-
-        Chosen here, not in mech-client's send, so the cap binds the mech paid.
-        """
+        """Resolve the mech to pay and its price here, so the cap binds the mech paid."""
         if priority_mech is None:
             listing = self._list_mechs(chain, limit=1, offset=0)
             if not listing["mechs"]:

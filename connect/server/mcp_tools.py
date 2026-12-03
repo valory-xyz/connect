@@ -45,13 +45,8 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
-from connect.input_errors import (
-    InputError,
-    check_arguments,
-    check_exact_json_ints,
-    checked_hex,
-)
-from connect.intent import AgentIntent, parse_amount
+from connect.input_errors import InputError, check_arguments, checked_hex
+from connect.intent import AgentIntent, check_exact_json_ints, parse_amount
 from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
@@ -94,11 +89,7 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
 
 def _read_as_amount(refusal: str) -> t.Callable[[t.Any], str]:
-    """Return a validator reading a base-unit amount as `intent.parse_amount` does.
-
-    It answers the amount as a string, and anything else as `refusal`, which
-    names the rule, `bad-value`, never the value sent.
-    """
+    """Return a validator reading an amount as `intent.parse_amount` does, else `refusal`."""
 
     def read(value: t.Any) -> str:
         try:
@@ -117,8 +108,7 @@ Amount = t.Annotated[
     Field(description=WEI_DESCRIPTION),
 ]
 
-# a base-unit cap on the tool surface: never spent, so the `exact_json_ints`
-# switch leaves it alone
+# a base-unit cap on the tool surface, which `exact_json_ints` leaves alone
 Cap = t.Annotated[
     str,
     BeforeValidator(_read_as_amount(CAP_REFUSED)),
@@ -232,14 +222,7 @@ class ConnectMCP(FastMCP):
         return frozenset(tool.name for tool in self._tool_manager.list_tools())
 
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
-        """Refuse a registered tool's malformed arguments; return them aliased.
-
-        The one input check, which the MCP mount runs before authorizing, so a
-        refused call never draws on a budget and reads the same over the
-        transport as in process.
-
-        :raises ToolError: the refusal, in the words the agent reads.
-        """
+        """Refuse a registered tool's malformed arguments; return them aliased."""
         return self._checked(name, arguments)[0]
 
     def _checked(

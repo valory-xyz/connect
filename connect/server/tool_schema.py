@@ -25,10 +25,7 @@ import typing as t
 
 from connect.switches import Switches
 
-# the arguments a tool takes that the reference's does not, `intent` on
-# send_transaction included; with `extra_tool_parameters` off they are not
-# published, and one sent anyway is dropped and logged, or refused by name
-# with `strict_parameters` on
+# the arguments a tool takes that the reference's does not
 EXTRA_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "safe_transaction": frozenset({"wait_for_receipt", "timeout"}),
     "send_transaction": frozenset({"wait_for_receipt", "timeout", "intent"}),
