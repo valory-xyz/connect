@@ -136,6 +136,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         self._lock = threading.Lock()
         self._usd: Decimal | None = None
         self._holdings: list[Holding] | None = None
+        self._holdings_at = 0.0  # the clock's time of the last good balance read
         self._cache: dict[str, _Cached] = {}
         self._reading = "no chain"  # what a refresh is reading, for its log
 
@@ -150,10 +151,17 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         usd = self.usd
         return None if usd is None else f"${usd:,.2f}"
 
-    def holdings(self) -> list[Holding] | None:
-        """Return the balances last read, priced or not; None until a read succeeds."""
+    def holdings(self, max_age: float | None = None) -> list[Holding] | None:
+        """Return the balances last read, priced or not; None until a read succeeds.
+
+        With `max_age`, None too once that read is older than `max_age` seconds.
+        """
         with self._lock:
-            return None if self._holdings is None else list(self._holdings)
+            if self._holdings is None:
+                return None
+            if max_age is not None and self._clock() - self._holdings_at > max_age:
+                return None
+            return list(self._holdings)
 
     def refresh(self) -> None:
         """Read balances and prices; on any failure keep the last value."""
@@ -162,6 +170,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             holdings = self._read_holdings()
             with self._lock:  # the chat shows amounts, so a price failure keeps them
                 self._holdings = holdings
+                self._holdings_at = self._clock()
             self._reading = "prices"
             total = sum(
                 (h.amount * self._priced(h) for h in holdings if h.amount),
@@ -328,9 +337,8 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         if symbol in COINGECKO_IDS:
             prices = self._cached("coingecko", PRICE_TTL_SECONDS, self._coingecko)
             price = prices.get(COINGECKO_IDS[symbol])
-            if price is None:
-                raise PriceUnavailable(symbol)
-            return price
+            if price is not None:
+                return price
         raise PriceUnavailable(symbol)
 
     def _coingecko(self) -> dict[str, Decimal]:

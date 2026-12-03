@@ -81,6 +81,8 @@ CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
 CHAT_MESSAGES_PER_WINDOW = 200
 MAX_HISTORY_MESSAGES = 12
 MAX_FEED_CARDS = 30
+# four header refreshes: older balances are sent as unreadable, never as current
+WALLET_MAX_AGE_SECONDS = 60.0
 
 CONFIRM_WORDS = frozenset(
     {
@@ -403,7 +405,7 @@ def chat_context(state: ChatState) -> dict:
     harness = state.settings_store.load().harness
     cards = state.feed.recent_cards(MAX_FEED_CARDS)
     actions = state.activity.recent_actions(exclude_tool=CHAT_TOOL)
-    holdings = state.valuer.holdings()
+    holdings = state.valuer.holdings(max_age=WALLET_MAX_AGE_SECONDS)
     mech = state.chat.mech
     return {
         "chain": mech.chain if mech is not None else None,
@@ -474,7 +476,7 @@ def ask(state: ChatState, text: str) -> Reply:
             logged_cause(e),
         )
         raise ChatFailed(UNPAID) from e
-    except MechNoTimeLeft as e:  # nothing paid: the mech's reads used up the turn
+    except MechNoTimeLeft as e:  # the message unpaid: the turn was used up before it
         logger.warning("chat message not sent: %s", e)
         raise ChatFailed(TIMED_OUT) from e
     except (MechAnswerUnknown, MechDepositUnknown) as e:
@@ -515,16 +517,16 @@ def ask(state: ChatState, text: str) -> Reply:
         )
         raise ChatFailed(TIMED_OUT if pending else FAILED)
     answer = parse_completion(completion, f"{mech.mech} on {mech.chain}")
-    if answer.proposal is None and not answer.text:
+    if answer.proposal is not None:
+        return proposal_question(
+            answer.proposal,
+            state.activity.minutes_per_run,
+            HARNESS_LABELS[state.settings_store.load().harness],
+        )
+    if not answer.text:
         logger.warning("chat answer from %s on %s is empty", mech.mech, mech.chain)
         raise ChatFailed(FAILED)
-    if answer.proposal is None:
-        return Reply(answer.text)
-    return proposal_question(
-        answer.proposal,
-        state.activity.minutes_per_run,
-        HARNESS_LABELS[state.settings_store.load().harness],
-    )
+    return Reply(answer.text)
 
 
 class Acted(t.NamedTuple):

@@ -341,6 +341,19 @@ def test_a_blank_reply_with_a_proposal_is_asked_in_the_server_s_words(
     assert client.get("/settings").json()["minutes_per_run"] == 30
 
 
+def test_a_proposal_is_never_asked_in_the_model_s_words(
+    client: TestClient, fake_mech: FakeMech
+) -> None:
+    """The "yes" runs what Connect asked, never what the model said it would do."""
+    fake_mech.answers.append(
+        answer("I'll stop the agent.", {"type": "minutes_per_run", "minutes": 30})
+    )
+    text = say(client, "Run for 30 minutes").json()["reply"]["text"]
+    assert text == (
+        'Change minutes per run from 15 minutes to 30 minutes? Reply "yes" to confirm.'
+    )
+
+
 def test_a_no_with_nothing_held_is_asked_of_the_model(
     client: TestClient, fake_mech: FakeMech
 ) -> None:
@@ -1346,6 +1359,30 @@ def test_a_confirmed_action_the_feed_cannot_save_still_says_it_was_done(
     assert "TSLA" not in caplog.text  # neither the reply nor the user's request
 
 
+def test_a_handoff_that_opened_nothing_and_was_not_saved_says_nothing_opened(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: Path,
+) -> None:
+    """A confirmed hand-off that failed is never answered as done when unsaved."""
+
+    def unusable(self: object, harness: str, **kw: object) -> str:
+        raise HarnessUnusable("no harness")
+
+    monkeypatch.setattr(workspace_module.Workspace, "open_session", unusable)
+    fake_mech.answers.append(
+        answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
+    )
+    say(client, "buy")
+    (store_path / FEED_FILE).rename(store_path / "feed.saved")
+    (store_path / FEED_FILE).mkdir()
+    response = say(client, "yes", "c2")
+    assert response.status_code == 503
+    assert response.json()["error"] == chat_routes.NOT_OPENED_UNSAVED.words
+    assert response.json()["launch"]["launched"] is False
+
+
 def test_a_decline_the_feed_cannot_save_says_it_was_cancelled(
     client: TestClient, fake_mech: FakeMech, store_path: Path
 ) -> None:
@@ -1567,11 +1604,13 @@ def test_the_wallet_context_holds_amounts_only(
     client: TestClient, fake_mech: FakeMech
 ) -> None:
     """Held tokens with their amounts; nothing at zero, and never a USD value."""
-    client.app.state.valuer._holdings = [  # type: ignore[attr-defined]  # pylint: disable=protected-access
+    valuer = client.app.state.valuer  # type: ignore[attr-defined]
+    valuer._holdings = [  # pylint: disable=protected-access
         Holding("base", "USDC", Decimal("12.50")),
         Holding("base", "ETH", Decimal(0)),
         Holding("base", "DAI", Decimal("100.00")),  # never "1E+2"
     ]
+    valuer._holdings_at = time.monotonic()  # pylint: disable=protected-access
     fake_mech.answers.append(answer("ok"))
     say(client, "what's in my wallet?")
     messages = json.loads(fake_mech.requests[0]["prompt"])
@@ -1591,6 +1630,29 @@ def test_a_wallet_never_read_reaches_the_context_as_unreadable(
     messages = json.loads(fake_mech.requests[0]["prompt"])
     context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
     assert context["wallet"] == chat_module.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("age", "readable"),
+    [
+        (chat_module.WALLET_MAX_AGE_SECONDS - 1, True),
+        (chat_module.WALLET_MAX_AGE_SECONDS + 1, False),
+    ],
+)
+def test_balances_older_than_the_max_age_reach_the_context_as_unreadable(
+    client: TestClient, fake_mech: FakeMech, age: float, readable: bool
+) -> None:
+    """A wallet whose refreshes keep failing is not stated as current."""
+    valuer = client.app.state.valuer  # type: ignore[attr-defined]
+    valuer._holdings = [  # pylint: disable=protected-access
+        Holding("base", "USDC", Decimal("12.50"))
+    ]
+    valuer._holdings_at = time.monotonic() - age  # pylint: disable=protected-access
+    fake_mech.answers.append(answer("ok"))
+    say(client, "what's in my wallet?")
+    messages = json.loads(fake_mech.requests[0]["prompt"])
+    context = json.loads(messages[0]["content"].split("Context:\n", 1)[1])
+    assert (context["wallet"] != chat_module.UNREADABLE) is readable
 
 
 def test_the_context_says_when_now_is_in_the_feed_s_time_format(
@@ -1731,16 +1793,21 @@ def test_a_turn_with_no_time_left_sends_nothing(
     assert fake_mech.requests == []
 
 
-def test_a_turn_just_above_the_floor_is_sent_with_what_is_left(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("above", [1.0, 0.0], ids=["above-floor", "at-floor"])
+def test_a_turn_at_or_above_the_floor_is_sent_with_what_is_left(
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    above: float,
 ) -> None:
     """The floor rides along as min_wait, so the mech's own reads cannot spend past it."""
     slow_context(
-        monkeypatch, chat_module.CHAT_TURN_SECONDS - chat_module.MIN_MECH_SECONDS - 1.0
+        monkeypatch,
+        chat_module.CHAT_TURN_SECONDS - chat_module.MIN_MECH_SECONDS - above,
     )
     fake_mech.answers.append(answer("hello"))
     response = say(client, "hi")
     assert response.status_code == 200
     [request] = fake_mech.requests
-    assert request["timeout"] == chat_module.MIN_MECH_SECONDS + 1.0
+    assert request["timeout"] == chat_module.MIN_MECH_SECONDS + above
     assert request["min_wait"] == chat_module.MIN_MECH_SECONDS

@@ -279,8 +279,8 @@ answers `200 {message, reply}` (both feed lines, also written to the feed),
 top-up failed and its cause names a balance shortfall (`MechTopUpShortfall`; a
 cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
 `503` when the feed cannot save the exchange (its proposal is then not held;
-after a confirmed action the 503 says the action was done and carries its
-`launch`, and after a decline it says the proposal was cancelled; a confirmed
+after a confirmed action the 503 says the action was done, or for a hand-off
+that opened nothing that nothing was opened, and carries its `launch`, and after a decline it says the proposal was cancelled; a confirmed
 action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
 with `launch: null`, so Pearl never offers a resend that would be a new paid
 question),

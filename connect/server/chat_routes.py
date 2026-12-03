@@ -81,6 +81,9 @@ BUSY = ChatFailure("A reply to your last message is still pending.")
 TOKENED = ChatFailure("The chat is Pearl's: it takes no bearer token.")
 UNRECORDED = ChatFailure("The answer could not be saved. Try again.")
 APPLIED_UNSAVED = ChatFailure("Done, but this answer could not be saved to the feed.")
+NOT_OPENED_UNSAVED = ChatFailure(
+    "Nothing was opened, and this answer could not be saved to the feed."
+)
 DECLINED_UNSAVED = ChatFailure(
     "Cancelled, but this answer could not be saved to the feed."
 )
@@ -94,6 +97,7 @@ STATUSES: dict[ChatFailure, int] = {
     TOKENED: 403,
     UNRECORDED: 503,
     APPLIED_UNSAVED: 503,
+    NOT_OPENED_UNSAVED: 503,
     DECLINED_UNSAVED: 503,
     STILL_ACTING: 503,
 }
@@ -214,8 +218,10 @@ async def _answer(state: ChatState, body: ChatMessage, run: Runner) -> t.Any:
             return _error(DECLINED_UNSAVED)
         if not isinstance(turn, Acted):
             return _error(UNRECORDED)
-        # the action stands: say so, and give Pearl the launch it alerts on
-        return _error(APPLIED_UNSAVED, launch=launch)
+        # say how the action ended, and give Pearl the launch it alerts on
+        opened_nothing = launch is not None and not launch["launched"]
+        failure = NOT_OPENED_UNSAVED if opened_nothing else APPLIED_UNSAVED
+        return _error(failure, launch=launch)
     # held only once the user is shown it: a late or unsaved answer proposes nothing
     agent.hold(turn.proposal if isinstance(turn, Reply) else None)
     return {"message": message, "reply": answer_line}

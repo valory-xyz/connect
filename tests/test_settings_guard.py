@@ -7317,6 +7317,71 @@ class TestMech:
             if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ] == ["no-time-left"]
 
+    def test_no_prefund_is_made_once_the_wait_is_used_up(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Time spent before the prefund refuses the request before any deposit."""
+        offset = shifted_mech_clock(monkeypatch)
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        prefunds: list[object] = []
+        monkeypatch.setattr(allowances, "prefund", lambda *a, **k: prefunds.append(a))
+        contract = patched_mech.contract
+
+        def slow_contract() -> FakeMarketplaceContract:
+            offset[0] += 96.0  # the marketplace read took this long
+            return contract
+
+        monkeypatch.setattr(patched_mech, "marketplace_contract", slow_contract)
+        with pytest.raises(MechNoTimeLeft):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                timeout=100,
+                min_wait=5.0,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not prefunds
+        assert not patched_mech.calls
+
+    def test_a_refusal_after_a_prefund_names_the_deposit(
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A deposit the prefund made is not hidden behind "nothing was sent"."""
+        offset = shifted_mech_clock(monkeypatch)
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+
+        def depositing(plan: RequestPlan, *args: t.Any) -> None:
+            plan.prefunded.amount = 7
+            offset[0] += 96.0
+
+        monkeypatch.setattr(allowances, "prefund", depositing)
+        with pytest.raises(MechNoTimeLeft, match="prepaid 7 stays in the mech balance"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                timeout=100,
+                min_wait=5.0,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        (blocked,) = [
+            entry
+            for entry in audit_entries(store_path)
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ]
+        assert "prepaid 7" in blocked["detail"]
+
     @pytest.mark.parametrize(("left", "sent"), [(5.0, True), (4.999, False)])
     def test_time_left_refuses_only_below_the_floor(
         self,
@@ -7330,7 +7395,10 @@ class TestMech:
         monkeypatch.setattr(
             mech_types_module, "time", types.SimpleNamespace(monotonic=lambda: 0.0)
         )
-        plan = t.cast(RequestPlan, types.SimpleNamespace(chain="c", tool="t"))
+        plan = t.cast(
+            RequestPlan,
+            types.SimpleNamespace(chain="c", tool="t", prefunded=Prefunded()),
+        )
         if sent:
             assert time_left(left, 5.0, activity, plan) == left
         else:

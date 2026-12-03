@@ -751,8 +751,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
         def send(**extra: t.Any) -> dict:
             nonlocal first_attempt
-            # the lock, queue and prefund may have used up the wait; a resend
-            # may follow a deposit, so it is not refused as "nothing was sent"
+            # rechecked past the prefund, lock and queue; a resend may follow a deposit
             if first_attempt:
                 time_left(deadline, min_wait, self._activity, plan)
                 first_attempt = False
@@ -791,6 +790,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         def in_flight() -> int:
             return self.queue.in_flight(plan.chain, safe, read_map(), contract)
 
+        time_left(deadline, min_wait, self._activity, plan)  # deposit nothing late
         self._allowances.prefund(plan, safe, in_flight)
 
         if not plan.offchain:  # on-chain takes mapNonces itself: none held

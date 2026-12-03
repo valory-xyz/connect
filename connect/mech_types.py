@@ -71,7 +71,7 @@ MAX_DELIVERY_TIMEOUT = 900.0
 # default: the caller decides when to give up, and a long block here buys
 # nothing a second call would not.
 DEFAULT_RESULT_TIMEOUT = 30.0
-# by default, nothing is paid once the reads have used up the whole timeout
+# by default, nothing is paid once the whole timeout is used up before sending
 MIN_DELIVERY_WAIT = 0.0
 
 
@@ -104,7 +104,7 @@ class MechNotSent(MechError):
 
 
 class MechNoTimeLeft(MechNotSent):
-    """A request not sent because its reads left too little of its timeout to wait for an answer."""
+    """A request not sent because too little of its timeout was left to wait for an answer."""
 
 
 class MechRefused(MechError):
@@ -346,12 +346,19 @@ def record_blocked(  # pylint: disable=too-many-arguments
 def time_left(
     deadline: float, min_wait: float, activity: ActivityLog, plan: RequestPlan
 ) -> float:
-    """Return the seconds to `deadline`; below `min_wait`, audit it and pay nothing."""
+    """Return the seconds to `deadline`; below `min_wait`, audit it and pay nothing.
+
+    A prepaid deposit already made is named: it stays in the mech balance.
+    """
     left = deadline - time.monotonic()
     if left < min_wait:
-        detail = f"{left:.1f}s left"
+        deposited = plan.prefunded.amount
+        kept = (
+            f"; its prepaid {deposited} stays in the mech balance" if deposited else ""
+        )
+        detail = f"{left:.1f}s left{kept}"
         record_blocked(activity, plan.chain, plan.tool, "no-time-left", detail)
-        raise MechNoTimeLeft(f"only {max(left, 0.0):.1f}s left; nothing was sent")
+        raise MechNoTimeLeft(f"only {max(left, 0.0):.1f}s left; nothing was sent{kept}")
     return left
 
 
