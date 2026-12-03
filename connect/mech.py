@@ -82,7 +82,6 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
-    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechUnknownRequest,
@@ -104,6 +103,7 @@ from connect.mech_types import (
     request_key,
     request_label,
     said,
+    time_left,
     watch_delivery,
 )
 from connect.signer import Signer, SignerError
@@ -360,16 +360,12 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                 raise
             except MechError as e:  # every refusal in _prepare comes before payment
                 raise MechNotSent(str(e)) from e
-            left = timeout - (time.monotonic() - started)
-            if left < min_wait:
-                self._blocked(plan.chain, tool, "no-time-left", f"{left:.1f}s left")
-                raise MechNoTimeLeft(
-                    f"only {max(left, 0.0):.1f}s left; nothing was sent"
-                )
+            left = time_left(started + timeout, min_wait, self._activity, plan)
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
+            wait = clamp_timeout(left)
             return self._dispatch(
-                plan, prompt, timeout=clamp_timeout(left), request_id=request_id
+                plan, prompt, min_wait, timeout=wait, request_id=request_id
             )
 
         if request_id is None:
@@ -597,6 +593,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         self,
         plan: RequestPlan,
         prompt: str,
+        min_wait: float = MIN_DELIVERY_WAIT,
         *,
         timeout: float,
         request_id: str | None,
@@ -608,7 +605,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """
         deadline = time.monotonic() + timeout
         try:
-            result = self._send(plan, prompt, timeout)
+            result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
             self._with_pending(
                 {"request_ids": e.pending_request_ids},
@@ -744,12 +741,15 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             payload.pop("pending_request_ids", None)
 
     def _send(  # pylint: disable=too-many-locals
-        self, plan: RequestPlan, prompt: str, timeout: float
+        self, plan: RequestPlan, prompt: str, timeout: float, min_wait: float
     ) -> dict:
         """Send the planned request, off-chain through mech-client's allocator."""
         safe = t.cast(str, self._config.chain(plan.chain).safe_address)
+        deadline = time.monotonic() + timeout
 
         def send(**extra: t.Any) -> dict:
+            # the nonce lock, queue and prefund may have used up the wait
+            time_left(deadline, min_wait, self._activity, plan)
             return asyncio.run(
                 plan.service.send_request(
                     prompts=(prompt,),

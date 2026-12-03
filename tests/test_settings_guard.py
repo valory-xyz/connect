@@ -20,6 +20,7 @@
 """Tests for the tamper-evident settings store, the guardrail, and mech wiring."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -101,7 +102,6 @@ from connect.mech import (
     DEFAULT_MECH_CHAIN,
     MAX_DELIVERY_TIMEOUT,
     MechError,
-    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechService,
@@ -113,6 +113,7 @@ from connect.mech_types import (
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
+    MechNoTimeLeft,
     MechTopUpShortfall,
     Prefunded,
     PricedMech,
@@ -7249,6 +7250,57 @@ class TestMech:
                 legacy_on_chain=True,
                 timeout=100,
                 min_wait=min_wait,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        assert [
+            entry["reason"]
+            for entry in audit_entries(store_path)
+            if entry["kind"] == "mech_request_blocked"
+        ] == ["no-time-left"]
+
+    @pytest.mark.parametrize("on_chain", [True, False], ids=["nonce-lock", "prefund"])
+    def test_a_wait_past_the_reads_still_pays_nothing_without_time_left(
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        on_chain: bool,
+    ) -> None:
+        """A request that waits out its margin on the nonce lock or prefund is not paid."""
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        exclusive, prefund = nonces.exclusive, allowances.prefund
+
+        @contextlib.contextmanager
+        def held_lock(*args: t.Any, **kwargs: t.Any) -> t.Iterator[None]:
+            with exclusive(*args, **kwargs):
+                offset[0] += 96.0  # another request held the lock this long
+                yield
+
+        def slow_prefund(*args: t.Any, **kwargs: t.Any) -> None:
+            offset[0] += 96.0
+            prefund(*args, **kwargs)
+
+        if on_chain:
+            monkeypatch.setattr(nonces, "exclusive", held_lock)
+        else:
+            monkeypatch.setattr(allowances, "prefund", slow_prefund)
+        with pytest.raises(MechNoTimeLeft, match="nothing was sent"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                legacy_on_chain=on_chain,
+                timeout=100,
+                min_wait=5.0,
                 priority_mech=OTHER,
                 top_up_budget=None,
             )

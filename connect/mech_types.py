@@ -23,6 +23,7 @@ import dataclasses
 import json
 import logging
 import re
+import time
 import typing as t
 
 from mech_client import (
@@ -333,6 +334,23 @@ def delivery_outcomes(deliveries: t.Mapping[str, DeliveryResult]) -> dict:
     }
 
 
+def time_left(
+    deadline: float, min_wait: float, activity: ActivityLog, plan: RequestPlan
+) -> float:
+    """Return the seconds to `deadline`; below `min_wait`, audit it and pay nothing."""
+    left = deadline - time.monotonic()
+    if left < min_wait:
+        activity.record(
+            "mech_request_blocked",
+            chain=plan.chain,
+            tool=plan.tool,
+            reason="no-time-left",
+            detail=f"{left:.1f}s left",
+        )
+        raise MechNoTimeLeft(f"only {max(left, 0.0):.1f}s left; nothing was sent")
+    return left
+
+
 def record_failed_runs(activity: ActivityLog, chain: str, report: t.Mapping) -> None:
     """Audit each run a report names in `failed_runs`, with what it was charged."""
     charges = report.get("reported_charges") or {}
@@ -467,7 +485,7 @@ def _names_a_shortfall(error: BaseException) -> bool:
 
 
 def lost_answer(  # pylint: disable=too-many-arguments
-    plan: "RequestPlan",
+    plan: RequestPlan,
     sent: list[tuple[int, PreSignHook]],
     armed: dict[int, bytes],
     error: Exception,
