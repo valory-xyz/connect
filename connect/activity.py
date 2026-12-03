@@ -52,6 +52,7 @@ TRANSACTION_KIND = "transaction"
 SESSION_LAUNCHED_KIND = "session_launched"
 SESSION_LAUNCH_FAILED_KIND = "session_launch_failed"
 MECH_REQUEST_KIND = "mech_request"
+MECH_REQUEST_BLOCKED_KIND = "mech_request_blocked"
 # the log lines the Pearl chat may mention, as it names them
 CHAT_VISIBLE_KINDS = {
     SESSION_LAUNCHED_KIND: "session started",

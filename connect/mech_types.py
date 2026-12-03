@@ -50,7 +50,7 @@ from mech_client.services.marketplace_service import (
     NONCE_MODE_EXPLICIT,
 )
 
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
 from connect.signer_errors import (
     SendUnknown,
     SignerError,
@@ -73,7 +73,6 @@ MAX_DELIVERY_TIMEOUT = 900.0
 DEFAULT_RESULT_TIMEOUT = 30.0
 # by default, nothing is paid once the reads have used up the whole timeout
 MIN_DELIVERY_WAIT = 0.0
-MECH_REQUEST_BLOCKED_KIND = "mech_request_blocked"
 
 
 def clamp_timeout(timeout: float) -> float:

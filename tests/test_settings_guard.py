@@ -27,6 +27,7 @@ import os
 import socket
 import threading
 import time
+import types
 import typing as t
 from dataclasses import fields
 from datetime import datetime, timezone
@@ -84,7 +85,7 @@ from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import workspace as workspace_module
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
 from connect.chains import MECH_MARKETPLACES
 from connect.config import (
     AppConfig,
@@ -119,6 +120,7 @@ from connect.mech_types import (
     PricedMech,
     RequestPlan,
     UNSAID,
+    time_left,
 )
 from connect.safe import (
     APPROVE_SELECTOR,
@@ -2500,6 +2502,16 @@ def _admit_every_transaction(_chain: str, _to: str, _data: str) -> None:
     """Admit every transaction: the MechSigner check of its own tests."""
 
 
+def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Shift the mech's clock by the returned offset, which the test advances."""
+    offset = [0.0]
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(
+        mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+    )
+    return offset
+
+
 class TestMech:
     """MechSigner adapter and MechService orchestration."""
 
@@ -2963,7 +2975,9 @@ class TestMech:
             )
         assert not patched_mech.calls
         (blocked,) = [
-            e for e in audit_entries(store_path) if e["kind"] == "mech_request_blocked"
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert blocked["reason"] == "over-derived-cap"
         assert str(2 * over) in blocked["detail"]  # the cap it would have signed
@@ -2997,7 +3011,9 @@ class TestMech:
         assert not patched_mech.report_calls  # refused before the report's lookups
         assert not patched_mech.prepaid.deposits
         (blocked,) = [
-            e for e in audit_entries(store_path) if e["kind"] == "mech_request_blocked"
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert blocked["reason"] == "over-max-payment"
         assert "mech_offchain_digest" not in audit_kinds(store_path)
@@ -4621,7 +4637,7 @@ class TestMech:
             "a", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
         )
         service._dispatch(  # pylint: disable=protected-access
-            plan_b, "b", timeout=1, request_id=None
+            plan_b, "b", timeout=1, request_id=None, min_wait=0.0
         )
         assert [call["prompts"] for call in patched_mech.calls] == [("a",), ("b",)]
         assert not guard._deposit_allowances  # pylint: disable=protected-access
@@ -5539,7 +5555,7 @@ class TestMech:
         assert drawn == []
         assert not guard._deposit_allowances  # pylint: disable=protected-access
         kinds = audit_kinds(store_path)
-        assert "mech_request_blocked" in kinds
+        assert MECH_REQUEST_BLOCKED_KIND in kinds
         assert "mech_prefund" not in kinds
         assert "mech_deposit_allowance" not in kinds
 
@@ -6225,7 +6241,7 @@ class TestMech:
         blocked = [
             entry
             for entry in audit_entries(store_path)
-            if entry["kind"] == "mech_request_blocked"
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert [entry["reason"] for entry in blocked] == [
             "over-max-payment",
@@ -7104,11 +7120,7 @@ class TestMech:
     ) -> None:
         """Slow reads before payment leave the delivery only what is left of the wait."""
         waits: list[float] = []
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
         prepare = mech_service._prepare  # pylint: disable=protected-access
 
         def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -7142,11 +7154,7 @@ class TestMech:
     ) -> None:
         """The timeout counts from the call, the checks before the reads included."""
         waits: list[float] = []
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
         check = mech_module.check_chat_prompt
 
         def slow_check(*args: t.Any, **kwargs: t.Any) -> None:
@@ -7181,11 +7189,7 @@ class TestMech:
     ) -> None:
         """Above the caller's floor, the request goes out and waits what is left."""
         waits: list[float] = []
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
         prepare = mech_service._prepare  # pylint: disable=protected-access
 
         def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -7230,11 +7234,7 @@ class TestMech:
         min_wait: float,
     ) -> None:
         """Reads that use up the timeout leave nothing to pay for an answer never waited on."""
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
         prepare = mech_service._prepare  # pylint: disable=protected-access
 
         def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
@@ -7257,24 +7257,26 @@ class TestMech:
         assert [
             entry["reason"]
             for entry in audit_entries(store_path)
-            if entry["kind"] == "mech_request_blocked"
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ] == ["no-time-left"]
 
-    @pytest.mark.parametrize("on_chain", [True, False], ids=["nonce-lock", "prefund"])
-    def test_a_wait_past_the_reads_still_pays_nothing_without_time_left(
+    @pytest.mark.parametrize(
+        "path", ["nonce-lock", "prefund", "explicit"], ids=lambda path: path
+    )
+    def test_a_wait_past_the_reads_still_pays_nothing_without_time_left(  # pylint: disable=too-many-arguments
         self,
         store_path: Path,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
         monkeypatch: pytest.MonkeyPatch,
-        on_chain: bool,
+        path: str,
     ) -> None:
         """A request that waits out its margin on the nonce lock or prefund is not paid."""
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        on_chain = path == "nonce-lock"
+        if path == "explicit":
+            app_config.mech_nonce_mode = MECH_NONCE_MODE_EXPLICIT
+        offset = shifted_mech_clock(monkeypatch)
         nonces = mech_service._nonces  # pylint: disable=protected-access
         allowances = mech_service._allowances  # pylint: disable=protected-access
         exclusive, prefund = nonces.exclusive, allowances.prefund
@@ -7305,11 +7307,34 @@ class TestMech:
                 top_up_budget=None,
             )
         assert not patched_mech.calls
+        assert not self._signed_ids(store_path)  # no explicit id was armed
         assert [
             entry["reason"]
             for entry in audit_entries(store_path)
-            if entry["kind"] == "mech_request_blocked"
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ] == ["no-time-left"]
+
+    @pytest.mark.parametrize(("left", "sent"), [(5.0, True), (4.999, False)])
+    def test_time_left_refuses_only_below_the_floor(
+        self,
+        activity: ActivityLog,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        left: float,
+        sent: bool,
+    ) -> None:
+        """Exactly min_wait left is enough; any less pays nothing and is audited."""
+        monkeypatch.setattr(
+            mech_types_module, "time", types.SimpleNamespace(monotonic=lambda: 0.0)
+        )
+        plan = t.cast(RequestPlan, types.SimpleNamespace(chain="c", tool="t"))
+        if sent:
+            assert time_left(left, 5.0, activity, plan) == left
+        else:
+            with pytest.raises(MechNoTimeLeft):
+                time_left(left, 5.0, activity, plan)
+        blocked = audit_kinds(store_path).count(MECH_REQUEST_BLOCKED_KIND)
+        assert blocked == (0 if sent else 1)
 
     def test_a_resend_is_not_refused_for_time_its_first_attempt_had(
         self,
@@ -7318,11 +7343,7 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Only the first attempt is held to min_wait: a resend may follow a deposit."""
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
 
         def resent(*args: t.Any, send: t.Callable, **kwargs: t.Any) -> dict:
             send(0, PreSignHook(kwargs["on_request_id"]))
@@ -7807,11 +7828,7 @@ class TestMech:
         assert done["delivery_results"] == {"ab": {"a": 1}}
         assert "pending_request_ids" not in done
         patched_mech.contract.nonce += 1
-        offset = [0.0]
-        real_monotonic = time.monotonic
-        monkeypatch.setattr(
-            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-        )
+        offset = shifted_mech_clock(monkeypatch)
         send = patched_mech.send_request
 
         async def slow_send(**kwargs: object) -> dict:

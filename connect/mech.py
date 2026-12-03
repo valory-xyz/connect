@@ -366,7 +366,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             planned = plan
             wait = clamp_timeout(left)
             return self._dispatch(
-                plan, prompt, min_wait, timeout=wait, request_id=request_id
+                plan, prompt, timeout=wait, request_id=request_id, min_wait=min_wait
             )
 
         if request_id is None:
@@ -594,10 +594,10 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         self,
         plan: RequestPlan,
         prompt: str,
-        min_wait: float = MIN_DELIVERY_WAIT,
         *,
         timeout: float,
         request_id: str | None,
+        min_wait: float,
     ) -> dict:
         """Pay for the planned request, send it, and wait out its delivery.
 
@@ -747,14 +747,15 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """Send the planned request, off-chain through mech-client's allocator."""
         safe = t.cast(str, self._config.chain(plan.chain).safe_address)
         deadline = time.monotonic() + timeout
-        attempts: list[None] = []
+        first_attempt = True
 
         def send(**extra: t.Any) -> dict:
+            nonlocal first_attempt
             # the lock, queue and prefund may have used up the wait; a resend
             # may follow a deposit, so it is not refused as "nothing was sent"
-            if not attempts:
+            if first_attempt:
                 time_left(deadline, min_wait, self._activity, plan)
-            attempts.append(None)
+                first_attempt = False
             return asyncio.run(
                 plan.service.send_request(
                     prompts=(prompt,),
@@ -979,7 +980,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         )
 
     def _blocked(self, chain: str, tool: str, reason: str, detail: str) -> None:
-        """Audit a request refused by policy, before raising it to the caller."""
+        """Audit a policy refusal through `record_blocked`."""
         record_blocked(self._activity, chain, tool, reason, detail)
 
     def _priced_mech(
