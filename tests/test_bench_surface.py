@@ -429,21 +429,26 @@ async def test_the_test_interface_ignores_an_intent_a_tool_does_not_take(
 
 
 @pytest.mark.parametrize(
-    ("tool", "amounts", "name"),
+    ("tool", "arguments", "name"),
     [
-        ("preflight_transaction", {"intent": {"spend": {"native": 1.5}}}, "intent"),
-        ("chain_call", {"value": 2**60}, "value"),
+        (
+            "preflight_transaction",
+            {
+                "target": RECIPIENT,
+                "to": RECIPIENT,
+                "intent": {"spend": {"native": 1.5}},
+            },
+            "intent",
+        ),
+        ("chain_call", {"to": RECIPIENT, "data": "0x", "value": 2**60}, "value"),
     ],
 )
 async def test_pearl_names_an_amount_a_tool_does_not_take_as_unknown(
-    mcp: FastMCP, tool: str, amounts: dict, name: str
+    mcp: FastMCP, tool: str, arguments: dict, name: str
 ) -> None:
     """With strict_parameters on, the argument is unknown by name, never inexact."""
-    arguments = {"chain": "testchain", "target": RECIPIENT, "to": RECIPIENT}
-    if tool == "chain_call":
-        arguments = {"chain": "testchain", "to": RECIPIENT, "data": "0x"}
     with pytest.raises(ToolError, match=f"unknown parameter '{name}'"):
-        await mcp.call_tool(tool, {**arguments, **amounts})
+        await mcp.call_tool(tool, {"chain": "testchain", **arguments})
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:

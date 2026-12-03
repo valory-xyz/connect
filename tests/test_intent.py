@@ -943,7 +943,7 @@ def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
 
 
 def test_a_strict_approval_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """An approval's unknown keys are cut to ECHO_LIMIT, past PROBLEM_LIMIT only counted."""
+    """Approval keys are the caller's too, so they are cut and counted like top-level ones."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1}
     approval |= {f"{i}" + "m" * 100: 2 for i in range(texts.PROBLEM_LIMIT + 2)}
     _, problems = intent.parse_intent({"approvals": [approval]}, strict_parameters=True)

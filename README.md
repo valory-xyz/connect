@@ -134,10 +134,15 @@ other non-aea agent. It:
      a whole float of at most 2^53; None and "" are 0, and anything negative,
      past 2^256 - 1 or otherwise is refused (`bad-value`) at the mount, before
      any budget is drawn on, in the tool's own words and as its error. A float
-     that is not whole or is past 2^53, at the top level or in the intent,
-     reads the reference's inexact-amount text. With the `exact_json_ints` switch (on in Pearl) a JSON integer past
-     2^53 - 1, which a client may have rounded, in `value` or the intent is
-     refused with that same text, which tells the agent to send a decimal
+     that is not whole or is past 2^53 reads the reference's inexact-amount
+     text: as `value` or `max_payment` on any tool (the reference checks them
+     by name, as sent), and in an intent on a tool that takes one; an amount
+     argument a tool does not take (an `intent` on `preflight_transaction`)
+     is otherwise ignored, or named an unknown parameter under
+     `strict_parameters`, like any other. With the `exact_json_ints` switch
+     (on in Pearl) a JSON integer past 2^53 - 1, which a client may have
+     rounded, in `value` or the intent of a tool that takes them is refused
+     with that same text, which tells the agent to send a decimal
      string; off, as in the reference, it is taken as sent. `max_payment` is
      never refused so: it is a cap on a price that is checked exactly, never
      an amount that is spent, so it takes a whole JSON integer of any size (OCB
