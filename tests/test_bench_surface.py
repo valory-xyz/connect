@@ -428,6 +428,19 @@ async def test_the_test_interface_ignores_an_intent_a_tool_does_not_take(
     assert "ignored ['intent'] on preflight_transaction" in caplog.text
 
 
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_an_inexact_float_value_is_refused_on_a_tool_that_does_not_take_one(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches
+) -> None:
+    """The reference checks `value` by name, as sent: before any unknown or ignored."""
+    with pytest.raises(ToolError) as refused:
+        await make_mcp(switches).call_tool(
+            "chain_call",
+            {"chain": "testchain", "to": RECIPIENT, "data": "0x", "value": 1.5},
+        )
+    assert str(refused.value) == texts.AMOUNT_INEXACT(1.5)
+
+
 @pytest.mark.parametrize(
     ("tool", "arguments", "name"),
     [
