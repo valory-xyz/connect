@@ -45,16 +45,7 @@ TradeTitle = t.Literal[
     "Sold a Stock Token",
 ]
 # every card the feed writes; a failed one takes its FAILED_TITLES form
-FeedTitle = t.Literal[
-    "Opened a position",
-    "Closed a position",
-    "Redeemed a position",
-    "Bought a Stock Token",
-    "Sold a Stock Token",
-    "Sent funds",
-    "Off-chain request",
-    "Changed a setting",
-]
+FeedTitle = t.Literal[TradeTitle, "Sent funds", "Off-chain request", "Changed a setting"]
 TITLE_OPENED: FeedTitle = "Opened a position"
 TITLE_CLOSED: FeedTitle = "Closed a position"
 TITLE_REDEEMED: FeedTitle = "Redeemed a position"
@@ -85,8 +76,9 @@ FIELD_URL_CHARS = 500
 FeedKind = t.Literal["event", "message"]
 EVENT_KIND: FeedKind = "event"
 MESSAGE_KIND: FeedKind = "message"
-USER_ROLE = "user"
-AGENT_ROLE = "agent"
+Role = t.Literal["user", "agent"]
+USER_ROLE: Role = "user"
+AGENT_ROLE: Role = "agent"
 # a card key (action id, tx_key, mech_key) on its line: a restart still drops a repeat
 KEY_FIELD = "card_key"
 # how much of the feed's end `recent` reads at a time, back from the newest line
@@ -104,9 +96,9 @@ class Card(t.NamedTuple):
 
 
 class Message(t.NamedTuple):
-    """A chat line as a reader shows it: who said it (USER_ROLE or AGENT_ROLE), and what."""
+    """A chat line as a reader shows it: who said it, and what."""
 
-    role: str
+    role: Role
     text: str
 
 

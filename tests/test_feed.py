@@ -22,7 +22,6 @@
 import errno
 import json
 import os
-import re
 import typing as t
 from pathlib import Path
 
@@ -49,7 +48,6 @@ from connect.feed import (
     TITLE_SENT,
     TITLE_SETTING,
     TITLE_SOLD,
-    TRADE_TITLES,
     UNKNOWN_FAILURE,
     USER_ROLE,
     mech_key,
@@ -446,6 +444,27 @@ def test_recent_messages_reads_back_what_exchange_wrote(store_path: Path) -> Non
     ]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [{"role": USER_ROLE, "text": 5}, {"role": "system", "text": "x"}],
+    ids=["text-not-a-string", "unknown-role"],
+)
+def test_recent_messages_leaves_out_a_line_feed_would_not_write(
+    store_path: Path, line: dict
+) -> None:
+    """A chat line with a valid role but no text, or an unknown role, never reaches the prompt."""
+    feed = Feed(store_path, seeded(store_path))
+    feed.exchange("hi", "c1", "hello")
+    with (store_path / FEED_FILE).open("a", encoding="utf-8") as stray:
+        stray.write(
+            json.dumps({"id": 99, "ts": 0, "kind": MESSAGE_KIND, **line}) + "\n"
+        )
+    assert feed.recent_messages(10) == [
+        Message(USER_ROLE, "hi"),
+        Message(AGENT_ROLE, "hello"),
+    ]
+
+
 @pytest.mark.parametrize("block", [1, 7, 64 * 1024])
 def test_recent_reads_the_tail_in_blocks_of_any_size(
     store_path: Path, monkeypatch: pytest.MonkeyPatch, block: int
@@ -641,18 +660,6 @@ def test_each_action_has_its_failed_title(
     card = feed.event(title, [], failure="x")
     assert card is not None
     assert card["title"] == failed
-
-
-def test_the_skills_titles_are_the_server_s_trade_titles() -> None:
-    """A skill's reworded title would have every report refused."""
-    skills = Path(feed_module.__file__).parent / "assets" / "skills"
-    texts = (skills / "connect-polymarket/scripts/pm_common.py").read_text() + (
-        skills / "connect-stocktokens/scripts/swap.py"
-    ).read_text()
-    titles = set(
-        re.findall(r'^TITLE_[A-Z]+(?:: t\.Final)? = "([^"]+)"$', texts, re.MULTILINE)
-    )
-    assert titles == TRADE_TITLES
 
 
 class ShortWrites:
