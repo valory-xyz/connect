@@ -34,7 +34,7 @@ from tests.conftest import FakeW3
 
 
 def test_arbitrum_and_celo_are_marketplace_chains() -> None:
-    """Both new chains are listed with their ids and natives, and the pinned mech-client's marketplace."""
+    """Arbitrum and Celo report their ids, natives and the pinned mech-client's marketplace."""
     assert chains.chain_info("arbitrum_one") == {
         "chain_id": 42161,
         "native_symbol": "ETH",
