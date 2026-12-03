@@ -111,12 +111,15 @@ def _redeem_one(
     outcome_index: int,
     neg_risk: bool,
     position: dict | None = None,
+    *,
+    payout_known: bool = True,
 ) -> dict:
     """One safe call to the matching adapter's redeemPositions.
 
     Returns the receipt dict (including `status`); the caller decides whether
     a `status != 1` is fatal (single redeem) or collected (batch redeem).
-    A data-API `position` with no value pays nothing out: no card.
+    A data-API `position` with no value pays nothing out, and an unknown
+    payout (the positions could not be listed) is unknown: no card for either.
     """
     adapter = (
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
@@ -125,7 +128,7 @@ def _redeem_one(
     # position balances themselves, so one call redeems both outcomes);
     # [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    if position is not None and not position.get("currentValue"):
+    if not payout_known or (position is not None and not position.get("currentValue")):
         return _redeemed(cs, condition_id, adapter, data, None)
     amount = _held_shares(cs, condition_id, position)
     fields = [_shares(amount)] if amount else []
@@ -144,7 +147,6 @@ def _held_shares(
             cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
         )
     except (OSError, ValueError, Web3Exception) as exc:
-        # only the card's amount depends on it, never the redemption
         print(
             f"warning: could not read the shares of {position['asset']} "
             f"({condition_id}): {exc}",
@@ -274,17 +276,20 @@ def cmd_redeem(
         cmd_redeem_position(cs, position_id)
         return
     try:
-        rows = _redeemable(cs)
+        rows: list | None = _redeemable(cs)
     except (requests.RequestException, ValueError, SystemExit) as exc:
-        # only the card depends on it, never the redemption
+        # only the card depends on it, never the redemption; with no list the
+        # payout is unknown, so no card
         print(
             f"warning: could not list {condition_id}'s positions: {exc}",
             file=sys.stderr,
         )
-        rows = []
-    row = _payout_row(rows, condition_id, outcome_index)
+        rows = None
+    row = _payout_row(rows or [], condition_id, outcome_index)
     _ensure_adapter_approvals(cs)
-    result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)
+    result = _redeem_one(
+        cs, condition_id, outcome_index, neg_risk, row, payout_known=rows is not None
+    )
     pm.check_mined(result, f"redemption of {condition_id}")
     pm.print_json(result)
 
@@ -327,7 +332,7 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         elif module:
             # the data API marks a resolved V2 market's losing side redeemable too
             reason = "no_value" if module == 1 else "unsupported_v2"
-        elif condition_id and (_payout_row(positions, condition_id) is not position):
+        elif condition_id and _payout_row(positions, condition_id) is not position:
             reason = "same_condition"  # one redemption per condition
         elif condition_id:
             _ensure_adapter_approvals(cs)

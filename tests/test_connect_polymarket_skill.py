@@ -81,7 +81,11 @@ from polymarket.models.clob.order_response import (  # noqa: E402
     OrderResponseErrorCode,
     RejectedOrder,
 )
-from web3.exceptions import ContractLogicError, TimeExhausted  # noqa: E402
+from web3.exceptions import (  # noqa: E402
+    BadFunctionCallOutput,
+    ContractLogicError,
+    TimeExhausted,
+)
 
 from connect import workspace  # noqa: E402
 from connect.server.chat_routes import FeedEventReport  # noqa: E402
@@ -5457,29 +5461,68 @@ def test_unvalued_rows_of_one_condition_are_redeemed_once(monkeypatch, capsys) -
     assert [row["reason"] for row in skipped] == ["same_condition"]
 
 
-def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
-    monkeypatch, capsys
-) -> None:
-    """The positions only shape the card: without them the claim still goes out."""
-    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+def _data_api_down(failure):
+    """Answer the data API's positions page with `failure`, Gamma with nothing."""
 
     def answer(url, params=None):
         if url.startswith(pm.DATA_API):
-            raise requests.ConnectionError("data api down")
+            if isinstance(failure, Exception):
+                raise failure
+            return failure  # a page fetch_data_api_rows refuses
         return []
 
-    monkeypatch.setattr(pm, "http_get_json", answer)
+    return answer
 
-    redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 0, False)
 
-    assert cs.sent == [_adapter_claim(0)]
-    ((_, title, fields, _, _),) = cs.reports
-    assert title == "Redeemed a position"
-    assert [field["label"] for field in fields] == ["Market"]
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ConnectionError("data api down"),
+        ValueError("not JSON"),
+        {"foo": 1},  # malformed: fetch_data_api_rows exits
+    ],
+    ids=["unreachable", "not-json", "malformed-page"],
+)
+def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
+    monkeypatch, capsys, failure
+) -> None:
+    """The positions only shape the card: the claim still goes out, with no card.
+
+    Without the list the payout is unknown, so the claim of a losing side
+    cannot be told from a winning one.
+    """
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", _data_api_down(failure))
+
+    redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 1, False)
+
+    assert cs.sent == [_adapter_claim(1)]
+    assert cs.reports == []
     assert "could not list" in capsys.readouterr().err
 
 
-def test_an_unreadable_balance_does_not_stop_the_batch(monkeypatch, capsys) -> None:
+def test_redeem_all_still_stops_on_a_malformed_positions_page(monkeypatch) -> None:
+    """Only redeem --condition-id reads past it: all must know every row it claims."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", _data_api_down({"foo": 1}))
+
+    with pytest.raises(SystemExit):
+        redeem.cmd_all(cs)
+    assert cs.sent == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ConnectionError("rpc down"),
+        BadFunctionCallOutput("empty answer"),
+        ValueError("odd answer"),
+    ],
+    ids=["unreachable", "bad-call-output", "value-error"],
+)
+def test_an_unreadable_balance_does_not_stop_the_batch(
+    monkeypatch, capsys, failure
+) -> None:
     """The shares only fill the card: every claim goes out and the summary prints."""
     other = "0x" + "77" * 32
     rows = [
@@ -5490,7 +5533,7 @@ def test_an_unreadable_balance_does_not_stop_the_batch(monkeypatch, capsys) -> N
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
 
     def down(*args):
-        raise requests.ConnectionError("rpc down")
+        raise failure
 
     monkeypatch.setattr(pm, "erc1155_balance_of", down)
 
