@@ -33,18 +33,18 @@ from connect.signer import Signer, _ChainState
 from tests.conftest import FakeW3
 
 
-def test_arbitrum_and_celo_are_supported_without_a_marketplace() -> None:
-    """Both new chains are listed with their ids and natives, and no marketplace."""
+def test_arbitrum_and_celo_are_marketplace_chains() -> None:
+    """Both new chains are listed with their ids and natives, and the pinned mech-client's marketplace."""
     assert chains.chain_info("arbitrum_one") == {
         "chain_id": 42161,
         "native_symbol": "ETH",
-        "marketplace": False,
+        "marketplace": True,
         "facilitator": False,
     }
     assert chains.chain_info("CELO") == {
         "chain_id": 42220,
         "native_symbol": "CELO",
-        "marketplace": False,
+        "marketplace": True,
         "facilitator": False,
     }
 
@@ -84,7 +84,7 @@ def test_wallet_overview_reports_chain_info(
 
     assert entry["chain_id"] == 42220
     assert entry["native_symbol"] == "CELO"
-    assert entry["marketplace"] is False
+    assert entry["marketplace"] is True
     assert entry["facilitator"] is False
 
 
