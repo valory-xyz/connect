@@ -147,15 +147,14 @@ def test_a_no_intent_send_is_held_to_strict_through_the_transport(
     client: TestClient, fake_w3: FakeW3
 ) -> None:
     """Pearl's strict policy: a no-intent call that grants an approval is refused."""
-    token, spender = ERC20, SPENDER
-    fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
+    fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
     text = _tool_error(
         client,
         "safe_transaction",
-        {"chain": "testchain", "target": token, "data": "0x12345678"},
+        {"chain": "testchain", "target": ERC20, "data": "0x12345678"},
     )
     assert text == (
-        f"intent gate: rule 'undeclared-approval' ({token} to {spender}, 10)"
+        f"intent gate: rule 'undeclared-approval' ({ERC20} to {SPENDER}, 10)"
         f"{texts.NOT_SENT_SUFFIX}"
     )
     assert not fake_w3.eth.sent
@@ -463,10 +462,9 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
     signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
 ) -> None:
     """Simulate-only on an otherwise Pearl set: an undeclared approval mines."""
-    token, spender = ERC20, SPENDER
-    fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
+    fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
     signer = signer_with(Switches(no_intent_policy="simulate-only"))
-    signer.send_via_safe("testchain", token, data="0x12345678")
+    signer.send_via_safe("testchain", ERC20, data="0x12345678")
     assert len(fake_w3.eth.sent) == 1
 
 
@@ -513,8 +511,7 @@ def test_an_app_built_at_the_test_interface_gates_at_its_positions(
     fake_w3: FakeW3,
 ) -> None:
     """One switch set per build: the app's signer runs the bench's simulate-only."""
-    token, spender = ERC20, SPENDER
-    fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
+    fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
     app = make_app(
         test_signer, app_config, activity, token=TOKEN, switches=TEST_INTERFACE
     )
@@ -522,7 +519,7 @@ def test_an_app_built_at_the_test_interface_gates_at_its_positions(
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
         answer = client.post(
             "/safe-transaction",
-            json={"chain": "testchain", "target": token, "data": "0x12345678"},
+            json={"chain": "testchain", "target": ERC20, "data": "0x12345678"},
             headers={"Authorization": f"Bearer {TOKEN}"},
         )
     assert answer.status_code == 200, answer.text

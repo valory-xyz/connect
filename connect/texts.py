@@ -135,7 +135,6 @@ GuardRule = t.Literal[
 GUARD_RULES: tuple[GuardRule, ...] = t.get_args(GuardRule)
 
 
-# every intent-gate rule id
 GateRule = t.Literal[
     "reverts",
     "bad-intent",
@@ -251,7 +250,7 @@ def guard_payment_token_approve(tracker: str, token: str) -> GuardText:
     )
 
 
-# Connect's own: get_abi answers in Connect's own way
+# Connect's own: get_abi treats an unverified source as no error, unlike the reference
 GET_ABI_DESCRIPTION = (
     "Report what Connect can say about a contract's ABI, following EIP-1967. "
     "Only ABIs Connect ships: well-known contracts by address on the chains they "

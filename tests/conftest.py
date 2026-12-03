@@ -444,15 +444,6 @@ class FakeMiddlewareOnion:
         self.injected.append((middleware, layer))
 
 
-# execTransaction calldata whose `bytes` length word overflows eth_abi's index
-EXEC_TRANSACTION_OVERFLOW = (
-    "0x"
-    + EXEC_TRANSACTION_SELECTOR
-    + "".join(hex(0x140 if i in (2, 9) else 0)[2:].rjust(64, "0") for i in range(10))
-    + hex(2**255)[2:].rjust(64, "0")
-)
-
-
 def mcp_call(client: TestClient, token: str, method: str, params: dict) -> t.Any:
     """Send one JSON-RPC request through the real `/mcp` mount; return the response."""
     return client.post(
@@ -480,6 +471,15 @@ def abi_word(n: int) -> str:
 def log_topic(address: str) -> str:
     """Return an address as a log topic."""
     return "0x" + address.lower().removeprefix("0x").rjust(64, "0")
+
+
+# execTransaction calldata whose `bytes` length word overflows eth_abi's index
+EXEC_TRANSACTION_OVERFLOW = (
+    "0x"
+    + EXEC_TRANSACTION_SELECTOR
+    + "".join(abi_word(0x140 if i in (2, 9) else 0) for i in range(10))
+    + abi_word(2**255)
+)
 
 
 def approval_log(token: str, owner: str, spender: str, amount: int) -> dict:

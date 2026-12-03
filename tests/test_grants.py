@@ -1663,19 +1663,12 @@ def test_mcp_preflight_answers_with_the_token_s_cap_and_draws_nothing(
         },
         headers=_bearer(WORKSPACE),
     ).json()["token"]
-    headers = {"Accept": "application/json, text/event-stream", **_bearer(capped)}
 
     def call(tool: str, value: int) -> str:
         arguments = {"chain": "testchain", "target": RECIPIENT, "value": value}
         if tool != "preflight_transaction":  # preflight takes no intent
             arguments["intent"] = pay(RECIPIENT, value)
-        body = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments},
-        }
-        return client.post("/mcp/", json=body, headers=headers).text
+        return _mcp_call(client, capped, tool, arguments).text
 
     over = call("preflight_transaction", 6)
     assert '\\"permitted\\": false' in over
@@ -1700,17 +1693,12 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
     reader = client.post(
         "/tokens", json={"scopes": ["read"], **LIVE}, headers=_bearer(WORKSPACE)
     ).json()["token"]
-    body = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "preflight_transaction",
-            "arguments": {"chain": "testchain", "target": RECIPIENT},
-        },
-    }
-    headers = {"Accept": "application/json, text/event-stream", **_bearer(reader)}
-    answer = client.post("/mcp/", json=body, headers=headers).text
+    answer = _mcp_call(
+        client,
+        reader,
+        "preflight_transaction",
+        {"chain": "testchain", "target": RECIPIENT},
+    ).text
     assert '\\"permitted\\": false' in answer
     assert "token-scope" in answer
     (checked,) = [e for e in audit_entries(store_path) if e["kind"] == "checked"]

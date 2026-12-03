@@ -152,11 +152,6 @@ class _DepositAllowance:
 DepositGrant = _DepositAllowance
 
 
-def exec_floor(chain: str, to: str, data: str) -> SafeExec | None:
-    """Enforce the floor's execTransaction rules; return the call, None if not one."""
-    return checked_exec(chain, to, data) if is_exec_transaction(data) else None
-
-
 def checked_exec(chain: str, to: str, data: str) -> SafeExec:
     """Decode an execTransaction and enforce the floor's rules on it, or refuse it."""
     try:
@@ -173,7 +168,7 @@ def checked_exec(chain: str, to: str, data: str) -> SafeExec:
 def floor(chain: str, to: str, data: str, *, server_built: bool) -> SafeExec | None:
     """Enforce every rule no mode and no build lifts; return the call decoded."""
     chain = chain.lower()
-    exec_call = exec_floor(chain, to, data)
+    exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
     if not server_built:
         called = {to.lower()} | ({exec_call.to.lower()} if exec_call else set())
         marketplaces = sorted(called & MECH_MARKETPLACES.get(chain, frozenset()))

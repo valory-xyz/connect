@@ -351,7 +351,7 @@ def test_a_malformed_value_is_quoted_truncated_to_sixty_characters() -> None:
 def test_a_refusal_names_up_to_the_limit_and_counts_the_rest(
     count: int, joined: str
 ) -> None:
-    """Exactly PROBLEM_LIMIT items are all named; one more is counted, not named."""
+    """At the limit nothing is counted, so no refusal ends `and 0 more`."""
     assert texts.bounded(list(range(count)), "; ", str) == joined
 
 
