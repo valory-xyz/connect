@@ -2505,12 +2505,20 @@ def _admit_every_transaction(_chain: str, _to: str, _data: str) -> None:
 
 
 def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Shift the mech's clock by the returned offset, which the test advances."""
+    """Shift the mech's clock by the returned offset, which the test advances.
+
+    Each read also moves it on 1 µs: on an unmoved clock (Windows ticks in
+    milliseconds) a deadline minus now can round a hair over its bound.
+    """
     offset = [0.0]
+    reads = [0]
     real_monotonic = time.monotonic
-    monkeypatch.setattr(
-        mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-    )
+
+    def clock() -> float:
+        reads[0] += 1
+        return real_monotonic() + offset[0] + reads[0] * 1e-6
+
+    monkeypatch.setattr(mech_module.time, "monotonic", clock)
     return offset
 
 
