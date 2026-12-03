@@ -5113,15 +5113,37 @@ def test_a_v1_condition_is_redeemed_once_and_only_its_payout_carded(
     assert [row["reason"] for row in skipped] == ["same_condition"] * 2
 
 
-def test_a_v1_redeem_by_condition_cards_its_shares(monkeypatch) -> None:
-    """`redeem --condition-id` reads the row's shares on chain for the card."""
-    rows = [_settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0)]
+@pytest.mark.parametrize(
+    "row", [{"asset": _V1_TOKEN}, {"asset": None}], ids=["none-held", "no-asset"]
+)
+def test_a_v1_payout_whose_shares_cannot_be_read_is_carded_without_them(
+    monkeypatch, row
+) -> None:
+    """A valued row with no on-chain balance, or no asset, still cards its market."""
+    rows = [{**_settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0), **row}]
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_all(cs)
+
+    ((_, title, fields, failed, _),) = cs.reports
+    assert (title, failed) == ("Redeemed a position", False)
+    assert [field["label"] for field in fields] == ["Market"]
+
+
+@pytest.mark.parametrize("asked", [0, 1], ids=["winning-index", "losing-index"])
+def test_a_v1_redeem_by_condition_cards_its_shares(monkeypatch, asked) -> None:
+    """`redeem --condition-id` cards the condition's payout, whichever index is named."""
+    rows = [
+        _settled(_V1_NO, 0.0, _V1_MARKET["conditionId"], 1),
+        _settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0),
+    ]
     held = {(_CTF, SAFE_ADDR, int(_V1_TOKEN)): 2_500_000}
     cs = _SafeChain(monkeypatch, held, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
 
     redeem.cmd_redeem(
-        cs, _V1_MARKET["conditionId"].upper().replace("0X", "0x"), 0, False
+        cs, _V1_MARKET["conditionId"].upper().replace("0X", "0x"), asked, False
     )
 
     ((_, _, fields, _, _),) = cs.reports

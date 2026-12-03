@@ -363,6 +363,22 @@ def test_the_tokens_the_skills_keep_in_the_safe_are_valued(
     }
 
 
+def test_a_skill_token_the_service_also_funds_is_valued_once(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Listed checksummed in fund_requirements too, USDC.e is still one holding."""
+    usdc_e = Token("USDC.e", 6, 0, held={SAFE: 5_000_000, account.address.lower(): 0})
+    polygon = ChainW3({USDC_E.lower(): usdc_e}, balance=0)
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+    config.fund_requirements = {
+        "polygon": {"safe": {to_checksum_address(USDC_E): {"threshold": 0, "topup": 0}}}
+    }
+    valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
+    valuer.refresh()
+    assert valuer.usd == Decimal("5")
+    assert [h.symbol for h in valuer.holdings() or []].count("USDC.e") == 1
+
+
 def test_the_skill_tokens_match_the_skills() -> None:
     """The server cannot import the skills, so its copies of their tokens are pinned."""
     scripts = Path(wallet_value.__file__).parent / "assets/skills"

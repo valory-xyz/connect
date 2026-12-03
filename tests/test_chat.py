@@ -1462,10 +1462,7 @@ def test_each_trade_title_is_taken(client: TestClient, title: str) -> None:
 
 
 def slow_context(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    """Make building the chat's context take exactly `seconds` on the chat's clock.
-
-    The chat's clock moves only here, so a slow runner changes nothing.
-    """
+    """Make building the chat's context take exactly `seconds` on the chat's clock."""
     now = [0.0]
     stepped = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time)
     monkeypatch.setattr(chat_module, "time", stepped)

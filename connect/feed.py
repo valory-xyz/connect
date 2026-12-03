@@ -35,7 +35,6 @@ logger = logging.getLogger("agent")
 
 FEED_FILE = "feed.jsonl"
 LIFETIME_COUNT_FILE = "transactions.json"
-# the highest feed id the saved count holds
 THROUGH_FIELD = "through"
 
 # what a bundled skill may report through POST /feed-event: its trades
@@ -195,7 +194,9 @@ class LifetimeCount:
             return None
         through = raw.get(THROUGH_FIELD)
         if isinstance(through, bool) or not isinstance(through, int):
-            raw.pop(THROUGH_FIELD, None)  # unknown: no card is added back from it
+            if THROUGH_FIELD in raw:
+                logger.warning("%s holds no usable %s", path.name, THROUGH_FIELD)
+            raw.pop(THROUGH_FIELD, None)
         return raw
 
     @property
@@ -340,10 +341,7 @@ class Feed:
             return int(time.time())
 
     def _read_keys(self) -> int:
-        """Remember the file's newest card keys; return its highest id; OSError if unreadable.
-
-        A counted card past the count's saved `through` is added to it.
-        """
+        """Remember the file's newest card keys; return its highest id; OSError if unreadable."""
         last = 0
         self._seen.clear()
         through = self._count.through
@@ -356,7 +354,8 @@ class Feed:
                 missed.append(entry["id"])
         self._keys_read = True
         self._count.catch_up(missed)
-        return last
+        # a feed that lost its tail must not reuse an id the count already holds
+        return max(last, through or 0)
 
     def _append(self, *entries: dict) -> None:
         """Append `entries` as whole lines; FeedWriteError, logged, if the disk refused."""

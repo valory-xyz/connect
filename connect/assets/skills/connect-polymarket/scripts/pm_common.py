@@ -858,6 +858,7 @@ MIN_MARKETABLE_USD = 1.0
 _CENT = Decimal("0.01")
 
 BUY_SIDE = "BUY"
+SELL_SIDE = "SELL"
 
 
 def _blocked_reason(usd: float, spendable: float, shortfall: float) -> str | None:

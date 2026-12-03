@@ -68,8 +68,7 @@ _API_ERRORS = (
     UnexpectedResponseError,
 )
 
-# what create_market_order raises before anything is posted: no book to fill
-# it, an input it refuses, or a signature the signer refused
+# create_market_order's failures before posting: no liquidity, input, signature
 _BUILD_ERRORS = (InsufficientLiquidityError, UserInputError, SigningError)
 
 # Order-reply codes that prove the order was not placed. Any other refusal
@@ -342,7 +341,7 @@ def cmd_sell(
 
     def op(client, dw):
         order = _market_order(
-            client, token_id=token_id, side="SELL", shares=shares, order_type=ot
+            client, token_id=token_id, side=pm.SELL_SIDE, shares=shares, order_type=ot
         )
         return _post(client, order, token_id)
 

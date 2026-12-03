@@ -7311,6 +7311,36 @@ class TestMech:
             if entry["kind"] == "mech_request_blocked"
         ] == ["no-time-left"]
 
+    def test_a_resend_is_not_refused_for_time_its_first_attempt_had(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only the first attempt is held to min_wait: a resend may follow a deposit."""
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+
+        def resent(*args: t.Any, send: t.Callable, **kwargs: t.Any) -> dict:
+            send(0, PreSignHook(kwargs["on_request_id"]))
+            offset[0] += 96.0  # the gap before mech-client's resend
+            return t.cast(dict, send(0, PreSignHook(kwargs["on_request_id"])))
+
+        monkeypatch.setattr(mech_module, "send_with_nonce", resent)
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            timeout=100,
+            min_wait=5.0,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert len(patched_mech.calls) == 2
+
     def test_an_on_chain_report_claims_no_off_chain_validity(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:

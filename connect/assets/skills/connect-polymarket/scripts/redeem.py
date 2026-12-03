@@ -113,8 +113,7 @@ def _redeem_one(
 
     Returns the receipt dict (including `status`); the caller decides whether
     a `status != 1` is fatal (single redeem) or collected (batch redeem).
-    `position` is the data-API row: its shares are the card's Amount, and a
-    row with no value is redeemed with no card, as it pays nothing out.
+    A data-API `position` with no value pays nothing out: no card.
     """
     adapter = (
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
@@ -165,10 +164,7 @@ def _redeemed(
     data: str,
     amount_fields: list[pm.FeedField] | None,
 ) -> dict:
-    """Send one redemption and report its card: done, reverted, or surely not sent.
-
-    `amount_fields` None writes no card: the redemption pays nothing out.
-    """
+    """Send one redemption and card it unless `amount_fields` is None."""
     with cs.action("polymarket-redeem") as action:
 
         def report(failure: str | None) -> None:
@@ -233,14 +229,14 @@ def cmd_redeem(
             raise SystemExit("claim this V2 position with its --position-id")
         cmd_redeem_position(cs, position_id)
         return
-    row = next(
-        (
-            p
-            for p in _redeemable(cs)
-            if str(p.get("conditionId")).lower() == condition_id.lower()
-            and int(p.get("outcomeIndex") or 0) == outcome_index
-        ),
-        None,
+    # the adapter redeems both outcomes: the condition's winning row is the payout
+    rows = [
+        p
+        for p in _redeemable(cs)
+        if str(p.get("conditionId")).lower() == condition_id.lower()
+    ]
+    row = next((p for p in rows if p.get("currentValue")), None) or next(
+        (p for p in rows if int(p.get("outcomeIndex") or 0) == outcome_index), None
     )
     _ensure_adapter_approvals(cs)
     result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)

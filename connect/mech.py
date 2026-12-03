@@ -98,6 +98,7 @@ from connect.mech_types import (
     not_bought,
     over_max_payment,
     published_tools,
+    record_blocked,
     record_failed_runs,
     refusal,
     request_key,
@@ -746,10 +747,14 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """Send the planned request, off-chain through mech-client's allocator."""
         safe = t.cast(str, self._config.chain(plan.chain).safe_address)
         deadline = time.monotonic() + timeout
+        attempts: list[None] = []
 
         def send(**extra: t.Any) -> dict:
-            # the nonce lock, queue and prefund may have used up the wait
-            time_left(deadline, min_wait, self._activity, plan)
+            # the lock, queue and prefund may have used up the wait; a resend
+            # may follow a deposit, so it is not refused as "nothing was sent"
+            if not attempts:
+                time_left(deadline, min_wait, self._activity, plan)
+            attempts.append(None)
             return asyncio.run(
                 plan.service.send_request(
                     prompts=(prompt,),
@@ -975,13 +980,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
     def _blocked(self, chain: str, tool: str, reason: str, detail: str) -> None:
         """Audit a request refused by policy, before raising it to the caller."""
-        self._activity.record(
-            "mech_request_blocked",
-            chain=chain,
-            tool=tool,
-            reason=reason,
-            detail=detail,
-        )
+        record_blocked(self._activity, chain, tool, reason, detail)
 
     def _priced_mech(
         self, service: MarketplaceService, chain: str, priority_mech: str | None

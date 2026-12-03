@@ -221,7 +221,7 @@ risk a second one.
 
 | Card | Written by | Fields |
 |---|---|---|
-| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order, the fill the CLOB reports at placement, its on-chain settlement not awaited, or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, and no two fields with one label, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market and shares for a redeem (a V1 redemption that pays nothing out, a losing side, writes none); Token and USDG spent, or the USDG a sell added to the Agent Safe (`~` and the quote when that balance can't be read, or for a failed sell), for a Stock Token |
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order, the fill the CLOB reports at placement, its on-chain settlement not awaited, or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, and no two fields with one label, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market, and the shares when they can be read, for a redeem (a V1 redemption that pays nothing out, a losing side, writes none); Token and USDG spent, or the USDG a sell added to the Agent Safe (`~` and the quote when that balance can't be read, or for a failed sell), for a Stock Token |
 | Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
 | Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`), never for a refused reuse of a request id, `MechAnswerUnknown`, `MechDepositUnknown` or a signer error, which `MechService.request` keeps as spend-uncertain | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
@@ -246,9 +246,9 @@ once from the Agent Safe's nonce (summed over the chains carrying it; a
 failed read is retried every refresh with no figure meanwhile), then +1 per
 successful trade or Sent funds card; it never goes down — and `Agent Wallet`,
 the USD value of the Agent Safe and Agent Signer (`connect/wallet_value.py`):
-native coins, the service's ERC-20s, the tokens the bundled skills keep in
-the safe (pUSD and USDC.e on Polygon, USDG and WETH on Robinhood Chain) and,
-on Robinhood Chain, every Stock Token the Robinhood registry lists;
+native coins, the service's ERC-20s, the ERC-20s the bundled skills keep in
+the safe (`wallet_value.SKILL_TOKENS`) and, on Robinhood Chain, every Stock
+Token the Robinhood registry lists;
 stablecoins at $1, POL/ETH/CELO (WETH as ETH) from CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
 on-chain `uiMultiplier()` (read only for held tokens), prices cached. A
 failed read or price keeps the last value: so does a Stock Token balance read
@@ -289,7 +289,8 @@ question),
 answer has no usable reply, or when the chain has no chat mech, and `504` past
 `CHAT_TIMEOUT_SECONDS`, when the turn has less than `MIN_MECH_SECONDS` of its
 `CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then,
-whether the chat's context or the mech's own reads used it up), or on any
+whether the chat's context, the mech's own reads, its prefund or its wait for
+the nonce lock used it up), or on any
 other mech failure, which may have paid (a lost answer, a deposit or
 send that may have landed, an answer still pending), always in fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past

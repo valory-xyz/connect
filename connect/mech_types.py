@@ -73,6 +73,7 @@ MAX_DELIVERY_TIMEOUT = 900.0
 DEFAULT_RESULT_TIMEOUT = 30.0
 # by default, nothing is paid once the reads have used up the whole timeout
 MIN_DELIVERY_WAIT = 0.0
+MECH_REQUEST_BLOCKED_KIND = "mech_request_blocked"
 
 
 def clamp_timeout(timeout: float) -> float:
@@ -334,19 +335,23 @@ def delivery_outcomes(deliveries: t.Mapping[str, DeliveryResult]) -> dict:
     }
 
 
+def record_blocked(  # pylint: disable=too-many-arguments
+    activity: ActivityLog, chain: str, tool: str, reason: str, detail: str
+) -> None:
+    """Audit a request refused by policy, before raising it to the caller."""
+    activity.record(
+        MECH_REQUEST_BLOCKED_KIND, chain=chain, tool=tool, reason=reason, detail=detail
+    )
+
+
 def time_left(
     deadline: float, min_wait: float, activity: ActivityLog, plan: RequestPlan
 ) -> float:
     """Return the seconds to `deadline`; below `min_wait`, audit it and pay nothing."""
     left = deadline - time.monotonic()
     if left < min_wait:
-        activity.record(
-            "mech_request_blocked",
-            chain=plan.chain,
-            tool=plan.tool,
-            reason="no-time-left",
-            detail=f"{left:.1f}s left",
-        )
+        detail = f"{left:.1f}s left"
+        record_blocked(activity, plan.chain, plan.tool, "no-time-left", detail)
         raise MechNoTimeLeft(f"only {max(left, 0.0):.1f}s left; nothing was sent")
     return left
 

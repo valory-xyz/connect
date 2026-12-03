@@ -56,7 +56,6 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
-# the server's own card labels
 TO_LABEL = "To"
 AMOUNT_LABEL = "Amount"
 TRANSACTION_LABEL = "Transaction"

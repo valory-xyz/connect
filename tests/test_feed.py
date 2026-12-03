@@ -515,14 +515,32 @@ def test_a_counted_card_whose_count_was_not_saved_is_added_at_restart(
     assert again.value == 7
 
 
-def test_a_count_with_no_through_adds_no_card_back(store_path: Path) -> None:
-    """A saved count that names no feed id is kept as it is."""
+@pytest.mark.parametrize("through", ['"x"', "null"])
+def test_a_count_with_no_usable_through_adds_no_card_back(
+    store_path: Path, caplog: pytest.LogCaptureFixture, through: str
+) -> None:
+    """A saved count that names no usable feed id is kept as it is, and said so."""
     feed = Feed(store_path, seeded(store_path))
     feed.event(TITLE_BOUGHT, AMOUNT)
-    (store_path / LIFETIME_COUNT_FILE).write_text('{"count": 3, "through": "x"}')
+    (store_path / LIFETIME_COUNT_FILE).write_text(
+        f'{{"count": 3, "through": {through}}}'
+    )
     count = LifetimeCount(store_path)
     Feed(store_path, count)
     assert count.value == 3
+    assert f"{LIFETIME_COUNT_FILE} holds no usable through" in caplog.text
+
+
+def test_a_feed_that_lost_its_tail_still_counts_its_next_card(store_path: Path) -> None:
+    """New ids start above the count's `through`, so no new card is taken as counted."""
+    count = seeded(store_path)
+    feed = Feed(store_path, count)
+    for _ in range(3):
+        feed.event(TITLE_BOUGHT, AMOUNT)
+    (store_path / FEED_FILE).unlink()
+    restarted = LifetimeCount(store_path)
+    Feed(store_path, restarted).event(TITLE_SENT, AMOUNT)
+    assert restarted.value == 9
 
 
 def test_a_failed_nonce_read_leaves_the_count_unseeded(
