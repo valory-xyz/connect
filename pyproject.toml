@@ -40,6 +40,11 @@ dev = [
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
+# Testing only: mech-client#287 (Arbitrum and Celo marketplaces), unreleased.
+# Replace with the release that ships it before Connect is released.
+[tool.uv.sources]
+mech-client = { git = "https://github.com/valory-xyz/mech-client", rev = "8d3b51b841265bdf763f0b1b8661baaaa2e4e814" }
+
 [tool.hatch.version]
 source = "vcs"
 
