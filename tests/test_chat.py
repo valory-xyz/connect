@@ -48,7 +48,6 @@ from connect.chat import (
     NOT_PROPOSED,
     Parsed,
     Proposal,
-    Reply,
     SessionProposal,
     TIMED_OUT,
     UNAVAILABLE,
