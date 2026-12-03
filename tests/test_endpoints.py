@@ -258,9 +258,9 @@ class TestOpenEndpoints:
                 f"the bundled UI offers no {harness!r}: bundle a connect-ui "
                 "release that does (docs/agent-ui.md)"
             )
+        assert "minutes_per_run" in bundle  # it reads and sets minutes per run
         # the canonical shape it renders, exactly as GET /settings returns it
         served = client.get("/settings").json()
-        # minutes_per_run is newer than the bundle: an older UI ignores it
         assert set(served) == {"protected", "harness", "harnesses", "minutes_per_run"}
         assert set(served["protected"]) == {"mode", "whitelist"}
 

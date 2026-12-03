@@ -758,18 +758,19 @@ def test_get_json_raises_on_an_http_error(monkeypatch: pytest.MonkeyPatch) -> No
         return httpx.Response(429, json={})
 
     transport = httpx.MockTransport(handler)
-    real_get = httpx.get
-    monkeypatch.setattr(
-        wallet_value.httpx,
-        "get",
-        lambda url, **kw: httpx.Client(transport=transport).get(
-            url, params=kw.get("params"), timeout=kw.get("timeout")
-        ),
-    )
+    timeouts: list[object] = []
+
+    def get(url: str, **kw: t.Any) -> httpx.Response:
+        timeouts.append(kw["timeout"])
+        client = httpx.Client(transport=transport)
+        return client.get(url, params=kw.get("params"), timeout=kw["timeout"])
+
+    monkeypatch.setattr(wallet_value.httpx, "get", get)
     assert wallet_value.get_json("https://x.test", {"ok": "1"}) == {"usd": 1}
     with pytest.raises(httpx.HTTPStatusError):
         wallet_value.get_json("https://x.test")
-    assert real_get is not None
+    # the only bound on the figures task's wait for a price source
+    assert timeouts == [wallet_value.HTTP_TIMEOUT_SECONDS] * 2
 
 
 def test_the_header_shows_each_figure_once_it_is_known(

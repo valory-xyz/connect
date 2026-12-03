@@ -956,7 +956,7 @@ class TestActivityGoal:
             activity.write_performance()
         assert _performance(store_path)["activity_goal"]["target"] == 15
         assert "ignoring activity_goal.target" in caplog.text
-        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert not _minutes_changes(store_path)
 
     @pytest.mark.parametrize(
         ("content", "warning"),
@@ -995,7 +995,7 @@ class TestActivityGoal:
         warnings = [r.getMessage() for r in caplog.records]
         assert len(warnings) == 1
         assert warnings[0].startswith(warning)
-        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert not _minutes_changes(store_path)
 
     def test_target_at_or_below_progress_completes_the_run(
         self, store_path: Path
@@ -1031,7 +1031,7 @@ class TestActivityGoal:
             if entry["kind"] == "minutes_per_run_restored"
         ]
         assert [(r["old"], r["new"]) for r in restores] == [(15, 45)]
-        assert "minutes_per_run_changed" not in audit_kinds(boot_env)
+        assert not _minutes_changes(boot_env)
 
     def test_stored_default_is_not_audited_as_a_restore(
         self,
@@ -2237,7 +2237,7 @@ class TestMinutesPerRunFromPearl:
     ) -> None:
         """A no-op is written but leaves no change in the trail."""
         assert activity.set_minutes_per_run(15) == 15
-        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert not _minutes_changes(store_path)
         assert _performance(store_path)["activity_goal"]["target"] == 15
 
     def test_the_session_s_edit_is_adopted_first(

@@ -33,6 +33,7 @@ from connect.feed import (
     AGENT_ROLE,
     Counted,
     EVENT_KIND,
+    FAILED_TITLES,
     FEED_FILE,
     FIELD_VALUE_CHARS,
     Feed,
@@ -49,6 +50,7 @@ from connect.feed import (
     TITLE_SENT,
     TITLE_SETTING,
     TITLE_SOLD,
+    TradeTitle,
     UNKNOWN_FAILURE,
     USER_ROLE,
     mech_key,
@@ -78,6 +80,11 @@ def test_a_card_is_one_feed_line_in_the_contract_shape(store_path: Path) -> None
     assert line["kind"] == "event"
     assert line["title"] == TITLE_BOUGHT
     assert line["fields"] == AMOUNT
+
+
+def test_every_trade_title_has_a_failed_form() -> None:
+    """A skill may report any trade as failed, so none may lack its failed title."""
+    assert set(t.get_args(TradeTitle)) <= set(FAILED_TITLES)
 
 
 def test_ids_keep_increasing_across_restarts(store_path: Path) -> None:
