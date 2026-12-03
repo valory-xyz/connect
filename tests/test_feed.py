@@ -495,12 +495,14 @@ def test_cards_written_at_once_are_each_counted(
     count = seeded(store_path)
     feed = Feed(store_path, count)
     add_one = count.add_one
-    first_in, release = threading.Event(), threading.Event()
+    first_in, second_in, release = (threading.Event() for _ in range(3))
 
     def held(card_id: int) -> None:
         if not first_in.is_set():
             first_in.set()
             release.wait(5)
+        else:
+            second_in.set()
         add_one(card_id)
 
     monkeypatch.setattr(count, "add_one", held)
@@ -509,11 +511,23 @@ def test_cards_written_at_once_are_each_counted(
     assert first_in.wait(5)
     second = threading.Thread(target=feed.event, args=(TITLE_SENT, AMOUNT))
     second.start()
-    second.join(0.2)  # outside the feed's lock, the second card is counted now
+    assert not second_in.wait(0.5)
     release.set()
     first.join(5)
     second.join(5)
     assert count.value == 7
+
+
+def test_a_count_seeded_on_an_empty_feed_still_catches_up(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`through` 0, what a seed on an empty feed saves, is kept: a later card is added back."""
+    Feed(store_path, LifetimeCount(store_path)).event(TITLE_BOUGHT, AMOUNT)
+    (store_path / LIFETIME_COUNT_FILE).write_text('{"count": 3, "through": 0}')
+    count = LifetimeCount(store_path)
+    Feed(store_path, count)
+    assert count.value == 4
+    assert "holds no usable" not in caplog.text
 
 
 def test_a_counted_card_whose_count_was_not_saved_is_added_at_restart(

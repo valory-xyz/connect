@@ -2512,6 +2512,11 @@ def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return offset
 
 
+def test_the_blocked_kind_is_the_word_the_audit_log_keeps() -> None:
+    """The kind is persisted in the audit log: a rename would break its readers."""
+    assert MECH_REQUEST_BLOCKED_KIND == "mech_request_blocked"
+
+
 class TestMech:
     """MechSigner adapter and MechService orchestration."""
 
@@ -7260,9 +7265,7 @@ class TestMech:
             if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ] == ["no-time-left"]
 
-    @pytest.mark.parametrize(
-        "path", ["nonce-lock", "prefund", "explicit"], ids=lambda path: path
-    )
+    @pytest.mark.parametrize("path", ["nonce-lock", "prefund", "explicit"])
     def test_a_wait_past_the_reads_still_pays_nothing_without_time_left(  # pylint: disable=too-many-arguments
         self,
         store_path: Path,
