@@ -1675,7 +1675,7 @@ wheels = [
 [[package]]
 name = "mech-client"
 version = "0.27.0"
-source = { git = "https://github.com/valory-xyz/mech-client?rev=6b6b533b7a8b7f69090cd0a51d63093013429b04#6b6b533b7a8b7f69090cd0a51d63093013429b04" }
+source = { git = "https://github.com/valory-xyz/mech-client?rev=597f2bc3171275f129acfe01ccb4b5f605ade662#597f2bc3171275f129acfe01ccb4b5f605ade662" }
 dependencies = [
     { name = "click" },
     { name = "gql" },
@@ -1845,7 +1845,7 @@ requires-dist = [
     { name = "eth-account", specifier = ">=0.13.7,<0.14" },
     { name = "fastapi", specifier = ">=0.139.2,<0.140" },
     { name = "mcp", specifier = "==1.28.1" },
-    { name = "mech-client", git = "https://github.com/valory-xyz/mech-client?rev=6b6b533b7a8b7f69090cd0a51d63093013429b04" },
+    { name = "mech-client", git = "https://github.com/valory-xyz/mech-client?rev=597f2bc3171275f129acfe01ccb4b5f605ade662" },
     { name = "open-aea-ledger-ethereum", specifier = "==2.2.10" },
     { name = "tomli-w", specifier = ">=1.2.0,<2" },
     { name = "uvicorn", specifier = ">=0.54.0,<0.55" },

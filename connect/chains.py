@@ -90,6 +90,7 @@ MECH_MARKETPLACES: dict[str, frozenset[str]] = {
     "arbitrum_one": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
     "base": frozenset({"0xf24ee42eda0fc9b33b7d41b06ee8ccd2ef7c5020"}),
     "celo": frozenset({"0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"}),
+    "ethereum": frozenset({"0x3d6494ce09a9f40c0b5a92bdbd7c7a9b0e3912b1"}),
     "gnosis": frozenset({"0x735faab1c4ec41128c367afb5c3bac73509f70bb"}),
     "optimism": frozenset({"0x46c0d07f55d4f9b5eed2fc9680b5953e5fd7b461"}),
     "polygon": frozenset({"0x343f2b005cf6d70ba610cd9f1f1927049414b582"}),
