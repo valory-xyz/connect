@@ -204,7 +204,6 @@ def test_an_answer_out_of_format_is_logged_without_its_text(
     assert "private words" not in caplog.text
 
 
-# a dropped action's reply says nothing was proposed
 DROPPED = f"Ok\n\n{NOT_PROPOSED}"
 
 

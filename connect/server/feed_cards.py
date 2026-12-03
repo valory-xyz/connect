@@ -276,7 +276,6 @@ class FeedCards:
     def _watch(
         self, chain: str, fields: t.Callable[[], list[FeedEventField]], tx_hash: str
     ) -> None:
-        # a failure here is kept on the pool's future and logged by `dropped`
         result = poll_settled(self._signer, chain, tx_hash, self._stop)
         if self._stop.is_set():  # closed: no card rather than a late one
             logger.warning(

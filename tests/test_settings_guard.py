@@ -5235,7 +5235,7 @@ class TestMech:
         ]
         assert refused["amount"] == str(cap)
 
-    def test_a_402_top_up_the_budget_refuses_says_so(  # pylint: disable=too-many-arguments
+    def test_a_402_top_up_the_budget_refuses_says_so(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -5261,7 +5261,7 @@ class TestMech:
         )
         assert not fake_w3.eth.sent
 
-    def test_a_top_up_past_the_cap_is_not_the_budget_s_refusal(  # pylint: disable=too-many-arguments
+    def test_a_top_up_past_the_cap_is_not_the_budget_s_refusal(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -10485,8 +10485,8 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
 
 
 # What each chain's deployed chat mech answers to mechMarketplace(), read on
-# chain (Arbitrum One and Celo, December 2026), and what mech-client#287's
-# configs/mechs.json names: a source apart from chains.py.
+# chain, and what the mech-client release naming them puts in configs/mechs.json:
+# a source apart from chains.py.
 @pytest.mark.parametrize(
     ("chain", "chat_mech", "marketplace"),
     [

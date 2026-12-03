@@ -164,15 +164,9 @@ def node_knows(w3: Web3, tx_hash: HexBytes) -> bool:
 
 
 def send_failure(error: Exception, *, knows_hash: t.Callable[[], bool] | None) -> str:
-    """Return what a caller is told of a failed send.
+    """Return what a caller is told of a failed send; README's signing surface says when.
 
-    A revert in gas estimation is the contract's own answer, so its reason
-    stays (the shipped client reads it as reverted before signing). A
-    broadcast that failed without the RPC's answer (a timeout, a dropped
-    connection), or with one saying it already holds the transaction, is
-    SEND_UNKNOWN, as is "nonce too low" unless `knows_hash` says the node does
-    not hold this transaction; anything else is SEND_FAILED. `knows_hash` is
-    None for a send that failed before broadcasting.
+    `knows_hash` is None for a send that failed before broadcasting.
     """
     if isinstance(error, ContractLogicError):
         reason = str(error.message or "execution reverted")

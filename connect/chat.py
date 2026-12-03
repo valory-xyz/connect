@@ -257,7 +257,6 @@ def parse_completion(completion: str, where: str = "the chat mech") -> Parsed:
     action = answer.get("action")
     proposal = _proposal(action)
     if action is not None and proposal is None:
-        # the reply was written to go with the action: never ask to confirm nothing
         return Parsed(f"{reply}\n\n{NOT_PROPOSED}".strip())
     return Parsed(reply, proposal)
 

@@ -123,7 +123,7 @@ class NotLaunched(TypedDict):
 Launch = Launched | NotLaunched
 
 
-def not_launched(  # pylint: disable=too-many-arguments
+def not_launched(
     state: PearlState,
     harness: str,
     *,
