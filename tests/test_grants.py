@@ -1318,11 +1318,7 @@ def test_mcp_a_mech_cap_from_2_53_on_reaches_the_flow_exactly(
     ("intent", "refusal"),
     [
         ({"spend": {"native": 2**53}}, texts.AMOUNT_INEXACT(2**53)),
-        (
-            {"receive_min": {"native": 1.5}},
-            "invalid request: ValidationError: intent.receive_min.native: "
-            f"Value error, {AMOUNT_REFUSED}",
-        ),
+        ({"receive_min": {"native": 1.5}}, texts.AMOUNT_INEXACT(1.5)),
         (
             {
                 "approvals": [
@@ -1745,11 +1741,7 @@ def _mcp_call(client: TestClient, token: str, tool: str, arguments: dict) -> t.A
 
 
 def _refused_rule(response: t.Any) -> str | None:
-    """Return the rule of a refusal over `/mcp`, or None if not refused.
-
-    A grant refusal is a JSON-RPC -32001 naming its rule. Any `isError` answer
-    reads as `invalid-request`: in these tests it is the mount's input check.
-    """
+    """Return a grant refusal's rule over `/mcp`, any tool error as `invalid-request`."""
     if not response.headers["content-type"].startswith("application/json"):
         return None
     if (response.json().get("result") or {}).get("isError"):

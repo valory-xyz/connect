@@ -472,7 +472,7 @@ def _intent_with(where: str, amount: t.Any) -> dict:
 @pytest.mark.parametrize(
     ("amount", "expected"),
     [
-        (1.5, "rule 'bad-value'"),
+        (1.5, f"^{re.escape(texts.AMOUNT_INEXACT(1.5))}$"),
         (-1, "rule 'bad-value'"),
         (2**53, f"^{re.escape(texts.AMOUNT_INEXACT(2**53))}$"),
     ],
@@ -480,7 +480,7 @@ def _intent_with(where: str, amount: t.Any) -> dict:
 async def test_a_tool_refuses_an_intent_amount_a_json_number_may_have_rounded(
     mcp: FastMCP, fake_w3: FakeW3, where: str, amount: t.Any, expected: str
 ) -> None:
-    """An intent's amount follows the value rule, 2^53 as an inexact amount."""
+    """An intent's amount follows the value rule: 1.5 and 2^53 are inexact."""
     for tool in ("safe_transaction", "simulate_transaction"):
         with pytest.raises(ToolError, match=expected):
             await mcp.call_tool(

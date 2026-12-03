@@ -530,6 +530,7 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
         (1.0, 1),
         (float(2**53), 2**53),
         (2**256 - 1, 2**256 - 1),
+        ("0x" + "f" * 64, 2**256 - 1),
         (None, 0),
         ("", 0),
     ],
@@ -539,28 +540,38 @@ def test_an_amount_is_read_as_the_reference_reads_it(raw: t.Any, amount: int) ->
     assert intent.parse_amount(raw) == amount
 
 
+_NOT_DIGITS = "an amount must be a decimal or 0x-hex string of digits"
+_NOT_WHOLE = "an amount must be a whole number of base units"
+_PAST_UINT256 = r"an amount must be at most 2\^256 - 1"
+
+
 @pytest.mark.parametrize(
-    "raw",
+    ("raw", "error", "message"),
     [
-        "1_000",
-        "+5",
-        " 5",
-        "\u0665",  # ARABIC-INDIC DIGIT FIVE
-        "-5",
-        -5,
-        -1.0,
-        2**256,
-        str(2**256),
-        float(2**53 + 2),
-        0.5,
-        float("inf"),
-        float("nan"),
-        True,
+        ("1_000", ValueError, _NOT_DIGITS),
+        ("+5", ValueError, _NOT_DIGITS),
+        (" 5", ValueError, _NOT_DIGITS),
+        ("\u0665", ValueError, _NOT_DIGITS),  # ARABIC-INDIC DIGIT FIVE
+        ("-5", ValueError, _NOT_DIGITS),
+        ("0x", ValueError, _NOT_DIGITS),
+        ("0X1f", ValueError, _NOT_DIGITS),
+        ("0x1" + "0" * 64, ValueError, _PAST_UINT256),
+        (-5, ValueError, "an amount must be >= 0"),
+        (-1.0, ValueError, "an amount must be >= 0"),
+        (2**256, ValueError, _PAST_UINT256),
+        (str(2**256), ValueError, _PAST_UINT256),
+        (float(2**53 + 2), TypeError, _NOT_WHOLE),
+        (0.5, TypeError, _NOT_WHOLE),
+        (float("inf"), TypeError, _NOT_WHOLE),
+        (float("nan"), TypeError, _NOT_WHOLE),
+        (True, TypeError, _NOT_WHOLE),
     ],
 )
-def test_an_amount_the_reference_refuses_is_refused(raw: t.Any) -> None:
+def test_an_amount_the_reference_refuses_is_refused(
+    raw: t.Any, error: type[Exception], message: str
+) -> None:
     """Not ASCII digits, negative, past 2^256 - 1, or a float that is not exact."""
-    with pytest.raises((TypeError, ValueError)):
+    with pytest.raises(error, match=message):
         intent.parse_amount(raw)
 
 
@@ -966,11 +977,7 @@ def _simulate_prepaid(rpc: intent.Rpc) -> intent.AssetDiff:
 
 
 def test_a_fall_of_the_prepaid_mech_balance_is_spent_of_its_asset() -> None:
-    """A call that lowers the safe's prepaid balance spends it: an intent must cover it.
-
-    The fall is spent of the tracker's asset, held to the intent's spend; a
-    rise (a deposit) is no spend of its own.
-    """
+    """A fall of the prepaid balance is spent of the tracker's asset; a rise is no spend."""
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert diff["native"] == "-60"
     assert TOKEN not in diff["tokens"]

@@ -49,6 +49,8 @@ from tests.conftest import FakeW3, approval_log
 
 TOKEN = "surface-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
+ERC20 = "0x" + "70" * 20
+SPENDER = "0x" + "5e" * 20
 SAFE = "0x" + "22" * 20  # the test chain's service safe
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
@@ -149,7 +151,7 @@ def test_a_no_intent_send_is_held_to_strict_through_the_transport(
     client: TestClient, fake_w3: FakeW3
 ) -> None:
     """Pearl's strict policy: a no-intent call that grants an approval is refused."""
-    token, spender = "0x" + "70" * 20, "0x" + "5e" * 20
+    token, spender = ERC20, SPENDER
     fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
     text = _tool_error(
         client,
@@ -422,7 +424,7 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
     signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
 ) -> None:
     """Simulate-only on an otherwise Pearl set: an undeclared approval mines."""
-    token, spender = "0x" + "70" * 20, "0x" + "5e" * 20
+    token, spender = ERC20, SPENDER
     fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
     signer = signer_with(Switches(no_intent_policy="simulate-only"))
     signer.send_via_safe("testchain", token, data="0x12345678")
@@ -431,7 +433,7 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
 
 async def test_request_context_warns_that_it_may_be_published(mcp: FastMCP) -> None:
     """The IPFS warning rides on the field, since the tool text is the reference's."""
-    (tool,) = [t for t in await mcp.list_tools() if t.name == "mech_request"]
+    (tool,) = [each for each in await mcp.list_tools() if each.name == "mech_request"]
     field = tool.inputSchema["properties"]["request_context"]
     assert field["description"] == texts.REQUEST_CONTEXT_NOTE
 
@@ -472,7 +474,7 @@ def test_an_app_built_at_the_test_interface_gates_at_its_positions(
     fake_w3: FakeW3,
 ) -> None:
     """One switch set per build: the app's signer runs the bench's simulate-only."""
-    token, spender = "0x" + "70" * 20, "0x" + "5e" * 20
+    token, spender = ERC20, SPENDER
     fake_w3.provider.logs = [approval_log(token, SAFE, spender, 10)]
     app = make_app(
         test_signer, app_config, activity, token=TOKEN, switches=TEST_INTERFACE
@@ -506,6 +508,16 @@ def test_an_unknown_no_intent_policy_is_refused() -> None:
             "sign_message",
             {"digest": "0xzz"},
             "digest must be hex (0x and whole bytes), got '0xzz'",
+        ),
+        (
+            "sign_message",
+            {"digest": "0xabc"},
+            "digest must be hex (0x and whole bytes), got '0xabc'",
+        ),
+        (
+            "chain_call",
+            {"chain": "testchain", "to": RECIPIENT, "data": "0xabc"},
+            "data must be hex (0x and whole bytes), got '0xabc'",
         ),
         (
             "get_abi",
@@ -642,7 +654,7 @@ async def test_operation_is_accepted_but_not_published(
 ) -> None:
     """The reference reads `operation` without publishing it."""
     (tool,) = [
-        t for t in await make_mcp(switches).list_tools() if t.name == "safe_transaction"
+        each for each in await make_mcp(switches).list_tools() if each.name == "safe_transaction"
     ]
     assert "operation" not in tool.inputSchema["properties"]
 
@@ -913,6 +925,15 @@ async def test_a_refusal_cuts_each_caller_key_and_counts_past_the_limit(
     assert problems[-1] == "and 2 more"
 
 
+async def test_a_bad_address_is_refused_before_an_inexact_amount(mcp: FastMCP) -> None:
+    """The reference checks addresses before amounts: the address wins."""
+    with pytest.raises(ToolError) as refused:
+        await mcp.call_tool(
+            "safe_transaction", {"chain": "testchain", "target": "0x12", "value": 1.5}
+        )
+    assert str(refused.value) == texts.ADDRESS_INVALID("target", "0x12")
+
+
 async def test_an_inexact_amount_is_refused_before_bad_hex(mcp: FastMCP) -> None:
     """The reference checks addresses, then amounts, then hex: the amount wins."""
     with pytest.raises(ToolError) as refused:
@@ -943,7 +964,7 @@ async def test_the_largest_exact_json_integer_is_taken(
 
 
 def _record_safe_sends(monkeypatch: pytest.MonkeyPatch) -> list[t.Any]:
-    """Record the value and intent of every safe send, on any signer, sending nothing."""
+    """Record the value of every safe send, on any signer, sending nothing."""
     seen: list[t.Any] = []
 
     def record(*_args: t.Any, **kwargs: t.Any) -> str:
@@ -1026,6 +1047,27 @@ async def test_an_inexact_float_reads_the_reference_s_text_in_either_position(
             {"chain": "testchain", "target": RECIPIENT, "value": 9e18},
         )
     assert str(refused.value) == texts.AMOUNT_INEXACT(9e18)
+    assert not fake_w3.eth.sent
+
+
+@pytest.mark.parametrize(
+    ("intent", "inexact"),
+    [
+        ({"spend": {"native": 1.5}}, 1.5),
+        ({"receive_min": {"native": 9e18}}, 9e18),
+        ({"approvals": [{"token": ERC20, "spender": SPENDER, "amount": 1.5}]}, 1.5),
+    ],
+)
+async def test_the_test_interface_reads_an_inexact_float_in_an_intent_as_inexact(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, intent: dict, inexact: float
+) -> None:
+    """The reference reads an intent's amounts as it reads `value`: inexact, not bad-value."""
+    with pytest.raises(ToolError) as refused:
+        await make_mcp(TEST_INTERFACE).call_tool(
+            "safe_transaction",
+            {"chain": "testchain", "target": RECIPIENT, "intent": intent},
+        )
+    assert str(refused.value) == texts.AMOUNT_INEXACT(inexact)
     assert not fake_w3.eth.sent
 
 
@@ -1191,6 +1233,21 @@ async def test_the_test_interface_lists_the_reference_s_tools(
     assert listing == expected
 
 
+@pytest.mark.parametrize(
+    ("switches", "tool"),
+    [
+        (PRODUCTION, "wallet_info"),
+        (Switches(extra_tool_parameters=False), "send_transaction"),
+    ],
+)
+async def test_a_tool_listing_no_intent_carries_no_definitions(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches, tool: str
+) -> None:
+    """The intent's typed definitions go only where `intent` is listed."""
+    tools = {each.name: each for each in await make_mcp(switches).list_tools()}
+    assert "$defs" not in tools[tool].inputSchema
+
+
 async def test_pearl_publishes_connect_s_extra_arguments_and_the_typed_intent(
     make_mcp: t.Callable[..., FastMCP],
 ) -> None:
@@ -1254,7 +1311,7 @@ async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable
 ) -> None:
     """Every extra is listed and read when on; off, neither, and logged."""
     mcp = make_mcp(Switches(strict_parameters=False, extra_tool_parameters=extras))
-    (listed,) = [t for t in await mcp.list_tools() if t.name == tool]
+    (listed,) = [each for each in await mcp.list_tools() if each.name == tool]
     assert (extra in listed.inputSchema["properties"]) is extras
     reached: list[dict] = []
 

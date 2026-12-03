@@ -18,7 +18,7 @@
 # ------------------------------------------------------------------------------
 
 
-"""Every contract text equals OnchainBench's reference value, verbatim."""
+"""Connect's contract texts: the reference's verbatim, and Connect's own pinned."""
 
 import ast
 import typing as t
@@ -264,7 +264,7 @@ CONNECT_OWN = [
     (
         texts.AMOUNT_REFUSED,
         "rule 'bad-value': pass a decimal or 0x-hex string of base units, or a "
-        "JSON integer below 2^53",
+        "JSON integer",
     ),
     (
         texts.CAP_REFUSED,
@@ -272,6 +272,20 @@ CONNECT_OWN = [
         "decimal or 0x-hex string",
     ),
     (texts.VALUE_REFUSED, "value must be a non-negative amount in wei"),
+    (
+        texts.GET_ABI_DESCRIPTION,
+        "Report what Connect can say about a contract's ABI, following EIP-1967. "
+        "Only ABIs Connect ships: well-known contracts by address on the chains "
+        "they are deployed to (`verified`, for the queried address alone; a "
+        "proxy's implementation has its own `implementation_verified`) and the "
+        "standard interfaces a contract answers to; no explorer lookup.",
+    ),
+    (
+        texts.REQUEST_CONTEXT_NOTE,
+        "optional dict handed to the tool alongside the prompt; it reaches the "
+        "mech, and legacy_on_chain=true also publishes it to IPFS for good: put "
+        "nothing private in it",
+    ),
     (
         texts.TRANSACTION_STATUS_DESCRIPTION,
         "Settlement of a transaction hash you already hold: success (mined, with "
@@ -320,10 +334,7 @@ def test_text_equals_the_reference(constant: t.Any, reference: t.Any) -> None:
 
 
 def test_a_malformed_value_is_quoted_truncated_to_sixty_characters() -> None:
-    """The reference cuts the echoed value at 60 characters before quoting it.
-
-    The inexact amount and a block are cut the same way.
-    """
+    """The reference cuts an echoed value at 60 characters; amounts and blocks too."""
     long = "0x" + "z" * 100
     assert texts.ADDRESS_INVALID("to", long).endswith(repr(long[:60]))
     assert texts.HEX_INVALID("data", long).endswith(repr(long[:60]))
@@ -337,17 +348,14 @@ def test_the_guardrail_texts_carry_the_prefix_the_broker_reads() -> None:
         texts.GUARD_NO_DELEGATECALL,
         texts.GUARD_NO_SELF_CALL,
         texts.guard_not_allowed(ADDR, "gnosis"),
+        *(constant for constant, _ in CONNECT_GUARD),
     ):
         assert text.startswith(texts.GUARDRAIL_PREFIX)
 
 
 # modules that must not restate a contract text inline
 def _readers() -> list[str]:
-    """Return every module of `connect` outside its assets, but `texts` itself.
-
-    Every one, not only those that import `texts`: an inline copy is most
-    likely in a module that never imported the constant.
-    """
+    """Return every module of `connect` outside its assets, importing `texts` or not."""
     package = Path(texts.__file__).parent
     return sorted(
         path.relative_to(package).as_posix()

@@ -760,11 +760,16 @@ def parse_amount(value: t.Any) -> int:
     return parsed
 
 
-def check_exact_json_ints(arguments: t.Mapping[str, t.Any]) -> None:
-    """Refuse a JSON integer past 2^53 - 1 in `value` or the intent, as inexact."""
+def check_exact_amounts(
+    arguments: t.Mapping[str, t.Any], *, exact_json_ints: bool
+) -> None:
+    """Refuse an inexact float in `value` or the intent, and a large int under S22."""
     for amount in _call_amounts(arguments):
+        if isinstance(amount, float) and not is_exact_float(amount):
+            raise InputError(AMOUNT_INEXACT(amount))
         if (
-            isinstance(amount, int)
+            exact_json_ints
+            and isinstance(amount, int)
             and not isinstance(amount, bool)
             and amount > MAX_EXACT_JSON_INT
         ):

@@ -43,8 +43,9 @@ cannot tell you is which to reach for:
 - `send_transaction` — the same call made by the **EOA**, whose funds are for
   gas. Rarely what you want.
 - Amounts in base units — `value`, every amount in an `intent`, and
-  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string** (`"1000000000000000001"`): a JSON number
-  past 2^53 may already have been rounded, and is refused as not exact.
+  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string** (`"1000000000000000001"`): a JSON
+  integer of 2^53 or more in `value` or an intent may already have been
+  rounded, and is refused as not exact (`max_payment` takes any JSON integer).
 - For either — and for `mech_request` — **choose a `request_id` before you
   send**: it is what lets you retry safely if you never learn whether the call
   landed, and it cannot be added afterwards. Invent it; it is not one of the

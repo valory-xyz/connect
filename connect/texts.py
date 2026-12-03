@@ -118,8 +118,8 @@ NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
 
 
-# every guardrail rule id: the reference's three (the floor and the whitelist)
-# and Connect's own, which are the same under every `Switches` position
+# every guardrail rule id: the reference's three and Connect's own (the
+# marketplace floor among them), the same under every `Switches` position
 GuardRule = t.Literal[
     "no-delegatecall",
     "no-self-call",
@@ -357,7 +357,7 @@ def HEX_INVALID(field: str, value: object) -> str:
 # the rule and the form to send, never the value sent
 AMOUNT_REFUSED = (
     "rule 'bad-value': pass a decimal or 0x-hex string of base units, or a JSON "
-    "integer below 2^53"
+    "integer"
 )
 CAP_REFUSED = (
     "rule 'bad-value': pass a whole number of base units, as an integer or a "

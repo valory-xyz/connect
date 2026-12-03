@@ -47,7 +47,7 @@ from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
 from connect.input_errors import InputError, check_arguments, checked_hex
-from connect.intent import AgentIntent, check_exact_json_ints, parse_amount
+from connect.intent import AgentIntent, check_exact_amounts, parse_amount
 from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
@@ -111,7 +111,7 @@ Amount = t.Annotated[
     Field(description=WEI_DESCRIPTION),
 ]
 
-# a base-unit cap on the tool surface, which `exact_json_ints` leaves alone
+# a base-unit cap on the tool surface: never spent, so no JSON integer is inexact
 Cap = t.Annotated[
     str,
     BeforeValidator(_read_as_amount(CAP_REFUSED)),
@@ -249,8 +249,9 @@ class ConnectMCP(FastMCP):
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
-            if self._switches.exact_json_ints:
-                check_exact_json_ints(parsed)
+            check_exact_amounts(
+                parsed, exact_json_ints=self._switches.exact_json_ints
+            )
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             empty = [

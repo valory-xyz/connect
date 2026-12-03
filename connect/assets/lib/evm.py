@@ -63,12 +63,7 @@ MULTICALL3 = to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
 
 
 class Call(t.TypedDict):
-    """One call the safe makes, as the signer expects it.
-
-    `intent` is what the call may do (spend caps, the least it must receive,
-    recipients, approvals); with none, the signer holds the call to its own
-    value and target, with no approval.
-    """
+    """One call the safe makes; `intent` is what it may do ("Intents" in SKILL.md)."""
 
     to: str
     data: str
