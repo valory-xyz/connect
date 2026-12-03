@@ -127,14 +127,20 @@ other non-aea agent. It:
      and every amount in their `intent` — `spend`, `receive_min` and each
      approval's `amount` — and `max_payment` on `mech_request`) is declared a
      string in the published
-     schema and read as a decimal or 0x-hex string, as the HTTP routes read
-     `value`, so a client that cannot hold the number exactly passes it
-     exactly; a JSON integer up to 2^53 - 1 is still taken, and a float, or
-     an integer from 2^53 on, is refused (`bad-value`) at the mount, before any
-     budget is drawn on, in the tool's own words and as its error. `max_payment` is the one exception: it is a cap on a
-     price that is checked exactly, never an amount that is spent, so it takes
-     a whole JSON integer of any size too (OCB sends its model budget that
-     way).
+     schema and read as OnchainBench's reference reads it, as the HTTP routes
+     read `value` too: a decimal or 0x-hex string of ASCII digits, so a client
+     that cannot hold the number exactly passes it exactly, a JSON integer, or
+     a whole float of at most 2^53; None and "" are 0, and anything negative,
+     past 2^256 - 1 or otherwise is refused (`bad-value`) at the mount, before
+     any budget is drawn on, in the tool's own words and as its error. A float
+     that is not whole or is past 2^53 reads the reference's inexact-amount
+     text. With the `exact_json_ints` switch (on in Pearl) a JSON integer past
+     2^53 - 1, which a client may have rounded, in `value` or the intent is
+     refused with that same text, which tells the agent to send a decimal
+     string; off, as in the reference, it is taken as sent. `max_payment` is
+     never refused so: it is a cap on a price that is checked exactly, never
+     an amount that is spent, so it takes a whole JSON integer of any size (OCB
+     sends its model budget that way).
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
 `POST /session`. A launch failure (harness not installed, deep link unhandled)
@@ -332,9 +338,9 @@ is checked on the keys it does carry, so a misspelled `spend` allows no spend
 and a misspelled `receive_min` sets no floor, and the gate logs the ignored
 keys to `log.txt` once per call, by name with the call's chain and target,
 never a value. An amount in an intent is a whole number
-of base units, never truncated. On the HTTP routes a float or a bool there is
-`bad-intent`. The MCP tools hold it to the `value` rule (a decimal or 0x-hex
-string, or a JSON integer up to 2^53 - 1) and refuse anything else as
+of base units, never truncated. On the HTTP routes one the `value` rule does
+not take (a fractional float, a bool) is `bad-intent`. The MCP tools hold it to
+the `value` rule, `exact_json_ints` included, and refuse anything else as
 `bad-value`, before the intent is parsed. An ERC-20
 `Approval` whose amount is no higher than the spender's allowance before the
 call (read at head; OpenZeppelin 4.x tokens emit one from `transferFrom` as
@@ -1194,7 +1200,9 @@ Connect. Two public modules carry that contract:
   `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl) and
   `eoa_preflight` (on in Pearl: `preflight_transaction`'s `via_safe: false`
   asks about the agent EOA's send; off, it is ignored and the answer is about
-  the safe's call).
+  the safe's call) and `exact_json_ints` (on in Pearl: a JSON integer past
+  2^53 - 1 in a spent amount is refused as inexact; off, it is taken as
+  sent).
 
 The tool listing presents every argument as the reference does, in both
 positions: a bare type, with no title, default or nullable union; `value` and

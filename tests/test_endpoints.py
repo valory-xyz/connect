@@ -821,13 +821,12 @@ class TestAuth:
         assert response.status_code == 400
         assert not fake_w3.eth.sent
 
-    def test_safe_transaction_malformed_input_is_400_not_500(
+    def test_safe_transaction_malformed_input_is_refused_not_500(
         self, client: TestClient, fake_w3: FakeW3
     ) -> None:
-        """Compose-time errors map to 400, like the sibling /sign-and-send path.
+        """A bad target is a compose-time 400; a value past 2^256 - 1, the amount rule's 403.
 
-        The inner call is ABI-encoded before the send, so a bad target or an
-        oversized value must not leak out as an unhandled 500.
+        Neither may leak out as an unhandled 500.
         """
         bad_target = client.post(
             "/safe-transaction",
@@ -840,7 +839,8 @@ class TestAuth:
             json={"chain": "testchain", "target": "0x" + "aa" * 20, "value": 2**256},
             headers=auth(),
         )
-        assert huge_value.status_code == 400
+        assert huge_value.status_code == 403
+        assert "rule 'bad-value'" in huge_value.json()["detail"]
         assert not fake_w3.eth.sent
 
     def test_sign_and_send_unknown_chain_is_400(self, client: TestClient) -> None:

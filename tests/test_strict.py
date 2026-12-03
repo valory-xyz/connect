@@ -310,7 +310,9 @@ async def test_the_tool_schema_declares_base_unit_amounts_as_strings(
     }
 
 
-@pytest.mark.parametrize("amount", [1.5, 1.0, 2**53, 2**53 + 1, "1e18", -1, True])
+@pytest.mark.parametrize(
+    "amount", [1.5, 9e18, 2**53, 2**53 + 1, "1e18", "1_000", "+5", -1, True]
+)
 async def test_a_tool_refuses_an_amount_a_json_number_may_have_rounded(
     mcp: FastMCP, fake_w3: FakeW3, amount: t.Any
 ) -> None:
@@ -459,13 +461,20 @@ def _intent_with(where: str, amount: t.Any) -> dict:
 
 
 @pytest.mark.parametrize("where", ["spend", "receive_min", "approvals"])
-@pytest.mark.parametrize("amount", [1.5, 2**53, -1])
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [
+        (1.5, "rule 'bad-value'"),
+        (-1, "rule 'bad-value'"),
+        (2**53, f"^{re.escape(texts.AMOUNT_INEXACT(2**53))}$"),
+    ],
+)
 async def test_a_tool_refuses_an_intent_amount_a_json_number_may_have_rounded(
-    mcp: FastMCP, fake_w3: FakeW3, where: str, amount: t.Any
+    mcp: FastMCP, fake_w3: FakeW3, where: str, amount: t.Any, expected: str
 ) -> None:
-    """An intent's amount follows the value rule: a float or 2^53 is refused by name."""
+    """An intent's amount follows the value rule, 2^53 as an inexact amount."""
     for tool in ("safe_transaction", "simulate_transaction"):
-        with pytest.raises(ToolError, match="rule 'bad-value'"):
+        with pytest.raises(ToolError, match=expected):
             await mcp.call_tool(
                 tool,
                 {

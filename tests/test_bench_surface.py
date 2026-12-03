@@ -302,6 +302,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         rest_signing_routes=False,
         agent_topup_at_boot=False,
         eoa_preflight=False,
+        exact_json_ints=False,
     )
     assert PRODUCTION.no_intent_policy == "strict"
     assert PRODUCTION.extra_tool_parameters
@@ -309,6 +310,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
     assert PRODUCTION.rest_signing_routes
     assert PRODUCTION.agent_topup_at_boot
     assert PRODUCTION.eoa_preflight
+    assert PRODUCTION.exact_json_ints
 
 
 async def test_request_context_warns_that_it_may_be_published(mcp: FastMCP) -> None:
@@ -800,6 +802,103 @@ async def test_the_largest_exact_json_integer_is_taken(
         tool, {"chain": "testchain", "target": RECIPIENT, "value": 2**53 - 1}
     )
     assert seen == [2**53 - 1]
+
+
+def _record_safe_sends(monkeypatch: pytest.MonkeyPatch) -> list[t.Any]:
+    """Record the value and intent of every safe send, on any signer, sending nothing."""
+    seen: list[t.Any] = []
+
+    def record(*_args: t.Any, **kwargs: t.Any) -> str:
+        seen.append(kwargs["value"])
+        return "0x" + "11" * 32
+
+    monkeypatch.setattr(Signer, "send_via_safe", record)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("amount", "taken"),
+    [(10**18 + 1, 10**18 + 1), (1.0, 1), (float(2**53), 2**53)],
+)
+async def test_the_test_interface_takes_an_amount_as_the_reference_does(
+    make_mcp: t.Callable[..., FastMCP],
+    monkeypatch: pytest.MonkeyPatch,
+    amount: t.Any,
+    taken: int,
+) -> None:
+    """A JSON integer past 2^53 and a whole float up to 2^53 reach the signer exactly."""
+    seen = _record_safe_sends(monkeypatch)
+    await make_mcp(TEST_INTERFACE).call_tool(
+        "safe_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "value": amount},
+    )
+    assert seen == [taken]
+
+
+async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
+) -> None:
+    """With exact_json_ints off, an intent's spend past 2^53 is read as sent."""
+    content = await make_mcp(TEST_INTERFACE).call_tool(
+        "simulate_transaction",
+        {
+            "chain": "testchain",
+            "target": RECIPIENT,
+            "intent": {"spend": {"native": 10**18 + 1}},
+        },
+    )
+    assert "problems" in json.loads(content[0].text)  # type: ignore[index]
+    assert not fake_w3.eth.sent
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_an_inexact_float_reads_the_reference_s_text_in_either_position(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
+) -> None:
+    """9e18 as a JSON float is past what a double holds exactly: refused as inexact."""
+    with pytest.raises(ToolError) as refused:
+        await make_mcp(switches).call_tool(
+            "safe_transaction",
+            {"chain": "testchain", "target": RECIPIENT, "value": 9e18},
+        )
+    assert str(refused.value) == texts.AMOUNT_INEXACT(9e18)
+    assert not fake_w3.eth.sent
+
+
+async def test_pearl_takes_a_whole_float_as_the_reference_does(
+    mcp: FastMCP, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The float rule is the reference's in every position: 1.0 is the amount 1."""
+    seen = _record_safe_sends(monkeypatch)
+    await mcp.call_tool(
+        "safe_transaction", {"chain": "testchain", "target": RECIPIENT, "value": 1.0}
+    )
+    assert seen == [1]
+
+
+async def test_pearl_refuses_a_large_json_integer_as_inexact(
+    mcp: FastMCP, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With exact_json_ints on, 10^18 + 1 is refused; its decimal string is taken."""
+    seen = _record_safe_sends(monkeypatch)
+    arguments = {"chain": "testchain", "target": RECIPIENT}
+    with pytest.raises(ToolError) as refused:
+        await mcp.call_tool("safe_transaction", {**arguments, "value": 10**18 + 1})
+    assert str(refused.value) == texts.AMOUNT_INEXACT(10**18 + 1)
+    await mcp.call_tool("safe_transaction", {**arguments, "value": str(10**18 + 1)})
+    assert seen == [10**18 + 1]
+
+
+async def test_exact_json_ints_alone_decides_a_large_json_integer(
+    make_mcp: t.Callable[..., FastMCP], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off on an otherwise Pearl set, 10^18 + 1 reaches the signer as sent."""
+    seen = _record_safe_sends(monkeypatch)
+    await make_mcp(Switches(exact_json_ints=False)).call_tool(
+        "safe_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "value": 10**18 + 1},
+    )
+    assert seen == [10**18 + 1]
 
 
 async def test_get_abi_reads_the_chain_it_is_given_over_the_instance_s(

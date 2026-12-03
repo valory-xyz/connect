@@ -521,22 +521,52 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
     assert intent._symbol(rpc, TOKEN) == symbol  # pylint: disable=protected-access
 
 
-def test_a_tool_amount_is_a_json_integer_only_while_a_double_holds_it_exactly() -> None:
-    """2^53 - 1 is taken; from 2^53 on a client may have rounded it, so it is refused.
+@pytest.mark.parametrize(
+    ("raw", "amount"),
+    [
+        (10**18 + 1, 10**18 + 1),
+        (str(10**18 + 1), 10**18 + 1),
+        ("0x1f", 31),
+        (1.0, 1),
+        (float(2**53), 2**53),
+        (2**256 - 1, 2**256 - 1),
+        (None, 0),
+        ("", 0),
+    ],
+)
+def test_an_amount_is_read_as_the_reference_reads_it(raw: t.Any, amount: int) -> None:
+    """Any int, a decimal or 0x-hex string, or a whole float up to 2^53, exactly."""
+    assert intent.parse_amount(raw) == amount
 
-    2^53 + 1 arrives as 2^53, so 2^53 itself cannot be trusted either; the
-    same amounts as strings are exact.
-    """
-    assert intent.parse_tool_amount(2**53 - 1) == 2**53 - 1
-    for rounded in (2**53, 2**53 + 1):
-        with pytest.raises(TypeError, match="2\\^53 - 1"):
-            intent.parse_tool_amount(rounded)
-        assert intent.parse_tool_amount(str(rounded)) == rounded
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "1_000",
+        "+5",
+        " 5",
+        "\u0665",  # ARABIC-INDIC DIGIT FIVE
+        "-5",
+        -5,
+        -1.0,
+        2**256,
+        str(2**256),
+        float(2**53 + 2),
+        0.5,
+        float("inf"),
+        float("nan"),
+        True,
+    ],
+)
+def test_an_amount_the_reference_refuses_is_refused(raw: t.Any) -> None:
+    """Not ASCII digits, negative, past 2^256 - 1, or a float that is not exact."""
+    with pytest.raises((TypeError, ValueError)):
+        intent.parse_amount(raw)
 
 
-@pytest.mark.parametrize("raw", [0.9, 1.0, True])
+@pytest.mark.parametrize("raw", [0.9, float(2**53 + 2), True])
 def test_an_amount_is_never_truncated(raw: t.Any) -> None:
-    """A float minimum of 0.9 must not become 0: floats and bools are refused."""
+    """A float minimum of 0.9 must not become 0: inexact floats and bools are refused."""
     _, problems = intent.parse_intent(
         {"receive_min": {TOKEN: raw}}, strict_parameters=False
     )

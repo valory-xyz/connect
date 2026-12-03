@@ -27,7 +27,7 @@ import re
 import typing as t
 
 from connect.chains import NATIVE_ERC20_FACES as _FACES
-from connect.input_errors import MAX_EXACT_JSON_INT
+from connect.input_errors import is_exact_float
 from connect.safe import ZERO_ADDRESS, calldata_hex
 from connect.texts import (
     GATE_PROBLEM,
@@ -42,6 +42,9 @@ from connect.texts import (
 TokenKey = str  # an ERC-20 address, lower-case, or "native"
 NATIVE = "native"
 MAX_UINT256 = 2**256 - 1
+# an amount string: ASCII decimal digits, or 0x and ASCII hex digits
+_DECIMAL_AMOUNT = re.compile(r"[0-9]+", re.ASCII)
+_HEX_AMOUNT = re.compile(r"0x[0-9a-fA-F]+", re.ASCII)
 # traceTransfers reports native value as Transfer logs from this address
 NATIVE_LOG_ADDRESS = "0x" + "ee" * 20
 # a native transfer simulated beside every call, whose log proves the RPC
@@ -744,39 +747,34 @@ def _address(value: t.Any) -> str:
 
 
 def parse_amount(value: t.Any) -> int:
-    """Parse an amount in base units: an int or an int string, >= 0.
+    """Parse an amount in base units as the reference does: 0 to 2^256 - 1.
 
-    A float is refused, not truncated: 0.9 must not become a minimum of 0, and
-    a large one has already lost its precision. So is a bool.
+    An int, a decimal or 0x-hex string of ASCII digits, or a whole float of at
+    most 2^53 (a fractional one is refused, not truncated: 0.9 must not become
+    a minimum of 0); None and "" are 0, and a bool is refused.
 
-    :raises TypeError: not a whole number. :raises ValueError: negative.
+    :raises TypeError: not a whole number. :raises ValueError: negative, past
+        2^256 - 1, or a string that is not a number.
     """
-    if isinstance(value, (bool, float)):
+    if value is None or value == "":
+        return 0
+    if isinstance(value, bool) or (
+        isinstance(value, float) and not is_exact_float(value)
+    ):
         raise TypeError("an amount must be a whole number of base units")
-    parsed = int(value, 0) if isinstance(value, str) else int(value)
+    if isinstance(value, (int, float)):
+        parsed = int(value)
+    elif isinstance(value, str) and _DECIMAL_AMOUNT.fullmatch(value):
+        parsed = int(value)
+    elif isinstance(value, str) and _HEX_AMOUNT.fullmatch(value):
+        parsed = int(value, 16)
+    else:
+        raise ValueError("an amount must be a decimal or 0x-hex string of digits")
     if parsed < 0:
         raise ValueError("an amount must be >= 0")
+    if parsed > MAX_UINT256:
+        raise ValueError("an amount must be at most 2^256 - 1")
     return parsed
-
-
-def parse_tool_amount(value: t.Any) -> int:
-    """Parse a base-unit amount from the agent tool surface, where it is a string.
-
-    A decimal or 0x-hex string, read as `parse_amount` reads it. A JSON
-    integer is taken up to 2^53 - 1, the most a JSON number carries exactly;
-    a float, or an integer past that, is refused: a client may already have
-    rounded it (2^53 + 1 arrives as 2^53).
-
-    :raises TypeError: not a whole number, or past 2^53 - 1. :raises ValueError:
-        negative, or a string that is not a number.
-    """
-    if isinstance(value, int) and not isinstance(value, bool):
-        if value > MAX_EXACT_JSON_INT:
-            raise TypeError(
-                "a JSON number is exact only up to 2^53 - 1; pass a larger amount "
-                "as a decimal or 0x-hex string"
-            )
-    return parse_amount(value)
 
 
 def balance_key(key: t.Any) -> TokenKey:

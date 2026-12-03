@@ -34,6 +34,8 @@ from connect.texts import ADDRESS_INVALID, AMOUNT_INEXACT, HEX_INVALID
 # the largest integer a JSON number carries exactly (an IEEE-754 double's):
 # 2^53 + 1 is the first a double cannot hold, and it rounds to 2^53
 MAX_EXACT_JSON_INT = 2**53 - 1
+# the largest whole float the reference takes as an amount
+MAX_EXACT_FLOAT = 2**53
 
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}", re.ASCII)
 # the reference's hex rule, for every tool argument; the intent gate's
@@ -87,20 +89,45 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
         if arguments.get(name) not in (None, ""):
             checked_address(name, arguments[name])
     for name in AMOUNT_ARGUMENTS:
-        if _inexact(arguments.get(name), spent=name == "value"):
-            raise InputError(AMOUNT_INEXACT(arguments[name]))
+        value = arguments.get(name)
+        if isinstance(value, float) and not is_exact_float(value):
+            raise InputError(AMOUNT_INEXACT(value))
     for name in HEX_ARGUMENTS:
         if arguments.get(name) not in (None, ""):
             checked_hex(name, arguments[name])
 
 
-def _inexact(value: object, *, spent: bool) -> bool:
-    """Whether a JSON number cannot carry this amount exactly.
+def is_exact_float(value: float) -> bool:
+    """Whether a float is a whole number the reference takes as an amount."""
+    return value.is_integer() and value <= MAX_EXACT_FLOAT
 
-    A float, or an integer past 2^53 - 1 where the amount is spent.
+
+def check_exact_json_ints(arguments: t.Mapping[str, t.Any]) -> None:
+    """Refuse a JSON integer past 2^53 - 1 that a call spends or bounds its intent by.
+
+    `arguments` as the tool reads them, a JSON-string intent decoded. A cap
+    (`max_payment`) is never spent, so it takes an integer of any size.
+
+    :raises InputError: the first such integer, as an inexact amount.
     """
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, float):
-        return True
-    return spent and isinstance(value, int) and value > MAX_EXACT_JSON_INT
+    for amount in _spent_amounts(arguments):
+        if (
+            isinstance(amount, int)
+            and not isinstance(amount, bool)
+            and amount > MAX_EXACT_JSON_INT
+        ):
+            raise InputError(AMOUNT_INEXACT(amount))
+
+
+def _spent_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
+    """Yield `value` and every amount of the call's intent, whatever its shape."""
+    yield arguments.get("value")
+    intent = arguments.get("intent")
+    if not isinstance(intent, dict):
+        return
+    for key in ("spend", "receive_min"):
+        if isinstance(intent.get(key), dict):
+            yield from intent[key].values()
+    for approval in intent.get("approvals") or []:
+        if isinstance(approval, dict):
+            yield approval.get("amount")

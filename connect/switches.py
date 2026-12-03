@@ -55,6 +55,9 @@ class Switches:
     # preflight_transaction's `via_safe: false` asks about the EOA's send;
     # off, it is ignored and every preflight answers about the safe's call
     eoa_preflight: bool = True
+    # refuse a JSON integer past 2^53 - 1 that a call spends, which a client
+    # may have rounded, as an inexact amount; off, it is taken as sent
+    exact_json_ints: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -80,4 +83,5 @@ TEST_INTERFACE = Switches(
     rest_signing_routes=False,
     agent_topup_at_boot=False,
     eoa_preflight=False,
+    exact_json_ints=False,
 )

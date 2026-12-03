@@ -45,8 +45,13 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
-from connect.input_errors import InputError, check_arguments, checked_hex
-from connect.intent import AgentIntent, parse_amount, parse_tool_amount
+from connect.input_errors import (
+    InputError,
+    check_arguments,
+    check_exact_json_ints,
+    checked_hex,
+)
+from connect.intent import AgentIntent, parse_amount
 from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
@@ -88,44 +93,35 @@ from connect.texts import (
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
 
-def _amount_text(value: t.Any) -> str:
-    """Read a base-unit amount as `intent.parse_tool_amount` reads it, as a string.
+def _read_as_amount(refusal: str) -> t.Callable[[t.Any], str]:
+    """Return a validator reading a base-unit amount as `intent.parse_amount` does.
 
-    :raises ValueError: naming the rule, `bad-value`, for anything else.
+    It answers the amount as a string, and anything else as `refusal`, which
+    names the rule, `bad-value`, never the value sent.
     """
-    try:
-        return str(parse_tool_amount(value))
-    except (TypeError, ValueError) as e:  # Connect's words: no value, no int()'s
-        raise ValueError(AMOUNT_REFUSED) from e
+
+    def read(value: t.Any) -> str:
+        try:
+            return str(parse_amount(value))
+        except (TypeError, ValueError) as e:  # Connect's words, not int()'s
+            raise ValueError(refusal) from e
+
+    return read
 
 
 # a base-unit amount on the tool surface: declared a string, so a client
 # that cannot hold the number exactly can still pass it exactly
 Amount = t.Annotated[
     str,
-    BeforeValidator(_amount_text),
+    BeforeValidator(_read_as_amount(AMOUNT_REFUSED)),
     Field(description=WEI_DESCRIPTION),
 ]
 
-
-def _cap_text(value: t.Any) -> str:
-    """Read a base-unit cap as `intent.parse_amount` reads it, as a string.
-
-    A cap bounds a price that is checked exactly and is never itself spent,
-    so a JSON integer of any size is taken.
-
-    :raises ValueError: naming the rule, `bad-value`, for anything else.
-    """
-    try:
-        return str(parse_amount(value))
-    except (TypeError, ValueError) as e:
-        raise ValueError(CAP_REFUSED) from e
-
-
-# a base-unit cap on the tool surface: a string or any whole JSON integer
+# a base-unit cap on the tool surface: never spent, so the `exact_json_ints`
+# switch leaves it alone
 Cap = t.Annotated[
     str,
-    BeforeValidator(_cap_text),
+    BeforeValidator(_read_as_amount(CAP_REFUSED)),
     Field(description=WEI_DESCRIPTION),
 ]
 
@@ -258,7 +254,10 @@ class ConnectMCP(FastMCP):
                 arguments = {k: v for k, v in arguments.items() if k not in unread}
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
-            metadata.arg_model.model_validate(metadata.pre_parse_json(arguments))
+            parsed = metadata.pre_parse_json(arguments)
+            if self._switches.exact_json_ints:
+                check_exact_json_ints(parsed)
+            metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             listed = tool_schema.published(name, tool.parameters, self._switches)
             empty = [

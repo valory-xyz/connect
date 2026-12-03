@@ -281,7 +281,8 @@ def test_mech_payment_cap() -> None:
         with pytest.raises(GrantRefused) as refused:
             store.authorize(capped, "mech_request", {"max_payment": asked})
         assert refused.value.rule == "token-mech-payment-cap"
-    for malformed in (True, -1, 1.0, "1.5"):  # not a whole number of base units
+    store.authorize(capped, "mech_request", {"max_payment": 100.0})
+    for malformed in (True, -1, 1.5, "1.5"):  # not a whole number of base units
         with pytest.raises(GrantRefused) as refused:
             store.authorize(capped, "mech_request", {"max_payment": malformed})
         assert refused.value.rule == "bad-value"
@@ -475,13 +476,13 @@ def test_an_asset_a_cap_does_not_name_may_not_be_spent(cap: str) -> None:
     )
 
 
-def test_a_value_is_a_whole_number_of_base_units_never_a_float() -> None:
-    """A decimal or hex string or an integer is an amount; no float is, 5.0 included."""
+def test_a_value_is_a_whole_number_of_base_units() -> None:
+    """A decimal or hex string, an integer or a whole float is an amount; 0.5 is not."""
     store = grant_store(WORKSPACE)
     capped = store.mint(WORKSPACE, grant(max_value_per_tx={"native": 5}))
-    for value in (5, "5", "0x5"):
+    for value in (5, "5", "0x5", 5.0):
         store.authorize(capped, "safe_transaction", {"value": value})
-    for not_whole in (5.0, 0.5, float("inf")):
+    for not_whole in (0.5, float("inf"), float("nan")):
         with pytest.raises(GrantRefused) as refused:
             store.authorize(capped, "safe_transaction", {"value": not_whole})
         assert refused.value.rule == "bad-value"
@@ -1314,17 +1315,21 @@ def test_mcp_a_mech_cap_from_2_53_on_reaches_the_flow_exactly(
 
 
 @pytest.mark.parametrize(
-    ("intent", "where"),
+    ("intent", "refusal"),
     [
-        ({"spend": {"native": 2**53}}, "intent.spend.native"),
-        ({"receive_min": {"native": 1.5}}, "intent.receive_min.native"),
+        ({"spend": {"native": 2**53}}, texts.AMOUNT_INEXACT(2**53)),
+        (
+            {"receive_min": {"native": 1.5}},
+            "invalid request: ValidationError: intent.receive_min.native: "
+            f"Value error, {AMOUNT_REFUSED}",
+        ),
         (
             {
                 "approvals": [
                     {"token": RECIPIENT, "spender": RECIPIENT, "amount": 2**53}
                 ]
             },
-            "intent.approvals.0.amount",
+            texts.AMOUNT_INEXACT(2**53),
         ),
     ],
 )
@@ -1336,10 +1341,10 @@ def test_mcp_an_intent_amount_a_json_number_may_have_rounded_is_refused_at_the_m
     store_path: t.Any,
     tool: str,
     intent: dict,
-    where: str,
+    refusal: str,
     as_string: bool,
 ) -> None:
-    """Every amount inside an intent follows the value rule, named by where it sits.
+    """Every amount inside an intent follows the value rule, in Pearl's position.
 
     A JSON-string intent is decoded first, as the tool decodes it.
     """
@@ -1353,9 +1358,7 @@ def test_mcp_an_intent_amount_a_json_number_may_have_rounded_is_refused_at_the_m
             "intent": json.dumps(intent) if as_string else intent,
         },
     )
-    assert _tool_error(refused) == (
-        f"invalid request: ValidationError: {where}: Value error, {AMOUNT_REFUSED}"
-    )
+    assert _tool_error(refused) == refusal
     rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert rules == ["invalid-request"]
     assert not fake_w3.eth.sent
