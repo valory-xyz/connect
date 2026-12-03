@@ -41,13 +41,14 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
+from connect import activity as activity_module
 from connect import ocb
 from connect import settings as settings_module
 from connect import signer as signer_module
 from connect import wallet
 from connect import workspace
 from connect import workspace as workspace_module
-from connect.activity import ActivityLog, MAX_LOG_BYTES
+from connect.activity import ActivityLog, MAX_LOG_BYTES, MINUTES_CHANGED_KIND, Metric
 from connect.config import (
     AppConfig,
     ChainConfig,
@@ -58,21 +59,30 @@ from connect.config import (
     STORE_PATH_ENV,
     load_config,
 )
+from connect.feed import TITLE_SENT
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
-from connect.mech import MechService
+from connect.mech import MechError, MechService
+from connect.mech_types import (
+    MechAnswerUnknown,
+    MechDepositUnknown,
+    MechNotSent,
+)
 from connect.run_goal import RunGoal
 from connect.server import receipts
 from connect.server.auth import AuthFailureLimiter, AuthMiddleware
 from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import Signer, SignerError, _IdempotencyCache
+from connect.signer_errors import ReplayRefused
 
 from tests.conftest import (
     FakeW3,
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
+    feed_cards,
+    feed_on_disk,
     grant_store,
     pay,
 )
@@ -316,6 +326,75 @@ class TestMain:
         app = served[0].config.app
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
+        assert app.state.chat.mech is None  # no instance chain, no chat mech
+
+    @pytest.mark.parametrize(
+        ("chain", "mech", "uncapped"),
+        [
+            (None, settings_module.CHAT_MECHS["gnosis"].mech, False),
+            ("gnosis", None, False),
+            # an override is another mech: the shipped cap is not its cap
+            ("gnosis", "0x" + "ab" * 20, True),
+            # another chain's shipped mech: its cap is in that chain's asset
+            ("polygon", settings_module.CHAT_MECHS["gnosis"].mech, True),
+        ],
+    )
+    def test_the_chat_needs_a_chain_a_mech_and_its_cap(  # pylint: disable=too-many-arguments
+        self,
+        caplog: pytest.LogCaptureFixture,
+        chain: str | None,
+        mech: str | None,
+        uncapped: bool,
+    ) -> None:
+        """Any part missing is no chat, never a request at another mech's cap."""
+        assert main_module.chat_mech(chain, mech) is None
+        said = [
+            r
+            for r in caplog.records
+            if "has no CHAT_MECH_MAX_PAYMENT" in r.getMessage()
+        ]
+        assert bool(said) is uncapped  # a missing cap is said; the rest is ocb's
+        assert all(r.levelname == "ERROR" for r in said)
+        shipped = settings_module.CHAT_MECHS["gnosis"]
+        assert main_module.chat_mech("gnosis", shipped.mech.lower()) == (
+            "gnosis",
+            shipped.mech.lower(),
+            shipped.max_payment,
+        )
+
+    def test_main_wires_the_chat_and_the_header_figures(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        served: list[StubServer],
+    ) -> None:
+        """The chat pays the instance chain's mech at its cap; the figures are written."""
+        monkeypatch.setenv(
+            "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
+        )
+        monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
+        (boot_env / "transactions.json").write_text('{"count": 3}')
+        assert main_module.main(["--password", TEST_PASSWORD]) == 0
+        state = served[0].config.app.state
+        assert state.chat.mech == (
+            "gnosis",
+            settings_module.CHAT_MECHS["gnosis"].mech,
+            settings_module.CHAT_MECHS["gnosis"].max_payment,
+        )
+        performance = json.loads((boot_env / "agent_performance.json").read_text())
+        assert {"name": "Transactions", "value": "3"}.items() <= performance["metrics"][
+            0
+        ].items()
+        # the header reads the feed that cards are written to and the valuer
+        # the app refreshes, not copies of them
+        state.feed.event(TITLE_SENT, [{"label": "To", "value": "0x22...2222"}])
+        monkeypatch.setattr(state.valuer, "figure", lambda: "$1.00")
+        state.activity.write_performance()
+        performance = json.loads((boot_env / "agent_performance.json").read_text())
+        assert [(m["name"], m["value"]) for m in performance["metrics"]] == [
+            ("Transactions", "4"),
+            ("Agent Wallet", "$1.00"),
+        ]
 
     @pytest.mark.usefixtures("tty_stdin")
     def test_main_password_tty_happy_path(
@@ -780,23 +859,32 @@ class TestActivityExtras:
             "activity_goal",
         }
 
-    def test_transactions_metric_counts_only_transactions(
-        self, store_path: Path, activity: ActivityLog
-    ) -> None:
-        """Non-transaction signer actions do not inflate the transactions metric."""
-        activity.record("sign_message", digest="0x" + "ab" * 32)
-        activity.record("send_failed", chain="testchain", error="nonce too low")
+    def test_metrics_are_the_provider_s_figures(self, store_path: Path) -> None:
+        """The header figures are written as the provider returns them."""
+        figures = [
+            Metric(name="Transactions", value="3", description="d", is_primary=True)
+        ]
+        activity = ActivityLog(store_path)
+        activity.set_metrics(lambda: figures)
         activity.record("transaction", chain="testchain", tx_hash="0x" + "11" * 32)
         payload = json.loads((store_path / "agent_performance.json").read_text())
-        (metric,) = payload["metrics"]
-        assert metric["name"] == "transactions"
-        assert metric["value"] == 1
-        assert activity.count == 3  # the all-actions counter still sees everything
+        assert payload["metrics"] == figures
+        ActivityLog(store_path).write_performance()
+        assert not _performance(store_path)["metrics"]  # no provider, no figures
 
 
 def _performance(store_path: Path) -> dict:
     """Read agent_performance.json as Pearl reads it."""
     return json.loads((store_path / "agent_performance.json").read_text())
+
+
+def _minutes_changes(store_path: Path) -> list[dict]:
+    """Return the audit's minutes-per-run changes, oldest first."""
+    return [
+        entry
+        for entry in audit_entries(store_path)
+        if entry["kind"] == MINUTES_CHANGED_KIND
+    ]
 
 
 def _session_sets_target(store_path: Path, target: t.Any) -> None:
@@ -839,7 +927,7 @@ class TestActivityGoal:
         activity.record("transaction", chain="testchain")
         payload = _performance(store_path)
         assert payload["activity_goal"]["target"] == 15
-        assert payload["metrics"][0]["value"] == 1
+        assert payload["last_activity"] == "transaction"
 
     def test_session_target_is_adopted_and_audited_once(
         self, store_path: Path, activity: ActivityLog
@@ -850,11 +938,7 @@ class TestActivityGoal:
         activity.write_performance()
         activity.write_performance()
         assert _performance(store_path)["activity_goal"]["target"] == 30
-        changes = [
-            entry
-            for entry in audit_entries(store_path)
-            if entry["kind"] == "minutes_per_run_changed"
-        ]
+        changes = _minutes_changes(store_path)
         assert [(c["old"], c["new"]) for c in changes] == [(15, 30)]
 
     @pytest.mark.parametrize("bad", [-1, 1.5, True, "30", None])
@@ -872,7 +956,7 @@ class TestActivityGoal:
             activity.write_performance()
         assert _performance(store_path)["activity_goal"]["target"] == 15
         assert "ignoring activity_goal.target" in caplog.text
-        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert not _minutes_changes(store_path)
 
     @pytest.mark.parametrize(
         ("content", "warning"),
@@ -911,7 +995,7 @@ class TestActivityGoal:
         warnings = [r.getMessage() for r in caplog.records]
         assert len(warnings) == 1
         assert warnings[0].startswith(warning)
-        assert "minutes_per_run_changed" not in audit_kinds(store_path)
+        assert not _minutes_changes(store_path)
 
     def test_target_at_or_below_progress_completes_the_run(
         self, store_path: Path
@@ -947,7 +1031,7 @@ class TestActivityGoal:
             if entry["kind"] == "minutes_per_run_restored"
         ]
         assert [(r["old"], r["new"]) for r in restores] == [(15, 45)]
-        assert "minutes_per_run_changed" not in audit_kinds(boot_env)
+        assert not _minutes_changes(boot_env)
 
     def test_stored_default_is_not_audited_as_a_restore(
         self,
@@ -1183,6 +1267,7 @@ class TestMcpTools:
             mech=mech_service,
             settings_store=settings_store,
             grants=grant_store("workspace-token"),
+            cards=feed_cards(app_config, test_signer),
         )
         manager = mcp._tool_manager  # pylint: disable=protected-access
         return {tool.name: tool.fn for tool in manager.list_tools()}
@@ -1293,6 +1378,95 @@ class TestMcpTools:
         assert result["status"] == "pending"
         assert result["tx_hash"].startswith("0x")
         assert result["receipt_error"] == receipts.RECEIPT_ERROR  # not the RPC's text
+
+    async def test_a_plain_transfer_lands_in_the_feed_unless_under_an_action(
+        self,
+        tools: dict[str, t.Callable],
+        fake_w3: FakeW3,
+        store_path: Path,
+    ) -> None:
+        """Sent funds for a session's transfer; none for a skill's own fund move."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        recipient = "0x" + "aa" * 20
+        await tools["safe_transaction"](
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            wait_for_receipt=True,
+        )
+        await tools["safe_transaction"](
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            action_id="trade-1",
+            wait_for_receipt=True,
+        )
+        eoa = await tools["send_transaction"](
+            "testchain",
+            recipient,
+            value=10**18,
+            intent=pay(recipient, 10**18),
+            wait_for_receipt=True,
+        )
+        assert eoa["status"] == "mined"  # sent, and still no card
+        (card,) = feed_on_disk(store_path)
+        assert card["title"] == "Sent funds"
+        assert card["fields"][1] == {"label": "Amount", "value": "1.00 native"}
+
+    async def test_a_session_mech_request_lands_in_the_feed(
+        self,
+        tools: dict[str, t.Callable],
+        mech_service: MechService,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Card a request, or a failure that surely paid nothing; nothing unknown."""
+        reports: list[dict | Exception] = [
+            {"chain": "testchain", "completion": "hi"},  # OCB's model turn
+            MechNotSent("refused"),  # OCB's, failed
+            {"chain": "testchain", "completion": "42", "payment": 0},
+            {"chain": "testchain", "replayed": True},
+            MechNotSent("over max_payment"),
+            MechError("already in flight"),
+            MechAnswerUnknown("lost", ["1"]),
+            MechDepositUnknown("0x" + "ab" * 32),
+            MechError("mech request failed: after paying"),  # spend-uncertain
+            SignerError("refused"),  # past planning: kept as spend-uncertain
+            ReplayRefused("request 'r' is already in flight; retry shortly"),
+        ]
+
+        def request(*args: t.Any, **kwargs: t.Any) -> dict:
+            answer = reports.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(mech_service, "request", request)
+        await tools["mech_request"]("[]", "chat", "testchain")
+        with pytest.raises(MechNotSent):
+            await tools["mech_request"]("[]", "chat", "testchain")
+        assert not feed_on_disk(store_path)
+        mech = "0x" + "ab" * 20
+        await tools["mech_request"]("q", "prediction", "testchain", priority_mech=mech)
+        await tools["mech_request"]("q", "prediction", "testchain", request_id="r")
+        for _ in range(7):
+            with pytest.raises((MechError, SignerError)):
+                await tools["mech_request"]("q", "prediction", "testchain")
+        cards = feed_on_disk(store_path)
+        titles = [card["title"] for card in cards]
+        assert cards[0]["fields"] == [
+            {"label": "Agent", "value": "0xabab...abab"},
+            {"label": "Answer", "value": "42"},
+            {"label": "Paid", "value": "0 base units"},
+        ]
+        assert titles == ["Off-chain request", "Off-chain request failed"]  # not sent
+        # the one failure that proves nothing was paid, not any after it
+        assert cards[1]["fields"] == [
+            {"label": "Agent", "value": "Any"},
+            {"label": "Reason", "value": "over max_payment"},
+        ]
 
     async def test_safe_transaction_rejects_a_negative_value(
         self, tools: dict[str, t.Callable]
@@ -1550,7 +1724,7 @@ class TestSignerExtras:
         thread = threading.Thread(target=first_send)
         thread.start()
         assert started.wait(timeout=10)  # original is now mid-broadcast
-        with pytest.raises(SignerError, match="already in flight"):
+        with pytest.raises(ReplayRefused, match="already in flight"):
             test_signer.send("testchain", to="0x" + "aa" * 20, request_id="dup")
         release.set()
         thread.join(timeout=10)
@@ -1796,6 +1970,21 @@ class TestPearlRoutesExtras:
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/funds-status").json() == {"cached": True}
 
+    def test_shutdown_stops_the_feed_s_receipt_watchers(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+    ) -> None:
+        """The lifespan closes the cards, so no watch outlives the server."""
+        app = make_app(test_signer, app_config, activity)
+        with TestClient(app, base_url="http://127.0.0.1:8716"):
+            assert (
+                not app.state.cards._stop.is_set()
+            )  # pylint: disable=protected-access
+        assert app.state.cards._stop.is_set()  # pylint: disable=protected-access
+
     def test_funds_status_cold_cache_computes_right_after_boot(  # pylint: disable=too-many-arguments
         self,
         test_signer: Signer,
@@ -2026,3 +2215,211 @@ class TestWorkspaceExtras:
                 "claude://x", Path("/ws")
             )
         assert "no handler" in caplog.text
+
+
+class TestMinutesPerRunFromPearl:
+    """Pearl sets minutes per run through ActivityLog.set_minutes_per_run."""
+
+    def test_a_change_applies_at_once_and_is_audited(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """The target is written for the session and Auto-run alike."""
+        activity.write_performance()
+        assert activity.set_minutes_per_run(0) == 15
+        assert _performance(store_path)["activity_goal"]["target"] == 0
+        assert _performance(store_path)["activity_goal"]["is_met"] is True
+        assert activity.minutes_per_run == 0
+        (change,) = _minutes_changes(store_path)
+        assert (change["old"], change["new"], change["by"]) == (15, 0, "pearl")
+
+    def test_restating_the_value_is_not_audited(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """A no-op is written but leaves no change in the trail."""
+        assert activity.set_minutes_per_run(15) == 15
+        assert not _minutes_changes(store_path)
+        assert _performance(store_path)["activity_goal"]["target"] == 15
+
+    def test_the_session_s_edit_is_adopted_first(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """Pearl's change replaces what the session last wrote, not an older value."""
+        activity.write_performance()
+        _session_sets_target(store_path, 40)
+        assert activity.set_minutes_per_run(20) == 40
+        assert _performance(store_path)["activity_goal"]["target"] == 20
+        changes = [(e["old"], e["new"]) for e in _minutes_changes(store_path)]
+        assert changes == [(15, 40), (40, 20)]
+
+    @pytest.mark.parametrize("minutes", [-1, True, 1.5, "15"])
+    def test_an_invalid_value_changes_nothing(
+        self, store_path: Path, activity: ActivityLog, minutes: t.Any
+    ) -> None:
+        """Only whole numbers >= 0 are taken."""
+        with pytest.raises(ValueError, match="whole number"):
+            activity.set_minutes_per_run(minutes)
+        assert activity.minutes_per_run == 15
+
+    def test_a_change_the_disk_refused_is_not_undone_by_the_next_write(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The file still holds the old value; the next write persists Pearl's."""
+        activity.write_performance()
+        blocker = store_path / "agent_performance.json.tmp"
+        blocker.mkdir()  # the atomic write's temp file cannot be created
+        assert activity.set_minutes_per_run(5) == 15
+        assert "could not persist minutes per run 5" in caplog.text
+        assert activity.minutes_per_run == 5  # the stale file is not adopted
+        assert activity.set_minutes_per_run(6) == 5  # a second change, still unsaved
+        blocker.rmdir()
+        activity.write_performance()
+        assert _performance(store_path)["activity_goal"]["target"] == 6
+        assert activity.minutes_per_run == 6
+
+    def test_a_saved_change_lets_the_session_s_next_edit_in(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """Once Pearl's value is on disk, the file is read back again."""
+        activity.write_performance()
+        activity.set_minutes_per_run(20)
+        _session_sets_target(store_path, 40)
+        assert activity.minutes_per_run == 40
+        changes = [(e["old"], e["new"]) for e in _minutes_changes(store_path)]
+        assert changes[-1] == (20, 40)
+
+    def test_a_change_whose_audit_fails_still_stands(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The audit is the trail, not the change."""
+        monkeypatch.setattr(
+            ActivityLog,
+            "_append",
+            lambda self, entry: (_ for _ in ()).throw(OSError("read-only fs")),
+        )
+        assert activity.set_minutes_per_run(5) == 15
+        assert "could not audit minutes per run 15 -> 5" in caplog.text
+        assert _performance(store_path)["activity_goal"]["target"] == 5
+
+
+class TestRecentActions:
+    """What the chat may mention beyond the feed."""
+
+    def test_a_missing_log_has_no_actions(self, activity: ActivityLog) -> None:
+        """Nothing recorded yet, nothing to tell."""
+        assert activity.recent_actions("chat") == []
+
+    def test_an_unreadable_log_is_logged_and_unavailable(
+        self,
+        store_path: Path,
+        activity: ActivityLog,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A log the chat cannot read is reported, not hidden."""
+        (store_path / "activity_log.jsonl").mkdir()
+        assert activity.recent_actions("chat") is None  # not "nothing done"
+        assert "could not read activity_log.jsonl" in caplog.text
+
+    def test_only_sessions_transactions_and_session_requests_are_kept(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """No amounts, no chat requests, no junk lines; newest last, bounded."""
+        activity.record("transaction", chain="testchain", value="5")
+        activity.record("sign_message", digest="0x")
+        activity.record("mech_request", chain="testchain", tool="chat")
+        activity.record("mech_request", chain="testchain", tool="prediction")
+        with (store_path / "activity_log.jsonl").open("ab") as f:
+            f.write(b'junk\n[1]\n{"kind": ["x"]}\n\xff\xfe\n')
+            f.write(b'{"kind": "transaction", "timestamp": null}\n')
+            f.write(b'{"kind": "transaction", "timestamp": true}\n')
+            f.write(b'{"kind": "transaction", "timestamp": 99999999999999999999}\n')
+            f.write(b"[" * 100_000 + b"\n")  # nested past the parser's recursion limit
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        everything = activity.recent_actions("chat")
+        assert everything is not None
+        assert [a["what"] for a in everything] == [
+            "on-chain transaction",
+            "request to a specialized agent",
+            "session started",
+        ]
+        assert everything[1]["tool"] == "prediction"
+        assert everything[0]["chain"] == "testchain"
+        assert "value" not in everything[0]
+        newest = activity.recent_actions("chat", limit=1)
+        assert newest == everything[-1:]
+        assert newest[0]["harness"] == "codex_cli"
+
+    def test_an_action_is_stamped_in_utc_minutes_and_names_only_strings(
+        self, store_path: Path, activity: ActivityLog
+    ) -> None:
+        """The chat reads a fixed time format, and no field the session made odd."""
+        line = {"kind": "transaction", "timestamp": 90061, "chain": 5, "tool": "x"}
+        (store_path / "activity_log.jsonl").write_text(json.dumps(line) + "\n")
+        assert activity.recent_actions("chat") == [
+            {"at": "1970-01-02 01:01 UTC", "what": "on-chain transaction", "tool": "x"}
+        ]
+
+    def test_the_log_is_read_under_the_lock_rotation_takes(
+        self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No handle stays open across a rotation, which Windows would refuse."""
+        activity.record("transaction", chain="testchain")
+        real = activity._path  # pylint: disable=protected-access
+        held: list[bool] = []
+
+        class Probe:  # pylint: disable=too-few-public-methods
+            """The log's path, noting whether the lock is held when it opens."""
+
+            def open(self, *args: t.Any, **kwargs: t.Any) -> t.IO[str]:
+                """Open the real log."""
+                held.append(activity._lock.locked())  # pylint: disable=protected-access
+                return real.open(*args, **kwargs)
+
+        monkeypatch.setattr(activity, "_path", Probe())
+        assert activity.recent_actions("chat")
+        assert held == [True]
+
+    def test_a_rotation_does_not_hide_the_actions_before_it(
+        self, store_path: Path, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Just rotated, the short new log is read after the rotated one's tail."""
+        activity.record("transaction", chain="testchain")
+        monkeypatch.setattr(activity_module, "MAX_LOG_BYTES", 0)
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        assert (store_path / "activity_log.jsonl.1").exists()
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
+            "on-chain transaction",
+            "session started",
+        ]
+        monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 1)
+        real_tail = activity_module._tail  # pylint: disable=protected-access
+        read: list[str] = []
+
+        def tail(path: Path) -> t.Any:
+            read.append(path.name)
+            return real_tail(path)
+
+        monkeypatch.setattr(activity_module, "_tail", tail)
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
+            "session started"
+        ]
+        # a full current log needs no older one: the rotated file is never opened
+        assert read == ["activity_log.jsonl"]
+
+    def test_only_the_newest_lines_are_scanned(
+        self, activity: ActivityLog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A visible line older than RECENT_SCAN_LINES is never reached."""
+        activity.record("transaction", chain="testchain")
+        activity.record("session_launched", harness="codex_cli", requested="x")
+        activity.record("sign_message", digest="0x")
+        monkeypatch.setattr(activity_module, "RECENT_SCAN_LINES", 2)
+        assert [a["what"] for a in activity.recent_actions("chat") or []] == [
+            "session started"
+        ]

@@ -26,6 +26,7 @@ the README, "Intent gate"; `Rule` is the full list of rule names.
 import re
 import typing as t
 
+from connect.chain_read import SYMBOL_SELECTOR, decode_symbol
 from connect.chains import NATIVE_ERC20_FACES as _FACES
 from connect.safe import ZERO_ADDRESS, calldata_hex
 
@@ -391,10 +392,6 @@ def _lowers_an_allowance(rpc: Rpc, holder: str, entry: dict[str, t.Any]) -> bool
     return int(entry["amount"]) <= before
 
 
-SYMBOL_SELECTOR = "0x95d89b41"  # symbol()
-MAX_SYMBOL_CHARS = 32
-
-
 def _symbol(rpc: Rpc, token: str) -> str:
     """Read an ERC-20's symbol() for the report; "" when it has none to give.
 
@@ -409,13 +406,7 @@ def _symbol(rpc: Rpc, token: str) -> str:
         )
     except (SimulationUnavailable, ValueError):
         return ""
-    if len(raw) == 32:  # bytes32, as MKR and other early tokens answer
-        text = raw.rstrip(b"\0")
-    elif len(raw) >= 64:  # an ABI string: offset, length, bytes
-        text = raw[64 : 64 + int.from_bytes(raw[32:64], "big")]
-    else:
-        return ""
-    return text.decode("utf-8", "replace")[:MAX_SYMBOL_CHARS]
+    return decode_symbol(raw)
 
 
 def _native_moves(logs: list[dict]) -> list[tuple[str, str, int]]:

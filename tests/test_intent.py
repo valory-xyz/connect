@@ -488,7 +488,7 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
     def rpc(method: str, params: list) -> t.Any:
         assert (method, params) == (
             "eth_call",
-            [{"to": TOKEN, "data": intent.SYMBOL_SELECTOR}, "latest"],
+            [{"to": TOKEN, "data": "0x95d89b41"}, "latest"],  # symbol()
         )
         if isinstance(answer, Exception):
             raise answer

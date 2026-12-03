@@ -35,7 +35,6 @@ book, fetched on every call unless you pass --no-live.
 """
 
 import argparse
-import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -49,23 +48,6 @@ _SEARCH_OVERFETCH = 5
 _SEARCH_MIN_FETCH = 20
 
 
-def _json_field(market: dict, key: str):
-    """Read a Gamma field that may be a JSON-encoded string (list) or native."""
-    value = market.get(key)
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except ValueError:
-            return value
-    return value
-
-
-def _trading_ids(market: dict):
-    """Return the ids a market trades by: V2 position ids, else CLOB token ids."""
-    v2 = market.get("version") == "v2"
-    return _json_field(market, "positionIds" if v2 else "clobTokenIds")
-
-
 def _slim(market: dict) -> dict:
     """Return the fields a trading decision actually needs."""
     return {
@@ -73,9 +55,9 @@ def _slim(market: dict) -> dict:
         "slug": market.get("slug"),
         "condition_id": market.get("conditionId"),
         "group_item_title": market.get("groupItemTitle"),
-        "outcomes": _json_field(market, "outcomes"),
-        "outcome_prices_indicative": _json_field(market, "outcomePrices"),
-        "clob_token_ids": _trading_ids(market),
+        "outcomes": pm.json_field(market, "outcomes"),
+        "outcome_prices_indicative": pm.json_field(market, "outcomePrices"),
+        "clob_token_ids": pm.trading_ids(market),
         "neg_risk": market.get("negRisk"),
         "volume": market.get("volumeNum") or market.get("volume"),
         "liquidity": market.get("liquidityNum") or market.get("liquidity"),
@@ -131,7 +113,7 @@ def _tradeable(market: dict) -> bool:
     if market.get("closed") or market.get("active") is False:
         return False
     if market.get("version") == "v2":
-        ids = _trading_ids(market)
+        ids = pm.trading_ids(market)
         return bool(ids) and all(pm.v2_module(i) == 1 for i in ids)
     return market.get("version") == pm.SUPPORTED_MARKET_VERSION
 
@@ -248,16 +230,15 @@ def cmd_list(  # pylint: disable=too-many-arguments
     if query:
         markets = _search_markets(query, limit, tag)
     else:
-        params: dict = {
-            "active": "true",
-            "closed": "false",
-            "order": "volumeNum",
-            "ascending": "false",
+        params = pm.gamma_params(
+            active="true",
+            closed="false",
+            order="volumeNum",
+            ascending="false",
             # over-fetch: the version and window filters run client-side, so a
             # page of exactly `limit` could come back short
-            "limit": max(limit * 10, 100),
-            "version": pm.GAMMA_VERSIONS,
-        }
+            limit=max(limit * 10, 100),
+        )
         if tag:
             params["tag_slug"] = tag
         if bounds:
@@ -269,11 +250,6 @@ def cmd_list(  # pylint: disable=too-many-arguments
     pm.print_json(_attach_live_prices([_slim(m) for m in markets[:limit]], live))
 
 
-def _both(**params) -> dict:
-    """Gamma query `params`, asking for v1 and v2 rows alike."""
-    return {**params, "version": pm.GAMMA_VERSIONS}
-
-
 def _lookup_markets(slug: str | None, condition_id: str | None) -> list:
     """Find a market by slug or condition id, raw as Gamma returns it.
 
@@ -283,13 +259,18 @@ def _lookup_markets(slug: str | None, condition_id: str | None) -> list:
     slugs match the oldest edition.
     """
     if slug:
-        markets = pm.http_get_json(f"{pm.GAMMA_API}/markets", params=_both(slug=slug))
+        markets = pm.http_get_json(
+            f"{pm.GAMMA_API}/markets", params=pm.gamma_params(slug=slug)
+        )
         if not markets:
-            events = pm.http_get_json(f"{pm.GAMMA_API}/events", params=_both(slug=slug))
+            events = pm.http_get_json(
+                f"{pm.GAMMA_API}/events", params=pm.gamma_params(slug=slug)
+            )
             markets = [m for e in events or [] for m in e.get("markets") or []]
     elif condition_id:
         markets = pm.http_get_json(
-            f"{pm.GAMMA_API}/markets", params=_both(condition_ids=condition_id)
+            f"{pm.GAMMA_API}/markets",
+            params=pm.gamma_params(condition_ids=condition_id),
         )
     else:
         raise SystemExit("pass --slug or --condition-id")
@@ -314,7 +295,9 @@ def _event_slug_of(market: dict) -> str | None:
 
 def _fetch_event(event_slug: str) -> dict | None:
     """One event — the container a market group lives in — or None."""
-    events = pm.http_get_json(f"{pm.GAMMA_API}/events", params=_both(slug=event_slug))
+    events = pm.http_get_json(
+        f"{pm.GAMMA_API}/events", params=pm.gamma_params(slug=event_slug)
+    )
     return events[0] if events else None
 
 

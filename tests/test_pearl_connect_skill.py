@@ -30,10 +30,13 @@ answered from a table, and the signer's own HTTP surface is stubbed.
 # as bundled assets, not an installed package), which mypy cannot follow.
 # mypy: ignore-errors
 
+import ast
+import http.client
 import io
 import json
 import sys
 import time
+import typing as t
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -66,6 +69,15 @@ _SCRIPTS = (
 sys.path.insert(0, str(_SCRIPTS))
 
 import signer_client  # noqa: E402
+
+from connect.feed import (  # noqa: E402
+    FIELD_LABEL_CHARS,
+    FIELD_URL_CHARS,
+    FIELD_VALUE_CHARS,
+    TRADE_TITLES,
+    UNKNOWN_FAILURE,
+)
+from connect.server.chat_routes import FeedEventFieldBody, FeedEventReport  # noqa: E402
 
 ADDR_A = to_checksum_address("0x" + "11" * 20)
 ADDR_B = to_checksum_address("0x" + "22" * 20)
@@ -451,7 +463,7 @@ def test_send_outcome_knows_every_refusal_the_signer_raises_before_signing(
             send(headers=bad)
         send()
     messages = [message for message, _ in outcomes]
-    for status, prefixes in evm.SIGNER_REFUSALS.items():
+    for status, prefixes in signer_client.SIGNER_REFUSALS.items():
         for prefix in prefixes:
             head = f"signer returned HTTP {status}: {prefix}"
             assert any(m.startswith(head) for m in messages), head
@@ -500,6 +512,50 @@ def test_send_transaction_forwards_the_intent(monkeypatch) -> None:
     assert "intent" not in sent[2]
     assert sent[3]["intent"] == {}
     assert sent[4]["intent"] == {}
+
+
+def test_a_retry_refused_after_a_lost_attempt_may_have_broadcast(monkeypatch) -> None:
+    """The first attempt may have gone out before its answer was lost: the refusal proves nothing."""
+    answers: list[Exception] = [
+        OSError("timed out"),
+        signer_client.SignerRequestError.answered(
+            401, "rule 'token-expired': the token has expired"
+        ),
+    ]
+
+    def post(self, path, payload):
+        raise answers.pop(0)
+
+    monkeypatch.setattr(signer_client.SignerClient, "_post", post)
+    client = signer_client.SignerClient(
+        "http://127.0.0.1:9", "tok", chain="polygon"  # nosec B106
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        client.send_transaction({"to": ADDR_A}, request_id="r1")
+    assert signer_client.send_outcome(raised.value) == signer_client.MAY_HAVE_BROADCAST
+    assert "request_id='r1'" in str(raised.value)
+    assert "timed out" in str(
+        raised.value
+    )  # the transport failure, not only the refusal
+
+
+def test_a_first_refusal_is_still_read_as_refused(monkeypatch) -> None:
+    """With no attempt lost before it, a refusal is the signer's answer to the only send."""
+    refusal = signer_client.SignerRequestError.answered(
+        401, "rule 'token-expired': the token has expired"
+    )
+    monkeypatch.setattr(
+        signer_client.SignerClient,
+        "_post",
+        lambda self, path, payload: (_ for _ in ()).throw(refusal),
+    )
+    client = signer_client.SignerClient(
+        "http://127.0.0.1:9", "tok", chain="polygon"  # nosec B106
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        client.send_transaction({"to": ADDR_A})
+    assert raised.value is refusal
+    assert signer_client.send_outcome(refusal) == signer_client.REFUSED_BEFORE_SIGNING
 
 
 def test_send_transaction_passes_its_value_as_an_exact_decimal_string(
@@ -568,3 +624,282 @@ def test_send_transaction_passes_its_intent_amounts_as_exact_decimal_strings(
         ],
     }
     assert intent["spend"] == {"native": exact}  # the caller's own dict is untouched
+
+
+def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
+    """report_action posts the card; a delivery failure is only a warning."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    posted: list = []
+
+    def post(path: str, payload: dict) -> dict:
+        posted.append((path, payload))
+        return {"written": True}
+
+    monkeypatch.setattr(client, "_post", post)
+    assert client.report_action("t1", "Sold a Stock Token", [], "slippage")
+    assert posted == [
+        (
+            "/feed-event",
+            {
+                "action_id": "t1",
+                "title": "Sold a Stock Token",
+                "fields": [],
+                "failed": True,
+                "reason": "slippage",
+            },
+        )
+    ]
+
+    for blank in ("", "  "):  # the server refuses a blank reason
+        assert client.report_action("t3", "Sold a Stock Token", [], blank)
+        assert (posted[-1][1]["failed"], posted[-1][1]["reason"]) == (
+            True,
+            signer_client.UNKNOWN_REASON,
+        )
+
+    def down(path: str, payload: dict) -> dict:
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(client, "_post", down)
+    assert client.report_action("t2", "Sold a Stock Token", []) is False
+    assert "could not report" in capsys.readouterr().err
+
+
+def _recording_client(monkeypatch, answer: dict) -> tuple:
+    """Return a Polygon client whose posts are recorded, each answered with `answer`."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
+    posted: list = []
+    monkeypatch.setattr(
+        client, "_post", lambda path, payload: posted.append(payload) or answer
+    )
+    return client, posted
+
+
+def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
+    """A send made under a trade names it, so the server writes no Sent funds card."""
+    client, posted = _recording_client(monkeypatch, {"tx_hash": "0x1"})
+    client.send_transaction({"to": "0x" + "11" * 20})
+    with client.action("funds") as outer:
+        with client.action("trade") as inner:
+            client.send_transaction({"to": "0x" + "11" * 20})
+        client.send_transaction({"to": "0x" + "11" * 20})  # the outer scope's again
+    client.send_transaction({"to": "0x" + "11" * 20})
+    assert inner.id.startswith("trade-")
+    assert [p.get("action_id") for p in posted] == [None, inner.id, outer.id, None]
+
+
+def test_an_action_s_card_is_reported_under_its_own_id(monkeypatch) -> None:
+    """The handle reports under the id its sends carried, never a free string."""
+    client, posted = _recording_client(monkeypatch, {"written": 1})
+    with client.action("trade") as action:
+        assert action.report("Opened a position", [], "slippage")
+    assert (posted[0]["action_id"], posted[0]["reason"]) == (action.id, "slippage")
+
+
+def test_a_report_sends_no_more_fields_than_the_feed_takes(monkeypatch) -> None:
+    """Past FIELDS_LIMIT the whole card would be refused: the extra fields go."""
+    client, posted = _recording_client(monkeypatch, {"written": 1})
+    fields = [{"label": f"F{i}", "value": "x"} for i in range(15)]
+    assert client.report_action("t1", "Opened a position", fields)
+    assert [f["label"] for f in posted[0]["fields"]] == [f"F{i}" for i in range(12)]
+
+
+def test_a_refused_report_is_a_warning_and_a_long_reason_is_cut(
+    monkeypatch, capsys
+) -> None:
+    """A 4xx from /feed-event never fails a trade that already landed."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    posted: list = []
+
+    def refused(path: str, payload: dict) -> dict:
+        posted.append(payload)
+        answer = urllib.error.HTTPError(
+            "http://127.0.0.1:8716/feed-event",
+            422,
+            "Unprocessable",
+            Message(),
+            io.BytesIO(b'{"detail": "bad"}'),
+        )
+        signer_client._raise_with_detail(answer)  # pylint: disable=protected-access
+
+    monkeypatch.setattr(client, "_post", refused)
+    assert client.report_action("t9", "Sold a Stock Token", [], "x" * 600) is False
+    assert "t9" in capsys.readouterr().err
+    assert len(posted) == 1  # only a 503 is sent again
+    assert len(posted[0]["reason"]) == signer_client.REASON_LIMIT == 300
+    FeedEventReport.model_validate(posted[0])  # what the server takes
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        http.client.IncompleteRead(b"partial"),  # an HTTPException, not an OSError
+    ],
+)
+def test_an_unreadable_or_dropped_report_answer_is_a_warning(
+    monkeypatch, capsys, error
+) -> None:
+    """A trade that landed is never failed by its card's delivery."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+
+    def broken(path: str, payload: dict) -> dict:
+        raise error
+
+    monkeypatch.setattr(client, "_post", broken)
+    assert client.report_action("t1", "Sold a Stock Token", []) is False
+    assert "t1" in capsys.readouterr().err
+
+
+def unavailable() -> Exception:
+    """Return the error a 503 from /feed-event raises in the client, as it is raised."""
+    answer = urllib.error.HTTPError(
+        "http://127.0.0.1:8716/feed-event",
+        503,
+        "Service Unavailable",
+        Message(),
+        io.BytesIO(b'{"detail": "could not write feed.jsonl"}'),
+    )
+    with pytest.raises(signer_client.SignerRequestError) as raised:
+        signer_client._raise_with_detail(answer)  # pylint: disable=protected-access
+    return raised.value
+
+
+def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None:
+    """A 503 leaves the id retryable, after a growing wait; the server drops a repeat."""
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "robinhood")
+    waits: list = []
+    monkeypatch.setattr(signer_client.time, "sleep", waits.append)
+    answers: list = [
+        unavailable(),
+        {"written": True},
+    ]
+
+    def post(path: str, payload: dict) -> dict:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(client, "_post", post)
+    assert client.report_action("t1", "Sold a Stock Token", []) is True
+    assert waits == [0.5]  # one wait before its one retry
+    waits.clear()
+    always = unavailable()
+    calls = []
+
+    def down(path: str, payload: dict) -> dict:
+        calls.append(path)
+        raise always
+
+    monkeypatch.setattr(client, "_post", down)
+    assert client.report_action("t2", "Sold a Stock Token", []) is False
+    assert len(calls) == signer_client.REPORT_ATTEMPTS
+    # a growing wait before each retry, none after the last attempt
+    assert waits == list(signer_client.REPORT_RETRY_SECONDS)
+
+
+def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
+    """A 400-character market name still makes a card the server accepts."""
+    client, posted = _recording_client(monkeypatch, {"written": True})
+    field = {"label": "M" * 70, "value": "q" * 400, "url": "https://polymarket.com/x"}
+    linked = "https://polymarket.com/" + "s" * (signer_client.URL_LIMIT - 23)
+    too_long = {"label": "Market", "value": "x", "url": linked + "s"}
+    at_limit = {**too_long, "label": "Event", "url": linked}
+    client.report_action("t1", "Opened a position", [field, at_limit, too_long])
+    FeedEventReport.model_validate(posted[0])
+    first, kept, dropped = posted[0]["fields"]
+    assert first["value"] == "q" * signer_client.VALUE_LIMIT
+    assert kept["url"] == linked  # at the limit: whole
+    assert "url" not in dropped  # one past it: a cut link is broken
+
+
+def test_the_client_s_limits_are_the_server_s() -> None:
+    """A copy that drifts would have every long report refused."""
+    shape = FeedEventReport.model_json_schema()
+    assert FIELD_LABEL_CHARS == signer_client.LABEL_LIMIT
+    assert FIELD_VALUE_CHARS == signer_client.VALUE_LIMIT
+    assert FIELD_URL_CHARS == signer_client.URL_LIMIT
+    reason = shape["properties"]["reason"]["anyOf"][0]["maxLength"]
+    # the Reason is a field of the card, so it is held to a value's limit
+    assert reason == signer_client.REASON_LIMIT == FIELD_VALUE_CHARS
+    assert shape["properties"]["fields"]["maxItems"] == signer_client.FIELDS_LIMIT
+    assert signer_client.UNKNOWN_REASON == UNKNOWN_FAILURE
+
+
+def _titles(script: Path) -> set[str]:
+    """Return the `TITLE_*` strings a skill script assigns, read without importing it."""
+    tree = ast.parse(script.read_text(encoding="utf-8"))
+    titles = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        named = any(
+            isinstance(target, ast.Name) and target.id.startswith("TITLE_")
+            for target in targets
+        )
+        if named and isinstance(node.value, ast.Constant):
+            titles.add(node.value.value)
+    return titles
+
+
+def test_the_skills_trade_titles_are_the_server_s() -> None:
+    """A renamed title would have /feed-event refuse every trade card (422)."""
+    skills = _SCRIPTS.parent.parent
+    assert (
+        _titles(skills / "connect-polymarket" / "scripts" / "pm_common.py")
+        | _titles(skills / "connect-stocktokens" / "scripts" / "swap.py")
+    ) == TRADE_TITLES
+    assert set(t.get_args(signer_client.TradeTitle)) == TRADE_TITLES
+
+
+@pytest.mark.parametrize(
+    ("field", "sent"),
+    [
+        ({"label": "Side", "value": " "}, {"label": "Side", "value": "Unknown"}),
+        ({"label": "", "value": "x"}, {"label": "Unknown", "value": "x"}),
+        (
+            {"label": "Market", "value": "m", "url": "http://polymarket.com/x"},
+            {"label": "Market", "value": "m"},
+        ),
+        (
+            {"label": "Market", "value": "m", "url": "https://polymarket.com/x"},
+            {"label": "Market", "value": "m", "url": "https://polymarket.com/x"},
+        ),
+    ],
+)
+def test_a_field_the_feed_would_refuse_is_fitted_not_lost(
+    field: dict, sent: dict
+) -> None:
+    """One blank value or plain-http link must not cost the whole card a 422."""
+    assert FeedEventFieldBody.model_validate(sent)  # the server takes what is sent
+    assert signer_client._clipped(field) == sent  # pylint: disable=protected-access
+
+
+def test_each_send_outcome_names_its_own_words() -> None:
+    """A reordered SendOutcome must not move a meaning to another name."""
+    assert {
+        "MAY_HAVE_BROADCAST": signer_client.MAY_HAVE_BROADCAST,
+        "REVERTED_ON_CHAIN": signer_client.REVERTED_ON_CHAIN,
+        "REFUSED_BEFORE_SIGNING": signer_client.REFUSED_BEFORE_SIGNING,
+        "REVERTED_BEFORE_SIGNING": signer_client.REVERTED_BEFORE_SIGNING,
+    } == {
+        "MAY_HAVE_BROADCAST": "It may still have broadcast - check before resending.",
+        "REVERTED_ON_CHAIN": "It was mined and reverted.",
+        "REFUSED_BEFORE_SIGNING": (
+            "The signer refused it before signing; nothing was broadcast."
+        ),
+        "REVERTED_BEFORE_SIGNING": (
+            "It reverted in simulation before signing; nothing was broadcast."
+        ),
+    }
+    assert set(t.get_args(signer_client.SendOutcome)) == {
+        signer_client.MAY_HAVE_BROADCAST,
+        signer_client.REVERTED_ON_CHAIN,
+        signer_client.REFUSED_BEFORE_SIGNING,
+        signer_client.REVERTED_BEFORE_SIGNING,
+    }

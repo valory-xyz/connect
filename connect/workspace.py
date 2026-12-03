@@ -50,7 +50,12 @@ from urllib.parse import quote
 import tomli_w
 
 from connect.config import AGENT_HTTP_PORT, BIND_HOST
-from connect.launch_errors import LaunchError, OcbLaunchError
+from connect.launch_errors import (
+    HarnessUnusable,
+    LaunchError,
+    NoneOpened,
+    OcbLaunchError,
+)
 from connect.ocb import (
     OCB_ASSETS_SUBDIR,
     OCB_SESSION_WAIT_SECONDS,
@@ -78,7 +83,7 @@ CODEX_CONFIG_FILE = Path(".codex") / "config.toml"
 # 5-minute idle window. This one field raises all three, for our server alone —
 # a mech request already paid for on-chain must not be abandoned mid-flight.
 #
-# The budget is TWICE mech.MAX_DELIVERY_TIMEOUT plus margin, because
+# The budget is TWICE mech_types.MAX_DELIVERY_TIMEOUT plus margin, because
 # mech-client's on-chain watcher spends that timeout twice in sequence: it
 # waits for the marketplace to name a delivering mech, then restarts its clock
 # to scan that mech's logs. A budget covering only one pass would abort inside
@@ -212,23 +217,36 @@ def load_ui_bundle() -> dict[str, bytes] | None:
 # operator's own opening question, not something we sent. The brief tells the
 # agent how to answer it: with a short, concrete tour of what it can be asked.
 FIRST_PROMPT = "hi, what can you do?"
+# the most a caller may type into a session: a deep link carries it in its URL
+MAX_PROMPT_CHARS = 2000
 
 
-def desktop_deep_link(store_path: Path) -> str:
+def typed_prompt(prompt: str | None) -> str | None:
+    """Return the request to type into a session, or None for the opening question.
+
+    :raises ValueError: for a request longer than MAX_PROMPT_CHARS.
+    """
+    stripped = (prompt or "").strip()
+    if len(stripped) > MAX_PROMPT_CHARS:
+        raise ValueError(f"prompt is longer than {MAX_PROMPT_CHARS} characters")
+    return stripped or None
+
+
+def desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Claude Code desktop-app deep link, opening prompt pre-filled."""
-    return f"claude://code/new?folder={quote(str(store_path))}&q={quote(FIRST_PROMPT)}"
+    return f"claude://code/new?folder={quote(str(store_path))}&q={quote(prompt)}"
 
 
-def cli_deep_link(store_path: Path) -> str:
+def cli_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Claude Code CLI deep link, opening prompt pre-filled."""
-    return f"claude-cli://open?cwd={quote(str(store_path))}&q={quote(FIRST_PROMPT)}"
+    return f"claude-cli://open?cwd={quote(str(store_path))}&q={quote(prompt)}"
 
 
-def codex_desktop_deep_link(store_path: Path) -> str:
+def codex_desktop_deep_link(store_path: Path, prompt: str = FIRST_PROMPT) -> str:
     """Codex desktop-app deep link, opening prompt pre-filled."""
     return (
         f"codex://threads/new?path={quote(str(store_path))}"
-        f"&prompt={quote(FIRST_PROMPT)}&mode=codex"
+        f"&prompt={quote(prompt)}&mode=codex"
     )
 
 
@@ -242,7 +260,7 @@ def codex_desktop_deep_link(store_path: Path) -> str:
 # product behaviour rather than a listing: the CLI first because it is
 # DEFAULT_HARNESS, and Claude Code desktop deliberately last of the three.
 # Do not re-sort this dict — a test pins the order for that reason.
-DEEP_LINKS: dict[str, t.Callable[[Path], str]] = {
+DEEP_LINKS: dict[str, t.Callable[[Path, str], str]] = {
     HARNESS_CLAUDE_CODE_CLI: cli_deep_link,
     HARNESS_CODEX_DESKTOP: codex_desktop_deep_link,
     HARNESS_CLAUDE_CODE_DESKTOP: desktop_deep_link,
@@ -251,6 +269,12 @@ TERMINAL_COMMANDS: dict[str, str] = {HARNESS_CODEX_CLI: "codex"}
 # Opened in a terminal by the absolute path its installer reported, so they sit
 # in neither table above and are never in another harness's fallback order.
 INSTALLED_HARNESSES = (HARNESS_OCB_CLI,)
+
+
+def takes_prompt(harness: str) -> bool:
+    """Whether a session `harness` opens has the request typed in: only a deep link's."""
+    return harness in DEEP_LINKS
+
 
 # shells that take `-lic`; tcsh, fish and friends do not
 POSIX_SHELLS = ("bash", "zsh", "ksh", "mksh", "dash", "sh")
@@ -376,7 +400,9 @@ class Workspace:
             logger.info("workspace provisioned at %s", self.path)
             return True
 
-    def deep_link(self, harness: str = DEFAULT_HARNESS) -> str:
+    def deep_link(
+        self, harness: str = DEFAULT_HARNESS, prompt: str = FIRST_PROMPT
+    ) -> str:
         """Return the deep link that opens this workspace in the given harness.
 
         :raises ValueError: on a harness with no deep link.
@@ -385,10 +411,14 @@ class Workspace:
             build = DEEP_LINKS[harness]
         except KeyError as e:
             raise ValueError(f"no deep link for harness {harness!r}") from e
-        return build(self.path)
+        return build(self.path, prompt)
 
     def open_session(
-        self, harness: str = DEFAULT_HARNESS, *, fallback: bool = False
+        self,
+        harness: str = DEFAULT_HARNESS,
+        *,
+        fallback: bool = False,
+        prompt: str | None = None,
     ) -> str:
         """Open an agent session here; return the harness it opened in.
 
@@ -410,13 +440,18 @@ class Workspace:
         OCB never falls back: it was chosen for its own spending guardrails,
         and opening another harness instead would drop them unnoticed.
 
-        :raises ValueError: on an unknown harness, or OCB on a chain without
-            a chat mech;
+        `prompt` replaces a deep link's opening question; a terminal opens without it.
+
+        :raises ValueError: on an unknown harness, OCB on a chain without a
+            chat mech, or a prompt over MAX_PROMPT_CHARS for any harness but
+            OCB (which opens without one, so never reads it);
         :raises LaunchError: when none of the harnesses tried would open —
-            InstallError or OcbLaunchError for OCB.
+            NoneOpened once every one was tried as a fallback, InstallError or
+            OcbLaunchError for OCB.
         """
         if harness in INSTALLED_HARNESSES:
             return self._open_ocb()
+        typed = typed_prompt(prompt) or FIRST_PROMPT  # once, for every link tried
         order = [harness]
         if fallback:
             order += [
@@ -428,7 +463,8 @@ class Workspace:
                 command = TERMINAL_COMMANDS[candidate]
                 opened = _resolves(command) and _open_terminal(self.path, command)
             else:
-                url = self.deep_link(candidate)  # only order[0] can be unknown
+                # only order[0] can be unknown
+                url = self.deep_link(candidate, typed)
                 via = url.split("?", maxsplit=1)[0]
                 opened = _open_url(url, self.path)
             if not opened:
@@ -443,19 +479,17 @@ class Workspace:
                     candidate,
                 )
             return candidate
-        # "change the harness" is no way out on a machine where every harness
-        # has already been tried, so the exhausted case names what it tried
         if not fallback:
-            reason = (
-                f"Could not open {harness} — is it installed? "
-                f"If you use another harness, change the harness in the agent UI."
+            raise LaunchError(
+                f"Could not open {harness} — is it installed? If you use another "
+                f"harness, change the harness in the agent UI. The workspace is "
+                f"at {self.path}"
             )
-        else:
-            reason = (
-                f"Could not open an agent session — none of {', '.join(order)} "
-                f"would open. Is Claude Code or Codex installed?"
-            )
-        raise LaunchError(f"{reason} The workspace is at {self.path}")
+        # "change the harness" is no way out once every harness was tried
+        raise NoneOpened(
+            f"Could not open an agent session — none of {', '.join(order)} would "
+            f"open. The workspace is at {self.path}"
+        )
 
     def write_session_notice(self, notice: str | None) -> None:
         """Leave `notice` for the session, or remove an old one; never write through a link."""
@@ -475,11 +509,13 @@ class Workspace:
     def _open_ocb(self) -> str:
         """Install OCB if it is missing, then open a terminal running it.
 
-        :raises ValueError: with no chat mech — checked before any install,
-            so a launch that cannot happen never waits on one.
+        :raises HarnessUnusable: with no chat mech — checked before any
+            install, so a launch that cannot happen never waits on one.
         """
         if self._ocb_mech is None:
-            raise ValueError("OCB has no confirmed chat mech on this instance's chain")
+            raise HarnessUnusable(
+                "OCB has no confirmed chat mech on this instance's chain"
+            )
         command = ocb_command(
             self.ocb.ensure(OCB_SESSION_WAIT_SECONDS),
             self._ocb_mech,

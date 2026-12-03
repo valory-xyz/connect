@@ -36,6 +36,7 @@ from mech_client.services.marketplace_service import (
 from web3 import Web3
 
 from connect.activity import ActivityLog
+from connect.chains import mech_client_chain
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.guard import Guard
 from connect.mech_types import (
@@ -54,7 +55,7 @@ from connect.safe import (
     safe_message_hash,
 )
 from connect.settings import MODE_RESTRICTED
-from connect.signer_errors import SignerError, cause_of
+from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_of
 from connect.wallet import asset_balance
 
 logger = logging.getLogger("agent")
@@ -131,7 +132,7 @@ def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
     """
     kind = PaymentType(payment_type)
     try:
-        tracker = balance_tracker(chain, kind)
+        tracker = balance_tracker(mech_client_chain(chain), kind)
     except ValueError as e:
         logger.warning("could not resolve the mech balance tracker: %s", e)
         return None, False
@@ -571,7 +572,9 @@ class MechAllowances:
         is), so prepaying mech calls cannot drain what every other action
         spends.
         """
-        token = payment_token(kind, chain) if kind.is_token() else None
+        token = (
+            payment_token(kind, mech_client_chain(chain)) if kind.is_token() else None
+        )
         asset = NATIVE_ASSET if token is None else token
         balance, _ = asset_balance(deposits.ledger_api.api, asset, safe, chain)
         rules = self._config.fund_requirements.get(chain, {}).get("safe", {})
@@ -638,7 +641,7 @@ class MechAllowances:
             return
         amount = call.value + (decode_deposit(call.data) or 0)
         remaining = top_up.cap - top_up.deposited
-        refusal = None
+        refusal, refused = None, SignerError
         if amount > remaining:
             refusal = (
                 f"the top-up of {amount} is above the {remaining} this request "
@@ -647,7 +650,7 @@ class MechAllowances:
                 "yourself or raise max_payment"
             )
         elif top_up.budget is not None:
-            refusal = top_up.budget(amount)
+            refusal, refused = top_up.budget(amount), TopUpBudgetSpent
         if refusal is not None:
             self._activity.record(
                 "mech_deposit_refused",
@@ -656,7 +659,7 @@ class MechAllowances:
                 amount=str(amount),
                 reason=refusal,
             )
-            raise SignerError(refusal)
+            raise refused(refusal)
         # what the budget is down by, so a deposit that moves nothing can
         # give it back (`_return_drawn`)
         self._top_ups[chain] = top_up._replace(drawn=top_up.drawn + amount)

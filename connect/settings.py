@@ -54,7 +54,8 @@ from eth_account.signers.local import LocalAccount
 from web3 import Web3
 
 from connect.activity import ActivityLog
-from connect.chains import MECH_CLIENT_CHAIN_NAMES
+from connect.chains import SUPPORTED_CHAINS, mech_client_chain
+from connect.launch_errors import HarnessUnusable
 from connect.safe import ZERO_ADDRESS
 
 logger = logging.getLogger("agent")
@@ -96,28 +97,54 @@ HARNESS_CLAUDE_CODE_DESKTOP = "claude_code_desktop"
 HARNESS_CODEX_CLI = "codex_cli"
 HARNESS_CODEX_DESKTOP = "codex_desktop"
 HARNESS_OCB_CLI = "ocb_cli"
-# display order: the UI lists GET /settings' `harnesses` in this order,
-# desktop before CLI within each tool
-HARNESSES = (
-    HARNESS_CLAUDE_CODE_DESKTOP,
-    HARNESS_CLAUDE_CODE_CLI,
-    HARNESS_CODEX_DESKTOP,
-    HARNESS_CODEX_CLI,
-    HARNESS_OCB_CLI,
-)
+# how Pearl names each harness, in the order GET /settings lists them
+HARNESS_LABELS = {
+    HARNESS_CLAUDE_CODE_DESKTOP: "Claude Desktop",
+    HARNESS_CLAUDE_CODE_CLI: "Claude Code CLI",
+    HARNESS_CODEX_DESKTOP: "Codex Desktop",
+    HARNESS_CODEX_CLI: "Codex CLI",
+    HARNESS_OCB_CLI: "OCB CLI",
+}
+HARNESSES = tuple(HARNESS_LABELS)
 DEFAULT_HARNESS = HARNESS_CLAUDE_CODE_CLI
 
 # OCB's model is a chat mech paid per request through mech_request; the
 # budget matches OCB's own per-session cap on mech spending
 OCB_MODEL_BUDGET_USD = 1
-# chain -> OCB's chat mech (deployed and confirmed on-chain); None would leave
-# "OCB CLI" unavailable on that chain rather than unable to think
+
+
+class ChatMechDefault(t.NamedTuple):
+    """A chain's chat mech, and the most one Pearl chat message may pay it."""
+
+    mech: str
+    # base units of this mech's payment asset, 10x its price when the cap was chosen
+    max_payment: int
+
+
+# chain -> its chat mech, deployed and confirmed on-chain
+CHAT_MECHS: dict[str, ChatMechDefault] = {
+    "gnosis": ChatMechDefault(
+        "0x4a8A3FA1cde489DFec96F8442d65e9526ec3405c", 200_000_000_000_000_000
+    ),
+    "polygon": ChatMechDefault("0x364b8238C7d9a05e0F68F87cfF364b6aBD926fEc", 200_000),
+    "robinhood": ChatMechDefault("0xd3f392C8384cAa4D2864ACba826374337d43a100", 200_000),
+    "base": ChatMechDefault("0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91", 200_000),
+    "optimism": ChatMechDefault("0x8122Dcd1E271d0F793827D13410333852DBB9dAb", 200_000),
+    "arbitrum_one": ChatMechDefault(
+        "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6", 200_000
+    ),
+    "celo": ChatMechDefault("0x8F73F6325279c02db659012304D3f30256A2DE1f", 200_000),
+    "ethereum": ChatMechDefault("0xE6Cd08295a2a99d63C983619a074BE80217C1429", 200_000),
+}
+# chain -> OCB's chat mech; a chain missing here leaves "OCB CLI" unavailable
+# on it rather than unable to think
 OCB_CHAT_MECHS: dict[str, str | None] = {
-    "gnosis": "0x4a8A3FA1cde489DFec96F8442d65e9526ec3405c",
-    "polygon": "0x364b8238C7d9a05e0F68F87cfF364b6aBD926fEc",
-    "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
-    "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
-    "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
+    chain: default.mech for chain, default in CHAT_MECHS.items()
+}
+# a chat mech's cap by (chain, lowercase address), in that chain's payment asset
+CHAT_MECH_MAX_PAYMENT: dict[tuple[str, str], int] = {
+    (chain, default.mech.lower()): default.max_payment
+    for chain, default in CHAT_MECHS.items()
 }
 # the only reasons GET /settings may give; connect-ui renders each one
 UnavailableReason = t.Literal["windows_unsupported", "model_unavailable"]
@@ -304,12 +331,13 @@ def _mech_system_addresses() -> dict[str, list[str]]:
     # pylint: disable=import-outside-toplevel
     try:
         from mech_client.infrastructure.config.constants import MECH_CONFIGS
-        from mech_client.utils.constants import CHAIN_NAME_TO_ID
 
         mechs = json.loads(Path(MECH_CONFIGS).read_text(encoding="utf-8"))
         result: dict[str, list[str]] = {}
-        for chain in CHAIN_NAME_TO_ID:
-            marketplace = mechs.get(chain, {}).get("mech_marketplace_contract", "")
+        # keyed by Connect's chain names: the guard looks the whitelist up by them
+        for chain in SUPPORTED_CHAINS:
+            entry = mechs.get(mech_client_chain(chain), {})
+            marketplace = entry.get("mech_marketplace_contract", "")
             if marketplace and marketplace.lower() != ZERO_ADDRESS:
                 result[chain] = [marketplace.lower()]
         return result
@@ -338,7 +366,7 @@ def prepaid_balance_trackers(chain: str) -> dict[str, str]:
     from mech_client.infrastructure.config import PaymentType
     from mech_client.infrastructure.config.loader import get_chain_id, ledger_chain_id
 
-    name = MECH_CLIENT_CHAIN_NAMES.get(chain.lower(), chain.lower())
+    name = mech_client_chain(chain)
     try:
         get_chain_id(name)
     except ValueError:  # a chain mech-client does not know
@@ -463,12 +491,12 @@ class SettingsStore:
     def require_available(self, harness: str) -> None:
         """Refuse a harness this instance cannot use.
 
-        :raises ValueError: naming the reason, for PATCH /settings and
+        :raises HarnessUnusable: naming the reason, for PATCH /settings and
             POST /session alike.
         """
         reason = self.unavailable_reason(harness)
         if reason is not None:
-            raise ValueError(f"harness {harness} is unavailable: {reason}")
+            raise HarnessUnusable(f"harness {harness} is unavailable: {reason}")
 
     def harnesses(self) -> list[dict]:
         """Every harness with its availability on this instance."""

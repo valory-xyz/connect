@@ -79,6 +79,8 @@ OTHER_SIGNATURES = (
     "multicall(bytes[])",
 )
 
+MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
+
 # the calls Connect's own skills make, named per contract
 MULTICALL3_SIGNATURES = ("aggregate3((address,bool,bytes)[])",)
 PERMIT2_SIGNATURES = (
@@ -126,9 +128,7 @@ class KnownContract(t.NamedTuple):
 # tests/test_chain_read.py reads those files to keep the two in step.
 KNOWN_CONTRACTS: dict[str, "KnownContract"] = {
     # the same address on every chain these are deployed to
-    "0xca11bde05977b3631167028862be2a173976ca11": KnownContract(
-        "Multicall3", MULTICALL3_SIGNATURES, None
-    ),
+    MULTICALL3: KnownContract("Multicall3", MULTICALL3_SIGNATURES, None),
     "0x000000000022d473030f116ddee9f6b43ac78ba3": KnownContract(
         "Permit2", PERMIT2_SIGNATURES, None
     ),
@@ -191,11 +191,31 @@ COMMON_SIGNATURES = (
 )
 
 
+MAX_SYMBOL_CHARS = 32
+
+
+def decode_symbol(raw: bytes) -> str:
+    """Decode a symbol() answer, an ABI string or bytes32 as early tokens give; "" else."""
+    if len(raw) == 32:  # MKR and other early tokens
+        text = raw.rstrip(b"\0")
+    elif len(raw) >= 64:  # an ABI string: offset, length, bytes
+        text = raw[64 : 64 + int.from_bytes(raw[32:64], "big")]
+    else:
+        return ""
+    return text.decode("utf-8", "replace")[:MAX_SYMBOL_CHARS]
+
+
+def selector_bytes(signature: str) -> bytes:
+    """Return the 4-byte selector of a function signature, as bytes."""
+    return keccak(text=signature)[:4]
+
+
 def selector_of(signature: str) -> str:
     """Return the 0x-hex 4-byte selector of a function signature."""
-    return "0x" + keccak(text=signature)[:4].hex()
+    return "0x" + selector_bytes(signature).hex()
 
 
+SYMBOL_SELECTOR = selector_of("symbol()")
 SELECTORS: dict[str, list[str]] = {}
 for _signature in dict.fromkeys(COMMON_SIGNATURES):
     SELECTORS.setdefault(selector_of(_signature), []).append(_signature)

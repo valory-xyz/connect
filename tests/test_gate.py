@@ -40,6 +40,7 @@ from connect.server.mcp_tools import build_mcp
 from connect.settings import SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
+    ReplayRefused,
     SEND_FAILED,
     SEND_UNKNOWN,
     SendUnknown,
@@ -47,7 +48,7 @@ from connect.signer_errors import (
     logged_cause,
 )
 
-from tests.conftest import FakeW3, audit_entries, grant_store, pay
+from tests.conftest import FakeW3, audit_entries, feed_cards, grant_store, pay
 
 SAFE = "0x" + "22" * 20
 EOA = "0x" + "aa" * 20
@@ -88,6 +89,7 @@ def tools(  # pylint: disable=too-many-arguments
         mech=mech_service,
         settings_store=settings_store,
         grants=grant_store("workspace-token"),
+        cards=feed_cards(app_config, test_signer),
     )
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}
@@ -248,6 +250,19 @@ class TestSignerGate:
         send = test_signer.send_via_safe if via_safe else test_signer.send
         with pytest.raises(SignerError, match="needs the request id"):
             send("testchain", TOKEN, data=TOKEN_CALL, replay_only=True)
+        assert not fake_w3.eth.sent
+
+    def test_a_replay_with_no_completed_send_is_refused_as_a_replay(
+        self, test_signer: Signer, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both refusals of a spared retry are ReplayRefused: nothing was sent for it."""
+        with pytest.raises(ReplayRefused, match="since failed"):
+            test_signer.send("testchain", EOA, request_id="gone", replay_only=True)
+        monkeypatch.setattr(
+            test_signer._requests, "holds", lambda key: True
+        )  # pylint: disable=protected-access
+        with pytest.raises(ReplayRefused, match="already in flight"):
+            test_signer.send("testchain", EOA, request_id="busy", replay_only=True)
         assert not fake_w3.eth.sent
 
     def test_holds_request_keeps_the_two_paths_apart(
@@ -602,25 +617,42 @@ class TestSignerGate:
 
 
 @pytest.mark.parametrize(
-    ("stage", "error", "said"),
+    ("stage", "error", "said", "raised"),
     [
-        ("broadcast", ConnectionError("read timed out"), SEND_UNKNOWN),
-        ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN),
-        ("broadcast", ValueError("nonce too low"), SEND_FAILED),  # the RPC answered
-        # web3 7's node rejection, which is not a ValueError
-        ("broadcast", Web3RPCError("replacement transaction underpriced"), SEND_FAILED),
-        ("estimate", ConnectionError("rpc down"), SEND_FAILED),  # nothing signed
+        ("broadcast", ConnectionError("read timed out"), SEND_UNKNOWN, SendUnknown),
+        ("broadcast", TimeoutError("read timed out"), SEND_UNKNOWN, SendUnknown),
+        # the RPC answered that it already holds it: a re-broadcast may land it
+        ("broadcast", ValueError("already known"), SEND_UNKNOWN, SendUnknown),
+        # the node does not hold this hash: a stale nonce counter, nothing sent
+        ("broadcast", ValueError("nonce too low"), SEND_FAILED, SignerError),
+        # what web3 7 itself raises for it
+        ("broadcast", Web3RPCError("nonce too low"), SEND_FAILED, SignerError),
+        # web3 7's node rejections, which are not ValueErrors: nothing was taken
+        (
+            "broadcast",
+            Web3RPCError("replacement transaction underpriced"),
+            SEND_FAILED,
+            SignerError,
+        ),
+        (
+            "broadcast",
+            Web3RPCError("insufficient funds for gas * price + value"),
+            SEND_FAILED,
+            SignerError,
+        ),
+        ("estimate", ConnectionError("rpc down"), SEND_FAILED, SignerError),
     ],
 )
-def test_a_failed_send_says_whether_it_may_have_been_broadcast(
+def test_a_failed_send_says_whether_it_may_have_been_broadcast(  # pylint: disable=too-many-arguments
     test_signer: Signer,
     fake_w3: FakeW3,
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
     error: Exception,
     said: str,
+    raised: type[SignerError],
 ) -> None:
-    """Only a broadcast the RPC never answered is possibly sent; retrying it pays twice."""
+    """A send that may have landed is SendUnknown; a definite refusal, signed or not, is not."""
 
     def broken(*_args: t.Any) -> t.Any:
         raise error
@@ -630,6 +662,7 @@ def test_a_failed_send_says_whether_it_may_have_been_broadcast(
     with pytest.raises(SignerError) as failed:
         test_signer.send("testchain", EOA, value=1, intent=pay(EOA, 1))
     assert str(failed.value).startswith(said)
+    assert type(failed.value) is raised  # pylint: disable=unidiomatic-typecheck
 
 
 # an RPC key in a URL's path, as a provider puts it there
@@ -816,19 +849,88 @@ def test_a_possibly_sent_broadcast_names_its_hash_nonce_and_id_for_the_operator(
         assert named in warning.getMessage()
 
 
+def test_a_refused_broadcast_is_not_reported_as_possibly_landed(
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The RPC refused the signed send outright: no hash to look for, nothing held."""
+    fake_w3.eth.fail_broadcast = True  # "insufficient funds for gas * price + value"
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        with pytest.raises(SignerError, match="the RPC could not take"):
+            test_signer.send(
+                "testchain", EOA, value=1, intent=pay(EOA, 1), request_id="op-1"
+            )
+    (record,) = [e for e in audit_entries(store_path) if e["kind"] == "send_failed"]
+    assert "tx_hash" not in record
+    assert "nonce" not in record
+    assert "may have landed" not in caplog.text
+    assert not test_signer.holds_request("op-1", via_safe=False)
+
+
+@pytest.mark.parametrize(
+    "rejection", [ValueError, Web3RPCError], ids=["value-error", "web3-rpc-error"]
+)
+@pytest.mark.parametrize(
+    ("held", "lookup_fails"),
+    [(True, False), (False, True)],
+    ids=["node-holds-it", "lookup-failed"],
+)
+def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
+    test_signer: Signer,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    held: bool,
+    lookup_fails: bool,
+    rejection: type[Exception],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A pooled re-broadcast and a stale counter answer alike; the node tells them apart."""
+
+    def too_low(raw: bytes) -> t.Any:
+        if held:
+            fake_w3.eth.held.add(bytes(Web3.keccak(raw)))
+        raise rejection("nonce too low")
+
+    def unreachable(_tx_hash: object) -> t.Any:
+        raise ConnectionError("rpc down")
+
+    monkeypatch.setattr(fake_w3.eth, "send_raw_transaction", too_low)
+    if lookup_fails:
+        monkeypatch.setattr(fake_w3.eth, "get_transaction", unreachable)
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        with pytest.raises(SendUnknown):
+            test_signer.send(
+                "testchain", EOA, value=1, intent=pay(EOA, 1), request_id="n"
+            )
+    assert test_signer.holds_request("n", via_safe=False)
+    # the operator can tell "the node holds it" from "the node was never asked"
+    looked_up = "could not look up" in caplog.text
+    assert looked_up is lookup_fails
+    if lookup_fails:
+        assert "treating it as possibly sent: ConnectionError" in caplog.text
+
+
 @pytest.mark.parametrize("via_safe", [False, True])
+@pytest.mark.parametrize(
+    "answer",
+    [TimeoutError("read timed out"), Web3RPCError("already known")],
+    ids=["timed-out", "already-known"],
+)
 def test_a_retry_of_a_possibly_sent_broadcast_replays_its_hash(
     test_signer: Signer,
     fake_w3: FakeW3,
     monkeypatch: pytest.MonkeyPatch,
     via_safe: bool,
+    answer: Exception,
 ) -> None:
-    """The node took the transaction but the answer timed out: a retry sends nothing."""
+    """The node took the transaction but answered no hash: a retry sends nothing."""
     taken: list[bytes] = []
 
     def timed_out(raw: bytes) -> t.Any:
         taken.append(bytes(raw))  # the node has it
-        raise TimeoutError("read timed out")
+        raise answer
 
     monkeypatch.setattr(fake_w3.eth, "send_raw_transaction", timed_out)
     send = test_signer.send_via_safe if via_safe else test_signer.send
@@ -840,11 +942,14 @@ def test_a_retry_of_a_possibly_sent_broadcast_replays_its_hash(
     with pytest.raises(SendUnknown) as replayed:  # never as a confirmed send
         send("testchain", target, value=1, intent=pay(target, 1), request_id="x")
     (raw,) = taken  # one broadcast, never a second at the next nonce
+    assert failed.value.tx_hash == Web3.keccak(raw).to_0x_hex()
     assert replayed.value.tx_hash == Web3.keccak(raw).to_0x_hex()
     assert str(replayed.value) == str(failed.value)
     # a different call under the held id is refused as one, never handed the
     # possibly-sent hash of a transaction it did not ask for
-    with pytest.raises(SignerError, match="already used for a different call") as other:
+    with pytest.raises(
+        ReplayRefused, match="already used for a different call"
+    ) as other:
         send("testchain", target, value=2, intent=pay(target, 2), request_id="x")
     assert not isinstance(other.value, SendUnknown)
     assert len(taken) == 1

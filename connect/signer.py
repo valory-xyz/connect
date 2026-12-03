@@ -25,6 +25,7 @@ and send_via_safe() are its two callers; off-chain mech requests use
 Signer.sign_digest(). The key never leaves this module's LocalAccount.
 """
 
+import functools
 import hashlib
 import logging
 import threading
@@ -42,16 +43,18 @@ from web3.types import TxParams
 
 from connect import intent as intent_module
 from connect import safe as safe_module
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, TRANSACTION_KIND
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.settings import prepaid_balance_trackers
 from connect.signer_errors import (
+    ReplayRefused,
     SEND_UNKNOWN,
     SendUnknown,
     SignerError,
     cause_of,
     logged_cause,
+    node_knows,
     send_failure,
 )
 
@@ -152,7 +155,7 @@ class _Sent(t.NamedTuple):
 
     tx_hash: str
     stamp: str
-    # False for a broadcast the RPC never answered (SendUnknown)
+    # False for a broadcast that may have landed (SendUnknown)
     confirmed: bool
 
 
@@ -163,7 +166,7 @@ def _same_call(key: str, cached: _Sent, stamp: str) -> str:
     :raises SendUnknown: again, for a broadcast that may not have landed.
     """
     if cached.stamp != stamp:
-        raise SignerError(
+        raise ReplayRefused(
             f"request id '{key}' was already used for a different call; "
             "choose a new id rather than replaying this one, which would "
             "report a transaction that was never sent for it"
@@ -221,7 +224,7 @@ class _IdempotencyCache:
             if cached is not None:
                 return _same_call(key, cached, stamp)
             if key in self._in_flight:
-                raise SignerError(
+                raise ReplayRefused(
                     f"request '{key}' is already in flight; retry shortly"
                 )
             self._in_flight.add(key)
@@ -425,10 +428,10 @@ class Signer:
     def _refuse_lost_replay(self, request_id: str) -> t.NoReturn:
         """Refuse a spared retry that has no completed send to answer from."""
         if self._requests.holds(request_id):
-            raise SignerError(
+            raise ReplayRefused(
                 f"request '{request_id}' is already in flight; retry shortly"
             )
-        raise SignerError(
+        raise ReplayRefused(
             f"request '{request_id}' was authorized as a retry of a send that has "
             "since failed (or whose result was forgotten); nothing was sent for "
             "this retry. Retry again to send "
@@ -840,7 +843,14 @@ class Signer:
                 # (e.g. "nonce too low" after a pool drop): forget it so the
                 # next send resyncs from the node's pending count.
                 state.next_nonce = None
-                said = send_failure(e, broadcasting=signed is not None)
+                said = send_failure(
+                    e,
+                    knows_hash=(
+                        None
+                        if signed is None
+                        else functools.partial(node_knows, state.w3, signed.hash)
+                    ),
+                )
                 if signed is None or said != SEND_UNKNOWN:
                     self._send_failed(chain, to, value, e, audit=audit)
                     raise SignerError(said) from e
@@ -860,7 +870,7 @@ class Signer:
             state.next_nonce = tx["nonce"] + 1
         if audit:
             self._activity.record(
-                "transaction",
+                TRANSACTION_KIND,
                 chain=chain,
                 to=to,
                 value=str(value),

@@ -55,7 +55,8 @@ from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, MECH_REQUEST_KIND
+from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
 from connect.idempotency import InFlightError, LedgerEntry, RequestLedger
@@ -74,7 +75,11 @@ from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
 from connect.mech_types import (
+    DEFAULT_DELIVERY_TIMEOUT,
+    DEFAULT_RESULT_TIMEOUT,
     ExplicitSend,
+    MAX_DELIVERY_TIMEOUT,
+    MIN_DELIVERY_WAIT,
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
@@ -87,17 +92,20 @@ from connect.mech_types import (
     RequestPlan,
     SPEND_UNCERTAIN,
     check_chat_prompt,
+    clamp_timeout,
     delivery_outcomes,
     lost_answer,
     merge_outcomes,
     not_bought,
     over_max_payment,
     published_tools,
+    record_blocked,
     record_failed_runs,
     refusal,
     request_key,
     request_label,
     said,
+    time_left,
     watch_delivery,
 )
 from connect.signer import Signer, SignerError
@@ -106,27 +114,11 @@ from connect.signer_errors import cause_of
 logger = logging.getLogger("agent")
 
 DEFAULT_MECH_CHAIN = "gnosis"
-DEFAULT_DELIVERY_TIMEOUT = 300.0
-# A tool call must not pin its worker forever, and waiting longer than the mech
-# itself was given cannot help: mech-client writes responseTimeout=300 into the
-# request, so past that the mech is out of time by the request's own terms.
-# 900s matches mech-client's own delivery-watcher default and leaves room past
-# responseTimeout for settlement and log indexing.
-MAX_DELIVERY_TIMEOUT = 900.0
-# mech_result resumes a wait rather than starting one, so it polls briefly by
-# default: the caller decides when to give up, and a long block here buys
-# nothing a second call would not.
-DEFAULT_RESULT_TIMEOUT = 30.0
 # how long an off-chain send waits for a delivery under the nonce lock;
 # positive, since mech-client reads 0 as its 300 s default
 ACK_WAIT_SECONDS = 1.0
 DEFAULT_MECH_PAGE_SIZE = 20
 MAX_MECH_PAGE_SIZE = 100
-
-
-def _clamp_timeout(timeout: float) -> float:
-    """Clamp a caller-supplied wait to [1, MAX_DELIVERY_TIMEOUT] seconds."""
-    return min(max(float(timeout), 1.0), MAX_DELIVERY_TIMEOUT)
 
 
 class MechService:  # pylint: disable=too-many-instance-attributes
@@ -210,10 +202,9 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         with self._services_lock:
             service = self._services.get(chain)
             if service is None:
-                # rpc_url, not the process-global MECHX_CHAIN_RPC: each chain's
-                # service talks to its own RPC, whatever the others do
+                # rpc_url, not the process-global MECHX_CHAIN_RPC: one RPC per chain
                 service = MarketplaceService(
-                    chain_config=chain,
+                    chain_config=mech_client_chain(chain),
                     agent_mode=True,
                     safe_address=safe,
                     ethereum_client=EthereumClient(URI(chain_config.rpc_url)),
@@ -287,7 +278,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         limit = max(1, min(limit, MAX_MECH_PAGE_SIZE))
         offset = max(0, offset)
         try:
-            mechs = query_mm_mechs_info(chain) or []
+            mechs = query_mm_mechs_info(mech_client_chain(chain)) or []
             # inside the try: a malformed subgraph entry must surface as the
             # structured MechError this method promises, not a raw KeyError
             page = [
@@ -325,6 +316,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         priority_mech: str | None = None,
         auto_deposit: bool = True,
         timeout: float = DEFAULT_DELIVERY_TIMEOUT,
+        min_wait: float = MIN_DELIVERY_WAIT,
         max_payment: int | None = None,
         request_id: str | None = None,
         request_context: dict | None = None,
@@ -338,37 +330,43 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         mech's payment asset base units; left out, it is 0.1 of that asset.
         A 402 top-up deposits at most ``max_payment`` too, and draws on the
         required ``top_up_budget`` (the calling token's mech session budget;
-        None only for a caller with no token) as it is sent.
+        None only for a caller with no token) as it is sent. ``timeout``
+        counts from this call: the reads before payment spend it too, and
+        nothing is paid with less than ``min_wait`` of it left.
 
         Pass a ``request_id`` to make an attempt replayable — see README,
-        "Mech requests", for what that covers and what it deliberately does
-        not.
+        "Mech requests", for what that covers and what it does not.
         """
+        started = time.monotonic()
         check_chat_prompt(  # before anything is reserved, deposited or signed
             prompt, tool, activity=self._activity, chain=chain, request_id=request_id
         )
-        timeout = _clamp_timeout(timeout)
+        timeout = clamp_timeout(timeout)
         planned: RequestPlan | None = None
 
         def attempt() -> dict:
             nonlocal planned
-            plan = self._prepare(
-                tool,
-                chain=chain,
-                legacy_on_chain=legacy_on_chain,
-                priority_mech=priority_mech,
-                auto_deposit=auto_deposit,
-                max_payment=max_payment,
-                request_context=request_context,
-                top_up_budget=top_up_budget,
-            )
+            try:
+                plan = self._prepare(
+                    tool,
+                    chain=chain,
+                    legacy_on_chain=legacy_on_chain,
+                    priority_mech=priority_mech,
+                    auto_deposit=auto_deposit,
+                    max_payment=max_payment,
+                    request_context=request_context,
+                    top_up_budget=top_up_budget,
+                )
+            except (MechNotSent, MechRefused):
+                raise
+            except MechError as e:  # every refusal in _prepare comes before payment
+                raise MechNotSent(str(e)) from e
+            left = time_left(started + timeout, min_wait, self._activity, plan)
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
+            wait = clamp_timeout(left)
             return self._dispatch(
-                plan,
-                prompt,
-                timeout=timeout,
-                request_id=request_id,
+                plan, prompt, timeout=wait, request_id=request_id, min_wait=min_wait
             )
 
         if request_id is None:
@@ -599,6 +597,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         *,
         timeout: float,
         request_id: str | None,
+        min_wait: float,
     ) -> dict:
         """Pay for the planned request, send it, and wait out its delivery.
 
@@ -607,7 +606,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """
         deadline = time.monotonic() + timeout
         try:
-            result = self._send(plan, prompt, timeout)
+            result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
             self._with_pending(
                 {"request_ids": e.pending_request_ids},
@@ -671,7 +670,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         finally:  # nothing more is signed for this request, sent or not
             self._allowances.revoke(plan.armed)
         self._activity.record(
-            "mech_request",
+            MECH_REQUEST_KIND,
             chain=plan.chain,
             tool=plan.tool,
             request_id=request_id,
@@ -743,12 +742,19 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             payload.pop("pending_request_ids", None)
 
     def _send(  # pylint: disable=too-many-locals
-        self, plan: RequestPlan, prompt: str, timeout: float
+        self, plan: RequestPlan, prompt: str, timeout: float, min_wait: float
     ) -> dict:
         """Send the planned request, off-chain through mech-client's allocator."""
         safe = t.cast(str, self._config.chain(plan.chain).safe_address)
+        deadline = time.monotonic() + timeout
+        first_attempt = True
 
         def send(**extra: t.Any) -> dict:
+            nonlocal first_attempt
+            # rechecked past the prefund, lock and queue; a resend may follow a deposit
+            if first_attempt:
+                time_left(deadline, min_wait, self._activity, plan)
+                first_attempt = False
             return asyncio.run(
                 plan.service.send_request(
                     prompts=(prompt,),
@@ -784,6 +790,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         def in_flight() -> int:
             return self.queue.in_flight(plan.chain, safe, read_map(), contract)
 
+        time_left(deadline, min_wait, self._activity, plan)  # deposit nothing late
         self._allowances.prefund(plan, safe, in_flight)
 
         if not plan.offchain:  # on-chain takes mapNonces itself: none held
@@ -887,7 +894,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                     salt=salt,
                     rate=rate,
                 )
-        payload = {"chain": chain, **result}
+        payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)
         if "deliveries" in result:
             payload["delivery_results"] = delivered
@@ -906,7 +913,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         need the flow, the chain and the request's own block to look in the
         right place, and none of that survives a restart.
         """
-        timeout = _clamp_timeout(timeout)
+        timeout = clamp_timeout(timeout)
         key = request_key(request_id)
         with self._lock:
             pending = self._pending.get(key)
@@ -973,14 +980,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         )
 
     def _blocked(self, chain: str, tool: str, reason: str, detail: str) -> None:
-        """Audit a request refused by policy, before raising it to the caller."""
-        self._activity.record(
-            "mech_request_blocked",
-            chain=chain,
-            tool=tool,
-            reason=reason,
-            detail=detail,
-        )
+        """Audit a policy refusal through `record_blocked`."""
+        record_blocked(self._activity, chain, tool, reason, detail)
 
     def _priced_mech(
         self, service: MarketplaceService, chain: str, priority_mech: str | None

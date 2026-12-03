@@ -36,6 +36,7 @@ from dataclasses import dataclass
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
+from eth_abi.exceptions import DecodingError
 from web3 import Web3
 
 # Safe v1.x execTransaction(address,uint256,bytes,uint8,uint256,uint256,
@@ -57,6 +58,7 @@ OPERATION_CALL = 0
 ZERO_ADDRESS = "0x" + "00" * 20
 
 APPROVE_SELECTOR = "095ea7b3"  # approve(address,uint256)
+TRANSFER_SELECTOR = "a9059cbb"  # transfer(address,uint256)
 # Safe.approveHash(bytes32): an owner pre-approves a safe transaction by hash,
 # which anyone may then execute with no further signature
 APPROVE_HASH_SELECTOR = "d4d9bdcd"
@@ -179,6 +181,26 @@ def decode_approve(data: str) -> str | None:
     except Exception:  # pylint: disable=broad-exception-caught
         return None
     return str(spender)
+
+
+# transfer(address,uint256): its selector and two 32-byte words, in hex
+TRANSFER_CALLDATA_HEX_CHARS = 8 + 2 * 64
+
+
+def decode_transfer(data: str) -> tuple[str, int] | None:
+    """Return the recipient and amount of an ERC-20 `transfer(address,uint256)`, else None."""
+    calldata = calldata_hex(data)
+    if (
+        not calldata.startswith(TRANSFER_SELECTOR)
+        or len(calldata) != TRANSFER_CALLDATA_HEX_CHARS
+    ):
+        return None
+    try:
+        to, amount = abi_decode(["address", "uint256"], bytes.fromhex(calldata[8:]))
+    # anything else is a bug, never "not a transfer"
+    except (DecodingError, ValueError):
+        return None
+    return str(to), int(amount)
 
 
 def decode_deposit(data: str) -> int | None:

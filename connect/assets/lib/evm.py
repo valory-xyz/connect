@@ -20,7 +20,6 @@
 """Chain access and primitives: the signer's web3, calls, decimals, ERC-20."""
 
 import math
-import re
 import secrets
 import sys
 import time
@@ -40,7 +39,15 @@ _PEARL_SCRIPTS = (
 sys.path.insert(0, str(_PEARL_SCRIPTS))
 try:
     from signer_client import (  # noqa: E402  pylint: disable=wrong-import-position
+        FeedField,
+        MAY_HAVE_BROADCAST,
+        REFUSED_BEFORE_SIGNING,
+        REVERTED_BEFORE_SIGNING,
+        REVERTED_ON_CHAIN,
+        SendOutcome,
+        TradeTitle,
         connect,
+        send_outcome,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
     if exc.name != "signer_client":
@@ -523,55 +530,24 @@ def summary(sent: list[Sent]) -> list[str]:
 
 
 class SendError(SwapError):
-    """A send_calls failure: what landed, and whether the failed call surely did nothing."""
+    """A send_calls failure: what landed, and how the failing call ended."""
 
-    def __init__(self, message: str, landed: list[Sent], inert: bool) -> None:
-        """Keep what landed and whether the failing call is known to be inert."""
-        super().__init__(message, landed, inert)
+    def __init__(self, message: str, landed: list[Sent], outcome: SendOutcome) -> None:
+        """Keep what landed and how the failing call ended; ValueError for an unknown outcome."""
+        if outcome not in t.get_args(SendOutcome):
+            raise ValueError(f"unknown send outcome {outcome!r}")
+        super().__init__(message, landed, outcome)
         self.landed = landed
-        self.inert = inert
+        self.outcome = outcome
+
+    @property
+    def inert(self) -> bool:
+        """Whether the failing call surely did nothing: anything but a possible broadcast."""
+        return self.outcome != MAY_HAVE_BROADCAST
 
     def __str__(self) -> str:
         """Return the message alone."""
         return str(self.args[0])
-
-
-MAY_HAVE_BROADCAST = "It may still have broadcast - check before resending."
-REFUSED_BEFORE_SIGNING = "The signer refused it before signing; nothing was broadcast."
-REVERTED_BEFORE_SIGNING = (
-    "It reverted in simulation before signing; nothing was broadcast."
-)
-# /safe-transaction refusals raised before signing, the guard's, the intent
-# gate's and a scoped token's; pinned to the server by a test.
-SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
-    400: (
-        "unknown chain '",
-        "no service safe is configured for chain '",
-        "cannot compose the safe call: ",
-        "the safe may not call itself ",
-        "the operator's guardrail settings do not allow the safe to call ",
-        "the guardrail only allows approve(spender=",
-        "refused by the intent gate: ",
-    ),
-    # a scoped token's refusal names its rule: an expired token is a 401
-    401: ("invalid or missing bearer token", "rule 'token-expired': "),
-    403: ("cross-origin requests are not allowed", "rule '"),
-    429: ("too many failed authentication attempts",),
-}
-SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.DOTALL)
-
-
-def send_outcome(exc: Exception) -> str:
-    """Say whether a failed send can have broadcast, from the signer's answer."""
-    answer = re.fullmatch(r"signer returned HTTP (\d+): (.*)", str(exc), re.DOTALL)
-    if answer is None:
-        return MAY_HAVE_BROADCAST
-    status, detail = int(answer.group(1)), answer.group(2)
-    if detail.startswith(SIGNER_REFUSALS.get(status, ())):
-        return REFUSED_BEFORE_SIGNING
-    if status == 400 and SIGNER_SIMULATION_REVERT.match(detail):
-        return REVERTED_BEFORE_SIGNING
-    return MAY_HAVE_BROADCAST
 
 
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
@@ -593,7 +569,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 f"{call['what']} could not be sent ({exc}); confirmed so far: "
                 f"{summary(landed)}. {outcome}",
                 landed,
-                inert=outcome != MAY_HAVE_BROADCAST,
+                outcome=outcome,
             ) from exc
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
@@ -606,13 +582,13 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 f"still land, so check that hash before resending anything. "
                 f"Confirmed so far: {summary(landed)}",
                 landed,
-                inert=False,
+                outcome=MAY_HAVE_BROADCAST,
             ) from exc
         if receipt["status"] != 1:
             raise SendError(
                 f"{call['what']} ({tx_hash}) reverted; confirmed so far: {summary(landed)}",
                 landed,
-                inert=True,
+                outcome=REVERTED_ON_CHAIN,
             )
         print(f"{call['what']}: {tx_hash}")
         landed.append(Sent(call["what"], tx_hash, receipt))
@@ -621,6 +597,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
 
 __all__ = [
     "Call",
+    "FeedField",
     "intent_token",
     "DEFAULT_MAX_IMPACT_BPS",
     "LOG_BACKOFF_CAP_S",
@@ -630,10 +607,12 @@ __all__ = [
     "RECEIPT_POLL_S",
     "RECEIPT_TIMEOUT_S",
     "Sent",
+    "TradeTitle",
     "SEL_AGGREGATE3",
     "SEL_NAME",
     "SEL_SYMBOL",
     "SendError",
+    "SendOutcome",
     "SwapError",
     "abi_tuple",
     "apply_slippage",
@@ -667,4 +646,8 @@ __all__ = [
     "token_identity",
     "weth_deposit_call",
     "weth_withdraw_call",
+    "MAY_HAVE_BROADCAST",
+    "REFUSED_BEFORE_SIGNING",
+    "REVERTED_BEFORE_SIGNING",
+    "REVERTED_ON_CHAIN",
 ]

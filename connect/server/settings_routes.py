@@ -37,12 +37,19 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
 
+from connect.activity import HARNESS_CHANGED_KIND, SETTINGS_CHANGED_KIND
 from connect.keystore import KeystoreError, load_account
 from connect.mech_queue import HardCancelFailed, HardCancelRefused
+from connect.pearl_actions import (
+    PearlState,
+    change_minutes_per_run,
+    coding_tool_changed,
+)
+from connect.run_goal import check_target
 from connect.server.strict import StrictBody
-from connect.settings import SettingsPersistError, SettingsStore
+from connect.settings import SettingsPersistError
 from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
@@ -92,17 +99,29 @@ class SettingsPatch(BaseModel):
     password: str | None = None  # required iff `protected` is present
     protected: ProtectedPatch | None = None
     harness: str | None = None
+    minutes_per_run: StrictInt | None = None
+
+    @field_validator("minutes_per_run")
+    @classmethod
+    def _minutes(cls, value: int | None) -> int | None:
+        """Hold the change to run_goal's own rule, so a refusal is a 422."""
+        return None if value is None else check_target(value)
 
 
-def _settings_view(store: SettingsStore) -> dict:
-    """Return the enforced settings, plus which harnesses this instance can use."""
-    return {**store.load().to_dict(), "harnesses": store.harnesses()}
+def _settings_view(state: PearlState) -> dict:
+    """Return what GET and PATCH /settings both answer, so the two cannot drift."""
+    store = state.settings_store
+    return {
+        **store.load().to_dict(),
+        "harnesses": store.harnesses(),
+        "minutes_per_run": state.activity.minutes_per_run,
+    }
 
 
 @router.get("/settings")
 def get_settings(request: Request) -> dict:
     """Return the enforced settings (post-verification)."""
-    return _settings_view(request.app.state.settings_store)
+    return _settings_view(request.app.state)
 
 
 def _reject_password(request: Request) -> HTTPException:
@@ -151,30 +170,30 @@ def require_password(request: Request, password: str | None, purpose: str) -> No
 
 @router.patch("/settings")
 def patch_settings(body: SettingsPatch, request: Request) -> dict:
-    """Merge-patch the settings; the password gates the `protected` object.
-
-    Omitted fields keep their current value. Changing `protected`
-    (mode/whitelist) proves knowledge of the keystore password first; the
-    `harness` preference needs no password — the file's MAC guards it
-    against edits on disk, and this route stays open to a local origin: the
-    worst a change can do is open the workspace in another harness (ocb_cli
-    included, which installs OCB on first use). Origin locality applies to
-    everything via the router dependency.
-    """
+    """Merge-patch the settings; only the `protected` object needs the password."""
     state = request.app.state
-    if body.protected is None and body.harness is None:
+    if body.protected is None and body.harness is None and body.minutes_per_run is None:
         raise HTTPException(status_code=400, detail="nothing to update")
 
     if body.protected is not None:
         require_password(request, body.password, "protected settings")
+    if body.protected is not None or body.harness is not None:
+        _patch_store(state, body)
+    # after the stored settings, so a refused harness changes no minutes either
+    if body.minutes_per_run is not None:
+        change_minutes_per_run(state, body.minutes_per_run)
+    return _settings_view(state)
 
+
+def _patch_store(state: PearlState, body: SettingsPatch) -> None:
+    """Patch the settings file's fields; audit and card what moved."""
     try:
         # the store's patch holds one lock across read-merge-write, so two
         # concurrent PATCHes (the UI's two forms) cannot lose an update. The
         # None-means-keep rule lives there alone: dumping the body as-is keeps
         # HTTP callers and direct store callers on one merge semantics.
         previous, settings = state.settings_store.patch(
-            body.model_dump(exclude={"password"})
+            body.model_dump(exclude={"password", "minutes_per_run"})
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -186,15 +205,15 @@ def patch_settings(body: SettingsPatch, request: Request) -> dict:
     # values is a no-op, and an audit trail claiming guardrail changes that
     # never happened is worse than no entry at all
     if settings.protected != previous.protected:
-        state.activity.record("settings_changed", mode=settings.protected.mode)
+        state.activity.record(SETTINGS_CHANGED_KIND, mode=settings.protected.mode)
         logger.info("settings updated: mode=%s", settings.protected.mode)
     if settings.harness != previous.harness:
-        state.activity.record("harness_changed", harness=settings.harness)
+        state.activity.record(HARNESS_CHANGED_KIND, harness=settings.harness)
+        coding_tool_changed(state.feed, settings.harness)
         logger.info("harness updated: %s", settings.harness)
     if body.harness is not None:
         # installed on selection, so the next session need not wait for it
         state.workspace.prepare(body.harness)
-    return _settings_view(state.settings_store)
 
 
 class HardCancelRequest(StrictBody):

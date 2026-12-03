@@ -51,7 +51,7 @@ run, or lets this one continue if none can. N is `activity_goal.target` in
 `agent_performance.json`; 0 hands over at Pearl's next check. Never stop
 yourself — Pearl ends the turn.
 
-Change N only when the user asks: set `activity_goal.target` to a whole
+The user can also change N in Pearl, from the Profile or the chat. Change N only when the user asks: set `activity_goal.target` to a whole
 number of minutes, 0 or more (if you can't map the request to one, say so and
 change nothing), leave the rest of the file as is, then read it back after
 about 15 seconds and confirm the value.

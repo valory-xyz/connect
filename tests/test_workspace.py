@@ -39,6 +39,7 @@ from connect.settings import (
     HARNESS_CLAUDE_CODE_DESKTOP,
     HARNESS_CODEX_CLI,
     HARNESS_CODEX_DESKTOP,
+    HARNESS_OCB_CLI,
 )
 from connect.workspace import Workspace
 
@@ -466,8 +467,10 @@ def test_a_named_harness_never_falls_back(
         return False
 
     monkeypatch.setattr(workspace, "_open_url", refuse)
-    with pytest.raises(workspace.LaunchError, match="change the harness"):
+    with pytest.raises(workspace.LaunchError, match="change the harness") as raised:
         agent_workspace.open_session("claude_code_desktop")
+    # not NoneOpened: changing the coding tool is this user's way out
+    assert raised.value.reason == "not_installed"
     assert len(tried) == 1  # the cli link, the default, was never tried
     assert tried[0].startswith("claude://code/new")
 
@@ -532,6 +535,59 @@ def test_an_unnamed_harness_falls_back_through_the_others(
     assert "codex_cli" in str(e.value)
     assert str(store_path) in str(e.value)
     assert len(tried) == len(workspace.DEEP_LINKS) + len(workspace.TERMINAL_COMMANDS)
+
+
+def test_a_prompt_is_typed_into_every_deep_link_it_falls_back_to(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand-off's request replaces the opening question; a terminal takes none."""
+    agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
+    tried: list[str] = []
+    commands: list[str] = []
+
+    def refuse(url: str, _cwd: Path) -> bool:
+        tried.append(url)
+        return False
+
+    def terminal(path: Path, command: str) -> bool:
+        commands.append(command)
+        return True
+
+    monkeypatch.setattr(workspace, "_open_url", refuse)
+    monkeypatch.setattr(workspace, "_resolves", lambda command: True)
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
+    # each of & # = ? would cut the request short or add a parameter, unquoted
+    request = "Buy 10 USDG of TSLA & hold #1 if x=y? path/a"
+    opened = agent_workspace.open_session(fallback=True, prompt=request)
+    assert opened == "codex_cli"
+    assert commands == ["codex"]
+    keys = [set(parse_qs(urlparse(url).query)) for url in tried]
+    assert keys == [{"cwd", "q"}, {"path", "prompt", "mode"}, {"folder", "q"}]
+    for url in tried:
+        query = parse_qs(urlparse(url).query)
+        assert (query.get("q") or query["prompt"]) == [request]
+
+
+@pytest.mark.parametrize("prompt", [None, "   "])
+def test_a_session_with_no_request_opens_on_the_first_question(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str | None
+) -> None:
+    """No request, or a blank one, is the opening question in every link tried."""
+    agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
+    tried: list[str] = []
+
+    def refuse(url: str, _cwd: Path) -> bool:
+        tried.append(url)
+        return False
+
+    monkeypatch.setattr(workspace, "_open_url", refuse)
+    monkeypatch.setattr(workspace, "_resolves", lambda command: True)
+    monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
+    agent_workspace.open_session(fallback=True, prompt=prompt)
+    assert tried
+    for url in tried:
+        query = parse_qs(urlparse(url).query)
+        assert (query.get("q") or query["prompt"]) == [workspace.FIRST_PROMPT]
 
 
 def codex_config(store_path: Path) -> dict:
@@ -861,3 +917,18 @@ def test_resolves_on_windows_looks_on_path(monkeypatch: pytest.MonkeyPatch) -> N
     resolves = workspace._resolves  # pylint: disable=protected-access
     assert not resolves("codex")
     assert resolves("other")
+
+
+@pytest.mark.parametrize(
+    ("harness", "typed"),
+    [
+        (HARNESS_CLAUDE_CODE_CLI, True),
+        (HARNESS_CLAUDE_CODE_DESKTOP, True),
+        (HARNESS_CODEX_DESKTOP, True),
+        (HARNESS_CODEX_CLI, False),
+        (HARNESS_OCB_CLI, False),
+    ],
+)
+def test_only_a_deep_link_takes_the_typed_request(harness: str, typed: bool) -> None:
+    """A terminal opens blank, whether a command or an installed harness."""
+    assert workspace.takes_prompt(harness) is typed

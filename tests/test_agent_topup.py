@@ -39,7 +39,11 @@ from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import SEND_FAILED
 from connect.wallet import AgentTopUp, plan_agent_topup
 
-from tests.conftest import FakeW3, audit_entries, end_at_sleep
+from tests.conftest import (
+    FakeW3,
+    audit_entries,
+    end_at_sleep,
+)
 
 SAFE = "0x" + "22" * 20
 TOKEN = "0x" + "77" * 20
@@ -294,11 +298,10 @@ def _audited(app_config: AppConfig, kind: str) -> list[dict]:
     return [e for e in audit_entries(app_config.store_path) if e["kind"] == kind]
 
 
-def _performance_card(app_config: AppConfig) -> tuple[int, str | None]:
-    """Return the transactions metric and last_activity, as Pearl reads them."""
+def _performance_card(app_config: AppConfig) -> str | None:
+    """Return last_activity, as Pearl reads it."""
     payload = json.loads((app_config.store_path / PERFORMANCE_FILE).read_text())
-    (metric,) = payload["metrics"]
-    return metric["value"], payload["last_activity"]
+    return payload["last_activity"]
 
 
 class TestTopUpAgentSigner:
@@ -384,7 +387,7 @@ class TestTopUpAgentSigner:
             "sign_message",
             "agent_topup",
         ]
-        assert _performance_card(app_config) == (0, "sign_message")
+        assert _performance_card(app_config) == "sign_message"
 
     def test_restricted_arms_the_allowance_it_spends(  # pylint: disable=too-many-arguments
         self,
@@ -498,9 +501,9 @@ class TestTopUpAgentSigner:
         (failed,) = _audited(app_config, "agent_topup_failed")
         assert (failed["chain"], failed["tx_hash"]) == ("broken", None)
         assert failed["error"] == SEND_FAILED  # the RPC's own text: log only
-        assert "nonce too low" in caplog.text
+        assert "insufficient funds" in caplog.text
         assert not _audited(app_config, "send_failed")
-        assert _performance_card(app_config) == (0, None)
+        assert _performance_card(app_config) is None
 
     def test_a_guard_refusal_does_not_stop_the_others(  # pylint: disable=too-many-arguments
         self,
@@ -532,7 +535,7 @@ class TestTopUpAgentSigner:
         assert failed["chain"] == "broken"
         assert "do not allow the safe to call" in failed["error"]
         assert not _audited(app_config, "blocked")
-        assert _performance_card(app_config) == (0, None)
+        assert _performance_card(app_config) is None
 
     def test_an_unreadable_chain_does_not_stop_the_others(  # pylint: disable=too-many-arguments
         self,

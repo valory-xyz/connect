@@ -22,6 +22,7 @@
 import typing as t
 
 from mech_client import payment_token
+from mech_client.domain.tools.manager import PAYMENT_LABELS
 from mech_client.infrastructure.config.payment_config import PaymentType
 from mech_client.services.marketplace_service import (
     MAX_DERIVED_CAP_FACTOR,
@@ -29,6 +30,7 @@ from mech_client.services.marketplace_service import (
     UINT256_MAX,
 )
 
+from connect.chains import mech_client_chain
 from connect.mech_types import MechError, MechNotSent, PricedMech, merge_outcomes, said
 
 # The agent's per-request spending budget, not a guardrail: the caller picks
@@ -47,6 +49,10 @@ DEFAULT_MAX_PAYMENT = {
 }
 
 
+# mech-client's payment label -> its payment type, to read a report back
+_LABELLED = {label: kind for kind, label in PAYMENT_LABELS.items()}
+
+
 def _payment_token(payment_type: PaymentType, chain: str) -> str | None:
     """Name the token a mech is paid in: "native", mech-client's address, or None.
 
@@ -55,7 +61,7 @@ def _payment_token(payment_type: PaymentType, chain: str) -> str | None:
     if not payment_type.is_token():
         return "native"
     try:
-        return payment_token(payment_type, chain)
+        return payment_token(payment_type, mech_client_chain(chain))
     except ValueError:
         return None
 
@@ -112,6 +118,12 @@ def offchain_priced(
             "this server does not sign a cap that far above it, so the tool "
             "cannot be requested here"
         ) from e
+
+
+def payment_asset(label: object, chain: str) -> str | None:
+    """Return the asset a report's `payment_info` label was paid in: "native", a token or None."""
+    kind = _LABELLED.get(label) if isinstance(label, str) else None
+    return None if kind is None else _payment_token(kind, chain)
 
 
 def payment_report(payment_type: PaymentType, chain: str) -> dict[str, t.Any]:

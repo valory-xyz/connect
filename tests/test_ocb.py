@@ -43,7 +43,12 @@ from connect import settings as settings_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.launch_errors import InstallError, OcbLaunchError
+from connect.launch_errors import (
+    HarnessUnusable,
+    InstallError,
+    InstallPending,
+    OcbLaunchError,
+)
 from connect.ocb import OcbInstaller
 from connect.settings import (
     DEFAULT_HARNESS,
@@ -177,11 +182,37 @@ def test_the_deployed_chat_mechs_ship() -> None:
         "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
         "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
         "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
+        "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+        "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+        "ethereum": "0xE6Cd08295a2a99d63C983619a074BE80217C1429",
     }
     for mech in settings_module.OCB_CHAT_MECHS.values():
         assert Web3.is_checksum_address(mech)
     assert settings_module.HARNESSES[-1] == HARNESS_OCB_CLI
     assert DEFAULT_HARNESS != HARNESS_OCB_CLI
+
+
+def test_every_chat_mech_carries_a_per_message_cap() -> None:
+    """The Pearl chat pays each chain's chat mech at most 10x its price."""
+    caps = settings_module.CHAT_MECH_MAX_PAYMENT
+    assert set(caps) == {
+        (chain, mech.lower())
+        for chain, mech in settings_module.OCB_CHAT_MECHS.items()
+        if mech
+    }
+    # literals, not read back from CHAT_MECHS: a mistyped cap is money
+    assert {
+        chain: mech.max_payment for chain, mech in settings_module.CHAT_MECHS.items()
+    } == {
+        "gnosis": 10 * 2 * 10**16,
+        "polygon": 10 * 20_000,
+        "robinhood": 10 * 20_000,
+        "base": 10 * 20_000,
+        "optimism": 10 * 20_000,
+        "arbitrum_one": 10 * 20_000,
+        "celo": 10 * 20_000,
+        "ethereum": 10 * 20_000,
+    }
 
 
 @pytest.mark.parametrize(
@@ -257,6 +288,21 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
     assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
 
 
+@pytest.mark.parametrize("reason", ["windows_unsupported", "model_unavailable"])
+def test_require_available_names_why_a_harness_is_unusable(
+    store_path: Path,
+    account: LocalAccount,
+    activity: ActivityLog,
+    reason: UnavailableReason,
+) -> None:
+    """HarnessUnusable, which the chat's hand-off catches, and still a ValueError (400)."""
+    store = store_with(store_path, account, activity, reason)
+    with pytest.raises(HarnessUnusable, match=f"ocb_cli is unavailable: {reason}"):
+        store.require_available(HARNESS_OCB_CLI)
+    assert issubclass(HarnessUnusable, ValueError)
+    store.require_available(DEFAULT_HARNESS)  # an available one passes
+
+
 def test_patching_to_an_unavailable_ocb_is_refused(
     store_path: Path, account: LocalAccount, activity: ActivityLog
 ) -> None:
@@ -323,7 +369,7 @@ def test_ocb_is_never_launched_or_installed_without_a_mech(store_path: Path) -> 
         store_path, "tok", None, store_path.parent, record_key=RECORD_KEY
     )  # nosec B106
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
-    with pytest.raises(ValueError, match="chat mech"):
+    with pytest.raises(HarnessUnusable, match="chat mech"):
         agent_workspace.open_session(HARNESS_OCB_CLI)
 
 
@@ -835,8 +881,9 @@ def test_a_session_waits_a_bounded_time_and_the_install_goes_on(
 
     monkeypatch.setattr(OcbInstaller, "_install", slow)
     monkeypatch.setattr(OcbInstaller, "path", lambda self: agent if done else None)
-    with pytest.raises(InstallError, match="still being installed"):
+    with pytest.raises(InstallPending, match="still being installed") as pending:
         installer.ensure(0.05)
+    assert pending.value.reason == "install_pending"
     assert started.wait(5)
     release.set()
     installer.start().join(5)
@@ -1052,7 +1099,10 @@ def test_ocb_is_never_a_fallback(
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
     with pytest.raises(workspace.LaunchError) as raised:
         agent_workspace.open_session(fallback=True)
-    assert raised.value.reason == "not_installed"
+    assert raised.value.reason == "none_opened"
+    assert raised.value.message == (
+        "None of the coding tools would open. Is Claude Code or Codex installed?"
+    )
     assert len(tried) == len(workspace.DEEP_LINKS) + len(workspace.TERMINAL_COMMANDS)
 
 
@@ -1209,11 +1259,21 @@ def test_selecting_ocb_starts_its_install(
     assert started == [True]  # another harness installs nothing
 
 
+WORDS = {
+    "install_failed": "OCB could not be installed (the cause is in Connect's log).",
+    "launch_failed": (
+        "Could not open a terminal running OCB (the cause is in Connect's log)."
+    ),
+    "install_pending": "OCB is still being installed; retry in a minute.",
+}
+
+
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
         (InstallError("uv download failed"), "install_failed"),
         (OcbLaunchError("no terminal"), "launch_failed"),
+        (InstallPending("still installing"), "install_pending"),
     ],
 )
 def test_ocb_session_failures_carry_their_reason(
@@ -1225,7 +1285,7 @@ def test_ocb_session_failures_carry_their_reason(
 ) -> None:
     """Pearl tells a failed install from a failed launch by `reason`."""
 
-    def refuse(self: Workspace, harness: str, *, fallback: bool = False) -> str:
+    def refuse(self: Workspace, harness: str, **_: object) -> str:
         raise error
 
     monkeypatch.setattr(OcbInstaller, "start", lambda self: None)
@@ -1237,7 +1297,8 @@ def test_ocb_session_failures_carry_their_reason(
         "harness": "ocb_cli",
         "requested": "ocb_cli",
         "reason": reason,
-        "error": str(error),
+        "error": WORDS[reason],
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)
+    assert entry["error"] == str(error)  # the trail keeps the cause

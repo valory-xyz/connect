@@ -42,10 +42,13 @@ the environment; every .mcp.json reader here picks it up (see _signing_token):
                    env={**os.environ, TOKEN_ENV_VAR: token}, check=True)
 """
 
+import contextlib
 import http.client
 import json
 import os
+import re
 import sys
+import time
 import typing as t
 import urllib.error
 import urllib.request
@@ -56,6 +59,28 @@ from web3 import HTTPProvider, Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 
 MCP_SERVER_NAME = "pearl-connect"
+# what POST /feed-event takes: each field's length, and fields per card
+LABEL_LIMIT = 60
+VALUE_LIMIT = 300
+REASON_LIMIT = 300
+URL_LIMIT = 500
+FIELDS_LIMIT = 12
+# the trades a skill may report: the server's feed.TradeTitle, pinned by a test
+TradeTitle = t.Literal[
+    "Opened a position",
+    "Closed a position",
+    "Redeemed a position",
+    "Bought a Stock Token",
+    "Sold a Stock Token",
+]
+# what stands in for a blank the feed refuses: a reason (feed.UNKNOWN_FAILURE's words)
+UNKNOWN_REASON = "Unknown error"
+# and a label or value
+BLANK_VALUE = "Unknown"
+# a 503 from /feed-event leaves the action retryable (the server drops a repeat):
+# the wait before each retry, so a disk refusal or the feed's key scan can clear
+REPORT_RETRY_SECONDS = (0.5, 1.0)
+REPORT_ATTEMPTS = len(REPORT_RETRY_SECONDS) + 1
 # hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
 SEND_ATTEMPTS = 3
@@ -79,6 +104,67 @@ class SignerRequestError(RuntimeError):
     an opaque "HTTP Error 400".
     """
 
+    status: int | None = None  # the HTTP status, when the signer answered one
+    detail: str | None = None  # what it said, with that status
+
+    @classmethod
+    def answered(cls, status: int, detail: str) -> "SignerRequestError":
+        """Return the error for the signer's own HTTP answer."""
+        error = cls(f"signer returned HTTP {status}: {detail}")
+        error.status, error.detail = status, detail
+        return error
+
+
+SendOutcome = t.Literal[
+    "It may still have broadcast - check before resending.",
+    "It was mined and reverted.",
+    "The signer refused it before signing; nothing was broadcast.",
+    "It reverted in simulation before signing; nothing was broadcast.",
+]
+MAY_HAVE_BROADCAST: t.Final[SendOutcome] = (
+    "It may still have broadcast - check before resending."
+)
+REVERTED_ON_CHAIN: t.Final[SendOutcome] = "It was mined and reverted."
+REFUSED_BEFORE_SIGNING: t.Final[SendOutcome] = (
+    "The signer refused it before signing; nothing was broadcast."
+)
+REVERTED_BEFORE_SIGNING: t.Final[SendOutcome] = (
+    "It reverted in simulation before signing; nothing was broadcast."
+)
+
+
+# the signer's refusals raised before signing; pinned to the server by a test
+SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
+    400: (
+        "unknown chain '",
+        "no service safe is configured for chain '",
+        "cannot compose the safe call: ",
+        "the safe may not call itself ",
+        "the operator's guardrail settings do not allow the safe to call ",
+        "the guardrail only allows approve(spender=",
+        "refused by the intent gate: ",
+    ),
+    # a scoped token's refusal names its rule: an expired token is a 401
+    401: ("invalid or missing bearer token", "rule 'token-expired': "),
+    403: ("cross-origin requests are not allowed", "rule '"),
+    429: ("too many failed authentication attempts",),
+}
+SIGNER_SIMULATION_REVERT = re.compile(r"send failed: .*execution reverted", re.DOTALL)
+
+
+def send_outcome(exc: Exception) -> SendOutcome:
+    """Say whether a failed send can have broadcast, from the signer's answer."""
+    if not isinstance(exc, SignerRequestError):
+        return MAY_HAVE_BROADCAST  # not the signer's answer: no telling
+    status, detail = exc.status, exc.detail
+    if status is None or detail is None:
+        return MAY_HAVE_BROADCAST  # the signer gave no answer: no telling
+    if detail.startswith(SIGNER_REFUSALS.get(status, ())):
+        return REFUSED_BEFORE_SIGNING
+    if status == 400 and SIGNER_SIMULATION_REVERT.match(detail):
+        return REVERTED_BEFORE_SIGNING
+    return MAY_HAVE_BROADCAST
+
 
 def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
     try:
@@ -86,7 +172,7 @@ def _raise_with_detail(e: urllib.error.HTTPError) -> t.NoReturn:
         detail = body.get("detail") or body.get("error")
     except Exception:  # pylint: disable=broad-exception-caught
         detail = None
-    raise SignerRequestError(f"signer returned HTTP {e.code}: {detail or e.reason}")
+    raise SignerRequestError.answered(e.code, str(detail or e.reason))
 
 
 def _to_int(value: object) -> int:
@@ -123,8 +209,48 @@ def _exact_amounts(intent: dict) -> dict:
     return sent
 
 
+class FeedField(t.TypedDict, total=False):
+    """One label: value line of a reported card."""
+
+    label: t.Required[str]
+    value: t.Required[str]
+    url: str
+
+
+def _clipped(field: FeedField) -> FeedField:
+    """Fit a field to the feed: blank reads BLANK_VALUE, a bad or long link is dropped."""
+    clipped: FeedField = {
+        "label": (field["label"].strip() or BLANK_VALUE)[:LABEL_LIMIT],
+        "value": (field["value"].strip() or BLANK_VALUE)[:VALUE_LIMIT],
+    }
+    url = field.get("url")
+    if url and url.startswith("https://") and len(url) <= URL_LIMIT:
+        clipped["url"] = url
+    return clipped
+
+
+class Action(t.NamedTuple):
+    """One action's id, and its card reported under that id alone."""
+
+    id: str
+    client: "SignerClient"
+
+    def report(
+        self, title: TradeTitle, fields: list[FeedField], failure: str | None = None
+    ) -> bool:
+        """Report this action's card; see SignerClient.report_action."""
+        return self.client.report_action(self.id, title, fields, failure)
+
+
 class SignerClient:
     """SignerClient."""
+
+    _action_id: str | None = None
+
+    @property
+    def action_id(self) -> str | None:
+        """The id the sends carry, inside an `action()` scope."""
+        return self._action_id
 
     def __init__(self, base_url: str, token: str, chain: str) -> None:
         """Initialize."""
@@ -173,6 +299,8 @@ class SignerClient:
             "data": tx.get("data", "0x"),
             "request_id": request_id,
         }
+        if self.action_id is not None:
+            payload["action_id"] = self.action_id
         # what the call may do; the server refuses a value-moving call without
         # one, after simulating it (see "Intents" in SKILL.md)
         intent = intent if intent is not None else tx.get("intent")
@@ -192,10 +320,66 @@ class SignerClient:
             # SignerRequestError in _post and are NOT retried.
             except (OSError, http.client.HTTPException) as e:
                 last_error = e
+            except SignerRequestError as e:
+                if last_error is None:
+                    raise
+                # an earlier attempt may have broadcast before its answer was
+                # lost: a refused retry proves nothing about it, so it has no
+                # status for send_outcome to read as "nothing was broadcast"
+                raise SignerRequestError(
+                    f"retry refused ({e}) after an attempt failed in transport "
+                    f"({last_error}); the first may have broadcast - check before "
+                    "resending, "
+                    f"with request_id='{request_id}'"
+                ) from e
         raise SignerRequestError(
             f"send not confirmed after {SEND_ATTEMPTS} attempts ({last_error}); "
             f"retry with request_id='{request_id}' to avoid double-spending"
         ) from last_error
+
+    @contextlib.contextmanager
+    def action(self, prefix: str) -> t.Iterator[Action]:
+        """Scope one action: its sends carry its id, so no Sent funds card; nesting restores."""
+        outer, self._action_id = self._action_id, f"{prefix}-{uuid.uuid4()}"
+        try:
+            yield Action(self._action_id, self)
+        finally:
+            self._action_id = outer
+
+    def report_action(
+        self,
+        action_id: str,
+        title: TradeTitle,
+        fields: list[FeedField],
+        failure: str | None = None,
+    ) -> bool:
+        """Report one action's card, failed with `failure` when set; a failed delivery only warns."""
+        payload: dict = {
+            "action_id": action_id,
+            "title": title,
+            "fields": [_clipped(field) for field in fields[:FIELDS_LIMIT]],
+        }
+        if failure is not None:
+            # the server takes no blank reason
+            reason = failure.strip() or UNKNOWN_REASON
+            payload.update(failed=True, reason=reason[:REASON_LIMIT])
+        problem: Exception | None = None
+        for attempt in range(1, REPORT_ATTEMPTS + 1):
+            try:
+                return bool(self._post("/feed-event", payload).get("written"))
+            except SignerRequestError as e:
+                problem = e
+                if e.status == 503 and attempt < REPORT_ATTEMPTS:
+                    time.sleep(REPORT_RETRY_SECONDS[attempt - 1])
+                    continue
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                problem = e
+            break
+        print(
+            f"warning: could not report {title!r} ({action_id}) to Pearl: {problem}",
+            file=sys.stderr,
+        )
+        return False
 
     def mint_token(self, grant: dict) -> str:
         """Mint a token no wider than this client's, and return it.
