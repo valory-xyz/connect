@@ -288,8 +288,9 @@ reads it as declaring only what the call itself says (a spend of its own
 position leaving) and refuses whatever goes beyond that by the rule it breaks,
 so a plain transfer needs no intent. The bench's `simulate-only` refuses a
 no-intent send only when it reverts. Under a capped token, which no cap could
-otherwise bound, a no-intent call is held to its own value and target under
-either policy, and a position leaving is `token-cap-positions`, not
+otherwise bound, a no-intent call is held to that whole implied intent under
+either policy, its target the one recipient (an EOA it pays is
+`undeclared-recipient`), and a position leaving is `token-cap-positions`, not
 `overspend` (`intent.no_intent_hold`). A refusal is its problems in
 OnchainBench's reference words, joined with `; ` and closed with
 `. Nothing was sent.`: each problem reads `intent gate: rule '<id>' (<detail>)`,

@@ -200,6 +200,32 @@ class TestSignerGate:
             )
         assert not fake_w3.eth.sent
 
+    def test_a_capped_token_s_no_intent_call_keeps_the_recipient_limit(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """Simulate-only: its own value paid on to an EOA that is not its target."""
+        signer = signer_with(TEST_INTERFACE)
+        fake_w3.eth.contracts.add(TOKEN)
+        # the target hands the 5 back and the safe pays them on: no overspend
+        fake_w3.provider.logs = [
+            transfer_log(TOKEN, SAFE, 5),
+            transfer_log(SAFE, SPENDER, 5),
+        ]
+        signer.send_via_safe("testchain", TOKEN, value=5, data=TOKEN_CALL)
+        assert len(fake_w3.eth.sent) == 1  # uncapped: refused only on a revert
+        with pytest.raises(SignerError) as refused:
+            signer.send_via_safe(
+                "testchain",
+                TOKEN,
+                value=5,
+                data=TOKEN_CALL,
+                intent=intent_module.Capped(None),
+            )
+        assert str(refused.value) == (
+            f"intent gate: rule 'undeclared-recipient' ({SPENDER}). Nothing was sent."
+        )
+        assert len(fake_w3.eth.sent) == 1
+
     def test_a_no_intent_eoa_exec_transaction_is_held_to_its_inner_call(
         self, test_signer: Signer, fake_w3: FakeW3
     ) -> None:
