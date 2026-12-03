@@ -97,13 +97,24 @@ def _ensure_adapter_approvals(
     return results
 
 
+def _shares(amount: int) -> pm.FeedField:
+    """Return a redeem card's Amount field for `amount` share units."""
+    return {"label": "Amount", "value": f"{pm.units_to_usd(amount):,.2f} shares"}
+
+
 def _redeem_one(
-    cs: pm.ConnectSigner, condition_id: str, outcome_index: int, neg_risk: bool
+    cs: pm.ConnectSigner,
+    condition_id: str,
+    outcome_index: int,
+    neg_risk: bool,
+    position: dict | None = None,
 ) -> dict:
     """One safe call to the matching adapter's redeemPositions.
 
     Returns the receipt dict (including `status`); the caller decides whether
     a `status != 1` is fatal (single redeem) or collected (batch redeem).
+    `position` is the data-API row: its shares are the card's Amount, and a
+    row with no value is redeemed with no card, as it pays nothing out.
     """
     adapter = (
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
@@ -111,7 +122,16 @@ def _redeem_one(
     # The deployed adapters ignore the index-set argument (they read both
     # position balances themselves); [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    return _redeemed(cs, condition_id, adapter, data, [])
+    if position is not None and not position.get("currentValue"):
+        return _redeemed(cs, condition_id, adapter, data, None)
+    fields = []
+    if position is not None and position.get("asset"):
+        # the exact on-chain balance: the data API rounds sizes
+        amount = pm.erc1155_balance_of(
+            cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
+        )
+        fields = [_shares(amount)] if amount else []
+    return _redeemed(cs, condition_id, adapter, data, fields)
 
 
 def _ensure_router_approval(cs: pm.ConnectSigner) -> list:
@@ -135,11 +155,7 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
-    shares: pm.FeedField = {
-        "label": "Amount",
-        "value": f"{pm.units_to_usd(amount):,.2f} shares",
-    }
-    return _redeemed(cs, condition_id, call.to, call.data, [shares])
+    return _redeemed(cs, condition_id, call.to, call.data, [_shares(amount)])
 
 
 def _redeemed(
@@ -147,12 +163,17 @@ def _redeemed(
     condition_id: str,
     to: str,
     data: str,
-    amount_fields: list[pm.FeedField],
+    amount_fields: list[pm.FeedField] | None,
 ) -> dict:
-    """Send one redemption and report its card: done, reverted, or surely not sent."""
+    """Send one redemption and report its card: done, reverted, or surely not sent.
+
+    `amount_fields` None writes no card: the redemption pays nothing out.
+    """
     with cs.action("polymarket-redeem") as action:
 
         def report(failure: str | None) -> None:
+            if amount_fields is None:
+                return
             market = pm.market_field_for_condition(condition_id)
             action.report(pm.TITLE_REDEEMED, [market, *amount_fields], failure)
 
@@ -212,8 +233,17 @@ def cmd_redeem(
             raise SystemExit("claim this V2 position with its --position-id")
         cmd_redeem_position(cs, position_id)
         return
+    row = next(
+        (
+            p
+            for p in _redeemable(cs)
+            if str(p.get("conditionId")).lower() == condition_id.lower()
+            and int(p.get("outcomeIndex") or 0) == outcome_index
+        ),
+        None,
+    )
     _ensure_adapter_approvals(cs)
-    result = _redeem_one(cs, condition_id, outcome_index, neg_risk)
+    result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)
     pm.check_mined(result, f"redemption of {condition_id}")
     pm.print_json(result)
 
@@ -241,6 +271,13 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         pm.print_json({"redeemed": [], "note": "nothing redeemable"})
         return
     results, skipped = [], []
+    # the adapter redeems both outcomes of a condition: once, by its winning row
+    redeemed: set[str] = set()
+    valued = {
+        p.get("conditionId")
+        for p in positions
+        if not pm.v2_module(p.get("asset")) and p.get("currentValue")
+    }
     for position in positions:
         condition_id = position.get("conditionId")
         outcome_index = int(position.get("outcomeIndex") or 0)
@@ -256,9 +293,16 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         elif module:
             # the data API marks a resolved V2 market's losing side redeemable too
             reason = "no_value" if module == 1 else "unsupported_v2"
+        elif condition_id in redeemed or (
+            condition_id in valued and not position.get("currentValue")
+        ):
+            reason = "same_condition"
         elif condition_id:
+            redeemed.add(condition_id)
             _ensure_adapter_approvals(cs)
-            results.append(_redeem_one(cs, condition_id, outcome_index, neg_risk))
+            results.append(
+                _redeem_one(cs, condition_id, outcome_index, neg_risk, position)
+            )
         if reason:
             skipped.append(
                 {

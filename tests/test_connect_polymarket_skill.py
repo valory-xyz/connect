@@ -922,7 +922,9 @@ def test_redeem_all_raises_if_any_failed(monkeypatch, capsys) -> None:
     results = iter([{"status": 1}, {"status": 0}])
     monkeypatch.setattr(redeem, "_redeemable", lambda cs: positions)
     monkeypatch.setattr(redeem, "_ensure_adapter_approvals", lambda cs: [])
-    monkeypatch.setattr(redeem, "_redeem_one", lambda cs, cid, idx, nr: next(results))
+    monkeypatch.setattr(
+        redeem, "_redeem_one", lambda cs, cid, idx, nr, row: next(results)
+    )
     with pytest.raises(SystemExit):
         redeem.cmd_all(object())
     assert json.loads(capsys.readouterr().out)["failed"] == 1
@@ -935,7 +937,9 @@ def test_redeem_all_success(monkeypatch, capsys) -> None:
     ]
     monkeypatch.setattr(redeem, "_redeemable", lambda cs: positions)
     monkeypatch.setattr(redeem, "_ensure_adapter_approvals", lambda cs: [])
-    monkeypatch.setattr(redeem, "_redeem_one", lambda cs, cid, idx, nr: {"status": 1})
+    monkeypatch.setattr(
+        redeem, "_redeem_one", lambda cs, cid, idx, nr, row: {"status": 1}
+    )
     redeem.cmd_all(object())
     assert json.loads(capsys.readouterr().out) == {
         "redeemed": [{"status": 1}],
@@ -5056,9 +5060,14 @@ def test_redeem_claims_by_condition_id_through_main(
     cs = _SafeChain(monkeypatch, held, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm.ConnectSigner, "from_workspace", lambda: cs)
     queries = []
-    monkeypatch.setattr(
-        pm, "http_get_json", lambda url, params=None: queries.append(params) or []
-    )
+
+    def answer(url, params=None):
+        if url.startswith(pm.DATA_API):  # no row: the card names no amount
+            return _v2_page([])
+        queries.append(params)
+        return []
+
+    monkeypatch.setattr(pm, "http_get_json", answer)
     argv = ["--condition-id", condition_id, "--outcome-index", str(outcome_index)]
     monkeypatch.setattr(sys, "argv", ["redeem.py", "redeem", *argv])
 
@@ -5074,6 +5083,49 @@ def test_redeem_claims_by_condition_id_through_main(
     claim = _calldata("redeem(bytes31,uint256,uint256)", condition, 0, 10**6)
     v2 = [_ROUTER_APPROVAL, (_ROUTER, claim)]
     assert cs.sent == (v2 if condition_id == _V2_RESOLVED else [_adapter_claim(1)])
+
+
+def test_a_v1_condition_is_redeemed_once_and_only_its_payout_carded(
+    monkeypatch, capsys
+) -> None:
+    """The winning row redeems its condition with its shares; an empty one, no card."""
+    other = "0x" + "77" * 32
+    rows = [
+        _settled(_V1_NO, 0.0, _V1_MARKET["conditionId"], 1),
+        _settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0),
+        _settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0),
+        _settled(_V1_NO, 0.0, other, 1),
+    ]
+    held = {(_CTF, SAFE_ADDR, int(_V1_TOKEN)): 7_000_000}
+    cs = _SafeChain(monkeypatch, held, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_all(cs)
+
+    other_claim = _calldata(
+        _ADAPTER_REDEEM, _PUSD, bytes(32), bytes.fromhex(other[2:]), [1 << 1]
+    )
+    assert cs.sent == [_adapter_claim(0), (pm.CTF_COLLATERAL_ADAPTER, other_claim)]
+    ((_, title, fields, failed, _),) = cs.reports
+    assert (title, failed) == ("Redeemed a position", False)
+    assert fields[-1] == {"label": "Amount", "value": "7.00 shares"}
+    skipped = json.loads(capsys.readouterr().out)["skipped"]
+    assert [row["reason"] for row in skipped] == ["same_condition"] * 2
+
+
+def test_a_v1_redeem_by_condition_cards_its_shares(monkeypatch) -> None:
+    """`redeem --condition-id` reads the row's shares on chain for the card."""
+    rows = [_settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0)]
+    held = {(_CTF, SAFE_ADDR, int(_V1_TOKEN)): 2_500_000}
+    cs = _SafeChain(monkeypatch, held, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_redeem(
+        cs, _V1_MARKET["conditionId"].upper().replace("0X", "0x"), 0, False
+    )
+
+    ((_, _, fields, _, _),) = cs.reports
+    assert fields[-1] == {"label": "Amount", "value": "2.50 shares"}
 
 
 _MARKET = {
