@@ -43,9 +43,12 @@ Usage:
 """
 
 import argparse
+import sys
 
 import pm_common as pm
+import requests
 from polymarket.calls import router_redeem_call
+from web3.exceptions import Web3Exception
 
 POSITIONS_PAGE_LIMIT = 500
 REDEEM_REVERTED = "The redemption reverted on chain."
@@ -119,18 +122,59 @@ def _redeem_one(
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
     )
     # The deployed adapters ignore the index-set argument (they read both
-    # position balances themselves); [1 << outcomeIndex] documents intent.
+    # position balances themselves, so one call redeems both outcomes);
+    # [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
     if position is not None and not position.get("currentValue"):
         return _redeemed(cs, condition_id, adapter, data, None)
-    fields = []
-    if position is not None and position.get("asset"):
+    amount = _held_shares(cs, condition_id, position)
+    fields = [_shares(amount)] if amount else []
+    return _redeemed(cs, condition_id, adapter, data, fields)
+
+
+def _held_shares(
+    cs: pm.ConnectSigner, condition_id: str, position: dict | None
+) -> int | None:
+    """Read the safe's shares of `position` for the card; None when unreadable."""
+    if position is None or not position.get("asset"):
+        return None
+    try:
         # the exact on-chain balance: the data API rounds sizes
-        amount = pm.erc1155_balance_of(
+        return pm.erc1155_balance_of(
             cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
         )
-        fields = [_shares(amount)] if amount else []
-    return _redeemed(cs, condition_id, adapter, data, fields)
+    except (OSError, ValueError, Web3Exception) as exc:
+        # only the card's amount depends on it, never the redemption
+        print(
+            f"warning: could not read the shares of {position['asset']} "
+            f"({condition_id}): {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _payout_row(
+    rows: list, condition_id: str, outcome_index: int | None = None
+) -> dict | None:
+    """Return the V1 row that stands for `condition_id`'s one redemption.
+
+    Its valued row, else its row at `outcome_index`, else its first row (no
+    value: no card); None when the data API lists none.
+    """
+    mine = [
+        p
+        for p in rows
+        if not pm.v2_module(p.get("asset"))
+        and str(p.get("conditionId")).lower() == condition_id.lower()
+    ]
+    return (
+        next((p for p in mine if p.get("currentValue")), None)
+        or next(
+            (p for p in mine if int(p.get("outcomeIndex") or 0) == outcome_index),
+            None,
+        )
+        or next(iter(mine), None)
+    )
 
 
 def _ensure_router_approval(cs: pm.ConnectSigner) -> list:
@@ -229,15 +273,16 @@ def cmd_redeem(
             raise SystemExit("claim this V2 position with its --position-id")
         cmd_redeem_position(cs, position_id)
         return
-    # the adapter redeems both outcomes: the condition's winning row is the payout
-    rows = [
-        p
-        for p in _redeemable(cs)
-        if str(p.get("conditionId")).lower() == condition_id.lower()
-    ]
-    row = next((p for p in rows if p.get("currentValue")), None) or next(
-        (p for p in rows if int(p.get("outcomeIndex") or 0) == outcome_index), None
-    )
+    try:
+        rows = _redeemable(cs)
+    except (requests.RequestException, ValueError, SystemExit) as exc:
+        # only the card depends on it, never the redemption
+        print(
+            f"warning: could not list {condition_id}'s positions: {exc}",
+            file=sys.stderr,
+        )
+        rows = []
+    row = _payout_row(rows, condition_id, outcome_index)
     _ensure_adapter_approvals(cs)
     result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)
     pm.check_mined(result, f"redemption of {condition_id}")
@@ -267,13 +312,6 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         pm.print_json({"redeemed": [], "note": "nothing redeemable"})
         return
     results, skipped = [], []
-    # the adapter redeems both outcomes of a condition: once, by its winning row
-    redeemed: set[str] = set()
-    valued = {
-        p.get("conditionId")
-        for p in positions
-        if not pm.v2_module(p.get("asset")) and p.get("currentValue")
-    }
     for position in positions:
         condition_id = position.get("conditionId")
         outcome_index = int(position.get("outcomeIndex") or 0)
@@ -289,12 +327,9 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         elif module:
             # the data API marks a resolved V2 market's losing side redeemable too
             reason = "no_value" if module == 1 else "unsupported_v2"
-        elif condition_id in redeemed or (
-            condition_id in valued and not position.get("currentValue")
-        ):
-            reason = "same_condition"
+        elif condition_id and (_payout_row(positions, condition_id) is not position):
+            reason = "same_condition"  # one redemption per condition
         elif condition_id:
-            redeemed.add(condition_id)
             _ensure_adapter_approvals(cs)
             results.append(
                 _redeem_one(cs, condition_id, outcome_index, neg_risk, position)

@@ -5400,6 +5400,107 @@ def test_a_redemption_reports_only_what_its_receipt_says(
     assert [(r[3], r[4]) for r in cs.reports] == reports
 
 
+@pytest.mark.parametrize("status", [1, 0, None])
+def test_a_redemption_that_pays_nothing_writes_no_card(monkeypatch, status) -> None:
+    """A zero-valued row is redeemed with no card, mined, reverted or unknown."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [])
+    monkeypatch.setattr(cs, "wait_receipt", lambda tx_hash: {"status": status})
+    losing = {"currentValue": 0.0, "asset": _V1_NO}
+    redeem._redeem_one(cs, "0x01", 1, False, losing)  # pylint: disable=W0212
+    assert cs.sent
+    assert cs.reports == []
+
+
+def test_a_refused_zero_value_redemption_writes_no_card(monkeypatch) -> None:
+    """A refusal before signing is no card either when nothing would be paid out."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+
+    def refused(*args, **kwargs):
+        raise pm.ConnectError.answered(400, "refused by the intent gate: x")
+
+    monkeypatch.setattr(cs, "safe_transaction", refused)
+    losing = {"currentValue": 0.0, "asset": _V1_NO}
+    with pytest.raises(pm.ConnectError):
+        redeem._redeem_one(cs, "0x01", 1, False, losing)  # pylint: disable=W0212
+    assert cs.reports == []
+
+
+def test_a_condition_with_only_a_losing_row_is_redeemed_with_no_card(
+    monkeypatch,
+) -> None:
+    """Asked for the other index, the condition's losing row still decides: no card."""
+    rows = [_settled(_V1_NO, 0.0, _V1_MARKET["conditionId"], 1)]
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 0, False)
+
+    assert cs.sent == [_adapter_claim(0)]
+    assert cs.reports == []
+
+
+def test_unvalued_rows_of_one_condition_are_redeemed_once(monkeypatch, capsys) -> None:
+    """Neither side valued: one claim for the condition, the other row skipped."""
+    rows = [
+        _settled(_V1_NO, 0.0, _V1_MARKET["conditionId"], 1),
+        _settled(_V1_TOKEN, 0.0, _V1_MARKET["conditionId"], 0),
+    ]
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_all(cs)
+
+    assert cs.sent == [_adapter_claim(1)]
+    assert cs.reports == []
+    skipped = json.loads(capsys.readouterr().out)["skipped"]
+    assert [row["reason"] for row in skipped] == ["same_condition"]
+
+
+def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
+    monkeypatch, capsys
+) -> None:
+    """The positions only shape the card: without them the claim still goes out."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+
+    def answer(url, params=None):
+        if url.startswith(pm.DATA_API):
+            raise requests.ConnectionError("data api down")
+        return []
+
+    monkeypatch.setattr(pm, "http_get_json", answer)
+
+    redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 0, False)
+
+    assert cs.sent == [_adapter_claim(0)]
+    ((_, title, fields, _, _),) = cs.reports
+    assert title == "Redeemed a position"
+    assert [field["label"] for field in fields] == ["Market"]
+    assert "could not list" in capsys.readouterr().err
+
+
+def test_an_unreadable_balance_does_not_stop_the_batch(monkeypatch, capsys) -> None:
+    """The shares only fill the card: every claim goes out and the summary prints."""
+    other = "0x" + "77" * 32
+    rows = [
+        _settled(_V1_TOKEN, 7.0, _V1_MARKET["conditionId"], 0),
+        _settled(_V1_HELD, 3.0, other, 0),
+    ]
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    def down(*args):
+        raise requests.ConnectionError("rpc down")
+
+    monkeypatch.setattr(pm, "erc1155_balance_of", down)
+
+    redeem.cmd_all(cs)
+
+    assert len(cs.sent) == 2
+    assert json.loads(capsys.readouterr().out)["failed"] == 0
+    assert all(fields[-1]["label"] == "Market" for _, _, fields, _, _ in cs.reports)
+
+
 @pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize(
     ("answer", "reason"),

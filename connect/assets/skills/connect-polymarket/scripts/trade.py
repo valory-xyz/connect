@@ -68,7 +68,6 @@ _API_ERRORS = (
     UnexpectedResponseError,
 )
 
-# create_market_order's failures before posting: no liquidity, input, signature
 _BUILD_ERRORS = (InsufficientLiquidityError, UserInputError, SigningError)
 
 # Order-reply codes that prove the order was not placed. Any other refusal
