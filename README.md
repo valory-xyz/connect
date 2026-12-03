@@ -800,8 +800,10 @@ error, and are recorded as activity `refusal` entries. MCP calls are authorized
 in the mount's middleware, which reads each JSON-RPC `tools/call` before the
 MCP server does: it first runs the tool's own input check, so a malformed call
 (address, hex, amount, an unknown parameter under `strict_parameters`) is
-answered as the tool's error, in its words, and audited once, as
-`invalid-request`, before any budget is drawn on; it refuses a batch body, or
+answered as the tool's error, in its words (at most `texts.PROBLEM_LIMIT`
+problems named, the rest counted, and each name the caller chose cut to
+`texts.ECHO_LIMIT`), and audited once, as `invalid-request`, before any budget
+is drawn on; it refuses a batch body, or
 one nested too deep to parse, whole; and it stamps the token on the request; whether its intent is
 held as capped is decided from the token in one place (`GrantStore.intent_for`)
 for both surfaces, and a call with no known token is treated as capped. A mech

@@ -119,6 +119,14 @@ def test_message_falls_back_to_the_closest_name_or_none() -> None:
     assert unknown_parameters_message({"value"}, {"value"}) is None
 
 
+def test_message_cuts_each_name_and_counts_past_the_limit() -> None:
+    """A caller's names are cut to ECHO_LIMIT, and past PROBLEM_LIMIT only counted."""
+    names = [f"{i}" + "x" * 100 for i in range(texts.PROBLEM_LIMIT + 3)]
+    message = t.cast(str, unknown_parameters_message(names, {"value"}))
+    shown = ", ".join(f"'{name[: texts.ECHO_LIMIT]}'" for name in names[: texts.PROBLEM_LIMIT])
+    assert message == f"unknown parameter {shown}, and 3 more; this call takes value"
+
+
 async def test_a_misspelled_target_is_refused_by_name(
     mcp: FastMCP, fake_w3: FakeW3, store_path: t.Any
 ) -> None:

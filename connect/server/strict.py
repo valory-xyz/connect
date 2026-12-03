@@ -36,6 +36,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
 from connect.activity import ActivityLog
+from connect.texts import ECHO_LIMIT, bounded
 
 # Names a session plausibly reaches for, and the parameter it meant: the safe
 # path's call target is `target`, not the EOA path's `to`, and vice versa.
@@ -50,18 +51,14 @@ def unknown_parameters_message(
     expected: t.Collection[str],
     published: t.Collection[str] | None = None,
 ) -> str | None:
-    """Say which parameters are unknown and what was expected, or None if none are.
-
-    `published` is what the refusal names and hints at, when it differs from
-    what is accepted: a parameter kept out of the published schema is taken
-    but never advertised.
-    """
+    """Name the unknown parameters and those `published` (else `expected`), or None."""
     unknown = sorted(set(given) - set(expected))
     if not unknown:
         return None
     named = set(expected if published is None else published)
-    parts = []
-    for name in unknown:
+
+    def show(name: str) -> str:
+        name = name[:ECHO_LIMIT]  # the caller's own text
         hint = next(
             (
                 aliases[name]
@@ -73,9 +70,10 @@ def unknown_parameters_message(
         if hint is None:
             close = difflib.get_close_matches(name, list(named), n=1)
             hint = close[0] if close else None
-        parts.append(f"'{name}' (did you mean '{hint}'?)" if hint else f"'{name}'")
+        return f"'{name}' (did you mean '{hint}'?)" if hint else f"'{name}'"
+
     return (
-        f"unknown parameter {', '.join(parts)}; this call takes "
+        f"unknown parameter {bounded(unknown, ', ', show)}; this call takes "
         f"{', '.join(sorted(named))}"
     )
 

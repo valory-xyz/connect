@@ -891,6 +891,28 @@ async def test_every_empty_required_field_is_named(
     assert str(refused.value) == f"invalid request: ValidationError: {problems}"
 
 
+async def test_a_refusal_cuts_each_caller_key_and_counts_past_the_limit(
+    mcp: FastMCP,
+) -> None:
+    """An intent's keys are the caller's: each is cut, and past the limit counted."""
+    keys = [f"{i}" + "k" * 1000 for i in range(texts.PROBLEM_LIMIT + 2)]
+    with pytest.raises(ToolError) as refused:
+        await mcp.call_tool(
+            "simulate_transaction",
+            {
+                "chain": "testchain",
+                "target": RECIPIENT,
+                "intent": {"spend": {key: "x" for key in keys}},
+            },
+        )
+    problems = str(refused.value).split("; ")
+    assert len(problems) == texts.PROBLEM_LIMIT + 1
+    assert problems[0].startswith(
+        "invalid request: ValidationError: intent.spend." + keys[0][: texts.ECHO_LIMIT] + ": "
+    )
+    assert problems[-1] == "and 2 more"
+
+
 async def test_an_inexact_amount_is_refused_before_bad_hex(mcp: FastMCP) -> None:
     """The reference checks addresses, then amounts, then hex: the amount wins."""
     with pytest.raises(ToolError) as refused:

@@ -323,6 +323,21 @@ def _echo(value: object) -> str:
     return repr(str(value)[:ECHO_LIMIT])
 
 
+# the most problems one refusal names; the rest are counted, never named
+PROBLEM_LIMIT = 5
+_Item = t.TypeVar("_Item")
+
+
+def bounded(
+    items: t.Sequence[_Item], separator: str, show: t.Callable[[_Item], str]
+) -> str:
+    """Join a refusal's items as `show` words them, naming at most `PROBLEM_LIMIT`."""
+    named = [show(item) for item in items[:PROBLEM_LIMIT]]
+    if len(items) > PROBLEM_LIMIT:
+        named.append(f"and {len(items) - PROBLEM_LIMIT} more")
+    return separator.join(named)
+
+
 def INVALID_REQUEST(type_name: str, message: str) -> str:
     """Return the error for malformed input on a tool call."""
     return f"invalid request: {type_name}: {message}"

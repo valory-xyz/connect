@@ -36,6 +36,7 @@ from mcp.types import Tool as MCPTool
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, ConfigDict, Field, ValidationError, with_config
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
 
 from connect import chain_read
@@ -71,6 +72,7 @@ from connect.texts import (
     AMOUNT_REFUSED,
     CAP_REFUSED,
     CHAIN_REQUIRED,
+    ECHO_LIMIT,
     GET_ABI_DESCRIPTION,
     INVALID_REQUEST,
     REQUEST_CONTEXT_NOTE,
@@ -80,6 +82,7 @@ from connect.texts import (
     UNKNOWN_TOOL,
     VALUE_REFUSED,
     WEI_DESCRIPTION,
+    bounded,
     tool_failed,
 )
 
@@ -176,14 +179,13 @@ def with_aliases(tool: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
 
 def argument_problems(error: ValidationError) -> str:
     """Say what was wrong with each argument, never echoing the value sent."""
-    return "; ".join(
-        (
-            ".".join(str(part) for part in issue["loc"]) + ": " + issue["msg"]
-            if issue["loc"]
-            else issue["msg"]
-        )
-        for issue in error.errors()
-    )
+    return bounded(error.errors(), "; ", _problem)
+
+
+def _problem(issue: ErrorDetails) -> str:
+    # a dict argument's key is the caller's, so each part of the path is cut
+    where = ".".join(str(part)[:ECHO_LIMIT] for part in issue["loc"])
+    return f"{where}: {issue['msg']}" if where else issue["msg"]
 
 
 class ConnectMCP(FastMCP):
