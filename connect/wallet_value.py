@@ -65,6 +65,8 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
 PRICE_TTL_SECONDS = 300.0
 REGISTRY_TTL_SECONDS = 3600.0
 HTTP_TIMEOUT_SECONDS = 10.0
+# how often the header figures read the chain and the price APIs
+FIGURES_REFRESH_SECONDS = 15.0
 
 
 TRANSACTIONS_METRIC = "Transactions"

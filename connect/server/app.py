@@ -65,7 +65,7 @@ from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
 from connect.signer_errors import logged_cause
-from connect.wallet_value import WalletValuer
+from connect.wallet_value import FIGURES_REFRESH_SECONDS, WalletValuer
 from connect.workspace import UI_INDEX, Workspace, load_ui_bundle
 
 logger = logging.getLogger("agent")
@@ -74,8 +74,6 @@ logger = logging.getLogger("agent")
 # it bounds both how stale the activity goal Pearl sees can be and how long a
 # session's edit of activity_goal.target waits to take effect
 PERFORMANCE_REFRESH_SECONDS = 15.0
-# how often the header figures read the chain and the price APIs
-FIGURES_REFRESH_SECONDS = 15.0
 
 # how often the agent EOA's native balance is checked against its funding
 # requirement

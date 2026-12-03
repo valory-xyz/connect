@@ -62,6 +62,7 @@ from connect.signer_errors import (
     cause_chain,
     logged_cause,
 )
+from connect.wallet_value import FIGURES_REFRESH_SECONDS
 from connect.workspace import takes_prompt, typed_prompt
 
 if t.TYPE_CHECKING:  # pragma: no cover
@@ -81,8 +82,8 @@ CHAT_BUDGET_WINDOW_SECONDS = 24 * 3600.0
 CHAT_MESSAGES_PER_WINDOW = 200
 MAX_HISTORY_MESSAGES = 12
 MAX_FEED_CARDS = 30
-# four header refreshes: older balances are sent as unreadable, never as current
-WALLET_MAX_AGE_SECONDS = 60.0
+# older balances are sent as unreadable, never as current
+WALLET_MAX_AGE_SECONDS = 4 * FIGURES_REFRESH_SECONDS
 
 CONFIRM_WORDS = frozenset(
     {
