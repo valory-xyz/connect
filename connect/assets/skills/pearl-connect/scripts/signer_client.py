@@ -327,8 +327,9 @@ class SignerClient:
                 # lost: a refused retry proves nothing about it, so it has no
                 # status for send_outcome to read as "nothing was broadcast"
                 raise SignerRequestError(
-                    f"retry refused after an attempt failed in transport ({e}); "
-                    "the first may have broadcast - check before resending, "
+                    f"retry refused ({e}) after an attempt failed in transport "
+                    f"({last_error}); the first may have broadcast - check before "
+                    "resending, "
                     f"with request_id='{request_id}'"
                 ) from e
         raise SignerRequestError(

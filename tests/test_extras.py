@@ -1457,7 +1457,7 @@ class TestMcpTools:
             {"label": "Paid", "value": "0 base units"},
         ]
         assert titles == ["Off-chain request", "Off-chain request failed"]  # not sent
-        # the one failure that proves nothing was paid, not any of the six after it
+        # the one failure that proves nothing was paid, not any after it
         assert cards[1]["fields"] == [
             {"label": "Agent", "value": "Any"},
             {"label": "Reason", "value": "over max_payment"},

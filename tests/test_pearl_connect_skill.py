@@ -534,6 +534,7 @@ def test_a_retry_refused_after_a_lost_attempt_may_have_broadcast(monkeypatch) ->
         client.send_transaction({"to": ADDR_A}, request_id="r1")
     assert signer_client.send_outcome(raised.value) == signer_client.MAY_HAVE_BROADCAST
     assert "request_id='r1'" in str(raised.value)
+    assert "timed out" in str(raised.value)  # the transport failure, not only the refusal
 
 
 def test_a_first_refusal_is_still_read_as_refused(monkeypatch) -> None:

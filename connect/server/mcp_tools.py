@@ -630,13 +630,11 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
     return await asyncio.to_thread(
-        functools.partial(
-            run_send,
-            carding,
-            _run,
-            chain=chain,
-            target=address,
-            value=amount,
-            data=data,
-        )
+        run_send,
+        carding,
+        _run,
+        chain=chain,
+        target=address,
+        value=amount,
+        data=data,
     )
