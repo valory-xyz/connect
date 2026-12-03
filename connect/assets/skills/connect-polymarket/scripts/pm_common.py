@@ -1104,6 +1104,10 @@ def constants_report() -> dict:
 TITLE_OPENED: t.Final = "Opened a position"
 TITLE_CLOSED: t.Final = "Closed a position"
 TITLE_REDEEMED: t.Final = "Redeemed a position"
+# the labels of their card fields
+MARKET_LABEL: t.Final = "Market"
+SIDE_LABEL: t.Final = "Side"
+AMOUNT_LABEL: t.Final = "Amount"
 
 
 def json_field(market: dict, key: str) -> t.Any:
@@ -1139,7 +1143,7 @@ def _gamma_market(params: dict, what: str) -> dict:
 def _market_field(market: dict) -> FeedField:
     """Return a card's Market, linked when Gamma knows it."""
     field: FeedField = {
-        "label": "Market",
+        "label": MARKET_LABEL,
         "value": str(market.get("question") or "Polymarket market"),
     }
     if isinstance(market.get("slug"), str) and market["slug"]:
@@ -1152,7 +1156,7 @@ def market_field_for_token(token_id: str) -> FeedField:
     return _market_field(_gamma_market(gamma_token_params(token_id), token_id))
 
 
-def market_fields_for_token(token_id: str) -> list[FeedField]:
+def market_and_side_for_token(token_id: str) -> list[FeedField]:
     """Return a traded token's card fields: its Market and the Side it is."""
     market = _gamma_market(gamma_token_params(token_id), token_id)
     ids = trading_ids(market)
@@ -1164,7 +1168,7 @@ def market_fields_for_token(token_id: str) -> list[FeedField]:
     else:
         print(f"warning: no outcome named for token {token_id}", file=sys.stderr)
         side = BLANK_VALUE
-    return [_market_field(market), {"label": "Side", "value": side}]
+    return [_market_field(market), {"label": SIDE_LABEL, "value": side}]
 
 
 def market_field_for_condition(condition_id: str) -> FeedField:

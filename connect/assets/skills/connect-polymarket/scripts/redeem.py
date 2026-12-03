@@ -102,7 +102,7 @@ def _ensure_adapter_approvals(
 
 def _shares(amount: int) -> pm.FeedField:
     """Return a redeem card's Amount field for `amount` share units."""
-    return {"label": "Amount", "value": f"{pm.units_to_usd(amount):,.2f} shares"}
+    return {"label": pm.AMOUNT_LABEL, "value": f"{pm.units_to_usd(amount):,.2f} shares"}
 
 
 def _redeem_one(

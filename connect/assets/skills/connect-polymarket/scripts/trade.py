@@ -300,8 +300,8 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
     def fields(response: t.Any) -> list[pm.FeedField]:
         spent = usd if response is None else response.making_amount
         return [
-            *pm.market_fields_for_token(token_id),
-            {"label": "Amount", "value": f"{spent:,.2f} pUSD"},
+            *pm.market_and_side_for_token(token_id),
+            {"label": pm.AMOUNT_LABEL, "value": f"{spent:,.2f} pUSD"},
         ]
 
     _reported(cs, pm.TITLE_OPENED, fields, op)
@@ -352,7 +352,7 @@ def cmd_sell(
         )
         return [
             pm.market_field_for_token(token_id),
-            {"label": "Amount", "value": amount},
+            {"label": pm.AMOUNT_LABEL, "value": amount},
         ]
 
     _reported(cs, pm.TITLE_CLOSED, fields, op)

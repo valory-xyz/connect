@@ -48,6 +48,9 @@ USDG = stocktokens.USDG
 # Pearl's feed titles, from the server's feed.TRADE_TITLES
 TITLE_BOUGHT: t.Final = "Bought a Stock Token"
 TITLE_SOLD: t.Final = "Sold a Stock Token"
+# the labels of their card fields
+TOKEN_LABEL: t.Final = "Token"
+AMOUNT_LABEL: t.Final = "Amount"
 FAILURE_REASONS = {
     evm.REVERTED_ON_CHAIN: "A transaction of the trade reverted.",
     evm.REVERTED_BEFORE_SIGNING: "The trade would revert, so it was not sent.",
@@ -287,8 +290,8 @@ def _run_plan(
 
     def fields(amount: str) -> list[evm.FeedField]:
         return [
-            {"label": "Token", "value": args.symbol},
-            {"label": "Amount", "value": amount},
+            {"label": TOKEN_LABEL, "value": args.symbol},
+            {"label": AMOUNT_LABEL, "value": amount},
         ]
 
     before = None if buying else _usdg_balance(w3, safe)

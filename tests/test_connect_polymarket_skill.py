@@ -5278,9 +5278,9 @@ def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None
     monkeypatch.setattr(
         pm, "http_get_json", lambda url, params=None: queries.append(params) or []
     )
-    pm.market_fields_for_token(_V1_TOKEN)
+    pm.market_and_side_for_token(_V1_TOKEN)
     v2 = int(_V2_RESOLVED, 16) + 1
-    pm.market_fields_for_token(str(v2))
+    pm.market_and_side_for_token(str(v2))
     pm.market_field_for_condition("0x01")
     assert queries == [
         {"clob_token_ids": _V1_TOKEN},
@@ -5292,7 +5292,7 @@ def test_market_fields_ask_gamma_the_right_question(monkeypatch, capsys) -> None
         raise pm.requests.ConnectionError("down")
 
     monkeypatch.setattr(pm, "http_get_json", down)
-    assert pm.market_fields_for_token(_V1_TOKEN) == [
+    assert pm.market_and_side_for_token(_V1_TOKEN) == [
         {"label": "Market", "value": "Polymarket market"},
         {"label": "Side", "value": "Unknown"},
     ]
@@ -5333,7 +5333,7 @@ def test_a_redeemed_condition_s_closed_market_is_named(monkeypatch) -> None:
 def test_a_malformed_market_row_still_makes_a_card(monkeypatch, capsys, rows) -> None:
     """After a fill, a Gamma row that cannot name the side is Unknown, never a crash."""
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: rows)
-    assert pm.market_fields_for_token(_V1_TOKEN) == [
+    assert pm.market_and_side_for_token(_V1_TOKEN) == [
         {"label": "Market", "value": "Polymarket market"},
         {"label": "Side", "value": pm.BLANK_VALUE},
     ]
@@ -5646,5 +5646,5 @@ def test_a_v2_open_reads_its_side_from_the_position_ids(
         clobTokenIds=json.dumps(["1", "2"]),
     )
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [market])
-    fields = pm.market_fields_for_token(v2)
+    fields = pm.market_and_side_for_token(v2)
     assert fields[1] == {"label": "Side", "value": "Yes"}
