@@ -257,7 +257,9 @@ Both are refreshed on their own task every `FIGURES_REFRESH_SECONDS`, one
 refresh at a time, so a slow RPC never holds
 back the file's own rewrite. A damaged or missing `transactions.json` is read
 from its backup (`transactions.json.bak`); without one the count is re-seeded no
-lower than the feed's own successful trade and transfer cards.
+lower than the feed's own successful trade and transfer cards. A card whose
+count was never saved (Connect stopped first, or the disk refused the save) is
+added at the next start: the count saves the highest feed id it holds.
 
 ## Pearl chat
 

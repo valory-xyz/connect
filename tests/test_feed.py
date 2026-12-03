@@ -499,6 +499,44 @@ def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> N
     assert again.value == 43
 
 
+def test_a_counted_card_whose_count_was_not_saved_is_added_at_restart(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card past the saved count's `through` reaches the figure, once, on the next start."""
+    count = seeded(store_path)
+    feed = Feed(store_path, count)
+    feed.event(TITLE_BOUGHT, AMOUNT)
+    real = feed_module.write_private
+
+    def refuse(path: Path, text: str) -> None:
+        if path.name.startswith(LIFETIME_COUNT_FILE):
+            raise OSError(errno.ENOSPC, "no space left")
+        real(path, text)
+
+    monkeypatch.setattr(feed_module, "write_private", refuse)
+    feed.event(TITLE_SENT, AMOUNT)  # in the feed; its count never saved
+    feed.event(TITLE_SENT, AMOUNT, failure="reverted")
+    feed.event(TITLE_SETTING, [])
+    monkeypatch.setattr(feed_module, "write_private", real)
+    restarted = LifetimeCount(store_path)
+    assert restarted.value == 6
+    Feed(store_path, restarted)
+    assert restarted.value == 7
+    again = LifetimeCount(store_path)
+    Feed(store_path, again)
+    assert again.value == 7
+
+
+def test_a_count_with_no_through_adds_no_card_back(store_path: Path) -> None:
+    """A saved count that names no feed id is kept as it is."""
+    feed = Feed(store_path, seeded(store_path))
+    feed.event(TITLE_BOUGHT, AMOUNT)
+    (store_path / LIFETIME_COUNT_FILE).write_text('{"count": 3, "through": "x"}')
+    count = LifetimeCount(store_path)
+    Feed(store_path, count)
+    assert count.value == 3
+
+
 def test_a_failed_nonce_read_leaves_the_count_unseeded(
     store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

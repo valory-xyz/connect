@@ -35,6 +35,8 @@ logger = logging.getLogger("agent")
 
 FEED_FILE = "feed.jsonl"
 LIFETIME_COUNT_FILE = "transactions.json"
+# the highest feed id the saved count holds
+THROUGH_FIELD = "through"
 
 # what a bundled skill may report through POST /feed-event: its trades
 TradeTitle = t.Literal[
@@ -151,6 +153,11 @@ def labels_problem(labels: list[str]) -> str | None:
     return None if repeated is None else f"two fields are labelled {repeated!r}"
 
 
+def _is_counted(entry: dict) -> bool:
+    """Whether a feed entry is a successful trade or transfer card."""
+    return entry.get("kind") == EVENT_KIND and entry.get("title") in COUNTED_TITLES
+
+
 class LifetimeCount:
     """max(Safe nonce, the feed's counted cards) when seeded, +1 per successful counted card."""
 
@@ -159,7 +166,6 @@ class LifetimeCount:
         self._path = store_path / LIFETIME_COUNT_FILE
         self._backup = store_path / f"{LIFETIME_COUNT_FILE}.bak"
         self._lock = threading.Lock()
-        self._through = 0  # the highest feed id the seed's floor read
         self._state = self._load(self._path)
         if self._state is None and (self._path.exists() or self._backup.exists()):
             # a backup beside no file is a count lost since its save: never lower
@@ -187,6 +193,9 @@ class LifetimeCount:
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             logger.warning("%s holds no count", path.name)
             return None
+        through = raw.get(THROUGH_FIELD)
+        if isinstance(through, bool) or not isinstance(through, int):
+            raw.pop(THROUGH_FIELD, None)  # unknown: no card is added back from it
         return raw
 
     @property
@@ -194,6 +203,27 @@ class LifetimeCount:
         """Return the count, or None until it has been seeded."""
         with self._lock:
             return None if self._state is None else int(self._state["count"])
+
+    @property
+    def through(self) -> int | None:
+        """Return the highest feed id the saved count holds, None if unknown."""
+        with self._lock:
+            return None if self._state is None else self._state.get(THROUGH_FIELD)
+
+    def catch_up(self, card_ids: list[int]) -> None:
+        """Add the counted cards past `through`: written, but their count never saved."""
+        with self._lock:
+            if self._state is None or THROUGH_FIELD not in self._state:
+                return
+            missed = [i for i in card_ids if i > self._state[THROUGH_FIELD]]
+            if not missed:
+                return
+            self._state["count"] += len(missed)
+            self._state[THROUGH_FIELD] = max(missed)
+            logger.warning(
+                "%d counted card(s) the count missed were added", len(missed)
+            )
+            self._save()
 
     def seed(
         self,
@@ -230,17 +260,18 @@ class LifetimeCount:
                 "count": max(nonce, lowest.cards),
                 "seeded_from_nonce": nonce,
                 "seeded_at": int(time.time()),
+                # a card the floor already counted must not be added again
+                THROUGH_FIELD: lowest.through,
             }
-            # a card the floor already counted must not be added again
-            self._through = lowest.through
             self._save()
 
     def add_one(self, card_id: int) -> None:
-        """Count one more successful card; nothing before the seed or the floor's cards."""
+        """Count one more successful card; nothing before the seed or a card counted."""
         with self._lock:
-            if self._state is None or card_id <= self._through:
+            if self._state is None or card_id <= self._state.get(THROUGH_FIELD, 0):
                 return
             self._state["count"] += 1
+            self._state[THROUGH_FIELD] = card_id
             self._save()
 
     def _save(self) -> None:
@@ -250,7 +281,7 @@ class LifetimeCount:
             # read back if the file is ever damaged, so the count never goes down
             write_private(self._backup, saved)
         except OSError:
-            # the count stands in memory and is saved by the next card
+            # saved by the next card; a restart first adds it back from the feed
             logger.exception("could not save %s", self._path.name)
 
 
@@ -273,10 +304,7 @@ class Feed:
         try:
             for entry in self._entries():
                 through = max(through, entry["id"])
-                if (
-                    entry.get("kind") == EVENT_KIND
-                    and entry.get("title") in COUNTED_TITLES
-                ):
+                if _is_counted(entry):
                     cards += 1
         except OSError as e:  # a floor of 0 would be wrong
             raise FeedReadError(f"could not read {FEED_FILE}") from e
@@ -312,14 +340,22 @@ class Feed:
             return int(time.time())
 
     def _read_keys(self) -> int:
-        """Remember the file's newest card keys; return its highest id; OSError if unreadable."""
+        """Remember the file's newest card keys; return its highest id; OSError if unreadable.
+
+        A counted card past the count's saved `through` is added to it.
+        """
         last = 0
         self._seen.clear()
+        through = self._count.through
+        missed: list[int] = []
         for entry in self._entries():
             last = max(last, entry["id"])
             if isinstance(entry.get(KEY_FIELD), str):
                 self._remember(entry[KEY_FIELD])
+            if through is not None and entry["id"] > through and _is_counted(entry):
+                missed.append(entry["id"])
         self._keys_read = True
+        self._count.catch_up(missed)
         return last
 
     def _append(self, *entries: dict) -> None:
@@ -415,8 +451,8 @@ class Feed:
             self._append(entry)
             if key is not None:
                 self._remember(key)
-        if failure is None and title in COUNTED_TITLES:
-            self._count.add_one(entry["id"])
+            if _is_counted(entry):  # in id order, so `through` skips none
+                self._count.add_one(entry["id"])
         return entry
 
     def note(
