@@ -22,6 +22,7 @@
 import errno
 import json
 import os
+import threading
 import typing as t
 from pathlib import Path
 
@@ -487,6 +488,34 @@ def test_the_count_seeds_once_from_the_nonce_and_persists(store_path: Path) -> N
     assert again.value == 43
 
 
+def test_cards_written_at_once_are_each_counted(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card counted late cannot fall behind a newer card's `through`."""
+    count = seeded(store_path)
+    feed = Feed(store_path, count)
+    add_one = count.add_one
+    first_in, release = threading.Event(), threading.Event()
+
+    def held(card_id: int) -> None:
+        if not first_in.is_set():
+            first_in.set()
+            release.wait(5)
+        add_one(card_id)
+
+    monkeypatch.setattr(count, "add_one", held)
+    first = threading.Thread(target=feed.event, args=(TITLE_BOUGHT, AMOUNT))
+    first.start()
+    assert first_in.wait(5)
+    second = threading.Thread(target=feed.event, args=(TITLE_SENT, AMOUNT))
+    second.start()
+    second.join(0.2)  # outside the feed's lock, the second card is counted now
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert count.value == 7
+
+
 def test_a_counted_card_whose_count_was_not_saved_is_added_at_restart(
     store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -515,7 +544,7 @@ def test_a_counted_card_whose_count_was_not_saved_is_added_at_restart(
     assert again.value == 7
 
 
-@pytest.mark.parametrize("through", ['"x"', "null"])
+@pytest.mark.parametrize("through", ['"x"', "null", "-1"])
 def test_a_count_with_no_usable_through_adds_no_card_back(
     store_path: Path, caplog: pytest.LogCaptureFixture, through: str
 ) -> None:

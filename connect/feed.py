@@ -193,10 +193,11 @@ class LifetimeCount:
             logger.warning("%s holds no count", path.name)
             return None
         through = raw.get(THROUGH_FIELD)
-        if isinstance(through, bool) or not isinstance(through, int):
-            if THROUGH_FIELD in raw:
-                logger.warning("%s holds no usable %s", path.name, THROUGH_FIELD)
-            raw.pop(THROUGH_FIELD, None)
+        if THROUGH_FIELD in raw and (
+            isinstance(through, bool) or not isinstance(through, int) or through < 0
+        ):
+            logger.warning("%s holds no usable %s", path.name, THROUGH_FIELD)
+            del raw[THROUGH_FIELD]
         return raw
 
     @property
@@ -341,19 +342,19 @@ class Feed:
             return int(time.time())
 
     def _read_keys(self) -> int:
-        """Remember the file's newest card keys; return its highest id; OSError if unreadable."""
+        """Remember card keys, add back uncounted cards; return the highest id used (>= `through`)."""
         last = 0
         self._seen.clear()
         through = self._count.through
-        missed: list[int] = []
+        counted: list[int] = []
         for entry in self._entries():
             last = max(last, entry["id"])
             if isinstance(entry.get(KEY_FIELD), str):
                 self._remember(entry[KEY_FIELD])
-            if through is not None and entry["id"] > through and _is_counted(entry):
-                missed.append(entry["id"])
+            if _is_counted(entry):
+                counted.append(entry["id"])
         self._keys_read = True
-        self._count.catch_up(missed)
+        self._count.catch_up(counted)
         # a feed that lost its tail must not reuse an id the count already holds
         return max(last, through or 0)
 
