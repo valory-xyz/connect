@@ -27,6 +27,7 @@ from web3.exceptions import ContractLogicError
 
 from connect import chain_read
 from connect.input_errors import InputError
+from tests.conftest import EXEC_TRANSACTION_OVERFLOW
 
 TOKEN = "0x" + "70" * 20
 PROXY = "0x" + "71" * 20
@@ -376,13 +377,5 @@ def test_a_bad_signature_in_the_tables_is_not_blamed_on_the_calldata(
 
 def test_a_length_past_the_index_range_does_not_decode() -> None:
     """eth_abi's OverflowError on a huge `bytes` length is bad input, not a fault."""
-    from connect.safe import (  # pylint: disable=import-outside-toplevel
-        EXEC_TRANSACTION_SELECTOR,
-    )
-
-    head = "".join(
-        hex(0x140 if i in (2, 9) else 0)[2:].rjust(64, "0") for i in range(10)
-    )
-    data = "0x" + EXEC_TRANSACTION_SELECTOR + head + hex(2**255)[2:].rjust(64, "0")
-    decoded = chain_read.decode_calldata(data)
+    decoded = chain_read.decode_calldata(EXEC_TRANSACTION_OVERFLOW)
     assert decoded["error"] == "the arguments do not decode as this signature"

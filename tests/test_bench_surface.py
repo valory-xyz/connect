@@ -45,18 +45,19 @@ from connect.server.mcp_tools import with_aliases
 from connect.signer import Signer, SignerError
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, approval_log
+from tests.conftest import FakeW3, approval_log, mcp_call, tool_error
 
 TOKEN = "surface-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
 ERC20 = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
-SAFE = "0x" + "22" * 20  # the test chain's service safe
-MCP_HEADERS = {
-    "Accept": "application/json, text/event-stream",
-    "Authorization": f"Bearer {TOKEN}",
+# every tool's description: the texts module's, two of Connect's own aside
+PUBLISHED_DESCRIPTIONS = {
+    **texts.TOOL_DESCRIPTIONS,
+    "get_abi": texts.GET_ABI_DESCRIPTION,
+    "transaction_status": texts.TRANSACTION_STATUS_DESCRIPTION,
 }
-
+SAFE = "0x" + "22" * 20  # the test chain's service safe
 
 @pytest.fixture
 def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
@@ -95,11 +96,7 @@ def any_client(
 
 def _rpc(client: TestClient, method: str, params: dict) -> dict:
     """Send one JSON-RPC request to the MCP mount and return its message."""
-    response = client.post(
-        "/mcp/",
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        headers=MCP_HEADERS,
-    )
+    response = mcp_call(client, TOKEN, method, params)
     assert response.status_code == 200
     if response.headers["content-type"].startswith("application/json"):
         return response.json()
@@ -109,11 +106,7 @@ def _rpc(client: TestClient, method: str, params: dict) -> dict:
 
 def _tool_error(client: TestClient, name: str, arguments: dict) -> str:
     """Call a tool over the transport and return the error text the client reads."""
-    result = _rpc(client, "tools/call", {"name": name, "arguments": arguments})[
-        "result"
-    ]
-    assert result["isError"], result
-    return result["content"][0]["text"]
+    return tool_error(_rpc(client, "tools/call", {"name": name, "arguments": arguments}))
 
 
 def test_a_guardrail_refusal_reads_as_its_constant_through_the_transport(
@@ -311,11 +304,7 @@ def test_initialize_reports_the_reference_s_server_info(
 async def test_every_published_description_is_the_reference_s(mcp: FastMCP) -> None:
     """Every tool publishes the texts module's description, two of Connect's aside."""
     tools = await mcp.list_tools()
-    assert {tool.name: tool.description for tool in tools} == {
-        **texts.TOOL_DESCRIPTIONS,
-        "get_abi": texts.GET_ABI_DESCRIPTION,
-        "transaction_status": texts.TRANSACTION_STATUS_DESCRIPTION,
-    }
+    assert {tool.name: tool.description for tool in tools} == PUBLISHED_DESCRIPTIONS
 
 
 async def test_to_reaches_the_signer_as_a_safe_call_s_target(
@@ -384,6 +373,25 @@ def test_target_wins_over_to_and_other_tools_are_left_alone() -> None:
     assert with_aliases("simulate_transaction", {"chain": "c"}) == {"chain": "c"}
 
 
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_a_to_that_target_overrides_is_logged_as_ignored(
+    make_mcp: t.Callable[..., FastMCP],
+    fake_w3: FakeW3,
+    caplog: pytest.LogCaptureFixture,
+    switches: Switches,
+) -> None:
+    """A different `to` beside `target` is dropped, and the log names it; an equal one is not."""
+    mcp = make_mcp(switches)
+    arguments = {"chain": "testchain", "target": RECIPIENT}
+    with caplog.at_level("WARNING", logger="agent"):
+        await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "AA" * 20})
+        assert "ignored" not in caplog.text
+        await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "bb" * 20})
+    assert "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
+    assert all(bytes.fromhex(RECIPIENT[2:]) in raw for raw in fake_w3.eth.sent)
+    assert len(fake_w3.eth.sent) == 2
+
+
 def test_the_test_interface_takes_the_reference_s_positions() -> None:
     """The bench's positions: the reference's behaviour, switch by switch."""
     assert TEST_INTERFACE == Switches(
@@ -398,7 +406,6 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
     )
     assert PRODUCTION.no_intent_policy == "strict"
     assert PRODUCTION.strict_parameters
-    assert not TEST_INTERFACE.strict_parameters
     assert PRODUCTION.extra_tool_parameters
     assert PRODUCTION.rich_intent_schema
     assert PRODUCTION.rest_signing_routes
@@ -1192,18 +1199,14 @@ REFERENCE_READ_ONLY = {
 
 def _reference_listing() -> dict[str, dict]:
     """Return the reference's listing, tool by tool, as the test interface serves it."""
-    descriptions = dict(texts.TOOL_DESCRIPTIONS)
-    # Connect's own two descriptions
-    descriptions["get_abi"] = texts.GET_ABI_DESCRIPTION
-    descriptions["transaction_status"] = texts.TRANSACTION_STATUS_DESCRIPTION
     return {
         name: {
             "name": name,
-            "description": descriptions[name],
+            "description": PUBLISHED_DESCRIPTIONS[name],
             "inputSchema": {
                 "type": "object",
                 "properties": arguments,
-                "required": REFERENCE_REQUIRED.get(name, []),
+                "required": sorted(REFERENCE_REQUIRED.get(name, [])),
             },
             "readOnlyHint": name in REFERENCE_READ_ONLY,
         }
@@ -1214,7 +1217,7 @@ def _reference_listing() -> dict[str, dict]:
 async def test_the_test_interface_lists_the_reference_s_tools(
     make_mcp: t.Callable[..., FastMCP],
 ) -> None:
-    """The listing equals the reference's, field for field, for all 13 tools."""
+    """The listing equals the reference's, field for field, for every tool."""
     listing = {
         tool.name: {
             "name": tool.name,
@@ -1227,10 +1230,7 @@ async def test_the_test_interface_lists_the_reference_s_tools(
         }
         for tool in await make_mcp(TEST_INTERFACE).list_tools()
     }
-    expected = _reference_listing()
-    for spec in expected.values():
-        spec["inputSchema"]["required"] = sorted(spec["inputSchema"]["required"])
-    assert listing == expected
+    assert listing == _reference_listing()
 
 
 @pytest.mark.parametrize(

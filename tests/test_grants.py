@@ -60,8 +60,10 @@ from tests.conftest import (
     advance_token_clock,
     audit_entries,
     grant_store,
+    mcp_call,
     pay,
     position_out_log,
+    tool_error,
 )
 
 WORKSPACE = "workspace-token"  # nosec B105
@@ -1136,16 +1138,9 @@ def test_mcp_value_that_is_not_finite_is_a_bad_value_refusal(
         },
     )
     assert answer.status_code == 200
-    assert _tool_error(answer) == texts.AMOUNT_INEXACT(float("inf"))
+    assert tool_error(answer.json()) == texts.AMOUNT_INEXACT(float("inf"))
     rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert rules == ["invalid-request"]
-
-
-def _tool_error(response: t.Any) -> str:
-    """Return the text of an `isError` tool result answered by the mount."""
-    result = response.json()["result"]
-    assert result["isError"] is True
-    return result["content"][0]["text"]
 
 
 @pytest.mark.parametrize(
@@ -1164,7 +1159,7 @@ def test_mcp_an_amount_from_2_53_on_is_refused_at_the_mount_before_any_draw(
     key = "to" if tool == "send_transaction" else "target"
     arguments = {"chain": "testchain", key: RECIPIENT, "value": 2**53}
     refused = _mcp_call(client, WORKSPACE, tool, arguments)
-    assert _tool_error(refused) == texts.AMOUNT_INEXACT(2**53)
+    assert tool_error(refused.json()) == texts.AMOUNT_INEXACT(2**53)
     (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert entry["rule"] == "invalid-request"
     assert entry["tool"] == tool
@@ -1190,7 +1185,7 @@ def test_mcp_a_malformed_amount_is_refused_without_echoing_it(
             {"prompt": "q", "tool": "t", "max_payment": marker},
         ),
     ]
-    assert [_tool_error(answer) for answer in answers] == [
+    assert [tool_error(answer.json()) for answer in answers] == [
         f"invalid request: ValidationError: value: Value error, {AMOUNT_REFUSED}",
         f"invalid request: ValidationError: max_payment: Value error, {CAP_REFUSED}",
     ]
@@ -1207,7 +1202,7 @@ def test_mcp_a_malformed_address_is_refused_before_the_budget_is_drawn(
         client, capped, "safe_transaction", {**arguments, "target": "0x12"}
     )
     reason = "target must be a 0x address (40 hex digits), got '0x12'"
-    assert _tool_error(refused) == reason
+    assert tool_error(refused.json()) == reason
     (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert entry == {
         **entry,
@@ -1354,7 +1349,7 @@ def test_mcp_an_intent_amount_a_json_number_may_have_rounded_is_refused_at_the_m
             "intent": json.dumps(intent) if as_string else intent,
         },
     )
-    assert _tool_error(refused) == refusal
+    assert tool_error(refused.json()) == refusal
     rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert rules == ["invalid-request"]
     assert not fake_w3.eth.sent
@@ -1730,14 +1725,7 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
 
 def _mcp_call(client: TestClient, token: str, tool: str, arguments: dict) -> t.Any:
     """Call one MCP tool through the real mount; return the raw response."""
-    body = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments},
-    }
-    headers = {"Accept": "application/json, text/event-stream", **_bearer(token)}
-    return client.post("/mcp/", json=body, headers=headers)
+    return mcp_call(client, token, "tools/call", {"name": tool, "arguments": arguments})
 
 
 def _refused_rule(response: t.Any) -> str | None:

@@ -61,6 +61,7 @@ from connect.server.auth import (
 from connect.server.receipts import settled, settlement
 from connect.server.strict import (
     AuditedRefusal,
+    argument_names,
     make_tools_strict,
     unknown_parameter_errors,
 )
@@ -177,6 +178,17 @@ def with_aliases(tool: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
     return aliased
 
 
+def shadowed_to(tool: str, arguments: t.Mapping[str, t.Any]) -> bool:
+    """Whether `to` names another address than a non-empty `target`, which wins."""
+    to, target = arguments.get("to"), arguments.get("target")
+    return (
+        tool in TOOLS_TAKING_TO_FOR_TARGET
+        and bool(to)
+        and bool(target)
+        and str(to).lower() != str(target).lower()
+    )
+
+
 def argument_problems(error: ValidationError) -> str:
     """Say what was wrong with each argument, never echoing the value sent."""
     return bounded(error.errors(), "; ", _problem)
@@ -234,17 +246,16 @@ class ConnectMCP(FastMCP):
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             raise ToolError(UNKNOWN_TOOL(name))
-        taken = {
-            field.alias or field_name
-            for field_name, field in tool.fn_metadata.arg_model.model_fields.items()
-        } - tool_schema.unread(name, self._switches)
+        unread = tool_schema.unread(name, self._switches)
+        taken = argument_names(tool.fn_metadata.arg_model).keys() - unread
         if name in TOOLS_TAKING_TO_FOR_TARGET:
-            taken.add("to")
+            taken |= {"to"}
         ignored = sorted(arguments.keys() - taken)
+        if shadowed_to(name, arguments):
+            ignored.append("to")
         try:  # the arguments' check is Connect's; one inside a tool body is not
             check_arguments(arguments)
             if not self._switches.strict_parameters:  # strict refuses them by name
-                unread = tool_schema.unread(name, self._switches)
                 arguments = {k: v for k, v in arguments.items() if k not in unread}
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata

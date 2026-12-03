@@ -28,7 +28,7 @@ from connect.signer_errors import SendUnknown, SignerError
 MAX_CACHED_RESULTS = 1024
 
 
-class Sent(t.NamedTuple):
+class _Sent(t.NamedTuple):
     """What a request id's send left: its hash, and whether the RPC took it."""
 
     tx_hash: str
@@ -37,7 +37,7 @@ class Sent(t.NamedTuple):
     confirmed: bool
 
 
-def _same_call(key: str, cached: Sent, stamp: str) -> str:
+def _same_call(key: str, cached: _Sent, stamp: str) -> str:
     """Return the cached tx hash.
 
     :raises SignerError: on a different call.
@@ -76,7 +76,7 @@ class IdempotencyCache:
         """Initialize."""
         self._lock = threading.Lock()
         self._max_results = max_results
-        self._results: dict[str, Sent] = {}
+        self._results: dict[str, _Sent] = {}
         self._in_flight: set[str] = set()  # request_ids currently executing
 
     def run(self, key: str, stamp: str, action: t.Callable[[], str]) -> str:
@@ -115,16 +115,16 @@ class IdempotencyCache:
             # at the next nonce, so a retry raises this hash again instead,
             # never as a confirmed send, and its receipt settles whether it
             # was mined
-            self._store(key, Sent(e.tx_hash, stamp, confirmed=False))
+            self._store(key, _Sent(e.tx_hash, stamp, confirmed=False))
             raise
         except Exception:
             with self._lock:
                 self._in_flight.discard(key)
             raise
-        self._store(key, Sent(result, stamp, confirmed=True))
+        self._store(key, _Sent(result, stamp, confirmed=True))
         return result
 
-    def _store(self, key: str, sent: Sent) -> None:
+    def _store(self, key: str, sent: _Sent) -> None:
         # cache the result and release the reservation atomically, so no retry
         # can observe "not cached and not in flight" after a success
         with self._lock:

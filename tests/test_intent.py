@@ -26,9 +26,15 @@ from importlib import resources
 import pytest
 from web3 import Web3
 
-from connect import intent
+from connect import intent, texts
 
-from tests.conftest import canary_result, transfer_log
+from tests.conftest import (
+    abi_word,
+    approval_log,
+    canary_result,
+    log_topic,
+    transfer_log,
+)
 
 SAFE = "0x" + "22" * 20
 EOA = "0x" + "aa" * 20
@@ -36,32 +42,6 @@ CONTRACT = "0x" + "cc" * 20
 TOKEN = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
 CELO_FACE = "0x471ece3750da237f93b8e339c536989b8978a438"
-
-
-def _topic(address: str) -> str:
-    return "0x" + address.lower().removeprefix("0x").rjust(64, "0")
-
-
-def _word(value: int) -> str:
-    return hex(value)[2:].rjust(64, "0")
-
-
-def transfer(token: str, src: str, dst: str, amount: int) -> dict:
-    """Return an ERC-20 Transfer log."""
-    return {
-        "address": token,
-        "topics": [intent.TRANSFER, _topic(src), _topic(dst)],
-        "data": "0x" + _word(amount),
-    }
-
-
-def approval(token: str, owner: str, spender: str, amount: int) -> dict:
-    """Return an ERC-20 Approval log."""
-    return {
-        "address": token,
-        "topics": [intent.APPROVAL, _topic(owner), _topic(spender)],
-        "data": "0x" + _word(amount),
-    }
 
 
 def rpc_with(
@@ -75,7 +55,7 @@ def rpc_with(
     def rpc(method: str, params: list) -> t.Any:
         if method == "eth_call":  # symbol(): an ABI string for TOKEN, else none
             if params[0]["to"] == TOKEN:
-                return "0x" + _word(32) + _word(4) + b"USDC".hex().ljust(64, "0")
+                return "0x" + abi_word(32) + abi_word(4) + b"USDC".hex().ljust(64, "0")
             return "0x"
         assert method == "eth_simulateV1"
         call: dict = {"status": status, "gasUsed": "0x10", "logs": logs}
@@ -106,8 +86,8 @@ def test_native_and_token_spend_are_netted_per_asset() -> None:
         [
             transfer_log(SAFE, CONTRACT, 100),
             transfer_log(CONTRACT, SAFE, 30),
-            transfer(TOKEN, SAFE, CONTRACT, 40),
-            transfer(TOKEN, CONTRACT, SAFE, 15),
+            transfer_log(SAFE, CONTRACT, 40, address=TOKEN),
+            transfer_log(CONTRACT, SAFE, 15, address=TOKEN),
         ]
     )
     assert diff["ok"] is True
@@ -128,7 +108,7 @@ def test_celo_native_moves_from_both_sources_are_summed() -> None:
     diff = simulate(
         [
             transfer_log(SAFE, EOA, 7),
-            transfer(CELO_FACE, SAFE, EOA, 3),
+            transfer_log(SAFE, EOA, 3, address=CELO_FACE),
         ]
     )
     assert diff["native"] == "-10"
@@ -137,7 +117,7 @@ def test_celo_native_moves_from_both_sources_are_summed() -> None:
 
 def test_an_approval_by_the_celo_face_is_an_approval() -> None:
     """Only the face's Transfer is native: CELO.approve is still checked."""
-    diff = simulate([approval(CELO_FACE, SAFE, SPENDER, intent.MAX_UINT256)])
+    diff = simulate([approval_log(CELO_FACE, SAFE, SPENDER, intent.MAX_UINT256)])
     assert diff["approvals"] == [
         {
             "token": CELO_FACE,
@@ -160,7 +140,7 @@ def test_a_spend_naming_the_celo_face_is_a_native_spend() -> None:
     assert problems == []
     assert parsed is not None
     assert parsed["spend"] == {"native": 3}
-    diff = simulate([transfer(CELO_FACE, SAFE, CONTRACT, 3)])
+    diff = simulate([transfer_log(SAFE, CONTRACT, 3, address=CELO_FACE)])
     assert rules(intent.check_intent(diff, parsed)) == []
     _, twice = intent.parse_intent(
         {"spend": {"native": 1, CELO_FACE: 2}}, strict_parameters=False
@@ -176,10 +156,10 @@ def test_polygons_own_log_transfer_is_not_counted() -> None:
         "topics": [
             "0xe6497e3e18d9b3f9d0b14a1ea4b4b8e8cc8b25ae2c7e4e1b5f4d8b1e5b6b7c8d",
             "0x" + "00" * 32,
-            _topic(SAFE),
-            _topic(EOA),
+            log_topic(SAFE),
+            log_topic(EOA),
         ],
-        "data": "0x" + _word(5) + _word(0) + _word(0),
+        "data": "0x" + abi_word(5) + abi_word(0) + abi_word(0),
     }
     diff = simulate([transfer_log(SAFE, EOA, 5), log_transfer])
     assert diff["native"] == "-5"
@@ -190,8 +170,8 @@ def test_burns_and_self_transfers_are_not_recipients() -> None:
     """A burn to the zero address and a transfer to oneself name no recipient."""
     diff = simulate(
         [
-            transfer(TOKEN, SAFE, "0x" + "00" * 20, 4),
-            transfer(TOKEN, SAFE, SAFE, 1),
+            transfer_log(SAFE, "0x" + "00" * 20, 4, address=TOKEN),
+            transfer_log(SAFE, SAFE, 1, address=TOKEN),
         ]
     )
     assert diff["recipients"] == []
@@ -204,7 +184,7 @@ def test_an_nft_approval_is_checked() -> None:
     def nft_approval(spender: str) -> dict:
         return {
             "address": CONTRACT,
-            "topics": [intent.APPROVAL, _topic(SAFE), _topic(spender), "0x" + _word(9)],
+            "topics": [intent.APPROVAL, log_topic(SAFE), log_topic(spender), "0x" + abi_word(9)],
             "data": "0x",
         }
 
@@ -228,19 +208,19 @@ def test_a_malformed_batch_is_simulation_unavailable() -> None:
     """A TransferBatch whose arrays outrun its data cannot make the gate loop."""
     huge = {
         "address": TOKEN,
-        "topics": [intent.TRANSFER_BATCH, _topic(SAFE), _topic(SAFE), _topic(EOA)],
-        "data": "0x" + _word(64) + _word(96) + hex(2**200)[2:].rjust(64, "0"),
+        "topics": [intent.TRANSFER_BATCH, log_topic(SAFE), log_topic(SAFE), log_topic(EOA)],
+        "data": "0x" + abi_word(64) + abi_word(96) + hex(2**200)[2:].rjust(64, "0"),
     }
     with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
         simulate([huge])
     # equal counts, so only the bounds checks stand between the gate and a loop
-    one_word = dict(huge, data="0x" + _word(64) + _word(64) + _word(2**200))
+    one_word = dict(huge, data="0x" + abi_word(64) + abi_word(64) + abi_word(2**200))
     # the ids fit; only the amounts array runs past the data
-    short = "0x" + _word(64) + _word(160) + _word(2) + _word(1) + _word(2)
-    amounts_overrun = dict(huge, data=short + _word(2) + _word(5))
+    short = "0x" + abi_word(64) + abi_word(160) + abi_word(2) + abi_word(1) + abi_word(2)
+    amounts_overrun = dict(huge, data=short + abi_word(2) + abi_word(5))
     # the amounts fit; only the ids array runs past the data
-    ids_at_end = "0x" + _word(160) + _word(64) + _word(2) + _word(5) + _word(6)
-    ids_overrun = dict(huge, data=ids_at_end + _word(2) + _word(1))
+    ids_at_end = "0x" + abi_word(160) + abi_word(64) + abi_word(2) + abi_word(5) + abi_word(6)
+    ids_overrun = dict(huge, data=ids_at_end + abi_word(2) + abi_word(1))
     for malformed in (one_word, amounts_overrun, ids_overrun):
         with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
             simulate([malformed])
@@ -266,53 +246,53 @@ def test_weth_and_nft_moves_and_approvals() -> None:
     """Deposit/Withdrawal, ERC-721, ERC-1155 single/batch, and both approval kinds."""
     batch_data = (
         "0x"
-        + _word(64)
-        + _word(160)
-        + _word(2)
-        + _word(1)
-        + _word(2)
-        + _word(2)
-        + _word(5)
-        + _word(6)
+        + abi_word(64)
+        + abi_word(160)
+        + abi_word(2)
+        + abi_word(1)
+        + abi_word(2)
+        + abi_word(2)
+        + abi_word(5)
+        + abi_word(6)
     )
     logs = [
         {
             "address": TOKEN,
-            "topics": [intent.DEPOSIT, _topic(SAFE)],
-            "data": "0x" + _word(9),
+            "topics": [intent.DEPOSIT, log_topic(SAFE)],
+            "data": "0x" + abi_word(9),
         },
         {
             "address": TOKEN,
-            "topics": [intent.WITHDRAWAL, _topic(SAFE)],
-            "data": "0x" + _word(4),
+            "topics": [intent.WITHDRAWAL, log_topic(SAFE)],
+            "data": "0x" + abi_word(4),
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, _topic(SAFE), _topic(EOA), "0x" + _word(42)],
+            "topics": [intent.TRANSFER, log_topic(SAFE), log_topic(EOA), "0x" + abi_word(42)],
             "data": "0x",
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, _topic(EOA), _topic(SAFE), "0x" + _word(43)],
+            "topics": [intent.TRANSFER, log_topic(EOA), log_topic(SAFE), "0x" + abi_word(43)],
             "data": "0x",
         },
         {
             "address": TOKEN,
-            "topics": [intent.TRANSFER_SINGLE, _topic(SAFE), _topic(SAFE), _topic(EOA)],
-            "data": "0x" + _word(1) + _word(3),
+            "topics": [intent.TRANSFER_SINGLE, log_topic(SAFE), log_topic(SAFE), log_topic(EOA)],
+            "data": "0x" + abi_word(1) + abi_word(3),
         },
         {
             "address": TOKEN,
-            "topics": [intent.TRANSFER_BATCH, _topic(SAFE), _topic(EOA), _topic(SAFE)],
+            "topics": [intent.TRANSFER_BATCH, log_topic(SAFE), log_topic(EOA), log_topic(SAFE)],
             "data": batch_data,
         },
-        approval(TOKEN, SAFE, SPENDER, 0),
+        approval_log(TOKEN, SAFE, SPENDER, 0),
         {
             "address": CONTRACT,
-            "topics": [intent.APPROVAL_FOR_ALL, _topic(SAFE), _topic(SPENDER)],
-            "data": "0x" + _word(0),
+            "topics": [intent.APPROVAL_FOR_ALL, log_topic(SAFE), log_topic(SPENDER)],
+            "data": "0x" + abi_word(0),
         },
-        approval(TOKEN, EOA, SPENDER, 5),  # someone else's approval
+        approval_log(TOKEN, EOA, SPENDER, 5),  # someone else's approval
         {"address": TOKEN, "topics": [], "data": "0x"},  # anonymous log
     ]
     diff = simulate(logs)
@@ -337,20 +317,20 @@ def _wrap_log(kind: str, holder: str, amount: int) -> dict:
     """Return a WETH Deposit or Withdrawal log."""
     return {
         "address": TOKEN,
-        "topics": [kind, _topic(holder)],
-        "data": "0x" + _word(amount),
+        "topics": [kind, log_topic(holder)],
+        "data": "0x" + abi_word(amount),
     }
 
 
 @pytest.mark.parametrize(
     ("logs", "delta"),
     [
-        ([transfer(TOKEN, ZERO, SAFE, 9), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([_wrap_log(intent.DEPOSIT, SAFE, 9), transfer(TOKEN, ZERO, SAFE, 9)], "9"),
-        ([transfer(TOKEN, SAFE, ZERO, 4), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        ([transfer_log(ZERO, SAFE, 9, address=TOKEN), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
+        ([_wrap_log(intent.DEPOSIT, SAFE, 9), transfer_log(ZERO, SAFE, 9, address=TOKEN)], "9"),
+        ([transfer_log(SAFE, ZERO, 4, address=TOKEN), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
         # a mint to, or a burn from, another address says nothing of the safe's
-        ([transfer(TOKEN, ZERO, EOA, 9), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([transfer(TOKEN, EOA, ZERO, 4), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        ([transfer_log(ZERO, EOA, 9, address=TOKEN), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
+        ([transfer_log(EOA, ZERO, 4, address=TOKEN), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
     ],
 )
 def test_a_wrap_logging_transfer_and_deposit_counts_once(
@@ -373,7 +353,7 @@ def test_an_eip7702_delegated_eoa_is_not_a_contract(
 ) -> None:
     """A delegated EOA's key still moves what it holds: its recipient is declared."""
     diff = intent.simulate(
-        rpc_with([transfer(TOKEN, SAFE, EOA, 5)]),
+        rpc_with([transfer_log(SAFE, EOA, 5, address=TOKEN)]),
         sender=SAFE,
         to=TOKEN,
         value=0,
@@ -388,7 +368,7 @@ def test_an_eip7702_delegated_eoa_is_not_a_contract(
 def test_revert_reason_is_decoded() -> None:
     """An Error(string) revert is read out; otherwise the RPC message or the raw data."""
     text = b"too little received"
-    data = "0x08c379a0" + _word(32) + _word(len(text)) + text.hex().ljust(64, "0")
+    data = "0x08c379a0" + abi_word(32) + abi_word(len(text)) + text.hex().ljust(64, "0")
     assert simulate([], status="0x0", error={"data": data})["revert"] == (
         "too little received"
     )
@@ -402,7 +382,7 @@ def test_revert_reason_is_decoded() -> None:
     assert simulate([], status="0x0", error={"data": "0xdeadbeef"})["revert"] == (
         "0xdeadbeef"
     )
-    bad = "0x08c379a0" + _word(32) + "zz" * 32 + "00" * 32
+    bad = "0x08c379a0" + abi_word(32) + "zz" * 32 + "00" * 32
     assert (
         simulate([], status="0x0", error={"data": bad, "message": "m"})["revert"] == "m"
     )
@@ -499,7 +479,7 @@ def test_a_token_the_spend_does_not_name_may_not_be_spent_at_all() -> None:
     ("answer", "symbol"),
     [
         ("0x" + b"MKR".hex().ljust(64, "0"), "MKR"),  # bytes32, as early tokens
-        ("0x" + _word(32) + _word(80) + ("41" * 80).ljust(192, "0"), "A" * 32),
+        ("0x" + abi_word(32) + abi_word(80) + ("41" * 80).ljust(192, "0"), "A" * 32),
         ("0x", ""),
         ("0x1234", ""),
         ("not hex", ""),
@@ -597,7 +577,7 @@ def _with_allowance(logs: list[dict], allowance: int | None) -> intent.Rpc:
             assert params[0]["data"][74:] == SPENDER[2:].rjust(64, "0")
             if allowance is None:
                 raise intent.SimulationUnavailable("down")
-            return "0x" + _word(allowance)
+            return "0x" + abi_word(allowance)
         return simulated(method, params)
 
     return rpc
@@ -611,8 +591,8 @@ def test_an_approval_that_only_spends_an_allowance_down_is_no_grant(
 ) -> None:
     """An OpenZeppelin 4.x transferFrom emits Approval(holder, spender, left)."""
     logs = [
-        transfer(TOKEN, SAFE, CONTRACT, 400),
-        approval(TOKEN, SAFE, SPENDER, 600),
+        transfer_log(SAFE, CONTRACT, 400, address=TOKEN),
+        approval_log(TOKEN, SAFE, SPENDER, 600),
     ]
     diff = intent.simulate(
         _with_allowance(logs, allowance),
@@ -720,8 +700,8 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
     """Permit2 lets its spender move the token: approve() and permit() both grant."""
     log = {
         "address": intent.PERMIT2,
-        "topics": [event, _topic(SAFE), _topic(TOKEN), _topic(SPENDER)],
-        "data": "0x" + _word(intent.MAX_UINT160) + _word(99),
+        "topics": [event, log_topic(SAFE), log_topic(TOKEN), log_topic(SPENDER)],
+        "data": "0x" + abi_word(intent.MAX_UINT160) + abi_word(99),
     }
     diff = simulate([log])
     assert diff["approvals"] == [
@@ -749,7 +729,7 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
     elsewhere = simulate([{**log, "address": TOKEN}])  # not Permit2: not its grant
     assert elsewhere["approvals"] == []
     for_another = simulate(
-        [{**log, "topics": [event, _topic(EOA), *log["topics"][2:]]}]
+        [{**log, "topics": [event, log_topic(EOA), *log["topics"][2:]]}]
     )
     assert for_another["approvals"] == []
 
@@ -886,6 +866,18 @@ def test_an_ignored_intent_key_is_named_never_its_value() -> None:
     assert intent.ignored_keys("not an intent") == []
 
 
+def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
+    """Unknown keys are the caller's: each cut to 40, past PROBLEM_LIMIT only counted."""
+    raw = {f"{i}" + "k" * 100: 1 for i in range(texts.PROBLEM_LIMIT + 2)}
+    _, problems = intent.parse_intent(raw, strict_parameters=True)
+    shown = ", ".join(repr(f"{i}" + "k" * 39) for i in range(texts.PROBLEM_LIMIT))
+    assert problems == [
+        intent.Problem(
+            rule="bad-intent", detail=f"unknown intent keys [{shown}, and 2 more]"
+        )
+    ]
+
+
 def test_an_unknown_approval_key_is_refused_by_name_under_strict() -> None:
     """Under strict_parameters, an approval with a key it does not know is bad-intent, by name."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": 2}
@@ -941,7 +933,7 @@ def _prepaid_rpc(
 
     def answer(read: dict, when: int) -> dict:
         balance = balances[read["to"]][when]
-        return {"status": read_status, "returnData": "0x" + _word(balance), "logs": []}
+        return {"status": read_status, "returnData": "0x" + abi_word(balance), "logs": []}
 
     def rpc(method: str, params: list) -> t.Any:
         if method == "eth_call":

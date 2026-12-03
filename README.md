@@ -101,7 +101,8 @@ other non-aea agent. It:
      sent, before any alias is read and before a token's budget is drawn
      on), an unknown tool
      reads `unknown tool <name>`, and the safe-call tools take `to` as an alias
-     of an empty or absent `target`. Each tool requires what the reference
+     of an empty or absent `target` (a different `to` beside a `target` is
+     dropped and logged as ignored). Each tool requires what the reference
      requires (`get_abi` needs only `address`, reading the instance's chain,
      the one its safe is on, when `chain` is omitted, and `decode_calldata`
      only `data`), and a required field that is missing or empty is refused

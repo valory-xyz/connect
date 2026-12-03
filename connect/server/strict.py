@@ -32,6 +32,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.tools import Tool
 from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic.fields import FieldInfo
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
@@ -83,6 +84,11 @@ UNKNOWN_PARAMETER_RULE = "unknown-parameter"
 OnRefusal = t.Callable[[str], None]
 
 
+def argument_names(model: type[BaseModel]) -> dict[str, FieldInfo]:
+    """Map each argument `model` takes, by the name a caller sends, to its field."""
+    return {field.alias or name: field for name, field in model.model_fields.items()}
+
+
 def _check_known(
     cls: type[BaseModel],
     data: t.Any,
@@ -91,7 +97,7 @@ def _check_known(
 ) -> t.Any:
     """Refuse keys `listed` lacks (None: every field), except `SkipJsonSchema` ones."""
     if isinstance(data, dict):
-        names = {field.alias or name: field for name, field in cls.model_fields.items()}
+        names = argument_names(cls)
         skipped = {
             n
             for n, field in names.items()

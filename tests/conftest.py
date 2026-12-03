@@ -36,6 +36,7 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils import to_checksum_address
+from fastapi.testclient import TestClient
 from hexbytes import HexBytes
 from mcp.server.fastmcp import FastMCP
 from web3 import Web3
@@ -44,8 +45,9 @@ from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
 from connect.guard import Guard
-from connect.intent import APPROVAL, TRANSFER_SINGLE
+from connect.intent import APPROVAL, NATIVE_LOG_ADDRESS, TRANSFER, TRANSFER_SINGLE
 from connect.mech import MechService
+from connect.safe import EXEC_TRANSACTION_SELECTOR
 from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
@@ -442,16 +444,41 @@ class FakeMiddlewareOnion:
         self.injected.append((middleware, layer))
 
 
-NATIVE_LOG = "0x" + "ee" * 20
-TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+# execTransaction calldata whose `bytes` length word is past the index range:
+# eth_abi raises OverflowError decoding it
+EXEC_TRANSACTION_OVERFLOW = (
+    "0x"
+    + EXEC_TRANSACTION_SELECTOR
+    + "".join(hex(0x140 if i in (2, 9) else 0)[2:].rjust(64, "0") for i in range(10))
+    + hex(2**255)[2:].rjust(64, "0")
+)
 
 
-def _hex_word(n: int) -> str:
+def mcp_call(client: TestClient, token: str, method: str, params: dict) -> t.Any:
+    """Send one JSON-RPC request through the real `/mcp` mount; return the response."""
+    return client.post(
+        "/mcp/",
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+
+
+def tool_error(message: dict) -> str:
+    """Return the text of a JSON-RPC message's `isError` tool result."""
+    result = message["result"]
+    assert result["isError"] is True, result
+    return result["content"][0]["text"]
+
+
+def abi_word(n: int) -> str:
     """Return a number as one 32-byte ABI word, without 0x."""
     return hex(n)[2:].rjust(64, "0")
 
 
-def _topic(address: str) -> str:
+def log_topic(address: str) -> str:
     """Return an address as a log topic."""
     return "0x" + address.lower().removeprefix("0x").rjust(64, "0")
 
@@ -460,21 +487,19 @@ def approval_log(token: str, owner: str, spender: str, amount: int) -> dict:
     """Return an ERC-20 Approval log: `owner` lets `spender` move `amount`."""
     return {
         "address": token,
-        "topics": [APPROVAL, _topic(owner), _topic(spender)],
-        "data": "0x" + _hex_word(amount),
+        "topics": [APPROVAL, log_topic(owner), log_topic(spender)],
+        "data": "0x" + abi_word(amount),
     }
 
 
-def transfer_log(src: str, dst: str, amount: int, address: str = NATIVE_LOG) -> dict:
+def transfer_log(
+    src: str, dst: str, amount: int, address: str = NATIVE_LOG_ADDRESS
+) -> dict:
     """Return a Transfer log: the synthetic native one, or a token's at `address`."""
     return {
         "address": address,
-        "topics": [
-            TRANSFER_TOPIC,
-            _topic(src),
-            _topic(dst),
-        ],
-        "data": "0x" + _hex_word(amount),
+        "topics": [TRANSFER, log_topic(src), log_topic(dst)],
+        "data": "0x" + abi_word(amount),
     }
 
 
@@ -482,8 +507,8 @@ def position_out_log(holder: str, contract: str, to: str, amount: int = 1) -> di
     """Return an ERC-1155 TransferSingle moving `amount` of id 7 from `holder` to `to`."""
     return {
         "address": contract,
-        "topics": [TRANSFER_SINGLE, _topic(holder), _topic(holder), _topic(to)],
-        "data": "0x" + _hex_word(7) + _hex_word(amount),
+        "topics": [TRANSFER_SINGLE, log_topic(holder), log_topic(holder), log_topic(to)],
+        "data": "0x" + abi_word(7) + abi_word(amount),
     }
 
 
@@ -547,7 +572,7 @@ class FakeProvider:
     def _prepaid(self, read: dict, when: int) -> dict:
         """Answer one prepaid balance read, before (0) or after (1) the call."""
         balance = self.prepaid[read["to"]][when]
-        data = "0x" + _hex_word(balance)
+        data = "0x" + abi_word(balance)
         return {"status": "0x1", "returnData": data, "gasUsed": "0x5208", "logs": []}
 
 
@@ -607,7 +632,7 @@ def test_signer(
     )
 
 
-def on_fake_chain(signer: Signer, fake_w3: "FakeW3") -> Signer:
+def on_fake_chain(signer: Signer, fake_w3: FakeW3) -> Signer:
     """Wire a signer's test chain to the fake Web3 client, and return it."""
     signer._chains._states["testchain"] = (  # pylint: disable=protected-access
         _ChainState(w3=t.cast(Web3, fake_w3), lock=threading.Lock(), chain_id=31337)
@@ -684,7 +709,7 @@ def signer_with(
     account: LocalAccount,
     app_config: AppConfig,
     activity: ActivityLog,
-    fake_w3: "FakeW3",
+    fake_w3: FakeW3,
 ) -> t.Callable[[Switches], Signer]:
     """Return a factory for the test signer at a switch set, the set's one source."""
 

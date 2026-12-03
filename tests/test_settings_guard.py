@@ -157,6 +157,7 @@ from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import SEND_FAILED, SendUnknown
 
 from tests.conftest import (
+    EXEC_TRANSACTION_OVERFLOW,
     FakeW3,
     TEST_PASSWORD,
     TOKEN_EXPIRES_AT,
@@ -256,18 +257,12 @@ GUARD_RULE_CASES = [
         0,
         "0x" + EXEC_TRANSACTION_SELECTOR,
     ),
-    # a bytes length word past the index range: eth_abi raises OverflowError
     (
         "undecodable-exec-transaction",
         "testchain",
         SAFE,
         0,
-        "0x"
-        + EXEC_TRANSACTION_SELECTOR
-        + "".join(
-            hex(0x140 if i in (2, 9) else 0)[2:].rjust(64, "0") for i in range(10)
-        )
-        + hex(2**255)[2:].rjust(64, "0"),
+        EXEC_TRANSACTION_OVERFLOW,
     ),
 ]
 GUARD_REFUSALS = {

@@ -42,7 +42,7 @@ from connect.server.strict import (
 from connect.signer import Signer
 from connect.switches import Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, audit_entries, on_fake_chain
+from tests.conftest import FakeW3, audit_entries, mcp_call, on_fake_chain, tool_error
 
 TOKEN = "strict-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
@@ -319,20 +319,23 @@ async def test_the_tool_schema_declares_base_unit_amounts_as_strings(
 
 
 @pytest.mark.parametrize(
-    "amount", [1.5, 9e18, 2**53, 2**53 + 1, "1e18", "1_000", "+5", -1, True]
+    ("amount", "inexact"),
+    [
+        (1.5, True),
+        (9e18, True),
+        (2**53, True),
+        (2**53 + 1, True),
+        ("1e18", False),
+        ("1_000", False),
+        ("+5", False),
+        (-1, False),
+        (True, False),
+    ],
 )
 async def test_a_tool_refuses_an_amount_a_json_number_may_have_rounded(
-    mcp: FastMCP, fake_w3: FakeW3, amount: t.Any
+    mcp: FastMCP, fake_w3: FakeW3, amount: t.Any, inexact: bool
 ) -> None:
-    """A number a double may have rounded reads the reference's inexact text.
-
-    Anything else that is not an amount is refused naming the rule. The mech
-    cap is a bound, not a spend, so a whole integer of any size is exempt
-    there (`test_a_mech_cap_takes_any_whole_json_integer`).
-    """
-    inexact = isinstance(amount, float) or (
-        isinstance(amount, int) and not isinstance(amount, bool) and amount >= 2**53
-    )
+    """A number a double may have rounded reads the inexact text; else `bad-value`."""
     expected = (
         f"^{re.escape(texts.AMOUNT_INEXACT(amount))}$"
         if inexact
@@ -655,20 +658,15 @@ def test_over_the_mount_a_strict_refusal_is_audited_once(
     client: TestClient, store_path: t.Any
 ) -> None:
     """The strict model records the unknown parameter; the mount adds no second entry."""
-    body = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
+    answer = mcp_call(
+        client,
+        TOKEN,
+        "tools/call",
+        {
             "name": "safe_transaction",
             "arguments": {"chain": "testchain", "targett": RECIPIENT},
         },
-    }
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Authorization": f"Bearer {TOKEN}",
-    }
-    answer = client.post("/mcp/", json=body, headers=headers)
-    assert answer.json()["result"]["isError"] is True
+    )
+    assert tool_error(answer.json()).startswith("invalid request: ")
     refusals = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert [e["rule"] for e in refusals] == ["unknown-parameter"]

@@ -33,6 +33,7 @@ from connect.texts import (
     AMOUNT_INEXACT,
     GATE_PROBLEM,
     NOT_SENT_SUFFIX,
+    bounded,
     gate_overspend,
     gate_receive_min,
     gate_token_cap_positions,
@@ -678,9 +679,9 @@ def _parse(raw: t.Any, strict: bool) -> tuple[Intent | None, list[Problem]]:
         return None, []
     if not isinstance(raw, dict):
         return None, [_bad("the intent must be an object")]
-    unknown = sorted(set(raw) - _INTENT_KEYS)
+    unknown = _unread(raw, _INTENT_KEYS)
     if strict and unknown:
-        return None, [_bad(f"unknown intent keys {unknown}")]
+        return None, [_bad(f"unknown intent keys {_listed(unknown)}")]
     try:
         intent = Intent(
             spend=_amounts(raw.get("spend") or {}, "spend"),
@@ -700,22 +701,27 @@ _APPROVAL_KEYS = {"token", "spender", "amount"}
 
 
 def ignored_keys(raw: t.Any) -> list[str]:
-    """Name each key of a raw intent the gate does not read, cut to 40 characters.
-
-    Names only, never a value: a value could be anything the agent sent.
-    """
+    """Name each key of a raw intent the gate does not read, never its value."""
     raw = raw.raw if isinstance(raw, Capped) else raw
     if not isinstance(raw, dict):
         return []
-    names = sorted(str(k)[:40] for k in set(raw) - _INTENT_KEYS)
+    names = _unread(raw, _INTENT_KEYS)
     approvals = raw.get("approvals")
     for index, approval in enumerate(approvals if isinstance(approvals, list) else []):
         if isinstance(approval, dict):
             names += [
-                f"approvals[{index}].{str(k)[:40]}"
-                for k in sorted(set(approval) - _APPROVAL_KEYS, key=str)
+                f"approvals[{index}].{k}" for k in _unread(approval, _APPROVAL_KEYS)
             ]
     return names
+
+
+def _unread(raw: dict, known: set[str]) -> list[str]:
+    """Return the keys of `raw` outside `known`, sorted, each cut to 40 characters."""
+    return sorted(str(k)[:40] for k in set(raw) - known)
+
+
+def _listed(names: list[str]) -> str:
+    return f"[{bounded(names, ', ', repr)}]"
 
 
 def _bad(detail: str) -> Problem:
@@ -817,9 +823,9 @@ def _amounts(raw: t.Any, where: str) -> dict[TokenKey, int]:
 def _approval(raw: t.Any, strict: bool) -> IntentApproval:
     if not isinstance(raw, dict):
         raise TypeError("each intent approval must be {token, spender, amount}")
-    unknown = sorted(set(raw) - _APPROVAL_KEYS)
+    unknown = _unread(raw, _APPROVAL_KEYS)
     if strict and unknown:
-        raise ValueError(f"unknown intent approval keys {unknown}")
+        raise ValueError(f"unknown intent approval keys {_listed(unknown)}")
     return IntentApproval(
         token=_token(raw["token"]),
         spender=_address(raw["spender"]),
