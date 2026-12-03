@@ -25,16 +25,13 @@ import typing as t
 
 from connect.texts import ADDRESS_INVALID, AMOUNT_INEXACT, HEX_INVALID
 
-# the largest integer a JSON number carries exactly (an IEEE-754 double's):
-# 2^53 + 1 is the first a double cannot hold, and it rounds to 2^53
+# the largest integer a JSON number (an IEEE-754 double) carries exactly
 MAX_EXACT_JSON_INT = 2**53 - 1
 # the largest whole float the reference takes as an amount
 MAX_EXACT_FLOAT = 2**53
 
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}", re.ASCII)
-# the reference's hex rule, for every tool argument; the intent gate's
-# `intent.calldata_problem` also reads a `0X` prefix, since it checks HTTP
-# routes and the server's own calls, which the reference has no part in
+# the reference's hex rule, for every tool argument
 _HEX = re.compile(r"(?:0x)?(?:[0-9a-fA-F]{2})*", re.ASCII)
 _TX_HASH = re.compile(r"(?:0x)?[0-9a-fA-F]{64}", re.ASCII)
 
@@ -43,8 +40,7 @@ _TX_HASH = re.compile(r"(?:0x)?[0-9a-fA-F]{64}", re.ASCII)
 # names them
 ADDRESS_ARGUMENTS = ("target", "to", "address", "priority_mech")
 HEX_ARGUMENTS = ("data", "digest")
-# the amounts a JSON number may already have rounded; a cap is never spent, so
-# `max_payment` takes an integer of any size and only a float is inexact
+# the amounts a JSON float may already have rounded
 AMOUNT_ARGUMENTS = ("value", "max_payment")
 
 
@@ -72,13 +68,7 @@ def checked_hex(field: str, value: object) -> str:
 
 
 def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
-    """Refuse a malformed address, amount or hex argument, naming it, as the reference does.
-
-    Run on a call's arguments as sent, in the reference's order (addresses,
-    then amounts, then hex), by `ConnectMCP.check_call`.
-
-    :raises InputError: the first malformed argument, in the reference's words.
-    """
+    """Refuse a malformed address, amount or hex argument as the reference does."""
     for name in ADDRESS_ARGUMENTS:
         if arguments.get(name) not in (None, ""):
             checked_address(name, arguments[name])

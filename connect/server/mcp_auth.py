@@ -73,13 +73,7 @@ class AuthMiddleware:
         *,
         boundary: ToolBoundary,
     ) -> None:
-        """Initialize over the MCP app's `boundary`: its tools and input check.
-
-        A call naming none of its tools authorizes nothing, so it is passed on
-        unauthorized for the MCP app to answer as unknown. A registered tool
-        always meets `check_call` and then `authorize`, so a malformed call
-        never draws on a budget and one with no scope is refused.
-        """
+        """Initialize over the MCP app's `boundary`: its tools and input check."""
         self._app = app
         self._grants = grants
         self._activity = activity
@@ -126,13 +120,7 @@ class AuthMiddleware:
     def _refusal(
         self, token: str, body: bytes, replays: set[tuple[str, str]]
     ) -> dict | None:
-        """Return the answer to a tool call this token may not make, if any.
-
-        A body `_refused_body` refuses answers first. A call's input refusal
-        (the tool's own `check_call`) is answered as the tool's error would
-        be, and a grant refusal as a JSON-RPC error. A call relieved as a retry
-        is added to `replays` as (tool, request id).
-        """
+        """Answer a tool call refused here; add a spared retry to `replays`."""
         call = _parsed(body)
         refused = self._refused_body(call)
         if refused is not None:
@@ -145,8 +133,7 @@ class AuthMiddleware:
         if name not in self._tools:
             return None
         try:
-            # authorized as the tool will read them: an unread extra is
-            # not something the cap may count
+            # authorized as the tool reads them, so an unread extra counts for nothing
             arguments = self._check(name, arguments)
             spared = self._grants.authorize(token, name, arguments)
             if spared is not None:
@@ -180,11 +167,7 @@ class AuthMiddleware:
 
 
 def _parsed(body: bytes) -> t.Any:
-    """Return a request body as JSON, None when it is not JSON at all.
-
-    The MCP server answers a body that is not JSON itself. One nested past the
-    parser's limit is `_TOO_DEEP`: the server's own parse would hit it too.
-    """
+    """Return a body as JSON: None if not JSON, `_TOO_DEEP` if nested too deep."""
     try:
         return json.loads(body or b"null")
     except ValueError:

@@ -111,8 +111,7 @@ TOOL_DESCRIPTIONS: t.Mapping[str, str] = MappingProxyType(
     }
 )
 
-# What the broker reads: a refusal that begins with the guardrail prefix or
-# ends with the not-sent suffix was not sent; one beginning MINED_PREFIX was.
+# the markers the broker reads: refused and not sent, or mined
 GUARDRAIL_PREFIX = "guardrail: rule "
 NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
@@ -153,8 +152,7 @@ GateRule = t.Literal[
 ]
 
 
-# a guardrail refusal built by `guard_refusal`, the only text `GuardError`
-# takes, so a refusal without a typed rule id fails the type check
+# a guardrail refusal built by `guard_refusal`, the only text `GuardError` takes
 GuardText = t.NewType("GuardText", str)
 
 
@@ -254,8 +252,7 @@ def guard_payment_token_approve(tracker: str, token: str) -> GuardText:
     )
 
 
-# get_abi answers in Connect's own way (an unverified source is no error), so
-# it publishes Connect's own description
+# Connect's own: get_abi answers in Connect's own way
 GET_ABI_DESCRIPTION = (
     "Report what Connect can say about a contract's ABI, following EIP-1967. "
     "Only ABIs Connect ships: well-known contracts by address on the chains they "
@@ -264,8 +261,7 @@ GET_ABI_DESCRIPTION = (
     "interfaces a contract answers to; no explorer lookup."
 )
 
-# transaction_status answers pending too (a transaction the node holds unmined),
-# which the reference's description does not name, so it publishes Connect's own
+# Connect's own: the reference's description does not name `pending`
 TRANSACTION_STATUS_DESCRIPTION = (
     "Settlement of a transaction hash you already hold: success (mined, with its "
     "block), reverted, pending (sent but not yet mined) or not_found (which, right "
@@ -369,8 +365,6 @@ def HEX_INVALID(field: str, value: object) -> str:
     return f"{field} must be hex (0x and whole bytes), got {_echo(value)}"
 
 
-# Connect's own refusal of a base-unit amount it cannot read exactly: it names
-# the rule and the form to send, never the value sent
 AMOUNT_REFUSED = (
     "rule 'bad-value': pass a decimal or 0x-hex string of base units, or a JSON "
     "integer"
@@ -380,10 +374,8 @@ CAP_REFUSED = (
     "decimal or 0x-hex string"
 )
 
-# `get_abi` with no chain, on an instance whose config names no one chain
 CHAIN_REQUIRED = "chain is required: this instance runs on no single chain"
 
-# Connect's own refusals of a send's value and of a body the MCP mount cannot serve
 VALUE_REFUSED = "value must be a non-negative amount in wei"
 BATCH_REFUSED = "batch requests are not supported: send one message per request"
 BODY_TOO_DEEP = "parse error: the request nests too deeply"

@@ -32,11 +32,9 @@ class Switches:
     """One position per switch; the defaults are the production positions."""
 
     no_intent_policy: NoIntentPolicy = "strict"
-    # refuse a tool argument the tool does not take, and an intent key the
-    # gate does not read, naming the ones it does; off, both are ignored
+    # refuse by name a tool argument or intent key that is not read; off, ignore it
     strict_parameters: bool = True
-    # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`);
-    # off, they are neither published nor read
+    # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`)
     extra_tool_parameters: bool = True
     # `intent` published as its typed definitions, not a bare object
     rich_intent_schema: bool = True
@@ -51,10 +49,7 @@ class Switches:
 
     @property
     def holds_no_intent_calls(self) -> bool:
-        """Whether a call with no intent is held to its implied one.
-
-        Fails closed: every policy but `simulate-only` holds it.
-        """
+        """Whether a call with no intent is held to its implied one; fails closed."""
         return self.no_intent_policy != "simulate-only"
 
     def __post_init__(self) -> None:

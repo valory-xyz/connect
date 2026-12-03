@@ -225,8 +225,7 @@ def exec_transaction_calldata(  # pylint: disable=too-many-arguments
     return "0x" + EXEC_TRANSACTION_SELECTOR + encoded.hex()
 
 
-# one call per guardrail rule check_transaction answers, and its whole refusal:
-# a swapped argument at a call site reads as a different text
+# one call per guardrail rule check_transaction answers, and its whole refusal
 GUARD_RULE_CASES = [
     (
         "no-delegatecall",

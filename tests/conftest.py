@@ -760,11 +760,7 @@ def make_app(
     mech_service: MechService,
     signer_with: t.Callable[[Switches], Signer],
 ) -> t.Callable:
-    """Return an app factory threading the guard/settings/mech wiring.
-
-    `switches` other than the signer's own builds the test signer at that set,
-    since the signer is the one source of a build's switches.
-    """
+    """Return an app factory over the test wiring, the signer built at `switches`."""
 
     def _make(  # pylint: disable=too-many-arguments
         signer: Signer,

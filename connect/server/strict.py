@@ -121,11 +121,7 @@ def _check_known(
 
 
 class AuditedRefusal(ToolError):
-    """A tool call's refusal already recorded where it was refused.
-
-    An unknown parameter under `strict_parameters`: the strict model audits
-    it, so the mount does not audit it twice.
-    """
+    """A tool call's refusal already recorded where it was refused."""
 
 
 class StrictBody(BaseModel):

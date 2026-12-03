@@ -282,13 +282,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         *,
         signer: GateView,
     ) -> None:
-        """Hold the workspace token, the root every other token is minted from.
-
-        `signer` is the one whose gate this store's caps front: its
-        `holds_request(request_id, via_safe)` says whether a call repeats one
-        it already holds (sending nothing new), and its `switches` are the one
-        source of `strict_parameters`, so the cap reads an intent as the gate.
-        """
+        """Hold the workspace token; `signer` is the gate this store's caps front."""
         self._held = signer.holds_request
         self._strict_parameters = signer.switches.strict_parameters
         # what each (token, action, request_id) has drawn, so a retry of a

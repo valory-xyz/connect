@@ -635,11 +635,7 @@ def _erc1155_items(kind: str, data: str) -> list[tuple[int, int]]:
 
 
 def implied_intent(value: int, target: str, *, positions_locked: bool) -> Intent:
-    """Return a no-intent call's implied intent: its own value, to its own target.
-
-    Nothing else: a position leaving is an overspend, or `token-cap-positions`
-    when `positions_locked`.
-    """
+    """Return a no-intent call's implied intent: its own value, to its own target."""
     return Intent(
         spend={NATIVE: value} if value else {},
         receive_min={},

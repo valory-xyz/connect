@@ -64,11 +64,7 @@ def required(
 
 
 def published(tool: str, parameters: t.Mapping[str, t.Any], switches: Switches) -> dict:
-    """Return the input schema `tool` publishes in this position.
-
-    `parameters` is FastMCP's rendering of the tool's arguments; it is never
-    changed, so the argument model the boundary validates against stays whole.
-    """
+    """Return the input schema `tool` publishes here, `parameters` unchanged."""
     names = listed(tool, parameters, switches)
     properties = {
         name: _argument(tool, name, schema, switches)

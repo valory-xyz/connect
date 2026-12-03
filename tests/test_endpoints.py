@@ -552,8 +552,7 @@ class TestAuth:
                 headers=auth(),
             )
             unrouted = off_client.post("/no-such-route", json={}, headers=auth())
-        # answered as any path no POST route serves (the UI's GET catch-all
-        # makes that 405 rather than 404)
+        # answered as any path no POST route serves
         assert response.status_code == unrouted.status_code != 200
         assert not fake_w3.eth.sent
         paths = app.openapi()["paths"]

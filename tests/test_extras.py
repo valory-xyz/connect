@@ -329,7 +329,7 @@ class TestMain:
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
         assert main_module.main(["--password-stdin"]) == 0
         app = served[0].config.app
-        assert app.state.signer.switches == PRODUCTION  # the build's one source
+        assert app.state.signer.switches == PRODUCTION
         assert PRODUCTION == Switches()
 
     def test_the_binary_excludes_the_test_interface(self) -> None:
@@ -1363,11 +1363,7 @@ class TestMcpTools:
     async def test_transaction_status(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """transaction_status reports not_found, pending, success, then reverted.
-
-        `pending` is a hash the node holds unmined, `not_found` one it does
-        not know; a revert is its own status, never a success-shaped dict.
-        """
+        """transaction_status reports not_found, pending, success, then reverted."""
         tx_hash = "0x" + "11" * 32
         unknown = await tools["transaction_status"]("testchain", tx_hash)
         assert unknown == {"tx_hash": tx_hash, "status": "not_found"}

@@ -132,12 +132,7 @@ def payment_labelled(report: dict) -> dict:
 
 
 def charged(terms: dict, rate: int, result: dict) -> dict:
-    """Return the fields a request's answer carries about the mech and its charge.
-
-    `terms` is mech-client's mech report (or the terms alone); `payment` is
-    the charge the request accepted, `rate` for each request id the mech took,
-    in base units of the asset (settlement charges at most this).
-    """
+    """Return the mech's fields and the charge: `rate` per request id taken."""
     fields = payment_labelled(terms)
     fields["payment"] = rate * len(result.get("request_ids") or [])
     return fields

@@ -896,7 +896,7 @@ class TestMcpMiddleware:
                 "isError": True,
             },
         }
-        assert authorized == []  # the check comes first, and refused
+        assert authorized == []
         (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
         assert entry == {
             **entry,
@@ -1071,11 +1071,7 @@ def test_mcp_capped_token_may_not_move_a_position(
 def test_mcp_simulation_holds_a_capped_token_as_the_send_would(
     client: TestClient, fake_w3: FakeW3
 ) -> None:
-    """A capped token's simulation sees the position leave, as its send would.
-
-    Preflight does not: it is the guardrail's verdict alone and simulates
-    nothing, so it permits the same call the send refuses by the position cap.
-    """
+    """A capped token's simulation sees the position leave; preflight does not."""
     fake_w3.provider.logs = [position_out_log(SAFE, POSITIONS, RECIPIENT, amount=3)]
     arguments = {"chain": "testchain", "target": POSITIONS}
     simulated = {**arguments, "intent": {"recipients": [RECIPIENT]}}
@@ -1196,7 +1192,7 @@ def test_mcp_a_malformed_address_is_refused_before_the_budget_is_drawn(
     client: TestClient, fake_w3: FakeW3, store_path: t.Any
 ) -> None:
     """The mount checks the arguments as sent before authorize draws on a budget."""
-    capped = _session_capped(client)  # 10 native for the session
+    capped = _session_capped(client)
     arguments = {"chain": "testchain", "value": 5, "intent": pay(RECIPIENT, 5)}
     refused = _mcp_call(
         client, capped, "safe_transaction", {**arguments, "target": "0x12"}
@@ -1234,7 +1230,7 @@ def test_mcp_the_cap_reads_an_unknown_intent_key_as_the_gate_does(  # pylint: di
         switches=Switches(strict_parameters=strict),
     )
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
-        capped = _session_capped(client)  # 10 native for the session
+        capped = _session_capped(client)
         intent = {**pay(RECIPIENT, 10), "limit": 1}
         arguments = {"chain": "testchain", "target": RECIPIENT, "value": 10}
         first = _mcp_call(
@@ -1267,7 +1263,7 @@ def test_mcp_the_cap_reads_only_what_the_tool_reads(
         test_signer, app_config, activity, token=WORKSPACE, switches=TEST_INTERFACE
     )
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
-        capped = _mint_capped(client)  # 5 native per transaction
+        capped = _mint_capped(client)
         answer = _mcp_call(
             client,
             capped,

@@ -61,11 +61,7 @@ def call_stamp(chain: str, to: str, value: int, data: str) -> str:
 
 
 def safe_request_key(request_id: str) -> str:
-    """Return send_via_safe's idempotency key: its own namespace, apart from send's.
-
-    The same id on the EOA path is a different logical action and must not
-    collide with it.
-    """
+    """Return send_via_safe's idempotency key: its own namespace, apart from send's."""
     return f"safe:{request_id}"
 
 
@@ -111,10 +107,7 @@ class IdempotencyCache:
         try:
             result = action()
         except SendUnknown as e:
-            # it may have landed: re-running would sign a second transaction
-            # at the next nonce, so a retry raises this hash again instead,
-            # never as a confirmed send, and its receipt settles whether it
-            # was mined
+            # it may have landed: a retry raises this hash again, never re-signs
             self._store(key, _Sent(e.tx_hash, stamp, confirmed=False))
             raise
         except Exception:
@@ -130,8 +123,6 @@ class IdempotencyCache:
         with self._lock:
             self._results[key] = sent
             self._in_flight.discard(key)
-            # bound memory over a long run: a request_id evicted here and
-            # retried much later re-broadcasts, which is the right trade at
-            # that distance — retries cluster within seconds of the original
+            # bounded: retries cluster within seconds, long after is a new send
             while len(self._results) > self._max_results:
                 del self._results[next(iter(self._results))]

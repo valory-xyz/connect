@@ -396,14 +396,7 @@ class Signer:
         replay_only: bool = False,
         operation: Operation = OPERATION_CALL,
     ) -> str:
-        """Act as the service safe: wrap one inner call and send it.
-
-        `target`, `value` and `data` are the call the *safe* makes; any value
-        leaves the safe, not the EOA. The distinct name is deliberate: this is
-        not send()'s outer recipient. The composed transaction goes through
-        _send_guarded(), the one path send() takes too, so it meets the same
-        guard and intent gate as anything else.
-        """
+        """Act as the service safe: wrap one inner call and send it through the gate."""
         problem = intent_module.calldata_problem(data)
         if problem is not None:  # composing it would fail on the same bytes
             self._refuse(chain, target, value, [problem], audit=audit)
@@ -525,13 +518,7 @@ class Signer:
     def _evaluate(
         self, chain: str, call: _GateCall, raw_intent: t.Any
     ) -> tuple[intent_module.AssetDiff | None, intent_module.Intent | None, list]:
-        """Simulate a call and check it: (diff, intent it was held to, problems).
-
-        The one path the send-time gate and simulate_transaction share, so the
-        two cannot answer differently about the same call. The intent is
-        `intent.no_intent_hold`'s for a call with none: None means a revert
-        check alone.
-        """
+        """Simulate a call and check it: (diff, intent it was held to, problems)."""
         problem = intent_module.calldata_problem(call.data)
         if problem is not None:
             return None, None, [problem]
@@ -721,10 +708,7 @@ class Signer:
         consume: bool = True,
         server_built: bool = False,
     ) -> None:
-        """Ask the guardrail, or, with none attached, the floor no build lifts.
-
-        :raises GuardError: the refusal.
-        """
+        """Ask the guardrail, or, with none attached, the floor no build lifts."""
         if self._guard is not None:
             self._guard.check_transaction(
                 chain, to, value, data, consume=consume, server_built=server_built

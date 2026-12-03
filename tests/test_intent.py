@@ -126,7 +126,7 @@ def test_an_approval_by_the_celo_face_is_an_approval() -> None:
             "infinite": True,
         }
     ]
-    assert intent.check_intent(diff, None) == []  # no intent: only a revert counts
+    assert intent.check_intent(diff, None) == []
     assert rules(
         intent.check_intent(diff, intent.parse_intent({}, strict_parameters=False)[0])
     ) == ["undeclared-approval"]
@@ -203,7 +203,7 @@ def test_an_nft_approval_is_checked() -> None:
             "id": "9",
         }
     ]
-    assert intent.check_intent(diff, None) == []  # no intent: only a revert counts
+    assert intent.check_intent(diff, None) == []
     assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
     cleared = simulate([nft_approval("0x" + "00" * 20)])
     assert intent.check_intent(cleared, None) == []  # approving nobody clears it
@@ -777,7 +777,7 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
             "via": "permit2",
         }
     ]
-    assert intent.check_intent(diff, None) == []  # no intent: only a revert counts
+    assert intent.check_intent(diff, None) == []
     assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
     declared = {
         "approvals": [
@@ -1044,7 +1044,7 @@ def test_a_fall_of_the_prepaid_mech_balance_is_spent_of_its_asset() -> None:
     assert diff["prepaid"] == [
         {"tracker": TRACKER, "token": intent.NATIVE, "delta": "-60"}
     ]
-    assert intent.check_intent(diff, None) == []  # no intent: only a revert counts
+    assert intent.check_intent(diff, None) == []
     assert rules(intent.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
     assert intent.check_intent(diff, {"spend": {"native": 60}}) == []
     token = _simulate_prepaid(_prepaid_rpc({TRACKER: (1, 1), OLAS_TRACKER: (9, 2)}))

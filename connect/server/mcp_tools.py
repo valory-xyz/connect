@@ -165,11 +165,7 @@ logger = logging.getLogger("agent")
 
 
 def with_aliases(tool: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
-    """Return a tool's arguments with `to` read as `target` where it aliases it.
-
-    A non-empty `target` wins when both are given: the reference reads
-    `a.get("target") or a.get("to")`.
-    """
+    """Return the arguments with `to` read as `target` where empty: target wins."""
     if tool not in TOOLS_TAKING_TO_FOR_TARGET or "to" not in arguments:
         return arguments
     aliased = {k: v for k, v in arguments.items() if k != "to"}
@@ -201,18 +197,10 @@ def _problem(issue: ErrorDetails) -> str:
 
 
 class ConnectMCP(FastMCP):
-    """FastMCP with the reference's call boundary.
-
-    A refusal Connect wrote reaches the agent verbatim, any other error as
-    `tool_failed`; FastMCP's `Error executing tool <name>: ` prefix would hide
-    the markers the bench's broker reads.
-    """
+    """FastMCP with the reference's call boundary, nothing prepended to an error."""
 
     def __init__(self, *, switches: Switches, **settings: t.Any) -> None:
-        """Build the server, reporting the reference's serverInfo version.
-
-        `switches` decide what the listing publishes (`tool_schema`).
-        """
+        """Build the server at `switches`, with the reference's serverInfo version."""
         super().__init__(**settings)
         self._switches = switches
         # FastMCP takes no version; unset, the MCP SDK reports its own
@@ -491,10 +479,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     async def decode_calldata(
         data: str, address: str | None = None, chain: str | None = None
     ) -> dict:
-        """Decode calldata against the signatures Connect ships; `chain` is ignored.
-
-        `address` is ignored too, once the boundary has checked its shape.
-        """
+        """Decode calldata by the signatures Connect ships; ignore `address`, `chain`."""
         del address, chain
         return chain_read.decode_calldata(data)
 
