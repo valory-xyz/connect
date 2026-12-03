@@ -153,19 +153,7 @@ DepositGrant = _DepositAllowance
 
 
 def exec_floor(chain: str, to: str, data: str) -> SafeExec | None:
-    """Enforce the floor's execTransaction rules; return the call it decoded.
-
-    Every execTransaction is decoded and checked, whatever it targets and
-    whether or not a safe is configured on `chain`: the floor protects any safe
-    the agent reaches, and "protected only if configured" would be a hole an
-    unconfigured chain walks straight through. Calldata that cannot be decoded
-    cannot be judged, so it is refused. `to` is the contract the call is sent
-    to, the safe whose call this is: a safe calling itself is how it changes
-    its own owners, modules or guard.
-
-    :raises GuardError: `undecodable-exec-transaction`, `no-delegatecall` or
-        `no-self-call`.
-    """
+    """Enforce the floor's execTransaction rules; return the call it decoded."""
     if not is_exec_transaction(data):
         return None
     try:
@@ -180,15 +168,7 @@ def exec_floor(chain: str, to: str, data: str) -> SafeExec | None:
 
 
 def floor(chain: str, to: str, data: str, *, server_built: bool) -> SafeExec | None:
-    """Enforce every rule no mode and no build lifts; return the call decoded.
-
-    `exec_floor`, then the marketplace rule: a mech marketplace takes only the
-    requests the server's mech flow composes (`server_built`), from the EOA or
-    the safe. The guard runs this first, and the signer runs it alone when no
-    guardrail is attached, on a send and on a dry run alike.
-
-    :raises GuardError: one of `exec_floor`'s rules, or `marketplace`.
-    """
+    """Enforce every rule no mode and no build lifts; return the call decoded."""
     chain = chain.lower()
     exec_call = exec_floor(chain, to, data)
     if not server_built:

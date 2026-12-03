@@ -664,15 +664,7 @@ def implied_intent(value: int, target: str, *, positions_locked: bool) -> Intent
 def parse_intent(
     raw: t.Any, *, strict_parameters: bool
 ) -> tuple[Intent | None, list[Problem]]:
-    """Validate a caller's intent; return it normalised, or a bad-intent problem.
-
-    A key the gate does not read, in the intent or an approval, is ignored, as
-    the reference ignores it (`ignored_keys` names it for the log);
-    `strict_parameters` (the switch) refuses it instead. Every reader passes
-    the switch, so the grant store's cap and the gate read one intent one way.
-    An ignored key declares nothing: a misspelled `spend` leaves nothing to
-    spend, and a misspelled `receive_min` sets no floor.
-    """
+    """Validate a caller's intent; return it normalised, or a bad-intent problem."""
     if not isinstance(raw, Capped):
         return _parse(raw, strict_parameters)
     parsed, problems = _parse(raw.raw, strict_parameters)
@@ -900,13 +892,7 @@ def _leaving(diff: AssetDiff) -> list[dict]:
 def no_intent_hold(
     value: int, target: str, *, hold_uncapped: bool, capped: bool
 ) -> Intent | None:
-    """Return what a call with no intent is held to, or None for a revert check alone.
-
-    When `hold_uncapped` (any `no_intent_policy` but `simulate-only`), and
-    always under a capped token (which no cap could bound otherwise), it is
-    held to its own value and target (`implied_intent`), a capped token's with
-    no position leaving.
-    """
+    """Return what a call with no intent is held to, or None for a revert check alone."""
     if not (hold_uncapped or capped):
         return None
     return implied_intent(value, target, positions_locked=capped)
@@ -915,14 +901,7 @@ def no_intent_hold(
 def simulation_answer(
     diff: AssetDiff | None, held_to: Intent | None, problems: list[Problem]
 ) -> dict:
-    """Return what `simulate_transaction` answers: the diff, and its verdict.
-
-    A call refused before it was simulated (no diff) answers
-    `fits_intent: false` with its problems. A simulated call held to nothing
-    (`held_to` None: no intent, `simulate-only`, no capped token) answers no
-    verdict and no problems, as the reference does: a revert shows in the
-    diff's own `ok` and `revert`, not as a problem.
-    """
+    """Return what `simulate_transaction` answers: the diff, and its verdict."""
     texts = [problem_text(p) for p in problems]
     if diff is None:
         return {"fits_intent": False, "problems": texts}

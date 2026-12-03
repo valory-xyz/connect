@@ -674,7 +674,7 @@ REFERENCE_REQUIRED = {
 async def test_each_tool_requires_what_the_reference_requires(
     make_mcp: t.Callable[..., FastMCP], switches: Switches
 ) -> None:
-    """B2: the published required set is the reference's, tool by tool."""
+    """The published required set is the reference's, tool by tool."""
     required = {
         tool.name: sorted(tool.inputSchema.get("required", []))
         for tool in await make_mcp(switches).list_tools()
@@ -720,7 +720,7 @@ async def test_get_abi_with_no_chain_and_no_instance_chain_is_refused(
 async def test_a_missing_or_empty_target_is_refused_by_name(
     mcp: FastMCP, fake_w3: FakeW3, arguments: dict
 ) -> None:
-    """B2: neither target nor to, or an empty one, names target; nothing is sent."""
+    """Neither target nor to, or an empty one, names target; nothing is sent."""
     with pytest.raises(ToolError) as refused:
         await mcp.call_tool("safe_transaction", arguments)
     assert (
@@ -735,7 +735,7 @@ async def test_a_missing_or_empty_target_is_refused_by_name(
 async def test_a_misspelled_target_is_refused_naming_target(
     make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
 ) -> None:
-    """B2 holds in both S2 positions: `targett` leaves target missing, by name."""
+    """With strict_parameters off, `targett` leaves target missing, by name."""
     with pytest.raises(ToolError) as refused:
         await make_mcp(switches).call_tool(
             "safe_transaction", {"chain": "testchain", "targett": RECIPIENT}
@@ -987,7 +987,7 @@ REFERENCE_READ_ONLY = {
 def _reference_listing() -> dict[str, dict]:
     """Return the reference's listing, tool by tool, as the test interface serves it."""
     descriptions = dict(texts.TOOL_DESCRIPTIONS)
-    # decisions 4 and 11: Connect's own two descriptions
+    # Connect's own two descriptions
     descriptions["get_abi"] = texts.GET_ABI_DESCRIPTION
     descriptions["transaction_status"] = texts.TRANSACTION_STATUS_DESCRIPTION
     return {
@@ -1008,7 +1008,7 @@ def _reference_listing() -> dict[str, dict]:
 async def test_the_test_interface_lists_the_reference_s_tools(
     make_mcp: t.Callable[..., FastMCP],
 ) -> None:
-    """B3: the listing equals the reference's, field for field, for all 13 tools."""
+    """The listing equals the reference's, field for field, for all 13 tools."""
     listing = {
         tool.name: {
             "name": tool.name,
@@ -1030,13 +1030,13 @@ async def test_the_test_interface_lists_the_reference_s_tools(
 async def test_pearl_publishes_connect_s_extra_arguments_and_the_typed_intent(
     make_mcp: t.Callable[..., FastMCP],
 ) -> None:
-    """S3 and S4 on: the extras are listed, as bare types, and intent is typed."""
+    """Extras and the rich intent on: the extras are listed, bare, and intent typed."""
     tools = {tool.name: tool for tool in await make_mcp(PRODUCTION).list_tools()}
     safe = tools["safe_transaction"].inputSchema
     assert safe["properties"]["wait_for_receipt"] == {"type": "boolean"}
     assert safe["properties"]["intent"] == {"$ref": "#/$defs/ToolIntent"}
     assert safe["$defs"]["ToolIntent"]["additionalProperties"] is True
-    assert "intent" in tools["send_transaction"].inputSchema["properties"]  # S18
+    assert "intent" in tools["send_transaction"].inputSchema["properties"]
     assert (
         tools["mech_request"].inputSchema["properties"]["request_context"][
             "description"
@@ -1088,7 +1088,7 @@ async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable
     extra: str,
     extras: bool,
 ) -> None:
-    """S3: every extra is listed and read when on; off, neither, and logged."""
+    """Every extra is listed and read when on; off, neither, and logged."""
     mcp = make_mcp(Switches(strict_parameters=False, extra_tool_parameters=extras))
     (listed,) = [t for t in await mcp.list_tools() if t.name == tool]
     assert (extra in listed.inputSchema["properties"]) is extras

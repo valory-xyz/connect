@@ -18,13 +18,7 @@
 # ------------------------------------------------------------------------------
 
 
-"""`InputError`, and the reference's checks of an address, amount or hex argument.
-
-`InputError` is a `ValueError`, so existing callers that catch one keep
-working, and its own class, so the MCP call boundary can tell Connect's words
-from a library's. The checks are OnchainBench's `check_args`, in its order, so
-a malformed argument is refused where, and in the words, the reference does.
-"""
+"""`InputError`, and the reference's checks of an address, amount or hex argument."""
 
 import re
 import typing as t

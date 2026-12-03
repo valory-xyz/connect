@@ -162,13 +162,7 @@ def exec_transaction(
     owner: str,
     operation: Operation = OPERATION_CALL,
 ) -> str:
-    """Return execTransaction calldata carrying one call out of the safe.
-
-    `target` is the address the safe calls. The refund fields the guard refuses
-    to see set are never set here. `operation` is the caller's, as the
-    reference reads it: a DELEGATECALL is refused by the floor
-    (`guard.exec_floor`), which the signer runs with or without a guardrail.
-    """
+    """Return execTransaction calldata carrying one call out of the safe."""
     args = abi_encode(
         EXEC_TRANSACTION_TYPES,
         (
@@ -240,14 +234,7 @@ class SafeExec:
 
     @classmethod
     def decode(cls, data: str) -> "SafeExec":
-        """Decode execTransaction calldata.
-
-        :raises InputError: `NOT_EXEC_TRANSACTION`, or `EXEC_UNDECODABLE` from
-            the hex, eth_abi's decoding error or the `ArithmeticError` it
-            raises on a length past the index range (a library's words, so
-            they are the cause, never the text). Anything else is a fault in
-            this code, and propagates as itself.
-        """
+        """Decode execTransaction calldata."""
         calldata = calldata_hex(data)
         if not calldata.startswith(EXEC_TRANSACTION_SELECTOR):
             raise InputError(NOT_EXEC_TRANSACTION)

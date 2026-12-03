@@ -18,14 +18,7 @@
 # ------------------------------------------------------------------------------
 
 
-"""The tool listing an agent reads: each argument presented as the reference does.
-
-FastMCP renders a tool's arguments from its signature, as pydantic would: an
-optional argument as a nullable union with a `title` and a `default`. The
-reference publishes bare types instead, and Connect presents every argument
-that way. Its own extra arguments and the typed intent are published only in
-the positions that turn them on.
-"""
+"""The tool listing an agent reads: each argument presented as the reference does."""
 
 import copy
 import typing as t

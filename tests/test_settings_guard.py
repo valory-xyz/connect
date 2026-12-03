@@ -6452,7 +6452,7 @@ class TestMech:
         assert info["terms_url"] == "https://www.valory.xyz/terms/mechs"
         assert info["delivery"] == {"received_requests": 120}
         assert info["payment_info"] == {"type": "native"}
-        assert "payment" not in info  # B12: `payment` is only ever an integer
+        assert "payment" not in info  # `payment` is only ever an integer
         # the report's other keys survive the merge
         assert info["tools"] == ["prediction-online"]
         assert "report_note" not in info

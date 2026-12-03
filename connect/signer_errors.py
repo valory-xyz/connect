@@ -37,12 +37,7 @@ class SignerError(Exception):
 
 
 class SendUnknown(SignerError):
-    """A broadcast the RPC never answered: it may have landed, as `tx_hash`.
-
-    The hash is the signed bytes', known before the broadcast, so the request
-    id it was sent under keeps it (`held`): a retry raises this again rather
-    than signing a second transaction at the next nonce.
-    """
+    """A broadcast the RPC never answered: it may have landed, as `tx_hash`."""
 
     def __init__(self, tx_hash: str, held: bool) -> None:
         """Initialize."""

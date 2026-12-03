@@ -551,8 +551,7 @@ on these bytes and nothing more: nothing is simulated and the intent rules are
 not checked; only calldata that is not strictly hex is refused first, as the
 gate's `bad-calldata`. So `permitted` does not mean the call will succeed
 on-chain or pass the gate (`simulate_transaction` answers that). The token
-check before it is the scoped-token feature's, which keeps its production
-position until that feature gets its switch. `via_safe: false` asks about the
+check runs in every switch position. `via_safe: false` asks about the
 agent EOA's send instead, with the `eoa_preflight` switch on (Pearl); with it
 off, as in the reference, `via_safe` is ignored and the answer is about the
 safe's call. Nothing is signed or

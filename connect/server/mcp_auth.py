@@ -17,14 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""The MCP mount's auth: each JSON-RPC `tools/call` checked before the MCP app.
-
-`AuthMiddleware` enforces the local origin and the bearer token, refuses a
-body the MCP server cannot serve (a batch, or JSON nested past the parser's
-depth), runs the tool's own input check (`ToolBoundary.check_call`) and then
-`GrantStore.authorize`, so a malformed call never draws on a budget. The rules
-are the README's ("Scoped tokens").
-"""
+"""The MCP mount's auth: each JSON-RPC `tools/call` checked before the MCP app."""
 
 import json
 import typing as t
@@ -65,7 +58,7 @@ class ToolBoundary(t.Protocol):
         """Return the names of the registered tools."""
 
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
-        """Refuse a registered tool's malformed arguments by raising `ToolError`."""
+        """Raise `ToolError` on bad arguments; return them as the tool reads them."""
 
 
 class AuthMiddleware:
@@ -152,7 +145,7 @@ class AuthMiddleware:
         if name not in self._tools:
             return None
         try:
-            # authorized as the tool will read them: an unread extra (S3) is
+            # authorized as the tool will read them: an unread extra is
             # not something the cap may count
             arguments = self._check(name, arguments)
             if self._grants.authorize(token, name, arguments):

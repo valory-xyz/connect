@@ -56,7 +56,8 @@ cannot tell you is which to reach for:
   build on it. Reach for it when a plan depends on a call being allowed: a
   refusal here costs nothing, one discovered mid-flow can leave a
   half-finished position. It checks your token and the guardrail and
-  simulates nothing; `simulate_transaction` tells you what the call would do.
+  simulates nothing, so `permitted: true` does not mean the send passes the
+  intent gate or succeeds; `simulate_transaction` tells you what the call would do.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.

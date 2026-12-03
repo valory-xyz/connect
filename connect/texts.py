@@ -18,18 +18,7 @@
 # ------------------------------------------------------------------------------
 
 
-"""Every agent-visible text whose wording is part of Connect's contract.
-
-Most of the wording is OnchainBench's reference implementation's, verbatim,
-so an agent reads the same text on the bench and in Pearl; the guardrail
-rules and gate details Connect adds, its amount refusals and the descriptions
-it keeps are its own, in the same form. The module is public:
-the bench imports it, so a rename here fails the bench's suite instead of
-drifting. Names the bench imports keep their reference spelling, upper-case
-formatters included.
-
-Some texts are the reference's wording for behaviour Connect does not match yet.
-"""
+"""Every agent-visible text whose wording is part of Connect's contract with the bench."""
 
 # pylint: disable=invalid-name
 

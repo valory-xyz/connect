@@ -1267,7 +1267,7 @@ def test_mcp_the_cap_reads_only_what_the_tool_reads(
     make_app: t.Callable,
     fake_w3: FakeW3,
 ) -> None:
-    """With S3 off, send_transaction's intent is unread, so no cap counts it."""
+    """With extras off, send_transaction's intent is unread, so no cap counts it."""
     app = make_app(
         test_signer, app_config, activity, token=WORKSPACE, switches=TEST_INTERFACE
     )

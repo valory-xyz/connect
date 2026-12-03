@@ -18,15 +18,7 @@
 # ------------------------------------------------------------------------------
 
 
-"""The switches between Connect's own behaviour and OnchainBench's.
-
-Each switch has a production position, which Pearl always runs, and a
-test-interface position, the bench's reference behaviour. The set is given
-once, as a constructor argument, `Signer(..., switches=)`, and `create_app`
-and `build_mcp` read it from the signer, so one build cannot mix two sets. No
-env var, setting or route can set one, and `__main__` passes none, so Pearl
-never leaves `PRODUCTION`.
-"""
+"""The switches between Connect's own behaviour and OnchainBench's."""
 
 import typing as t
 from dataclasses import dataclass
@@ -40,13 +32,13 @@ class Switches:
     """One position per switch; the defaults are the production positions."""
 
     no_intent_policy: NoIntentPolicy = "strict"
-    # S2: refuse a tool argument the tool does not take, and an intent key the
+    # refuse a tool argument the tool does not take, and an intent key the
     # gate does not read, naming the ones it does; off, both are ignored
     strict_parameters: bool = True
-    # S3: the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`);
+    # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`);
     # off, they are neither published nor read
     extra_tool_parameters: bool = True
-    # S4: `intent` published as its typed definitions, not a bare object
+    # `intent` published as its typed definitions, not a bare object
     rich_intent_schema: bool = True
     # POST /sign-and-send, a signing route the reference does not serve
     rest_signing_routes: bool = True
@@ -61,7 +53,7 @@ class Switches:
 
     @property
     def holds_no_intent_calls(self) -> bool:
-        """Whether a call with no intent is held to its implied one (S1).
+        """Whether a call with no intent is held to its implied one.
 
         Fails closed: every policy but `simulate-only` holds it.
         """

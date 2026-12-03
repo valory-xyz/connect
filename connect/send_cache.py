@@ -17,13 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""At-most-once sends keyed by a caller's request id.
-
-`IdempotencyCache` keeps each request id's hash with a stamp of the call it
-stood for, so a retry answers the same hash and a reused id cannot answer a
-different call; a broadcast the RPC never answered is kept unconfirmed, so a
-retry raises it again rather than signing at the next nonce.
-"""
+"""At-most-once sends keyed by a caller's request id."""
 
 import hashlib
 import threading
@@ -86,17 +80,7 @@ class IdempotencyCache:
         self._in_flight: set[str] = set()  # request_ids currently executing
 
     def run(self, key: str, stamp: str, action: t.Callable[[], str]) -> str:
-        """Run action at most once per key.
-
-        A completed key returns its cached result; a key whose action is still
-        executing raises (the caller retries after the original settles); a
-        failed attempt releases the key so a retry can run the action again,
-        except a broadcast that may have landed (`SendUnknown`), whose hash is
-        kept as the key's unconfirmed result so a retry raises it again.
-
-        :raises SignerError: when the key was used for a different call.
-        :raises SendUnknown: for a key whose broadcast may not have landed.
-        """
+        """Run action at most once per key."""
         with self._lock:
             cached = self._results.get(key)
             if cached is not None:
