@@ -174,8 +174,8 @@ address, its ABI, its signature convention — is the session's problem.
 
 ## Run window
 
-Connect has no staking epoch, so its activity goal is **one run window per
-process** of N minutes, opened when the process starts and never rolled over.
+Connect's activity goal is not a staking epoch, staked or not (see
+[Staking](#staking)): it is **one run window per process** of N minutes, opened when the process starts and never rolled over.
 Every write of `agent_performance.json` carries it as the `activity_goal`
 block Pearl reads through the middleware's `agent_performance` endpoint:
 
@@ -366,10 +366,11 @@ an ERC-20 approval, and always declared: the allowance exemption above reads
 the token's own `allowance()`, which says nothing about a Permit2 grant. An RPC that cannot simulate refuses the send
 as `simulation-unavailable`, so Pearl must give Connect, on every chain, an RPC
 that serves `eth_simulateV1` (Celo's `forno.celo.org` does not). The
-transactions the server builds itself — the mech flow (`MechSigner`) and the
-agent top-up — pass the private `SERVER_BUILT` marker and skip the gate; they
-are bounded by `max_payment` and the top-up plan, and while restricted by their
-single-use allowances. The diff names each token's `symbol()` for the reader
+transactions the server builds itself — the mech flow (`MechSigner`), the
+agent top-up and the staking checkpoint — pass the private `SERVER_BUILT`
+marker and skip the gate; they are bounded by `max_payment`, the top-up plan
+and the fixed `checkpoint()` call (no value, to the configured staking
+contract), and while restricted by their single-use allowances. The diff names each token's `symbol()` for the reader
 (display only: nothing is checked against it, and a token without one reads
 as `""`). `simulate_transaction` takes the same `intent` and reports the
 gate's `problems` without signing; `preflight_transaction` checks no intent
@@ -521,7 +522,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   shortfall (the request's `max_payment`, within 10× the mech's per-request
   rate). The
   [agent top-up](#agent-top-up) arms the same bare native shape for the agent
-  EOA. The MechMarketplace contract per chain
+  EOA, and the [staking checkpoint](#staking) arms one `checkpoint()` call, no
+  value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain
   (imported from the pinned mech-client) is whitelisted by default — the only
   contract the safe calls in the on-chain mech flow — so mech requests work out
   of the box; the entry admits only the mech flow's own calls (above). Balance trackers and payment tokens are deliberately not
@@ -615,6 +617,74 @@ it, and the safe is judged on what it keeps after sending the EOA's need:
 `topup - remaining` when `remaining` is below its `threshold`, else 0. When
 the safe holds less than the need, `remaining` is negative, so the shortfall
 is added to the safe's `topup`.
+
+## Staking
+
+Pearl may stake a Connect instance on Gnosis or Robinhood Chain; staking is
+optional, and an unstaked instance works exactly as before. Pearl passes the
+program in three env vars, set at deploy for the instance chain:
+`CONNECTION_CONFIGS_CONFIG_STAKING_CONTRACT_ADDRESS`,
+`CONNECTION_CONFIGS_CONFIG_ACTIVITY_CHECKER_CONTRACT_ADDRESS` and
+`CONNECTION_CONFIGS_CONFIG_SERVICE_ID`. The zero address means unstaked. A
+staking contract set without a usable checker and service id, a value that
+is not an address, or a configuration with no single chain carrying a safe,
+is logged and read as unstaked: staking never stops the wallet. Switching programs restarts the agent, so the values are always the
+current program's.
+
+The contract's activity checker counts the safe's Marketplace requests on
+chain, so Connect reports nothing. A request counts once the mech settles it
+on chain, off-chain requests included.
+
+- **Session reminder.** On `POST /session`, while staked, Connect reads
+  whether the epoch's request is made, scored as `RequesterActivityCheckerV2`
+  (every Connect program's checker) scores it: the checker's
+  `getMultisigNonces(safe)[1]` less the staking contract's
+  `getServiceInfo(id).nonces[1]`, against `ceil(window * livenessRatio / 1e18)`, and never fewer than one,
+  where `window` runs from `max(tsCheckpoint, tsStart)` to the checkpoint,
+  which lands no earlier than `tsCheckpoint + livenessPeriod` and no earlier
+  than the pinned block's own time (not this host's clock). A service
+  staked with a multisig other than the configured safe, or a checker that
+  returns no request count, is a failed read.
+  When it is not, it writes the reminder to `pearl-session-notice.md` in the
+  workspace, which the brief tells the session to say first; otherwise it
+  removes the file. A read that fails, or takes over `REMINDER_READ_SECONDS`,
+  is logged and never reminds, and neither it nor the write can fail the
+  launch. Every launch reads on one worker thread, and a read that times out
+  while still queued is dropped, so a hung RPC leaves one read behind, not one
+  per launch. After the block number, the six reads (five `eth_call`s and the
+  pinned block's timestamp) are made at once, so the read costs two round
+  trips, not seven. The checkpoint's periodic tick (below) reads and writes
+  the notice the same way after each check, once the workspace is usable, so
+  a session opened from the coding tool, with no `POST /session`, finds it at
+  most one interval old. A tick whose read fails leaves the file as it was:
+  "could not tell" never removes a reminder a launch wrote. The brief and the
+  `pearl-connect` skill both tell the session to relay the file, so a harness
+  that reads only one of them still does. A tick and a launch writing at once cannot follow a
+  link: the loser's exclusive create fails, and that is logged.
+- **Checkpoint.** Nothing else in Pearl calls the permissionless
+  `checkpoint()` that closes an epoch, so while staked the server checks
+  every `STAKING_CHECKPOINT_INTERVAL_SECONDS` whether one is worth sending.
+  A pending rebaseline (`getNextRewardCheckpointTimestamp()` differs from
+  `tsCheckpoint + livenessPeriod`) is sent at once: the staking contract then
+  answers the next checkpoint time with the current block's, so the send is
+  never early, and no comparison with this host's clock is made, which would
+  skip it whenever that clock runs behind the chain. Otherwise it is sent once
+  that timestamp has passed by the pinned block's own time (not this host's
+  clock, which, if ahead, would pay for checkpoints that change nothing) and `availableRewards()` is above 0 (with none left
+  a checkpoint changes nothing, so it would be due, and paid for, on every
+  check). When one is worth sending, the agent EOA calls it, with its own gas.
+  The reads behind that decision, and the reminder's, are taken at one block,
+  one behind the head: another service's checkpoint mined between them cannot
+  read as a rebaseline, and an RPC node a block behind still has it. A mined call is audited as
+  `staking_checkpoint`, anything else as `staking_checkpoint_failed`, and the
+  next check retries. Like the agent top-up, those are the call's whole audit
+  and never count as the agent's activity. It is no MCP tool and draws on no
+  token's budget. In restricted mode it passes through a one-shot allowance
+  for exactly `checkpoint()`, no value, to the configured staking contract,
+  which only the server's own (`SERVER_BUILT`) send can spend and a failed
+  send withdraws.
+- **Eviction.** Connect never stops itself, evicted or not: the session keeps
+  its wallet and earns no rewards until the eviction ends.
 
 ## Threat-model notes
 
@@ -807,7 +877,25 @@ deployment configuration. Other chains keep their existing indexers.
 
 ### One payer per safe: nonces
 
-Off-chain marketplace nonces come from mech-client's `NonceAllocator`, one per
+Off-chain requests sign explicit nonces by default
+(`CONNECTION_CONFIGS_CONFIG_MECH_NONCE_MODE`, `explicit` or `sequential`, read
+at start; Pearl sets it through the service's `MECH_NONCE_MODE`): mech-client picks a random nonce and a 15-minute settle deadline per
+request, and the mech settles it on its own, in any order, so no request waits
+on another's slot. An explicit request takes no slot in the queue below, so a
+slot it still holds does not block it; the prepaid deposit counts it in flight
+from its signing until the marketplace records it settled or its deadline
+passes, so one deposit covers several calls.
+
+Explicit nonces need the mech to run v0.37 or later with them enabled. A mech
+before v0.37 refuses every explicit request (HTTP 401, its request id does not
+match). One with them turned off answers HTTP 503 with the reason
+"explicit-nonce requests are not enabled on this mech", and mech-client then
+resends the request sequentially inside the same call, outside the queue below;
+Connect refuses that resend before it is signed (`mech-explicit-nonces-off`,
+nothing bought). Any other 503 is refused like any other answer. For either
+kind of mech, set the mode to `sequential`.
+
+In sequential mode, off-chain marketplace nonces come from mech-client's `NonceAllocator`, one per
 process, through its `send_with_nonce`, so concurrent requests from one safe
 never share one. It follows the deployed sequential marketplace: the mech
 admits only `mapNonces + accepted + settling` for a sender, so one mech is in
@@ -926,9 +1014,11 @@ signs its own marketplace nonces for the safe, and two payers on one safe
 collide.
 
 Each request carries a spending budget, `max_payment`, which goes to
-mech-client as `send_request(max_price=...)`: a mech pricing above it is
-refused (`MechPriceExceeded`, reported as `over-max-payment`) before any
-deposit, signature or POST. It bounds the request's 402 top-up as well: a
+mech-client as `send_request(max_price=...)`. Connect refuses a request above
+it first, before any deposit, signature or POST (`over-max-payment`): off-chain
+against the cap the request would sign, on-chain against the mech's price.
+mech-client's own `MechPriceExceeded` is the backstop and is reported the same
+way. It bounds the request's 402 top-up as well: a
 shortfall above `max_payment` (or above 10× the mech's price) is refused
 before anything is deposited, by mech-client and, in every mode, by Connect,
 which reads each transaction the flow sends and audits the refused deposit
@@ -989,9 +1079,13 @@ mech it pays and whose terms apply: `valory_operated` and `terms` or
 `identification_note` on both flows, plus `operator`, `benchmarks`,
 `delivery`, `payment_info` and `terms_url` on the off-chain flow, which is the
 one that reads the manifest. `payment_info` is the report's `payment` label
-under another name: in the answer, `payment` is the charge the request
-accepted, the mech's per-request rate for each request id it took, as an
-integer in base units of its payment asset. Each report is its own check, resolver, indexer and
+under another name: in the answer, `payment` is what the request was charged,
+as an integer in base units of its payment asset: the mech's reported charge
+for each request id it took (`reported_charges`), never above the per-request
+rate the request accepted, and that rate for an id with none reported yet.
+`signed_cap` is that rate for every id, the most the request can cost;
+`mech_result` sets `payment` only once the mech has reported that id's charge,
+bounded the same way. Each report is its own check, resolver, indexer and
 proof fetch alike, so two reports in one flow can disagree after a DNS blip
 or an indexer hiccup; `mech_request`'s is the one that governs the request it
 sent. mech-client's warnings, including a check that could not complete, are
@@ -1018,7 +1112,16 @@ comes back marked `replayed`.
 A request that returned before its delivery reports the ids still awaited in
 `pending_request_ids`; one whose delivery could not be read in that wait
 carries the cause in `watch_errors`, keyed by id; a chat delivery that cannot
-be read leaves the cause in `chat_error` instead of losing the report. The
+be read leaves the cause in `chat_error` instead of losing the report. A run
+the mech could not answer is named in `failed_runs` with its error and fault,
+and `reported_charges` carries what the mech reported charging for each
+request; both come back from `mech_result` too, and each failed run is
+audited as `mech_run_failed` with its error, fault and charge. A chat prompt
+for the `chat` tool (a JSON list of messages) with a message whose `content` is
+not a string, a list of text parts or `null` is refused, and audited as a
+`refusal`, before anything is deposited or signed (`chat-content-not-text`):
+the chat tool would refuse it as the caller's fault and charge the whole signed
+cap. Other tools' prompts go out as given. The
 request was paid for, so the report is never lost to a failed read:
 `mech_result` picks it up.
 
@@ -1142,7 +1245,9 @@ tree (mirroring `valory-xyz/olas-sdk-starter`):
 - `packages/valory/services/connect` — the service package whose
   connection overrides define the env vars the binary consumes
   (`CONNECTION_LEDGER_CONFIG_LEDGER_APIS_<CHAIN>_ADDRESS`,
-  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_HARD_CANCEL_AFTER}`, plus
+  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_NONCE_MODE,MECH_HARD_CANCEL_AFTER}`,
+  `CONNECTION_CONFIGS_CONFIG_{STAKING_CONTRACT_ADDRESS,ACTIVITY_CHECKER_CONTRACT_ADDRESS,SERVICE_ID}`
+  (see [Staking](#staking)), plus
   `CONNECTION_CONFIGS_CONFIG_MECHX_{MARKETPLACE,REGISTRY}_{BASE,POLYGON}_SQUID_URL`;
   see [Base and Polygon indexers](#base-and-polygon-indexers))
 - `packages/packages.json` — pinned hashes (`dev` = ours, `third_party` =
@@ -1155,12 +1260,35 @@ minting the agent blueprint/service on the Olas Registry follow the
 
 ## Release
 
-Publishing a GitHub release triggers `.github/workflows/release.yml`, which:
+Publishing a GitHub release, or a pre-release, triggers
+`.github/workflows/release.yml`, which:
 
 - verifies the package hashes (`autonomy packages lock --check`) and pushes
   `packages/` to the Olas IPFS registry (`autonomy push-all`), and
 - builds PyInstaller binaries named `agent_runner_{linux,macos,windows}_{x64,arm64}`
   — the asset names Pearl's middleware downloads and sha256-verifies.
+
+A full release, published as one or promoted from a pre-release, also
+publishes the Python library to PyPI (below).
+
+### Python library
+
+The `connect` package is also published to PyPI as `olas-connect`, for
+callers that import it (OnchainBench). It ships no console script; Pearl
+runs the binary. Each dependency is either an exact pin (`mcp`, `mech-client`
+and `open-aea-ledger-ethereum`, whose internals Connect relies on) or a range
+capped below the next breaking release, and `uv.lock`, which the unit suite
+runs on, must sit inside every range (`tests/test_packaging.py`). Moving a
+dependency past its cap is a deliberate change to both. Its version is the
+release tag (`hatch-vcs`; nothing in the repo holds one). `release.yml`
+publishes it through PyPI trusted publishing, from the `pypi` environment,
+only for the repository's latest release, when that is tagged on `main` and
+both built files carry the tag's version; a skipped publish says why in the
+run summary. Every PR checks `uv.lock` against `pyproject.toml`, runs the
+same build, installs the wheel in a clean environment and checks it ships
+every file under `connect/assets/` (`library_package.yml`), and builds the
+Linux binary and boots it until it reports itself healthy
+(`packaging/boot_check.sh`).
 
 ## Further reading
 

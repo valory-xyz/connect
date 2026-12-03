@@ -83,6 +83,17 @@ def settled(
         return {**pending(tx_hash), "receipt_error": RECEIPT_ERROR}
 
 
+def wait_mined(w3: Web3, tx_hash: str) -> None:
+    """Wait for the server's own transaction to be mined; raise unless it succeeded."""
+    receipt = w3.eth.wait_for_transaction_receipt(
+        HexBytes(tx_hash),
+        timeout=MAX_RECEIPT_TIMEOUT,
+        poll_latency=RECEIPT_POLL_SECONDS,
+    )
+    if receipt["status"] != 1:
+        raise RuntimeError("the transaction reverted")
+
+
 def mined_result(tx_hash: str, receipt: t.Mapping[str, t.Any]) -> dict:
     """Return a settled receipt with `success`/`reverted` and its block lifted up.
 

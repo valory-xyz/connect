@@ -19,6 +19,7 @@
 
 """Shared pytest fixtures."""
 
+import asyncio
 import io
 import json
 import sys
@@ -41,15 +42,17 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
-from connect.config import AppConfig, ChainConfig
+from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
 from connect.guard import Guard
 from connect.intent import APPROVAL, TRANSFER_SINGLE
 from connect.mech import MechService
+from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
 from connect.server.auth import GrantStore
 from connect.server.mcp_tools import build_mcp
 from connect.settings import (
+    MODE_RESTRICTED,
     MODE_UNRESTRICTED,
     Protected,
     SETTINGS_FILE,
@@ -329,7 +332,7 @@ def audit_kinds(store_path: Path) -> list[str]:
 
 @pytest.fixture
 def app_config(store_path: Path) -> AppConfig:
-    """Config with one fake chain."""
+    """Config with one fake chain, in sequential mode (README, "One payer per safe")."""
     return AppConfig(
         chains={
             "testchain": ChainConfig(
@@ -338,6 +341,7 @@ def app_config(store_path: Path) -> AppConfig:
             )
         },
         store_path=store_path,
+        mech_nonce_mode=MECH_NONCE_MODE_SEQUENTIAL,
     )
 
 
@@ -632,6 +636,33 @@ def guard(
 ) -> Guard:
     """Guard over the unrestricted test settings store."""
     return Guard(settings_store, app_config, agent_signer=account.address)
+
+
+@pytest.fixture
+def restricted_guard(
+    settings_store: SettingsStore, app_config: AppConfig, test_signer: Signer
+) -> Guard:
+    """Return a restricted guard with an empty whitelist, wired to the signer."""
+    settings_store.save(
+        Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={}))
+    )
+    guard = Guard(settings_store, app_config, agent_signer=test_signer.address)
+    test_signer.set_guard(guard)
+    return guard
+
+
+def end_at_sleep(
+    monkeypatch: pytest.MonkeyPatch, events: list[str], count: int = 2
+) -> None:
+    """Make the server's periodic jobs record each sleep in `events`, ending at the `count`th."""
+
+    async def sleep(seconds: float) -> None:
+        """Record the sleep; end the job at the `count`th."""
+        events.append(f"sleep {seconds}")
+        if sum(e.startswith("sleep ") for e in events) == count:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(app_module.asyncio, "sleep", sleep)
 
 
 @pytest.fixture
