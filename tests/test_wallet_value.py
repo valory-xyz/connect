@@ -147,6 +147,17 @@ class Multicall:
         return Call(answers)
 
 
+PUSD, USDC_E = wallet_value.SKILL_TOKENS["polygon"]
+USDG, WETH = wallet_value.SKILL_TOKENS["robinhood"]
+# the skills' tokens, empty unless a test gives the chain its own
+SKILL_TOKEN_FAKES = {
+    PUSD: ("pUSD", 6),
+    USDC_E: ("USDC.e", 6),
+    USDG: ("USDG", 6),
+    WETH: ("WETH", 18),
+}
+
+
 class ChainW3(FakeW3):
     """A fake chain whose contracts are looked up by address."""
 
@@ -158,6 +169,13 @@ class ChainW3(FakeW3):
     ) -> None:
         """Initialize; `held` gives each address its own native balance, keyed lowercase."""
         super().__init__()
+        contracts = {
+            **{
+                address.lower(): Token(symbol, decimals, 0)
+                for address, (symbol, decimals) in SKILL_TOKEN_FAKES.items()
+            },
+            **contracts,
+        }
         self.eth.balance = balance
         if held is not None:
             self.eth.get_balance = (  # type: ignore[method-assign]
@@ -308,6 +326,55 @@ def test_an_unpriced_token_is_named_with_its_chain(
     assert "no price for ODD on base" in caplog.text
 
 
+def test_the_tokens_the_skills_keep_in_the_safe_are_valued(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """pUSD and USDC.e on Polygon, USDG and WETH on Robinhood, whatever the service funds."""
+    safe_only = {SAFE: 0, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            PUSD.lower(): Token("pUSD", 6, 0, held={**safe_only, SAFE: 25_000_000}),
+            USDC_E.lower(): Token("USDC.e", 6, 0, held={**safe_only, SAFE: 5_000_000}),
+        },
+        balance=0,
+    )
+    robinhood = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({TSLA: 0}),
+            USDG.lower(): Token("USDG", 6, 0, held={**safe_only, SAFE: 3_000_000}),
+            WETH.lower(): Token("WETH", 18, 0, held={**safe_only, SAFE: ETHER // 100}),
+        },
+        balance=0,
+    )
+    signer, config = make_signer(
+        account, store_path, {"polygon": polygon, "robinhood": robinhood}
+    )
+    fetch = Fetch({**PRICES, ROBINHOOD_ASSETS_URL: registry(("TSLA", TSLA))})
+    valuer = WalletValuer(config, signer, fetch=fetch)
+    valuer.refresh()
+    # 25 pUSD + 5 USDC.e + 3 USDG, and 0.01 WETH at ETH's $2000
+    assert valuer.usd == Decimal("53")
+    held = {(h.symbol, h.amount) for h in valuer.holdings() or [] if h.amount}
+    assert held == {
+        ("pUSD", Decimal("25")),
+        ("USDC.e", Decimal("5")),
+        ("USDG", Decimal("3")),
+        ("WETH", Decimal("0.01")),
+    }
+
+
+def test_the_skill_tokens_match_the_skills() -> None:
+    """The server cannot import the skills, so its copies of their tokens are pinned."""
+    scripts = Path(wallet_value.__file__).parent / "assets/skills"
+    polymarket = (scripts / "connect-polymarket/scripts/pm_common.py").read_text()
+    stocks = (scripts / "connect-stocktokens/scripts/stocktokens.py").read_text()
+    assert f'PUSD = to_checksum_address("{PUSD}")' in polymarket
+    assert f'USDC_E = to_checksum_address("{USDC_E}")' in polymarket
+    assert f'USDG = to_checksum_address("{USDG}")' in stocks
+    assert f'WETH = to_checksum_address("{WETH}")' in stocks
+    assert 'QUOTE_ASSETS = {"USDG": USDG, "WETH": WETH}' in stocks
+
+
 def test_celo_is_not_counted_twice_through_its_erc20_face(
     account: LocalAccount, store_path: Path
 ) -> None:
@@ -353,7 +420,7 @@ def test_stock_tokens_are_valued_at_robinhood_mid_times_multiplier(
     valuer.refresh()
     # 2 tokens per holder, two holders, at 100 x 1.5
     assert valuer.usd == Decimal("600")
-    assert [h.symbol for h in valuer.holdings() or []] == ["ETH", "TSLA"]
+    assert [h.symbol for h in valuer.holdings() or []] == ["ETH", "WETH", "USDG", "TSLA"]
     valuer.refresh()  # registry and price come from the cache
     assert fetch.calls.count(ROBINHOOD_ASSETS_URL) == 1
 
@@ -734,13 +801,16 @@ def test_a_reshaped_registry_keeps_the_last_figure_and_a_duplicate_counts_once(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A registry that is not one is a failure; one address listed twice is one token."""
-    multicall = Multicall({TSLA: ETHER})
+    lettered = "0x" + "ab" * 20  # its checksummed form differs in case
+    multicall = Multicall({lettered: ETHER})
     w3 = ChainW3(
-        {wallet.MULTICALL3.lower(): multicall, TSLA.lower(): Token("TSLA", 18, 0)},
+        {wallet.MULTICALL3.lower(): multicall, lettered: Token("TSLA", 18, 0)},
         balance=0,
     )
     signer, config = make_signer(account, store_path, {"robinhood": w3})
-    listed = registry(("TSLA", TSLA), ("TSLA", TSLA.upper().replace("0X", "0x")))
+    checksummed = to_checksum_address(lettered)
+    assert checksummed != lettered
+    listed = registry(("TSLA", lettered), ("TSLA", checksummed))
     listed["assets"].insert(0, "junk")
     listed["assets"].append(
         {

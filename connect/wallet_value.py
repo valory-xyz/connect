@@ -40,11 +40,28 @@ from connect.signer_errors import cause_of, logged_cause
 logger = logging.getLogger("agent")
 
 STABLE_SYMBOLS = frozenset({"USDC", "USDC.E", "USDCE", "PUSD", "USDG", "XDAI", "WXDAI"})
-COINGECKO_IDS = {"POL": "polygon-ecosystem-token", "ETH": "ethereum", "CELO": "celo"}
+COINGECKO_IDS = {
+    "POL": "polygon-ecosystem-token",
+    "ETH": "ethereum",
+    "WETH": "ethereum",
+    "CELO": "celo",
+}
 COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
 ROBINHOOD_CHAIN = "robinhood"
 ROBINHOOD_ASSETS_URL = "https://api.robinhood.com/rhj/assets"
 ROBINHOOD_PRICES_URL = "https://api.robinhood.com/rhj/prices/{symbol}"
+# ERC-20s the bundled skills keep in the Agent Safe, which the service's fund
+# requirements need not list; copied from the skills, which the server cannot import
+SKILL_TOKENS: dict[str, tuple[str, ...]] = {
+    "polygon": (
+        "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",  # pUSD
+        "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",  # USDC.e
+    ),
+    ROBINHOOD_CHAIN: (
+        "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",  # USDG
+        "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",  # WETH
+    ),
+}
 PRICE_TTL_SECONDS = 300.0
 REGISTRY_TTL_SECONDS = 3600.0
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -221,13 +238,14 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         return holdings
 
     def _erc20_assets(self, chain: str) -> list[str]:
-        """Return the service's ERC-20s on `chain`, without the native coin's face."""
+        """Return the service's and the skills' ERC-20s on `chain`, less the native face."""
         face = NATIVE_ERC20_FACES.get(chain)
         assets = {
             asset.lower()
             for role in self._config.fund_requirements.get(chain, {}).values()
             for asset in role
         }
+        assets.update(asset.lower() for asset in SKILL_TOKENS.get(chain, ()))
         return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
 
     def _stock_holdings(  # pylint: disable=too-many-locals
@@ -319,7 +337,10 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         """Return each id's usable USD price; an entry of any other shape is left out."""
         prices = self._fetch(
             COINGECKO_URL,
-            {"ids": ",".join(sorted(COINGECKO_IDS.values())), "vs_currencies": "usd"},
+            {
+                "ids": ",".join(sorted(set(COINGECKO_IDS.values()))),
+                "vs_currencies": "usd",
+            },
         )
         if not isinstance(prices, dict):
             raise PriceUnavailable("coingecko")

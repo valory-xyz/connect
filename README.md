@@ -246,9 +246,10 @@ once from the Agent Safe's nonce (summed over the chains carrying it; a
 failed read is retried every refresh with no figure meanwhile), then +1 per
 successful trade or Sent funds card; it never goes down — and `Agent Wallet`,
 the USD value of the Agent Safe and Agent Signer (`connect/wallet_value.py`):
-native coins, the service's ERC-20s and, on Robinhood Chain, every Stock
-Token the Robinhood registry lists; stablecoins at $1, POL/ETH/CELO from
-CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
+native coins, the service's ERC-20s, the tokens the bundled skills keep in
+the safe (pUSD and USDC.e on Polygon, USDG and WETH on Robinhood Chain) and,
+on Robinhood Chain, every Stock Token the Robinhood registry lists;
+stablecoins at $1, POL/ETH/CELO (WETH as ETH) from CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
 on-chain `uiMultiplier()` (read only for held tokens), prices cached. A
 failed read or price keeps the last value: so does a Stock Token balance read
 for only some holders, while one read for no holder is left out and logged.
