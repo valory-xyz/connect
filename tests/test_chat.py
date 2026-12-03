@@ -526,7 +526,10 @@ def test_a_handoff_to_an_unavailable_harness_is_refused_by_the_settings_store(
 
 
 def test_a_handoff_s_own_bug_is_not_read_as_a_tool_that_would_not_open(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Any other ValueError reaches the route's handler, logged with where it was raised."""
 
@@ -535,6 +538,8 @@ def test_a_handoff_s_own_bug_is_not_read_as_a_tool_that_would_not_open(
 
     response = handoff(client, fake_mech, monkeypatch, broken)
     assert (response.status_code, response.json()) == (502, {"error": FAILED.words})
+    assert "ValueError raised at:" in caplog.text
+    assert "in broken" in caplog.text
 
 
 def test_an_unpaid_message_is_402_and_writes_nothing(

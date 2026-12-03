@@ -446,7 +446,8 @@ def ask(state: ChatState, text: str) -> Reply:
         raise ChatFailed(LIMITED)
     history = state.feed.recent_messages(MAX_HISTORY_MESSAGES)
     context = chat_context(state)
-    if history is None:  # not a first message: the model must not answer as one
+    # unreadable is not empty: the model must not answer as if to a first message
+    if history is None:
         context["earlier_messages"] = UNREADABLE
     prompt = build_prompt(context, history or [], text)
     left = CHAT_TURN_SECONDS - (time.monotonic() - started)

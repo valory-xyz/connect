@@ -76,7 +76,7 @@ MAX_CLIENT_ID_CHARS = 200
 
 T = t.TypeVar("T")
 
-# refusals only this route makes
+# answers only this route gives: refusals, and an answer the feed could not save
 BUSY = ChatFailure("A reply to your last message is still pending.")
 TOKENED = ChatFailure("The chat is Pearl's: it takes no bearer token.")
 UNRECORDED = ChatFailure("The answer could not be saved. Try again.")

@@ -548,9 +548,8 @@ them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
 A third holds in every mode too: the mech marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
-`mech_marketplace_contract` a pinned mech-client has named, and any a chain's
-chat mech answers to ahead of one that does, kept in Connect's own table
-(`chains.MECH_MARKETPLACES`), so the rule holds when mech-client's configuration cannot be read
+`mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
+own table (`chains.MECH_MARKETPLACES`), so the rule holds when mech-client's configuration cannot be read
 and still covers an address a later pin moved away from) through any
 agent-facing send path — `safe_transaction`, `send_transaction` (to the
 marketplace, or an `execTransaction` carrying a call to it) and their HTTP

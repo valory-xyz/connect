@@ -80,9 +80,8 @@ NATIVE_ERC20_FACES: dict[str, str] = {
     "celo": "0x471ece3750da237f93b8e339c536989b8978a438",
 }
 
-# Every MechMarketplace contract a pinned mech-client has named, or that a chain's
-# chat mech answers to ahead of one, by Connect's chain name: the guard refuses
-# an agent-facing call to any of them. Connect's
+# Every MechMarketplace contract a pinned mech-client has named, by Connect's
+# chain name: the guard refuses an agent-facing call to any of them. Connect's
 # own table rather than a read of mech-client's file, so a mech-client install
 # that cannot be read leaves the rule whole, and an address a pin bump moves
 # away from stays refused while a persisted whitelist still holds it. It is
