@@ -5421,10 +5421,7 @@ def test_a_refused_zero_value_redemption_writes_no_card(monkeypatch) -> None:
     """A refusal before signing is no card either when nothing would be paid out."""
     cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
 
-    def refused(*args, **kwargs):
-        raise pm.ConnectError.answered(400, "refused by the intent gate: x")
-
-    monkeypatch.setattr(cs, "safe_transaction", refused)
+    monkeypatch.setattr(cs, "safe_transaction", _refused)
     losing = {"currentValue": 0.0, "asset": _V1_NO}
     with pytest.raises(pm.ConnectError):
         redeem._redeem_one(cs, "0x01", 1, False, losing)  # pylint: disable=W0212
@@ -5501,7 +5498,7 @@ def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
 def test_a_condition_the_data_api_does_not_list_is_redeemed_with_no_card(
     monkeypatch, capsys
 ) -> None:
-    """Already claimed or not indexed yet: the payout is unknown, so no card."""
+    """A condition the data API does not list is redeemed with no success card."""
     other = "0x" + "77" * 32
     rows = [_settled(_V1_HELD, 3.0, other, 0)]
     cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
