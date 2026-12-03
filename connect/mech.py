@@ -55,7 +55,6 @@ from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
-from connect import mech_budget
 from connect.activity import ActivityLog
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
@@ -65,6 +64,7 @@ from connect.mech_budget import (
     DEFAULT_MAX_PAYMENT,
     charged,
     offchain_priced,
+    payment_labelled,
     payment_report,
     price_mech,
     replay_payment,
@@ -276,7 +276,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         if blocker is not None:
             info["offchain_note"] = blocker
         report = service.tool_manager.mech_report_or_terms(priority_mech, read.document)
-        info |= mech_budget.payment_labelled(report)
+        info |= payment_labelled(report)
         return info
 
     def _list_mechs(self, chain: str, *, limit: int, offset: int) -> dict:
@@ -987,11 +987,9 @@ class MechService:  # pylint: disable=too-many-instance-attributes
     def _priced_mech(
         self, service: MarketplaceService, chain: str, priority_mech: str | None
     ) -> PricedMech:
-        """Resolve the target mech and its price (`mech_budget.price_mech`).
+        """Resolve the mech to pay and its price; unnamed, the most active one.
 
-        Without an explicit mech, the most active listed mech is used: the
-        price cap must bind the mech that is actually paid, so the selection
-        happens here instead of inside mech-client's send path.
+        Chosen here, not in mech-client's send, so the cap binds the mech paid.
         """
         if priority_mech is None:
             listing = self._list_mechs(chain, limit=1, offset=0)
