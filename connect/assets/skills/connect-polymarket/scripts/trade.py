@@ -51,10 +51,13 @@ import pm_common as pm
 from deposit_wallet import dw_or_exit
 from polymarket._internal.actions.orders.market import adjust_buy_amount_for_fees
 from polymarket.errors import (
+    InsufficientLiquidityError,
     RateLimitError,
     RequestRejectedError,
+    SigningError,
     TransportError,
     UnexpectedResponseError,
+    UserInputError,
 )
 from remote_signer import clear_cached_creds, make_clob_client
 
@@ -64,6 +67,10 @@ _API_ERRORS = (
     TransportError,
     UnexpectedResponseError,
 )
+
+# what create_market_order raises before anything is posted: no book to fill
+# it, an input it refuses, or a signature the signer refused
+_BUILD_ERRORS = (InsufficientLiquidityError, UserInputError, SigningError)
 
 # Order-reply codes that prove the order was not placed. Any other refusal
 # ("unmatched", "unknown", or a code a later SDK adds) leaves placement uncertain.
@@ -149,6 +156,15 @@ def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> t.Any:
             raise SystemExit(1) from e2
     pm.print_json(result.model_dump() if hasattr(result, "model_dump") else result)
     return result
+
+
+def _market_order(client, **order: t.Any):
+    """Build and sign a market order; a failure here placed nothing."""
+    try:
+        return client.create_market_order(**order)
+    except _BUILD_ERRORS as e:
+        pm.print_json({"error": str(e)})
+        raise NotPlaced(1) from e
 
 
 def _post(client, order, token_id: str):
@@ -273,7 +289,8 @@ def cmd_buy(cs: pm.ConnectSigner, token_id: str, usd: float, order_type: str) ->
                 f"rejected: under the CLOB's ${pm.MIN_MARKETABLE_USD:.0f} "
                 "marketable minimum — run `funds.py top-up` first"
             )
-        order = client.create_market_order(
+        order = _market_order(
+            client,
             token_id=token_id,
             side=pm.BUY_SIDE,
             amount=usd,
@@ -324,8 +341,8 @@ def cmd_sell(
     pm.require_supported_market(token_id)
 
     def op(client, dw):
-        order = client.create_market_order(
-            token_id=token_id, side="SELL", shares=shares, order_type=ot
+        order = _market_order(
+            client, token_id=token_id, side="SELL", shares=shares, order_type=ot
         )
         return _post(client, order, token_id)
 

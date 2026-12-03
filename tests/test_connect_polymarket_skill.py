@@ -5186,6 +5186,30 @@ def test_an_order_accepted_but_not_matched_gets_no_card(
 
 
 @pytest.mark.parametrize(
+    "error", ["InsufficientLiquidityError", "UserInputError", "SigningError"]
+)
+@pytest.mark.parametrize("command", [_BUY, _SELL], ids=["buy", "sell"])
+def test_an_order_that_could_not_be_built_is_a_not_placed_card(
+    clob, monkeypatch, capsys, command, error
+) -> None:
+    """No liquidity, a refused input or a refused signature: nothing posted, one card."""
+    trade = _script("trade")
+    refusal = getattr(importlib.import_module("polymarket.errors"), error)
+
+    def refuse(self, **order):
+        raise refusal("refused before posting")
+
+    monkeypatch.setattr(SecureClient, "create_market_order", refuse)
+    _dw_holds(clob, monkeypatch, 100.0)
+    code, told = _run(clob, capsys, command)
+    assert code == 1
+    assert "refused before posting" in told
+    assert not clob.orders
+    (card,) = clob.reports
+    assert (card["failed"], card["reason"]) == (True, trade.NOT_PLACED)
+
+
+@pytest.mark.parametrize(
     ("command", "reply", "carded"),
     [
         (_BUY, _REFUSED, True),
