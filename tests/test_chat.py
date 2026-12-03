@@ -1499,10 +1499,12 @@ def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
     [
         ("  fix the tests  ", "fix the tests"),
         ("x" * MAX_PROMPT_CHARS, "x" * MAX_PROMPT_CHARS),
+        # the limit is measured on what is typed, the padding stripped first
+        ("  " + "x" * MAX_PROMPT_CHARS + "\n", "x" * MAX_PROMPT_CHARS),
         ("x" * (MAX_PROMPT_CHARS + 1), None),  # never cut where the user can't see
         ("   ", None),
     ],
-    ids=["stripped", "at-the-limit", "over-the-limit", "blank"],
+    ids=["stripped", "at-the-limit", "padded-at-the-limit", "over-the-limit", "blank"],
 )
 def test_a_hand_off_request_is_the_one_a_session_would_type(
     prompt: str, proposed: str | None
