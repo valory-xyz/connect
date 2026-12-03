@@ -111,15 +111,13 @@ def _redeem_one(
     outcome_index: int,
     neg_risk: bool,
     position: dict | None = None,
-    *,
-    payout_known: bool = True,
 ) -> dict:
     """One safe call to the matching adapter's redeemPositions.
 
     Returns the receipt dict (including `status`); the caller decides whether
     a `status != 1` is fatal (single redeem) or collected (batch redeem).
-    A data-API `position` with no value pays nothing out, and an unknown
-    payout (the positions could not be listed) is unknown: no card for either.
+    A data-API `position` with no value pays nothing out: no card. With no
+    `position` the payout is unknown, so only a failure is carded.
     """
     adapter = (
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
@@ -128,18 +126,18 @@ def _redeem_one(
     # position balances themselves, so one call redeems both outcomes);
     # [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    if not payout_known or (position is not None and not position.get("currentValue")):
+    if position is None:
+        return _redeemed(cs, condition_id, adapter, data, [], failures_only=True)
+    if not position.get("currentValue"):
         return _redeemed(cs, condition_id, adapter, data, None)
     amount = _held_shares(cs, condition_id, position)
     fields = [_shares(amount)] if amount else []
     return _redeemed(cs, condition_id, adapter, data, fields)
 
 
-def _held_shares(
-    cs: pm.ConnectSigner, condition_id: str, position: dict | None
-) -> int | None:
+def _held_shares(cs: pm.ConnectSigner, condition_id: str, position: dict) -> int | None:
     """Read the safe's shares of `position` for the card; None when unreadable."""
-    if position is None or not position.get("asset"):
+    if not position.get("asset"):
         return None
     try:
         # the exact on-chain balance: the data API rounds sizes
@@ -209,12 +207,17 @@ def _redeemed(
     to: str,
     data: str,
     amount_fields: list[pm.FeedField] | None,
+    *,
+    failures_only: bool = False,
 ) -> dict:
-    """Send one redemption and card it unless `amount_fields` is None."""
+    """Send one redemption and card it unless `amount_fields` is None.
+
+    `failures_only` cards a refused or reverted redemption but not a mined one.
+    """
     with cs.action("polymarket-redeem") as action:
 
         def report(failure: str | None) -> None:
-            if amount_fields is None:
+            if amount_fields is None or (failure is None and failures_only):
                 return
             market = pm.market_field_for_condition(condition_id)
             action.report(pm.TITLE_REDEEMED, [market, *amount_fields], failure)
@@ -278,18 +281,21 @@ def cmd_redeem(
     try:
         rows: list | None = _redeemable(cs)
     except (requests.RequestException, ValueError, SystemExit) as exc:
-        # only the card depends on it, never the redemption; with no list the
-        # payout is unknown, so no card
         print(
-            f"warning: could not list {condition_id}'s positions: {exc}",
+            f"warning: could not list {condition_id}'s positions; "
+            f"a redemption that goes through gets no feed card: {exc}",
             file=sys.stderr,
         )
         rows = None
     row = _payout_row(rows or [], condition_id, outcome_index)
+    if rows is not None and row is None:
+        print(
+            f"warning: no redeemable position is listed for {condition_id}; "
+            "a redemption that goes through gets no feed card",
+            file=sys.stderr,
+        )
     _ensure_adapter_approvals(cs)
-    result = _redeem_one(
-        cs, condition_id, outcome_index, neg_risk, row, payout_known=rows is not None
-    )
+    result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)
     pm.check_mined(result, f"redemption of {condition_id}")
     pm.print_json(result)
 

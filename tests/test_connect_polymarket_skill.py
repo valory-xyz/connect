@@ -5066,8 +5066,8 @@ def test_redeem_claims_by_condition_id_through_main(
     queries = []
 
     def answer(url, params=None):
-        if url.startswith(pm.DATA_API):  # no row: the card names no amount
-            return _v2_page([])
+        if url.startswith(pm.DATA_API):  # no shares held: the card names no amount
+            return _v2_page([_settled(_V1_TOKEN, 7.0, condition_id, outcome_index)])
         queries.append(params)
         return []
 
@@ -5400,7 +5400,8 @@ def test_a_redemption_reports_only_what_its_receipt_says(
     cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [])
     monkeypatch.setattr(cs, "wait_receipt", lambda tx_hash: {"status": status})
-    redeem._redeem_one(cs, "0x01", 0, False)  # pylint: disable=protected-access
+    valued = {"currentValue": 1.0}
+    redeem._redeem_one(cs, "0x01", 0, False, valued)  # pylint: disable=W0212
     assert [(r[3], r[4]) for r in cs.reports] == reports
 
 
@@ -5486,11 +5487,7 @@ def _data_api_down(failure):
 def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
     monkeypatch, capsys, failure
 ) -> None:
-    """The positions only shape the card: the claim still goes out, with no card.
-
-    Without the list the payout is unknown, so the claim of a losing side
-    cannot be told from a winning one.
-    """
+    """The positions only shape the card: the claim still goes out, with no card."""
     cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
     monkeypatch.setattr(pm, "http_get_json", _data_api_down(failure))
 
@@ -5498,7 +5495,59 @@ def test_a_data_api_outage_does_not_stop_a_redemption_by_condition(
 
     assert cs.sent == [_adapter_claim(1)]
     assert cs.reports == []
-    assert "could not list" in capsys.readouterr().err
+    assert "no feed card" in capsys.readouterr().err
+
+
+def test_a_condition_the_data_api_does_not_list_is_redeemed_with_no_card(
+    monkeypatch, capsys
+) -> None:
+    """Already claimed or not indexed yet: the payout is unknown, so no card."""
+    other = "0x" + "77" * 32
+    rows = [_settled(_V1_HELD, 3.0, other, 0)]
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: _v2_page(rows))
+
+    redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 1, False)
+
+    assert cs.sent == [_adapter_claim(1)]
+    assert cs.reports == []
+    assert "no feed card" in capsys.readouterr().err
+
+
+def _refused(*args, **kwargs):
+    """Refuse a safe transaction at the intent gate, before signing."""
+    raise pm.ConnectError.answered(400, "refused by the intent gate: x")
+
+
+@pytest.mark.parametrize(
+    ("refuse", "status", "raised", "reason"),
+    [
+        (
+            True,
+            None,
+            pm.ConnectError,
+            "The redemption was refused before it was signed.",
+        ),
+        (False, 0, SystemExit, "The redemption reverted on chain."),
+    ],
+    ids=["refused", "reverted"],
+)
+def test_a_failed_redemption_is_carded_during_a_data_api_outage(
+    monkeypatch, refuse, status, raised, reason
+) -> None:
+    """A failed card needs no payout, so an unknown one still cards the failure."""
+    cs = _SafeChain(monkeypatch, {}, approved=[(_CTF, a) for a in _ADAPTERS])
+    monkeypatch.setattr(pm, "http_get_json", _data_api_down(requests.Timeout("x")))
+    monkeypatch.setattr(cs, "wait_receipt", lambda tx_hash: {"status": status})
+    if refuse:
+        monkeypatch.setattr(cs, "safe_transaction", _refused)
+
+    with pytest.raises(raised):
+        redeem.cmd_redeem(cs, _V1_MARKET["conditionId"], 1, False)
+
+    ((_, title, fields, failed, failure),) = cs.reports
+    assert (title, failed, failure) == ("Redeemed a position", True, reason)
+    assert [field["label"] for field in fields] == ["Market"]
 
 
 def test_redeem_all_still_stops_on_a_malformed_positions_page(monkeypatch) -> None:
