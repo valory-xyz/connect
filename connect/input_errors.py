@@ -25,7 +25,7 @@ import typing as t
 
 from connect.texts import ADDRESS_INVALID, AMOUNT_INEXACT, HEX_INVALID
 
-# the largest integer a JSON number (an IEEE-754 double) carries exactly
+# past this, a JSON integer (an IEEE-754 double) may be rounded: 2^53 + 1 reads as 2^53
 MAX_EXACT_JSON_INT = 2**53 - 1
 # the largest whole float the reference takes as an amount
 MAX_EXACT_FLOAT = 2**53

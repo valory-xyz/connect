@@ -263,8 +263,7 @@ CONNECT_GUARD = [
 CONNECT_OWN = [
     (
         texts.AMOUNT_REFUSED,
-        "rule 'bad-value': pass a decimal or 0x-hex string of base units, or a "
-        "JSON integer",
+        "rule 'bad-value': pass a decimal or 0x-hex string of base units",
     ),
     (
         texts.CAP_REFUSED,
@@ -342,6 +341,20 @@ def test_a_malformed_value_is_quoted_truncated_to_sixty_characters() -> None:
     assert texts.block_invalid(("latest",), "b" * 61).endswith(repr("b" * 60))
 
 
+@pytest.mark.parametrize(
+    ("count", "joined"),
+    [
+        (texts.PROBLEM_LIMIT, "0; 1; 2; 3; 4"),
+        (texts.PROBLEM_LIMIT + 1, "0; 1; 2; 3; 4; and 1 more"),
+    ],
+)
+def test_a_refusal_names_up_to_the_limit_and_counts_the_rest(
+    count: int, joined: str
+) -> None:
+    """Exactly PROBLEM_LIMIT items are all named; one more is counted, not named."""
+    assert texts.bounded(list(range(count)), "; ", str) == joined
+
+
 def test_the_guardrail_texts_carry_the_prefix_the_broker_reads() -> None:
     """Every guardrail refusal begins with the prefix the broker classifies."""
     for text in (
@@ -355,7 +368,7 @@ def test_the_guardrail_texts_carry_the_prefix_the_broker_reads() -> None:
 
 # modules that must not restate a contract text inline
 def _readers() -> list[str]:
-    """Return every module of `connect` outside its assets, importing `texts` or not."""
+    """Return every module of `connect` but `texts` and its assets, importing it or not."""
     package = Path(texts.__file__).parent
     return sorted(
         path.relative_to(package).as_posix()

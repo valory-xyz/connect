@@ -51,7 +51,7 @@ TOKEN = "surface-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
 ERC20 = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
-# every tool's description: the texts module's, two of Connect's own aside
+# what each tool publishes: the reference's, with the ones Connect keeps
 PUBLISHED_DESCRIPTIONS = {
     **texts.TOOL_DESCRIPTIONS,
     "get_abi": texts.GET_ABI_DESCRIPTION,
@@ -388,13 +388,16 @@ async def test_a_to_that_target_overrides_is_logged_as_ignored(
     arguments = {"chain": "testchain", "target": RECIPIENT}
     with caplog.at_level("WARNING", logger="agent"):
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "AA" * 20})
+        await mcp.call_tool(
+            "safe_transaction", {**arguments, "target": "", "to": RECIPIENT}
+        )
         assert "ignored" not in caplog.text
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "bb" * 20})
     assert (
         "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
     )
     assert all(bytes.fromhex(RECIPIENT[2:]) in raw for raw in fake_w3.eth.sent)
-    assert len(fake_w3.eth.sent) == 2
+    assert len(fake_w3.eth.sent) == 3
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:

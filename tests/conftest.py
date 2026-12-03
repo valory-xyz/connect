@@ -444,8 +444,7 @@ class FakeMiddlewareOnion:
         self.injected.append((middleware, layer))
 
 
-# execTransaction calldata whose `bytes` length word is past the index range:
-# eth_abi raises OverflowError decoding it
+# execTransaction calldata whose `bytes` length word overflows eth_abi's index
 EXEC_TRANSACTION_OVERFLOW = (
     "0x"
     + EXEC_TRANSACTION_SELECTOR
