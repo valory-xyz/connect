@@ -111,11 +111,9 @@ other non-aea agent. It:
      `chain` and `decode_calldata`'s `address` and `chain` are accepted and
      ignored (its `address` is still checked for shape), and `safe_transaction` (on MCP only) reads an
      unpublished `operation`, 0 (CALL) or 1 (DELEGATECALL), so a DELEGATECALL is refused by the
-     guardrail's `no-delegatecall` rule rather than by a parameter check. Three texts stay Connect's own: `get_abi`'s description,
-     since its answers are Connect's own; `transaction_status`'s, which
-     names `pending` too; and the warning on
-     `mech_request`'s `request_context` field that `legacy_on_chain=true`
-     publishes it to IPFS for good. `transaction_status` answers `success` (with its `block`),
+     guardrail's `no-delegatecall` rule rather than by a parameter check.
+     The texts that stay Connect's own are listed under
+     [Bench parity](#bench-parity). `transaction_status` answers `success` (with its `block`),
      `reverted`, `pending` (a transaction the node holds but has not mined) or
      `not_found` (a hash the node does not know, or a malformed one; right
      after a send it may only not have seen it yet, so it never proves a send
@@ -363,7 +361,7 @@ balance trackers, the simulation reads `mapRequesterBalances(sender)` at each
 tracker before and after the call, in the same simulated block, and a fall is
 spent of the tracker's asset (`"native"`, or its payment token), listed under
 `prepaid` and counted in `native`/`tokens`, so it needs an intent whose
-`spend` covers it (no intent allows only the call's own value) and draws on the token's caps; a rise (a deposit) is no
+`spend` covers it (with no intent, `strict` or a capped token allows only the call's own value) and draws on the token's caps; a rise (a deposit) is no
 spend of its own, and a read that does not answer fails closed as
 `simulation-unavailable`. So does a tracker table mech-client cannot give
 (a malformed `MECHX_LEDGER_CHAIN_ID` or `MECHX_GAS_LIMIT` in Connect's
@@ -1174,13 +1172,16 @@ Connect. Two public modules carry that contract:
   bench's broker classifies — `guardrail: rule `, `. Nothing was sent.`,
   `transaction 0x` — and the mech, amount and transport errors). Most are the
   reference's word for word, the inexact-amount text included (its value cut to
-  60 characters, as an address's is). Connect's own are: the guardrail rules it
-  adds beyond the floor and the whitelist, its gate and decode details
+  `texts.ECHO_LIMIT` characters, as an address's is). Connect's own are: the guardrail rules it
+  adds beyond the reference's three (`no-delegatecall`, `no-self-call`,
+  `whitelist`), the `marketplace` floor among them, its gate and decode details
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, the block texts and the
-  descriptions it keeps (`get_abi`'s,
-  `transaction_status`'s and `request_context`'s field note). The bench imports
+  descriptions it keeps: `get_abi`'s, since its answers are Connect's own;
+  `transaction_status`'s, which names `pending` too; and the note on
+  `mech_request`'s `request_context` field that `legacy_on_chain=true`
+  publishes it to IPFS for good. The bench imports
   the module, so a rename fails its suite.
 - `connect.switches` — `Switches`, one position per feature only Connect has
   and per protection Pearl keeps. `PRODUCTION` is what Pearl runs;
@@ -1212,8 +1213,8 @@ The tool listing presents every argument as the reference does, in both
 positions: a bare type, with no title, default or nullable union; `value` and
 `max_payment` as strings carrying the reference's base-units description;
 `mech_request`'s `timeout` as an integer; each tool's `required` set the
-reference's, and `readOnlyHint` on exactly the reference's nine read-only
-tools. With Pearl's extras off, the listing equals the reference's field for
+reference's, and `readOnlyHint` on exactly the tools the reference marks
+read-only (and on `settings`, when `EXPOSE_MODE_TO_AGENT` registers it). With Pearl's extras off, the listing equals the reference's field for
 field.
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
