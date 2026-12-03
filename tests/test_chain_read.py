@@ -27,6 +27,7 @@ from web3.exceptions import ContractLogicError
 
 from connect import chain_read
 from connect.input_errors import InputError
+
 from tests.conftest import EXEC_TRANSACTION_OVERFLOW
 
 TOKEN = "0x" + "70" * 20

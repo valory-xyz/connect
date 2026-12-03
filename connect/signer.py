@@ -60,7 +60,7 @@ from connect.signer_errors import (
     send_failure,
 )
 from connect.switches import PRODUCTION, Switches
-from connect.texts import VALUE_REFUSED, GateRule
+from connect.texts import GateRule, VALUE_REFUSED
 
 logger = logging.getLogger("agent")
 

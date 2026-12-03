@@ -184,7 +184,12 @@ def test_an_nft_approval_is_checked() -> None:
     def nft_approval(spender: str) -> dict:
         return {
             "address": CONTRACT,
-            "topics": [intent.APPROVAL, log_topic(SAFE), log_topic(spender), "0x" + abi_word(9)],
+            "topics": [
+                intent.APPROVAL,
+                log_topic(SAFE),
+                log_topic(spender),
+                "0x" + abi_word(9),
+            ],
             "data": "0x",
         }
 
@@ -208,7 +213,12 @@ def test_a_malformed_batch_is_simulation_unavailable() -> None:
     """A TransferBatch whose arrays outrun its data cannot make the gate loop."""
     huge = {
         "address": TOKEN,
-        "topics": [intent.TRANSFER_BATCH, log_topic(SAFE), log_topic(SAFE), log_topic(EOA)],
+        "topics": [
+            intent.TRANSFER_BATCH,
+            log_topic(SAFE),
+            log_topic(SAFE),
+            log_topic(EOA),
+        ],
         "data": "0x" + abi_word(64) + abi_word(96) + hex(2**200)[2:].rjust(64, "0"),
     }
     with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
@@ -216,10 +226,14 @@ def test_a_malformed_batch_is_simulation_unavailable() -> None:
     # equal counts, so only the bounds checks stand between the gate and a loop
     one_word = dict(huge, data="0x" + abi_word(64) + abi_word(64) + abi_word(2**200))
     # the ids fit; only the amounts array runs past the data
-    short = "0x" + abi_word(64) + abi_word(160) + abi_word(2) + abi_word(1) + abi_word(2)
+    short = (
+        "0x" + abi_word(64) + abi_word(160) + abi_word(2) + abi_word(1) + abi_word(2)
+    )
     amounts_overrun = dict(huge, data=short + abi_word(2) + abi_word(5))
     # the amounts fit; only the ids array runs past the data
-    ids_at_end = "0x" + abi_word(160) + abi_word(64) + abi_word(2) + abi_word(5) + abi_word(6)
+    ids_at_end = (
+        "0x" + abi_word(160) + abi_word(64) + abi_word(2) + abi_word(5) + abi_word(6)
+    )
     ids_overrun = dict(huge, data=ids_at_end + abi_word(2) + abi_word(1))
     for malformed in (one_word, amounts_overrun, ids_overrun):
         with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
@@ -268,22 +282,42 @@ def test_weth_and_nft_moves_and_approvals() -> None:
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, log_topic(SAFE), log_topic(EOA), "0x" + abi_word(42)],
+            "topics": [
+                intent.TRANSFER,
+                log_topic(SAFE),
+                log_topic(EOA),
+                "0x" + abi_word(42),
+            ],
             "data": "0x",
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, log_topic(EOA), log_topic(SAFE), "0x" + abi_word(43)],
+            "topics": [
+                intent.TRANSFER,
+                log_topic(EOA),
+                log_topic(SAFE),
+                "0x" + abi_word(43),
+            ],
             "data": "0x",
         },
         {
             "address": TOKEN,
-            "topics": [intent.TRANSFER_SINGLE, log_topic(SAFE), log_topic(SAFE), log_topic(EOA)],
+            "topics": [
+                intent.TRANSFER_SINGLE,
+                log_topic(SAFE),
+                log_topic(SAFE),
+                log_topic(EOA),
+            ],
             "data": "0x" + abi_word(1) + abi_word(3),
         },
         {
             "address": TOKEN,
-            "topics": [intent.TRANSFER_BATCH, log_topic(SAFE), log_topic(EOA), log_topic(SAFE)],
+            "topics": [
+                intent.TRANSFER_BATCH,
+                log_topic(SAFE),
+                log_topic(EOA),
+                log_topic(SAFE),
+            ],
             "data": batch_data,
         },
         approval_log(TOKEN, SAFE, SPENDER, 0),
@@ -325,12 +359,42 @@ def _wrap_log(kind: str, holder: str, amount: int) -> dict:
 @pytest.mark.parametrize(
     ("logs", "delta"),
     [
-        ([transfer_log(ZERO, SAFE, 9, address=TOKEN), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([_wrap_log(intent.DEPOSIT, SAFE, 9), transfer_log(ZERO, SAFE, 9, address=TOKEN)], "9"),
-        ([transfer_log(SAFE, ZERO, 4, address=TOKEN), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        (
+            [
+                transfer_log(ZERO, SAFE, 9, address=TOKEN),
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+            ],
+            "9",
+        ),
+        (
+            [
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+                transfer_log(ZERO, SAFE, 9, address=TOKEN),
+            ],
+            "9",
+        ),
+        (
+            [
+                transfer_log(SAFE, ZERO, 4, address=TOKEN),
+                _wrap_log(intent.WITHDRAWAL, SAFE, 4),
+            ],
+            "-4",
+        ),
         # a mint to, or a burn from, another address says nothing of the safe's
-        ([transfer_log(ZERO, EOA, 9, address=TOKEN), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([transfer_log(EOA, ZERO, 4, address=TOKEN), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        (
+            [
+                transfer_log(ZERO, EOA, 9, address=TOKEN),
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+            ],
+            "9",
+        ),
+        (
+            [
+                transfer_log(EOA, ZERO, 4, address=TOKEN),
+                _wrap_log(intent.WITHDRAWAL, SAFE, 4),
+            ],
+            "-4",
+        ),
     ],
 )
 def test_a_wrap_logging_transfer_and_deposit_counts_once(
@@ -933,7 +997,11 @@ def _prepaid_rpc(
 
     def answer(read: dict, when: int) -> dict:
         balance = balances[read["to"]][when]
-        return {"status": read_status, "returnData": "0x" + abi_word(balance), "logs": []}
+        return {
+            "status": read_status,
+            "returnData": "0x" + abi_word(balance),
+            "logs": [],
+        }
 
     def rpc(method: str, params: list) -> t.Any:
         if method == "eth_call":

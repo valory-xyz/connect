@@ -59,6 +59,7 @@ PUBLISHED_DESCRIPTIONS = {
 }
 SAFE = "0x" + "22" * 20  # the test chain's service safe
 
+
 @pytest.fixture
 def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
     """Return the MCP server as Pearl builds it."""
@@ -106,7 +107,9 @@ def _rpc(client: TestClient, method: str, params: dict) -> dict:
 
 def _tool_error(client: TestClient, name: str, arguments: dict) -> str:
     """Call a tool over the transport and return the error text the client reads."""
-    return tool_error(_rpc(client, "tools/call", {"name": name, "arguments": arguments}))
+    return tool_error(
+        _rpc(client, "tools/call", {"name": name, "arguments": arguments})
+    )
 
 
 def test_a_guardrail_refusal_reads_as_its_constant_through_the_transport(
@@ -387,7 +390,9 @@ async def test_a_to_that_target_overrides_is_logged_as_ignored(
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "AA" * 20})
         assert "ignored" not in caplog.text
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "bb" * 20})
-    assert "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
+    assert (
+        "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
+    )
     assert all(bytes.fromhex(RECIPIENT[2:]) in raw for raw in fake_w3.eth.sent)
     assert len(fake_w3.eth.sent) == 2
 
@@ -661,7 +666,9 @@ async def test_operation_is_accepted_but_not_published(
 ) -> None:
     """The reference reads `operation` without publishing it."""
     (tool,) = [
-        each for each in await make_mcp(switches).list_tools() if each.name == "safe_transaction"
+        each
+        for each in await make_mcp(switches).list_tools()
+        if each.name == "safe_transaction"
     ]
     assert "operation" not in tool.inputSchema["properties"]
 
@@ -927,7 +934,9 @@ async def test_a_refusal_cuts_each_caller_key_and_counts_past_the_limit(
     problems = str(refused.value).split("; ")
     assert len(problems) == texts.PROBLEM_LIMIT + 1
     assert problems[0].startswith(
-        "invalid request: ValidationError: intent.spend." + keys[0][: texts.ECHO_LIMIT] + ": "
+        "invalid request: ValidationError: intent.spend."
+        + keys[0][: texts.ECHO_LIMIT]
+        + ": "
     )
     assert problems[-1] == "and 2 more"
 

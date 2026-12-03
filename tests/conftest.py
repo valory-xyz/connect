@@ -507,7 +507,12 @@ def position_out_log(holder: str, contract: str, to: str, amount: int = 1) -> di
     """Return an ERC-1155 TransferSingle moving `amount` of id 7 from `holder` to `to`."""
     return {
         "address": contract,
-        "topics": [TRANSFER_SINGLE, log_topic(holder), log_topic(holder), log_topic(to)],
+        "topics": [
+            TRANSFER_SINGLE,
+            log_topic(holder),
+            log_topic(holder),
+            log_topic(to),
+        ],
         "data": "0x" + abi_word(7) + abi_word(amount),
     }
 
