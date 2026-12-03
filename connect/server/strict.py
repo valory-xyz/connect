@@ -114,8 +114,7 @@ def _check_known(
             if on_refusal is not None:
                 on_refusal(message)
             # typed, so the HTTP audit finds its own refusals by type, not text
-            # the caller's names are the context's, not the template's; pydantic
-            # fills the context in order, so `message` goes last
+            # message last: pydantic fills the context in order, so "{audited}" stays
             raise PydanticCustomError(
                 UNKNOWN_PARAMETER_RULE,
                 "{message}",

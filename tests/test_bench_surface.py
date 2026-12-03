@@ -400,27 +400,50 @@ async def test_a_to_that_target_overrides_is_logged_as_ignored(
     assert len(fake_w3.eth.sent) == 4
 
 
-@pytest.mark.parametrize(
-    ("switches", "refusal"),
-    [(TEST_INTERFACE, None), (PRODUCTION, "unknown parameter 'intent'")],
-)
-async def test_an_intent_on_a_tool_without_one_is_never_read_for_its_amounts(
-    make_mcp: t.Callable[..., FastMCP], switches: Switches, refusal: str | None
+async def test_the_test_interface_ignores_an_intent_a_tool_does_not_take(
+    make_mcp: t.Callable[..., FastMCP], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Preflight takes no intent: ignored with S2 off, unknown with it on, never inexact."""
-    call = make_mcp(switches).call_tool(
-        "preflight_transaction",
-        {
-            "chain": "testchain",
-            "target": RECIPIENT,
-            "intent": {"spend": {"native": 1.5}},
-        },
+    """Preflight takes no intent: its amounts are ignored and logged, never inexact."""
+    reached: list[dict] = []
+
+    async def record(**kwargs: t.Any) -> dict:
+        reached.append(kwargs)
+        return {}
+
+    mcp = make_mcp(TEST_INTERFACE)
+    tool = mcp._tool_manager.get_tool(  # pylint: disable=protected-access
+        "preflight_transaction"
     )
-    if refusal is None:
-        await call
-        return
-    with pytest.raises(ToolError, match=refusal):
-        await call
+    tool.fn = record
+    with caplog.at_level("WARNING", logger="agent"):
+        await mcp.call_tool(
+            "preflight_transaction",
+            {
+                "chain": "testchain",
+                "target": RECIPIENT,
+                "intent": {"spend": {"native": 1.5}},
+            },
+        )
+    assert len(reached) == 1
+    assert "ignored ['intent'] on preflight_transaction" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("tool", "amounts", "name"),
+    [
+        ("preflight_transaction", {"intent": {"spend": {"native": 1.5}}}, "intent"),
+        ("chain_call", {"value": 2**60}, "value"),
+    ],
+)
+async def test_pearl_names_an_amount_a_tool_does_not_take_as_unknown(
+    mcp: FastMCP, tool: str, amounts: dict, name: str
+) -> None:
+    """With strict_parameters on, the argument is unknown by name, never inexact."""
+    arguments = {"chain": "testchain", "target": RECIPIENT, "to": RECIPIENT}
+    if tool == "chain_call":
+        arguments = {"chain": "testchain", "to": RECIPIENT, "data": "0x"}
+    with pytest.raises(ToolError, match=f"unknown parameter '{name}'"):
+        await mcp.call_tool(tool, {**arguments, **amounts})
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:

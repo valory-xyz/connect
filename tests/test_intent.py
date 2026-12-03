@@ -920,7 +920,7 @@ def test_an_unread_intent_key_is_ignored_unless_strict() -> None:
 
 
 def test_an_ignored_intent_key_is_named_never_its_value() -> None:
-    """The names the gate logs: top-level and per approval, each cut to 60."""
+    """The names the gate logs: top-level and per approval, each cut to ECHO_LIMIT."""
     long_key = "k" * 100
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": "SECRET-2"}
     raw = {"recieve_min": {"native": "SECRET-1"}, long_key: 1, "approvals": [approval]}
@@ -931,7 +931,7 @@ def test_an_ignored_intent_key_is_named_never_its_value() -> None:
 
 
 def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """Unknown keys are the caller's: each cut to 60, past PROBLEM_LIMIT only counted."""
+    """Unknown keys are the caller's: each cut to ECHO_LIMIT, past PROBLEM_LIMIT only counted."""
     raw = {f"{i}" + "k" * 100: 1 for i in range(texts.PROBLEM_LIMIT + 2)}
     _, problems = intent.parse_intent(raw, strict_parameters=True)
     shown = ", ".join(repr(f"{i}" + "k" * 59) for i in range(texts.PROBLEM_LIMIT))
@@ -943,7 +943,7 @@ def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
 
 
 def test_a_strict_approval_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """An approval's unknown keys are cut to 60, past PROBLEM_LIMIT only counted."""
+    """An approval's unknown keys are cut to ECHO_LIMIT, past PROBLEM_LIMIT only counted."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1}
     approval |= {f"{i}" + "m" * 100: 2 for i in range(texts.PROBLEM_LIMIT + 2)}
     _, problems = intent.parse_intent({"approvals": [approval]}, strict_parameters=True)

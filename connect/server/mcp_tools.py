@@ -249,7 +249,7 @@ class ConnectMCP(FastMCP):
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
             check_exact_amounts(
-                parsed if "intent" in taken else {**parsed, "intent": None},
+                {k: v for k, v in parsed.items() if k in taken},
                 exact_json_ints=self._switches.exact_json_ints,
             )
             metadata.arg_model.model_validate(parsed)
