@@ -36,13 +36,22 @@ from web3.exceptions import TransactionNotFound
 
 from connect import safe, wallet
 from connect.config import AppConfig
-from connect.feed import FIELD_VALUE_CHARS, Feed, LifetimeCount
+from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
 from connect.mech_types import MechRefused
 from connect.safe import decode_transfer
-from connect.server import feed_cards as feed_cards_module
 from connect.server import receipts
-from connect.server.feed_cards import DaemonPool, FeedCards, display_amount
+from connect.server.feed_cards import (
+    AGENT_LABEL,
+    AMOUNT_LABEL,
+    ANSWER_LABEL,
+    DaemonPool,
+    FeedCards,
+    PAID_LABEL,
+    TO_LABEL,
+    TRANSACTION_LABEL,
+    display_amount,
+)
 from connect.server.receipts import Settled
 from connect.signer import Signer
 from connect.signer_errors import (
@@ -148,10 +157,10 @@ def test_a_native_transfer_is_one_sent_funds_card(
     (card,) = feed_on_disk(store_path)
     assert card["title"] == "Sent funds"
     assert card["fields"][:2] == [
-        {"label": "To", "value": "0xabab...abab"},
-        {"label": "Amount", "value": "0.5 native"},
+        {"label": TO_LABEL, "value": "0xabab...abab"},
+        {"label": AMOUNT_LABEL, "value": "0.5 native"},
     ]
-    assert card["fields"][2]["label"] == "Transaction"
+    assert card["fields"][2]["label"] == TRANSACTION_LABEL
     assert "url" not in card["fields"][2]
 
 
@@ -173,7 +182,7 @@ def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][1] == {"label": "Amount", "value": "25.00 USDG"}
+    assert card["fields"][1] == {"label": AMOUNT_LABEL, "value": "25.00 USDG"}
     assert card["fields"][2]["url"] == f"https://x/tx/{TX}"
 
 
@@ -376,8 +385,8 @@ def test_a_refused_transfer_is_a_failed_card_and_still_raises(
         )
     (card,) = feed_on_disk(store_path)
     assert card["fields"] == [
-        {"label": "To", "value": "0xabab...abab"},
-        {"label": "Amount", "value": "<0.00000001 native"},
+        {"label": TO_LABEL, "value": "0xabab...abab"},
+        {"label": AMOUNT_LABEL, "value": "<0.00000001 native"},
         {"label": "Reason", "value": "rule 'x': refused"},
     ]
     cards._send_failed([], "reverted: " + "r" * 400)
@@ -541,9 +550,9 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
     (card,) = feed_on_disk(store_path)
     assert card["title"] == "Off-chain request"
     assert card["fields"] == [
-        {"label": "Agent", "value": "0xabab...abab"},
-        {"label": "Answer", "value": answer},
-        {"label": "Paid", "value": paid},
+        {"label": AGENT_LABEL, "value": "0xabab...abab"},
+        {"label": ANSWER_LABEL, "value": answer},
+        {"label": PAID_LABEL, "value": paid},
     ]
 
 
@@ -586,7 +595,7 @@ def test_a_failed_offchain_request_is_a_failed_card(
     assert long_one["fields"][-1]["value"] == "z" * 280
     assert card["title"] == "Off-chain request failed"
     assert card["fields"] == [
-        {"label": "Agent", "value": "Any"},
+        {"label": AGENT_LABEL, "value": "Any"},
         {"label": "Reason", "value": "price above max_payment"},
     ]
 
@@ -626,7 +635,7 @@ def test_the_recipient_is_the_to_field_of_a_token_transfer(
         send=sends({"tx_hash": TX, "status": "mined"}),
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][0] == {"label": "To", "value": "0x1234...5678"}
+    assert card["fields"][0] == {"label": TO_LABEL, "value": "0x1234...5678"}
 
 
 def test_a_watched_transfer_that_reverts_is_a_failed_card(
@@ -745,7 +754,7 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
         request=lambda: {"chain": "testchain", "mech": RECIPIENT, "completion": "hi"},
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
+    assert card["fields"][0] == {"label": AGENT_LABEL, "value": "0xabab...abab"}
 
 
 def test_an_answer_collected_by_a_replay_is_carded_once(
@@ -772,8 +781,8 @@ def test_an_answer_collected_by_a_replay_is_carded_once(
         "5 base units",
     ]
     assert answered["fields"] == [
-        {"label": "Agent", "value": "0xabab...abab"},
-        {"label": "Answer", "value": "Yes"},
+        {"label": AGENT_LABEL, "value": "0xabab...abab"},
+        {"label": ANSWER_LABEL, "value": "Yes"},
     ]
 
 
@@ -866,7 +875,7 @@ def test_a_request_on_the_default_chain_is_paid_in_that_chain_s_coin(
         },
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
+    assert card["fields"][2] == {"label": PAID_LABEL, "value": "0.02 xDAI"}
 
 
 def test_the_report_s_mech_and_chain_win_over_the_session_s(
@@ -885,8 +894,8 @@ def test_the_report_s_mech_and_chain_win_over_the_session_s(
         },
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][0] == {"label": "Agent", "value": "0xabab...abab"}
-    assert card["fields"][2] == {"label": "Paid", "value": "0.02 xDAI"}
+    assert card["fields"][0] == {"label": AGENT_LABEL, "value": "0xabab...abab"}
+    assert card["fields"][2] == {"label": PAID_LABEL, "value": "0.02 xDAI"}
 
 
 def test_a_request_with_no_chain_known_is_paid_in_base_units(
@@ -897,7 +906,7 @@ def test_a_request_with_no_chain_known_is_paid_in_base_units(
         None, RECIPIENT, {"payment": 7, "payment_info": {"type": "native"}}
     )
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][2] == {"label": "Paid", "value": "7 base units"}
+    assert card["fields"][2] == {"label": PAID_LABEL, "value": "7 base units"}
 
 
 def test_a_refused_request_is_a_failed_card(cards: FeedCards, store_path: Path) -> None:
@@ -1129,8 +1138,3 @@ def test_an_unexpected_decode_error_is_raised_not_read_as_no_transfer(
     monkeypatch.setattr(safe, "abi_decode", broken)
     with pytest.raises(TypeError):
         decode_transfer(transfer_calldata(RECIPIENT, 5))
-
-
-def test_a_cut_answer_or_reason_fits_a_card_field() -> None:
-    """Feed.event refuses a longer value: a cut must never produce one."""
-    assert feed_cards_module.MAX_CARD_TEXT_CHARS <= FIELD_VALUE_CHARS

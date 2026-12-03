@@ -56,6 +56,13 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
+# the server's own card labels
+TO_LABEL = "To"
+AMOUNT_LABEL = "Amount"
+TRANSACTION_LABEL = "Transaction"
+ANSWER_LABEL = "Answer"
+PAID_LABEL = "Paid"
+AGENT_LABEL = "Agent"
 # an answer or a reason is cut to this: always within the field limit
 MAX_CARD_TEXT_CHARS = FIELD_VALUE_CHARS - 20
 # a token's own symbol() is any string its contract returns
@@ -184,8 +191,8 @@ class FeedCards:
             else self._token_amount(chain, transfer.token, transfer.amount)
         )
         return [
-            {"label": "To", "value": short_address(transfer.recipient)},
-            {"label": "Amount", "value": amount},
+            {"label": TO_LABEL, "value": short_address(transfer.recipient)},
+            {"label": AMOUNT_LABEL, "value": amount},
         ]
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
@@ -298,7 +305,10 @@ class FeedCards:
     def _settled(
         self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool
     ) -> None:
-        link: FeedEventField = {"label": "Transaction", "value": short_address(tx_hash)}
+        link: FeedEventField = {
+            "label": TRANSACTION_LABEL,
+            "value": short_address(tx_hash),
+        }
         url = explorer_tx_url(chain, tx_hash)
         if url is not None:
             link["url"] = url
@@ -347,13 +357,13 @@ class FeedCards:
         key = mech_key(ids[0], answered=answer != NO_ANSWER) if ids else None
         fields: list[FeedEventField] = [
             _agent(mech),
-            {"label": "Answer", "value": answer},
+            {"label": ANSWER_LABEL, "value": answer},
         ]
         if report.get("replayed"):
             if answer != NO_ANSWER and key is not None:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
-        fields.append({"label": "Paid", "value": self._paid(chain, report)})
+        fields.append({"label": PAID_LABEL, "value": self._paid(chain, report)})
         self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
     def _paid(self, chain: str | None, report: t.Mapping[str, t.Any]) -> str:
@@ -379,7 +389,7 @@ class FeedCards:
 
 def _agent(mech: str | None) -> FeedEventField:
     """Name the mech, or "Any" when neither the session nor the report named one."""
-    return {"label": "Agent", "value": short_address(mech) if mech else "Any"}
+    return {"label": AGENT_LABEL, "value": short_address(mech) if mech else "Any"}
 
 
 def _answer(report: t.Mapping[str, t.Any]) -> str:
