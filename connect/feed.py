@@ -342,7 +342,7 @@ class Feed:
             return int(time.time())
 
     def _read_keys(self) -> int:
-        """Remember card keys, add back uncounted cards; return the highest id used (>= `through`)."""
+        """Remember card keys, re-add uncounted cards; return the highest id (>= `through`)."""
         last = 0
         self._seen.clear()
         through = self._count.through
