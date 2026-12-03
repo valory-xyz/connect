@@ -1126,12 +1126,12 @@ def _gamma_market(params: dict, what: str) -> dict:
     """Return the market Gamma answers `params` with, or {} with a stderr warning."""
     try:
         markets = http_get_json(f"{GAMMA_API}/markets", params=params)
-        market = markets[0] if isinstance(markets, list) and markets else {}
-        if not market:
-            print(f"warning: Gamma knows no market {what}", file=sys.stderr)
     except (requests.RequestException, ValueError) as e:
         print(f"warning: no market for {what} on Gamma ({e})", file=sys.stderr)
-        market = {}
+        return {}
+    market = markets[0] if isinstance(markets, list) and markets else {}
+    if not market:
+        print(f"warning: Gamma knows no market {what}", file=sys.stderr)
     return market if isinstance(market, dict) else {}
 
 
