@@ -243,6 +243,43 @@ async def test_preflight_takes_to_as_its_target(mcp: FastMCP) -> None:
     assert json.loads(content[0].text) == {"permitted": True}  # type: ignore[index]
 
 
+async def _preflight(mcp: FastMCP, **arguments: t.Any) -> dict:
+    """Return a preflight's answer for a call to the safe itself."""
+    content = await mcp.call_tool(
+        "preflight_transaction", {"chain": "testchain", "target": SAFE, **arguments}
+    )
+    return json.loads(content[0].text)  # type: ignore[index]
+
+
+async def test_in_the_test_interface_via_safe_false_answers_about_the_safe(
+    make_mcp: t.Callable[..., FastMCP],
+) -> None:
+    """With `eoa_preflight` off, `via_safe: false` answers as with no `via_safe`."""
+    mcp = make_mcp(TEST_INTERFACE)
+    answer = await _preflight(mcp)
+    assert answer == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
+    assert await _preflight(mcp, via_safe=False) == answer
+
+
+async def test_in_pearl_via_safe_false_answers_about_the_eoa_s_send(
+    mcp: FastMCP,
+) -> None:
+    """With `eoa_preflight` on, the EOA may send to the safe its own call may not."""
+    assert await _preflight(mcp) == {
+        "permitted": False,
+        "rule": texts.GUARD_NO_SELF_CALL,
+    }
+    assert await _preflight(mcp, via_safe=False) == {"permitted": True}
+
+
+async def test_eoa_preflight_alone_decides_what_via_safe_asks(
+    make_mcp: t.Callable[..., FastMCP],
+) -> None:
+    """Off on an otherwise Pearl set, `via_safe: false` still answers about the safe."""
+    mcp = make_mcp(Switches(eoa_preflight=False))
+    assert await _preflight(mcp, via_safe=False) == await _preflight(mcp)
+
+
 def test_target_wins_over_to_and_other_tools_are_left_alone() -> None:
     """The alias fills `target` only when absent, and only on the safe-call tools."""
     other = "0x" + "bb" * 20
@@ -264,12 +301,14 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         rich_intent_schema=False,
         rest_signing_routes=False,
         agent_topup_at_boot=False,
+        eoa_preflight=False,
     )
     assert PRODUCTION.no_intent_policy == "strict"
     assert PRODUCTION.extra_tool_parameters
     assert PRODUCTION.rich_intent_schema
     assert PRODUCTION.rest_signing_routes
     assert PRODUCTION.agent_topup_at_boot
+    assert PRODUCTION.eoa_preflight
 
 
 async def test_request_context_warns_that_it_may_be_published(mcp: FastMCP) -> None:

@@ -52,6 +52,9 @@ class Switches:
     rest_signing_routes: bool = True
     # the native top-up from the safe to the agent EOA at startup
     agent_topup_at_boot: bool = True
+    # preflight_transaction's `via_safe: false` asks about the EOA's send;
+    # off, it is ignored and every preflight answers about the safe's call
+    eoa_preflight: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -76,4 +79,5 @@ TEST_INTERFACE = Switches(
     rich_intent_schema=False,
     rest_signing_routes=False,
     agent_topup_at_boot=False,
+    eoa_preflight=False,
 )

@@ -403,6 +403,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         ctx: Context | None = None,
     ) -> dict:
         """Answer whether the token and the guardrail permit a call; nothing is simulated."""
+        via_safe = via_safe or not signer.switches.eoa_preflight
         refused = _token_refusal(
             grants,
             ctx,

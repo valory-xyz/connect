@@ -543,7 +543,10 @@ not checked; only calldata that is not strictly hex is refused first, as the
 gate's `bad-calldata`. So `permitted` does not mean the call will succeed
 on-chain or pass the gate (`simulate_transaction` answers that). The token
 check before it is the scoped-token feature's, which keeps its production
-position until that feature gets its switch. Nothing is signed or
+position until that feature gets its switch. `via_safe: false` asks about the
+agent EOA's send instead, with the `eoa_preflight` switch on (Pearl); with it
+off, as in the reference, `via_safe` is ignored and the answer is about the
+safe's call. Nothing is signed or
 broadcast, and no single-use allowance is spent — the reasoning for that is at
 the top of `connect/guard.py`.
 
@@ -1186,8 +1189,11 @@ Connect. Two public modules carry that contract:
   `mech_result`, `legacy_on_chain` and `request_context` on `mech_request`;
   off, they are neither listed nor read, and one sent anyway is logged), `rich_intent_schema` (on in Pearl:
   `intent` listed as its typed definitions; off, a bare object),
-  `rest_signing_routes` (`POST /sign-and-send`; on in Pearl) and
-  `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl).
+  `rest_signing_routes` (`POST /sign-and-send`; on in Pearl),
+  `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl) and
+  `eoa_preflight` (on in Pearl: `preflight_transaction`'s `via_safe: false`
+  asks about the agent EOA's send; off, it is ignored and the answer is about
+  the safe's call).
 
 The tool listing presents every argument as the reference does, in both
 positions: a bare type, with no title, default or nullable union; `value` and
