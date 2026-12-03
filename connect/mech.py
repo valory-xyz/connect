@@ -56,6 +56,7 @@ from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
 from connect.activity import ActivityLog, MECH_REQUEST_KIND
+from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
 from connect.idempotency import InFlightError, LedgerEntry, RequestLedger
@@ -201,10 +202,9 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         with self._services_lock:
             service = self._services.get(chain)
             if service is None:
-                # rpc_url, not the process-global MECHX_CHAIN_RPC: each chain's
-                # service talks to its own RPC, whatever the others do
+                # rpc_url, not the process-global MECHX_CHAIN_RPC: one RPC per chain
                 service = MarketplaceService(
-                    chain_config=chain,
+                    chain_config=mech_client_chain(chain),
                     agent_mode=True,
                     safe_address=safe,
                     ethereum_client=EthereumClient(URI(chain_config.rpc_url)),
@@ -278,7 +278,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         limit = max(1, min(limit, MAX_MECH_PAGE_SIZE))
         offset = max(0, offset)
         try:
-            mechs = query_mm_mechs_info(chain) or []
+            mechs = query_mm_mechs_info(mech_client_chain(chain)) or []
             # inside the try: a malformed subgraph entry must surface as the
             # structured MechError this method promises, not a raw KeyError
             page = [

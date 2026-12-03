@@ -86,7 +86,7 @@ from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
-from connect.chains import MECH_MARKETPLACES
+from connect.chains import MECH_MARKETPLACES, SUPPORTED_CHAINS
 from connect.config import (
     AppConfig,
     ChainConfig,
@@ -809,6 +809,9 @@ class TestDefaults:
         assert "0xce11e14225575945b8e6dc0d4f2dd4c570f79d9f" not in whitelist["gnosis"]
         assert set(whitelist) >= {"gnosis", "base", "polygon", "optimism"}
         assert all(len(addresses) == 1 for addresses in whitelist.values())
+        # keyed by Connect's chain names, which the guard looks up
+        assert set(whitelist) <= set(SUPPORTED_CHAINS)
+        assert set(whitelist["arbitrum_one"]) == MECH_MARKETPLACES["arbitrum_one"]
 
     def test_extra_default_whitelist_merged(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2636,6 +2639,50 @@ class TestMech:
         monkeypatch.setattr(se, "EthereumClient", lambda uri: object())
         monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
         return fake
+
+    def test_the_service_names_its_chain_as_mech_client_does(
+        self,
+        mech_service: MechService,
+        app_config: AppConfig,
+        patched_mech: FakeMarketplaceService,
+    ) -> None:
+        """Connect's arbitrum_one reaches mech-client as its arbitrum."""
+        app_config.chains["arbitrum_one"] = ChainConfig(
+            rpc_url="http://127.0.0.1:9", safe_address=SAFE
+        )
+        mech_service._service("arbitrum_one")  # pylint: disable=protected-access
+        assert patched_mech.chain_config == "arbitrum"
+
+    def test_the_listing_and_the_prepaid_balance_read_name_arbitrum_as_mech_client_does(
+        self, mech_service: MechService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The mech listing and the prepaid deposit's balance read find Arbitrum."""
+        listed: list[str] = []
+
+        def query(chain: str) -> list:
+            listed.append(chain)
+            return []
+
+        monkeypatch.setattr(mech_module, "query_mm_mechs_info", query)
+        mech_service._list_mechs(  # pylint: disable=protected-access
+            "arbitrum_one", limit=1, offset=0
+        )
+        assert listed == ["arbitrum"]
+        read: list[str] = []
+
+        def balance(_api: object, asset: str, _safe: str, _chain: str) -> tuple:
+            read.append(asset.lower())
+            return 0, None
+
+        monkeypatch.setattr(allowances_module, "asset_balance", balance)
+        deposits = t.cast(t.Any, SimpleNamespace(ledger_api=SimpleNamespace(api=None)))
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        allowances._spendable(  # pylint: disable=protected-access
+            deposits, "arbitrum_one", PaymentType.USDC_TOKEN, SAFE
+        )
+        usdc = settings_module.prepaid_balance_trackers("arbitrum_one").values()
+        assert read
+        assert read[0] in usdc
 
     def test_request_reports_whose_terms_apply(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
@@ -10820,6 +10867,11 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
             "celo",
             "0x8F73F6325279c02db659012304D3f30256A2DE1f",
             "0x17d96ba4532fe91809326092fE4D5606A7B7a0d8",
+        ),
+        (
+            "ethereum",
+            "0xE6Cd08295a2a99d63C983619a074BE80217C1429",
+            "0x3d6494CE09a9f40c0B5a92BdBD7c7A9b0e3912b1",
         ),
     ],
 )

@@ -54,7 +54,7 @@ from eth_account.signers.local import LocalAccount
 from web3 import Web3
 
 from connect.activity import ActivityLog
-from connect.chains import MECH_CLIENT_CHAIN_NAMES
+from connect.chains import SUPPORTED_CHAINS, mech_client_chain
 from connect.launch_errors import HarnessUnusable
 from connect.safe import ZERO_ADDRESS
 
@@ -134,6 +134,7 @@ CHAT_MECHS: dict[str, ChatMechDefault] = {
         "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6", 200_000
     ),
     "celo": ChatMechDefault("0x8F73F6325279c02db659012304D3f30256A2DE1f", 200_000),
+    "ethereum": ChatMechDefault("0xE6Cd08295a2a99d63C983619a074BE80217C1429", 200_000),
 }
 # chain -> OCB's chat mech; a chain missing here leaves "OCB CLI" unavailable
 # on it rather than unable to think
@@ -330,12 +331,13 @@ def _mech_system_addresses() -> dict[str, list[str]]:
     # pylint: disable=import-outside-toplevel
     try:
         from mech_client.infrastructure.config.constants import MECH_CONFIGS
-        from mech_client.utils.constants import CHAIN_NAME_TO_ID
 
         mechs = json.loads(Path(MECH_CONFIGS).read_text(encoding="utf-8"))
         result: dict[str, list[str]] = {}
-        for chain in CHAIN_NAME_TO_ID:
-            marketplace = mechs.get(chain, {}).get("mech_marketplace_contract", "")
+        # keyed by Connect's chain names: the guard looks the whitelist up by them
+        for chain in SUPPORTED_CHAINS:
+            entry = mechs.get(mech_client_chain(chain), {})
+            marketplace = entry.get("mech_marketplace_contract", "")
             if marketplace and marketplace.lower() != ZERO_ADDRESS:
                 result[chain] = [marketplace.lower()]
         return result
@@ -364,7 +366,7 @@ def prepaid_balance_trackers(chain: str) -> dict[str, str]:
     from mech_client.infrastructure.config import PaymentType
     from mech_client.infrastructure.config.loader import get_chain_id, ledger_chain_id
 
-    name = MECH_CLIENT_CHAIN_NAMES.get(chain.lower(), chain.lower())
+    name = mech_client_chain(chain)
     try:
         get_chain_id(name)
     except ValueError:  # a chain mech-client does not know

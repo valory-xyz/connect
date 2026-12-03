@@ -184,6 +184,7 @@ def test_the_deployed_chat_mechs_ship() -> None:
         "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
         "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
         "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+        "ethereum": "0xE6Cd08295a2a99d63C983619a074BE80217C1429",
     }
     for mech in settings_module.OCB_CHAT_MECHS.values():
         assert Web3.is_checksum_address(mech)
@@ -210,6 +211,7 @@ def test_every_chat_mech_carries_a_per_message_cap() -> None:
         "optimism": 10 * 20_000,
         "arbitrum_one": 10 * 20_000,
         "celo": 10 * 20_000,
+        "ethereum": 10 * 20_000,
     }
 
 

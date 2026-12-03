@@ -23,11 +23,16 @@ import threading
 import typing as t
 
 from eth_account.signers.local import LocalAccount
+from mech_client.infrastructure.config.loader import get_mech_config
+from mech_client.infrastructure.config.payment_config import PaymentType
 from web3 import Web3
 
 from connect import chains, wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig, ChainConfig
+from connect.mech_allowances import deposit_tracker
+from connect.mech_budget import payment_report
+from connect.settings import prepaid_balance_trackers
 from connect.signer import Signer, _ChainState
 
 from tests.conftest import FakeW3
@@ -93,3 +98,24 @@ def test_every_supported_chain_links_its_explorer() -> None:
     assert set(chains.EXPLORERS) == set(chains.SUPPORTED_CHAINS)
     assert chains.explorer_tx_url("Celo", "0xabc") == "https://celoscan.io/tx/0xabc"
     assert chains.explorer_tx_url("unknown", "0xabc") is None
+
+
+def test_every_marketplace_chain_loads_mech_client_s_config() -> None:
+    """An untranslated name raises KeyError here, as it did on Arbitrum."""
+    for chain, info in chains.SUPPORTED_CHAINS.items():
+        if info["marketplace"]:
+            assert get_mech_config(chains.mech_client_chain(chain), agent_mode=True)
+    assert chains.mech_client_chain("Arbitrum_One") == "arbitrum"
+    assert chains.mech_client_chain("gnosis") == "gnosis"
+
+
+def test_arbitrum_is_found_in_mech_client_s_payment_tables() -> None:
+    """Untranslated, each read below finds nothing on Arbitrum, and says so silently."""
+    trackers = prepaid_balance_trackers("arbitrum_one")
+    assert trackers
+    tracker, is_token = deposit_tracker("arbitrum_one", PaymentType.NATIVE.value)
+    assert tracker in trackers
+    assert not is_token
+    usdc = payment_report(PaymentType.USDC_TOKEN, "arbitrum_one")["payment_token"]
+    assert usdc is not None
+    assert usdc.lower() in trackers.values()

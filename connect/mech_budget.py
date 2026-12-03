@@ -30,6 +30,7 @@ from mech_client.services.marketplace_service import (
     UINT256_MAX,
 )
 
+from connect.chains import mech_client_chain
 from connect.mech_types import MechError, MechNotSent, PricedMech, merge_outcomes, said
 
 # The agent's per-request spending budget, not a guardrail: the caller picks
@@ -60,7 +61,7 @@ def _payment_token(payment_type: PaymentType, chain: str) -> str | None:
     if not payment_type.is_token():
         return "native"
     try:
-        return payment_token(payment_type, chain)
+        return payment_token(payment_type, mech_client_chain(chain))
     except ValueError:
         return None
 

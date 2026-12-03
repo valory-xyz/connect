@@ -37,6 +37,12 @@ from connect.safe import ZERO_ADDRESS
 MECH_CLIENT_CHAIN_NAMES = {"arbitrum_one": "arbitrum"}
 
 
+def mech_client_chain(chain: str) -> str:
+    """Return the name mech-client gives Connect's `chain`, in any case."""
+    chain = chain.lower()
+    return MECH_CLIENT_CHAIN_NAMES.get(chain, chain)
+
+
 class ChainInfo(t.TypedDict):
     """What one supported chain offers a session."""
 
@@ -114,8 +120,9 @@ def _marketplaces() -> dict[str, str]:
 
 def _has_marketplace(chain: str, marketplaces: t.Mapping[str, str]) -> bool:
     """Whether mech-client knows a non-zero marketplace contract on `chain`."""
-    name = MECH_CLIENT_CHAIN_NAMES.get(chain, chain)
-    return marketplaces.get(name, ZERO_ADDRESS).lower() != ZERO_ADDRESS
+    return (
+        marketplaces.get(mech_client_chain(chain), ZERO_ADDRESS).lower() != ZERO_ADDRESS
+    )
 
 
 def supported_chains() -> dict[str, ChainInfo]:

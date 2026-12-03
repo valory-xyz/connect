@@ -36,6 +36,7 @@ from mech_client.services.marketplace_service import (
 from web3 import Web3
 
 from connect.activity import ActivityLog
+from connect.chains import mech_client_chain
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.guard import Guard
 from connect.mech_types import (
@@ -131,7 +132,7 @@ def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
     """
     kind = PaymentType(payment_type)
     try:
-        tracker = balance_tracker(chain, kind)
+        tracker = balance_tracker(mech_client_chain(chain), kind)
     except ValueError as e:
         logger.warning("could not resolve the mech balance tracker: %s", e)
         return None, False
@@ -571,7 +572,9 @@ class MechAllowances:
         is), so prepaying mech calls cannot drain what every other action
         spends.
         """
-        token = payment_token(kind, chain) if kind.is_token() else None
+        token = (
+            payment_token(kind, mech_client_chain(chain)) if kind.is_token() else None
+        )
         asset = NATIVE_ASSET if token is None else token
         balance, _ = asset_balance(deposits.ledger_api.api, asset, safe, chain)
         rules = self._config.fund_requirements.get(chain, {}).get("safe", {})
