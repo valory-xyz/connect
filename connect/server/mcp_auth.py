@@ -101,15 +101,15 @@ class AuthMiddleware:
         if not origin_is_local(headers.get("origin")):
             # audited, never brake-counted — see RequireAuth for the rationale
             self._activity.record("auth_failed", path=path, reason="cross-origin")
-            await _reject(send, 403, "cross-origin requests are not allowed")
+            await _send_json(send, 403, {"error": "cross-origin requests are not allowed"})
             return
         if self._limiter.blocked():
-            await _reject(send, 429, RATE_LIMIT_MESSAGE)
+            await _send_json(send, 429, {"error": RATE_LIMIT_MESSAGE})
             return
         token = self._grants.lookup(headers.get("authorization"))
         if token is None:
             self._fail(path, "bad token")
-            await _reject(send, 401, "invalid or missing bearer token")
+            await _send_json(send, 401, {"error": "invalid or missing bearer token"})
             return
         body = await _read_body(receive)
         replays: set[tuple[str, str]] = set()
@@ -137,10 +137,8 @@ class AuthMiddleware:
             return refused
         if not isinstance(call, dict) or call.get("method") != "tools/call":
             return None
-        params = call.get("params")
-        params = params if isinstance(params, dict) else {}
-        arguments = params.get("arguments")
-        arguments = arguments if isinstance(arguments, dict) else {}
+        params = _object(call.get("params"))
+        arguments = _object(params.get("arguments"))
         name = str(params.get("name"))
         if name not in self._tools:
             return None
@@ -151,37 +149,27 @@ class AuthMiddleware:
             if self._grants.authorize(token, name, arguments):
                 replays.add((name, str(arguments["request_id"])))
         except ToolError as e:
-            reason = str(e)
             if not isinstance(e, AuditedRefusal):  # else recorded where refused
-                self._activity.record(
-                    "refusal", rule=INPUT_REFUSED_RULE, tool=name, reason=reason
-                )
-            return {
-                "jsonrpc": "2.0",
-                "id": call.get("id"),
-                "result": {
-                    "content": [{"type": "text", "text": reason}],
-                    "isError": True,
-                },
-            }
+                self._refuse(INPUT_REFUSED_RULE, str(e), tool=name)
+            return _rpc_tool_error(call.get("id"), str(e))
         except GrantRefused as e:
-            self._activity.record("refusal", rule=e.rule, tool=name, reason=str(e))
+            self._refuse(e.rule, str(e), tool=name)
             return _rpc_error(call.get("id"), GRANT_REFUSED_CODE, e.message)
         return None
 
     def _refused_body(self, call: t.Any) -> dict | None:
         """Refuse a body the MCP server cannot serve, before anything is checked."""
         if call is _TOO_DEEP:
-            self._activity.record(
-                "refusal", rule=BODY_TOO_DEEP_RULE, reason=BODY_TOO_DEEP
-            )
+            self._refuse(BODY_TOO_DEEP_RULE, BODY_TOO_DEEP)
             return _rpc_error(None, JSONRPC_PARSE_ERROR, BODY_TOO_DEEP)
         if isinstance(call, list):
-            self._activity.record(
-                "refusal", rule=BATCH_REFUSED_RULE, reason=BATCH_REFUSED
-            )
+            self._refuse(BATCH_REFUSED_RULE, BATCH_REFUSED)
             return _rpc_error(None, JSONRPC_INVALID_REQUEST, BATCH_REFUSED)
         return None
+
+    def _refuse(self, rule: str, reason: str, **extra: t.Any) -> None:
+        """Audit a refusal the mount answered."""
+        self._activity.record("refusal", rule=rule, reason=reason, **extra)
 
     def _fail(self, path: str, reason: str) -> None:
         self._activity.record("auth_failed", path=path, reason=reason)
@@ -202,6 +190,20 @@ def _parsed(body: bytes) -> t.Any:
         return _TOO_DEEP
 
 
+def _object(value: t.Any) -> dict:
+    """Return a JSON-RPC member that should be an object, or {} when it is not."""
+    return value if isinstance(value, dict) else {}
+
+
+def _rpc_tool_error(call_id: t.Any, text: str) -> dict:
+    """Return a tool's error answer, as the MCP app answers a tool that raised."""
+    return {
+        "jsonrpc": "2.0",
+        "id": call_id,
+        "result": {"content": [{"type": "text", "text": text}], "isError": True},
+    }
+
+
 def _rpc_error(call_id: t.Any, code: int, message: str) -> dict:
     """Return a JSON-RPC error answer."""
     return {
@@ -209,10 +211,6 @@ def _rpc_error(call_id: t.Any, code: int, message: str) -> dict:
         "id": call_id,
         "error": {"code": code, "message": message},
     }
-
-
-async def _reject(send: t.Any, status: int, message: str) -> None:
-    await _send_json(send, status, {"error": message})
 
 
 async def _send_json(send: t.Any, status: int, payload: t.Any) -> None:
