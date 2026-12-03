@@ -461,6 +461,7 @@ def ask(state: ChatState, text: str) -> Reply:
             priority_mech=mech.mech,
             max_payment=mech.max_payment,
             timeout=left,
+            min_wait=MIN_MECH_SECONDS,
             top_up_budget=budget.top_up,
         )
     except MechTopUpShortfall as e:

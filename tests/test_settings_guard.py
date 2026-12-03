@@ -6212,10 +6212,10 @@ class TestMech:
                 priority_mech=OTHER,
                 top_up_budget=None,
             )
-        # 2. mech unreachable off-chain
+        # 2. mech unreachable off-chain: refused before payment, so not sent
         patched_mech.info = native_mech_info(10**16)
         patched_mech.metadata = {"tools": ["prediction-online"]}
-        with pytest.raises(MechError, match="cannot serve off-chain requests"):
+        with pytest.raises(MechNotSent, match="cannot serve off-chain requests"):
             mech_service.request(
                 "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
@@ -7131,6 +7131,87 @@ class TestMech:
         )
         assert waits
         assert all(wait <= 70.0 for wait in waits)
+
+    def test_request_timeout_starts_before_the_prompt_check(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The timeout counts from the call, the checks before the reads included."""
+        waits: list[float] = []
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        check = mech_module.check_chat_prompt
+
+        def slow_check(*args: t.Any, **kwargs: t.Any) -> None:
+            offset[0] += 30.0
+            check(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_module, "check_chat_prompt", slow_check)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert waits
+        assert all(wait <= 70.0 for wait in waits)
+
+    @pytest.mark.parametrize(
+        ("spent", "min_wait"), [(100.5, 0.0), (96.0, 5.0)], ids=["spent", "caller"]
+    )
+    def test_nothing_is_paid_without_time_left_to_wait(  # pylint: disable=too-many-arguments
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        spent: float,
+        min_wait: float,
+    ) -> None:
+        """Reads that use up the timeout leave nothing to pay for an answer never waited on."""
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += spent
+            return prepare(*args, **kwargs)
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        with pytest.raises(MechNotSent, match="nothing was sent"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                legacy_on_chain=True,
+                timeout=100,
+                **({"min_wait": min_wait} if min_wait else {}),
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        assert [
+            entry["reason"]
+            for entry in audit_entries(store_path)
+            if entry["kind"] == "mech_request_blocked"
+        ] == ["no-time-left"]
 
     def test_an_on_chain_report_claims_no_off_chain_validity(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService

@@ -124,6 +124,10 @@ DEFAULT_MECH_PAGE_SIZE = 20
 MAX_MECH_PAGE_SIZE = 100
 
 
+# by default, nothing is paid once the reads have used up the whole timeout
+MIN_DELIVERY_WAIT = 0.0
+
+
 def _clamp_timeout(timeout: float) -> float:
     """Clamp a caller-supplied wait to [1, MAX_DELIVERY_TIMEOUT] seconds."""
     return min(max(float(timeout), 1.0), MAX_DELIVERY_TIMEOUT)
@@ -325,6 +329,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         priority_mech: str | None = None,
         auto_deposit: bool = True,
         timeout: float = DEFAULT_DELIVERY_TIMEOUT,
+        min_wait: float = MIN_DELIVERY_WAIT,
         max_payment: int | None = None,
         request_id: str | None = None,
         request_context: dict | None = None,
@@ -339,11 +344,13 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         A 402 top-up deposits at most ``max_payment`` too, and draws on the
         required ``top_up_budget`` (the calling token's mech session budget;
         None only for a caller with no token) as it is sent. ``timeout``
-        counts from this call: the reads before payment spend it too.
+        counts from this call: the reads before payment spend it too, and
+        nothing is paid with less than ``min_wait`` of it left.
 
         Pass a ``request_id`` to make an attempt replayable — see README,
         "Mech requests", for what that covers and what it does not.
         """
+        started = time.monotonic()
         check_chat_prompt(  # before anything is reserved, deposited or signed
             prompt, tool, activity=self._activity, chain=chain, request_id=request_id
         )
@@ -352,24 +359,32 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
         def attempt() -> dict:
             nonlocal planned
-            started = time.monotonic()
-            plan = self._prepare(
-                tool,
-                chain=chain,
-                legacy_on_chain=legacy_on_chain,
-                priority_mech=priority_mech,
-                auto_deposit=auto_deposit,
-                max_payment=max_payment,
-                request_context=request_context,
-                top_up_budget=top_up_budget,
-            )
+            try:
+                plan = self._prepare(
+                    tool,
+                    chain=chain,
+                    legacy_on_chain=legacy_on_chain,
+                    priority_mech=priority_mech,
+                    auto_deposit=auto_deposit,
+                    max_payment=max_payment,
+                    request_context=request_context,
+                    top_up_budget=top_up_budget,
+                )
+            except (MechNotSent, MechRefused):
+                raise
+            except MechError as e:  # every refusal in _prepare comes before payment
+                raise MechNotSent(str(e)) from e
+            left = timeout - (time.monotonic() - started)
+            if left < min_wait:
+                self._blocked(plan.chain, tool, "no-time-left", f"{left:.1f}s left")
+                raise MechNotSent(
+                    f"only {max(left, 0.0):.1f}s of the {timeout:.0f}s timeout left "
+                    "to wait for an answer; nothing was sent"
+                )
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
             return self._dispatch(
-                plan,
-                prompt,
-                timeout=_clamp_timeout(timeout - (time.monotonic() - started)),
-                request_id=request_id,
+                plan, prompt, timeout=_clamp_timeout(left), request_id=request_id
             )
 
         if request_id is None:

@@ -1701,11 +1701,37 @@ def test_a_late_turn_whose_log_fails_still_frees_the_chat(
     assert ended == [True]
 
 
+@pytest.mark.parametrize(
+    "spent",
+    [
+        chat_module.CHAT_TURN_SECONDS,
+        chat_module.CHAT_TURN_SECONDS - chat_module.MIN_MECH_SECONDS + 1.0,
+    ],
+    ids=["none-left", "below-floor"],
+)
 def test_a_turn_with_no_time_left_sends_nothing(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    spent: float,
 ) -> None:
     """Too little of the turn left, nothing is paid for an answer it could not show."""
-    slow_context(monkeypatch, chat_module.CHAT_TURN_SECONDS)
+    slow_context(monkeypatch, spent)
     response = say(client, "hi")
     assert response.status_code == 504
     assert fake_mech.requests == []
+
+
+def test_a_turn_just_above_the_floor_is_sent_with_what_is_left(
+    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Just above MIN_MECH_SECONDS left, the request goes out, bounded by what is left."""
+    slow_context(
+        monkeypatch, chat_module.CHAT_TURN_SECONDS - chat_module.MIN_MECH_SECONDS - 1.0
+    )
+    fake_mech.answers.append(answer("hello"))
+    response = say(client, "hi")
+    assert response.status_code == 200
+    [request] = fake_mech.requests
+    assert request["timeout"] <= chat_module.MIN_MECH_SECONDS + 1.0
+    assert request["min_wait"] == chat_module.MIN_MECH_SECONDS
