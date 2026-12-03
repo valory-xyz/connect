@@ -625,6 +625,8 @@ class TestSignerGate:
         ("broadcast", ValueError("already known"), SEND_UNKNOWN, SendUnknown),
         # the node does not hold this hash: a stale nonce counter, nothing sent
         ("broadcast", ValueError("nonce too low"), SEND_FAILED, SignerError),
+        # what web3 7 itself raises for it
+        ("broadcast", Web3RPCError("nonce too low"), SEND_FAILED, SignerError),
         # web3 7's node rejections, which are not ValueErrors: nothing was taken
         (
             "broadcast",
@@ -868,6 +870,9 @@ def test_a_refused_broadcast_is_not_reported_as_possibly_landed(
 
 
 @pytest.mark.parametrize(
+    "rejection", [ValueError, Web3RPCError], ids=["value-error", "web3-rpc-error"]
+)
+@pytest.mark.parametrize(
     ("held", "lookup_fails"),
     [(True, False), (False, True)],
     ids=["node-holds-it", "lookup-failed"],
@@ -878,6 +883,7 @@ def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
     monkeypatch: pytest.MonkeyPatch,
     held: bool,
     lookup_fails: bool,
+    rejection: type[Exception],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A pooled re-broadcast and a stale counter answer alike; the node tells them apart."""
@@ -885,7 +891,7 @@ def test_nonce_too_low_may_have_landed_unless_the_node_lacks_the_hash(
     def too_low(raw: bytes) -> t.Any:
         if held:
             fake_w3.eth.held.add(bytes(Web3.keccak(raw)))
-        raise ValueError("nonce too low")
+        raise rejection("nonce too low")
 
     def unreachable(_tx_hash: object) -> t.Any:
         raise ConnectionError("rpc down")

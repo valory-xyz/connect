@@ -277,11 +277,15 @@ def test_each_scoped_stablecoin_is_one_dollar(
     assert valuer.usd == Decimal(2)  # one token per holder, two holders
 
 
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
 def test_a_token_with_no_symbol_is_named_and_read_again(
-    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+    account: LocalAccount,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    blank: str,
 ) -> None:
     """An empty symbol() is never cached: the log names the token, the next read retries."""
-    token = Token("", 6, 1_000_000)
+    token = Token(blank, 6, 1_000_000)
     signer, config = make_signer(account, store_path, {"base": ChainW3({USDC: token})})
     config.fund_requirements = {"base": {"safe": {USDC: {"threshold": 0, "topup": 0}}}}
     valuer = WalletValuer(config, signer, fetch=Fetch(PRICES))
