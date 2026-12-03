@@ -65,6 +65,7 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
+    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
@@ -554,6 +555,8 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
         # only a refusal proves nothing was paid
         (MechNotSent("over max_payment"), 502, FAILED.words),
         (MechRefused("rule 'mech-request-rejected'"), 502, FAILED.words),
+        # nothing paid, but the turn ran out: the same as ask's own check
+        (MechNoTimeLeft("only 3.0s left"), 504, TIMED_OUT.words),
         # raised once mech-client may have paid: a resend could pay twice
         (SignerError("refused"), 504, TIMED_OUT.words),
         (SendUnknown("0x" + "cd" * 32, held=False), 504, TIMED_OUT.words),
@@ -1725,7 +1728,7 @@ def test_a_turn_with_no_time_left_sends_nothing(
 def test_a_turn_just_above_the_floor_is_sent_with_what_is_left(
     client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Just above MIN_MECH_SECONDS left, the request goes out, bounded by what is left."""
+    """The floor rides along as min_wait, so the mech's own reads cannot spend past it."""
     slow_context(
         monkeypatch, chat_module.CHAT_TURN_SECONDS - chat_module.MIN_MECH_SECONDS - 1.0
     )

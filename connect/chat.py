@@ -41,6 +41,7 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
+    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
@@ -472,6 +473,9 @@ def ask(state: ChatState, text: str) -> Reply:
             logged_cause(e),
         )
         raise ChatFailed(UNPAID) from e
+    except MechNoTimeLeft as e:  # nothing paid: the mech's reads used up the turn
+        logger.warning("chat message not sent: %s", e)
+        raise ChatFailed(TIMED_OUT) from e
     except (MechAnswerUnknown, MechDepositUnknown) as e:
         # possibly paid, and an answer may still come: never "not answered"
         logger.warning(

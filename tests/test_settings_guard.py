@@ -101,6 +101,7 @@ from connect.mech import (
     DEFAULT_MECH_CHAIN,
     MAX_DELIVERY_TIMEOUT,
     MechError,
+    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechService,
@@ -6865,7 +6866,7 @@ class TestMech:
     ) -> None:
         """A payment type added upstream must not inherit someone else's units."""
         monkeypatch.delitem(mech_budget.DEFAULT_MAX_PAYMENT, PaymentType.NATIVE)
-        with pytest.raises(MechError, match="no default budget"):
+        with pytest.raises(MechNotSent, match="no default budget"):
             mech_service.request(
                 "q",
                 "t",
@@ -7170,6 +7171,51 @@ class TestMech:
         assert waits
         assert all(wait <= 70.0 for wait in waits)
 
+    def test_a_request_with_time_left_above_min_wait_is_sent(
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Above the caller's floor, the request goes out and waits what is left."""
+        waits: list[float] = []
+        offset = [0.0]
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(
+            mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+        )
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += 90.0
+            return prepare(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            min_wait=5.0,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert patched_mech.calls
+        assert all(wait <= 10.0 for wait in waits)
+        assert not [
+            entry
+            for entry in audit_entries(store_path)
+            if entry.get("reason") == "no-time-left"
+        ]
+
     @pytest.mark.parametrize(
         ("spent", "min_wait"), [(100.5, 0.0), (96.0, 5.0)], ids=["spent", "caller"]
     )
@@ -7195,7 +7241,7 @@ class TestMech:
             return prepare(*args, **kwargs)
 
         monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
-        with pytest.raises(MechNotSent, match="nothing was sent"):
+        with pytest.raises(MechNoTimeLeft, match="nothing was sent"):
             mech_service.request(
                 "q",
                 "t",

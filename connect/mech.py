@@ -78,6 +78,7 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
+    MechNoTimeLeft,
     MechNotSent,
     MechRefused,
     MechUnknownRequest,
@@ -377,7 +378,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             left = timeout - (time.monotonic() - started)
             if left < min_wait:
                 self._blocked(plan.chain, tool, "no-time-left", f"{left:.1f}s left")
-                raise MechNotSent(
+                raise MechNoTimeLeft(
                     f"only {max(left, 0.0):.1f}s of the {timeout:.0f}s timeout left "
                     "to wait for an answer; nothing was sent"
                 )

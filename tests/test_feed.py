@@ -452,7 +452,7 @@ def test_recent_messages_reads_back_what_exchange_wrote(store_path: Path) -> Non
 def test_recent_messages_leaves_out_a_line_feed_would_not_write(
     store_path: Path, line: dict
 ) -> None:
-    """A chat line with a valid role but no text, or an unknown role, never reaches the prompt."""
+    """A chat line whose text is not a string, or whose role is unknown, is left out."""
     feed = Feed(store_path, seeded(store_path))
     feed.exchange("hi", "c1", "hello")
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as stray:

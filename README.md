@@ -282,11 +282,12 @@ action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
 with `launch: null`, so Pearl never offers a resend that would be a new paid
 question),
 `502` when a mech failure proves nothing was paid (`MechNotSent`,
-`MechRefused`, the refusals before payment included), when the delivered
+`MechRefused`, the refusals before payment included, a turn out of time apart), when the delivered
 answer has no usable reply, or when the chain has no chat mech, and `504` past
 `CHAT_TIMEOUT_SECONDS`, when the turn has less than `MIN_MECH_SECONDS` of its
-`CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then),
-or on any other mech failure, which may have paid (a lost answer, a deposit or
+`CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then,
+whether the chat's context or the mech's own reads used it up), or on any
+other mech failure, which may have paid (a lost answer, a deposit or
 send that may have landed, an answer still pending), always in fixed words
 — never 400/404/405, which the middleware reads as "no chat". Past
 `CHAT_TIMEOUT_SECONDS` the work runs on and the chat stays busy (409) until it ends; a paid

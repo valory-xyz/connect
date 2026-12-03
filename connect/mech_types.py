@@ -83,6 +83,10 @@ class MechNotSent(MechError):
     """
 
 
+class MechNoTimeLeft(MechNotSent):
+    """A request not sent because its reads left too little of its timeout to wait for an answer."""
+
+
 class MechRefused(MechError):
     """The mech refused a request that was posted to it.
 
