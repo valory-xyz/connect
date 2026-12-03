@@ -17,7 +17,7 @@ dependencies = [
     "web3>=7.16.0,<8",
     "eth-account>=0.13.7,<0.14",
     "mcp==1.28.1",
-    "mech-client==0.27.0",
+    "mech-client==0.28.0",
     "open-aea-ledger-ethereum==2.2.10",
     "tomli-w>=1.2.0,<2",
 ]
@@ -39,10 +39,6 @@ dev = [
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
-
-# Testing-only pin to mech-client#287; see CLAUDE.md, the mech-client entry.
-[tool.uv.sources]
-mech-client = { git = "https://github.com/valory-xyz/mech-client", rev = "597f2bc3171275f129acfe01ccb4b5f605ade662" }
 
 [tool.hatch.version]
 source = "vcs"
