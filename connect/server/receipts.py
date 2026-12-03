@@ -87,8 +87,7 @@ def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Pending | Recei
         receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
     except TransactionNotFound:
         return {"tx_hash": tx_hash, "status": "pending"}
-    info = _receipt_to_dict(receipt)
-    return {"tx_hash": tx_hash, "status": _status_of(info), "receipt": info}
+    return mined_result(tx_hash, receipt)
 
 
 def settled(

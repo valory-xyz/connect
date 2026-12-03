@@ -204,8 +204,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         simulated before it is signed and refused, naming the rule, if it would
         do more than the intent allows.
         A plain transfer shows in Pearl's feed as Sent funds; pass the
-        `action_id` of the trade it belongs to (reported with
-        feed-event) to keep it off the feed.
+        `action_id` of the trade it belongs to (the id its `POST /feed-event`
+        report carries) to keep it off the feed.
         """
         return await _dispatch(
             signer.send_via_safe,

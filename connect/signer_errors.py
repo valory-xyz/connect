@@ -159,7 +159,6 @@ def node_knows(w3: Web3, tx_hash: HexBytes) -> bool:
             tx_hash.to_0x_hex(),
             cause_of(e),
         )
-        return True
     return True
 
 

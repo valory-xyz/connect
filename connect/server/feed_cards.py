@@ -56,6 +56,8 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
+ANY_AGENT = "Any"  # an off-chain request whose mech no one named
+NATIVE_FALLBACK_SYMBOL = "native"  # a chain whose native symbol is not known
 TO_LABEL = "To"
 AMOUNT_LABEL = "Amount"
 TRANSACTION_LABEL = "Transaction"
@@ -76,9 +78,9 @@ def display_amount(amount: Decimal, symbol: str) -> str:
     return f"{small:f} {symbol}" if small else f"<0.00000001 {symbol}"
 
 
-def short_address(address: str) -> str:
-    """Return an address as a card shows it, e.g. "0x1234...abcd"."""
-    return f"{address[:6]}...{address[-4:]}"
+def short_hex(value: str) -> str:
+    """Return an address or a transaction hash as a card shows it: "0x1234...abcd"."""
+    return f"{value[:6]}...{value[-4:]}"
 
 
 # receipt waits at once: few, and never on the loop
@@ -190,12 +192,12 @@ class FeedCards:
             else self._token_amount(chain, transfer.token, transfer.amount)
         )
         return [
-            {"label": TO_LABEL, "value": short_address(transfer.recipient)},
+            {"label": TO_LABEL, "value": short_hex(transfer.recipient)},
             {"label": AMOUNT_LABEL, "value": amount},
         ]
 
     def _token_amount(self, chain: str, token: str, amount: int) -> str:
-        unread = f"{amount} base units of {short_address(token)}"
+        unread = f"{amount} base units of {short_hex(token)}"
         try:
             w3 = self._signer.w3(chain)
             decimals = wallet.token_decimals(w3, token, chain)
@@ -306,7 +308,7 @@ class FeedCards:
     ) -> None:
         link: FeedEventField = {
             "label": TRANSACTION_LABEL,
-            "value": short_address(tx_hash),
+            "value": short_hex(tx_hash),
         }
         url = explorer_tx_url(chain, tx_hash)
         if url is not None:
@@ -387,8 +389,8 @@ class FeedCards:
 
 
 def _agent(mech: str | None) -> FeedEventField:
-    """Name the mech, or "Any" when neither the session nor the report named one."""
-    return {"label": AGENT_LABEL, "value": short_address(mech) if mech else "Any"}
+    """Name the mech, or ANY_AGENT when neither the session nor the report named one."""
+    return {"label": AGENT_LABEL, "value": short_hex(mech) if mech else ANY_AGENT}
 
 
 def _answer(report: t.Mapping[str, t.Any]) -> str:
@@ -428,7 +430,7 @@ def _cut(text: str) -> str:
 
 def _native_amount(chain: str, wei: int) -> str:
     info = chain_info(chain)
-    symbol = info["native_symbol"] if info is not None else "native"
+    symbol = info["native_symbol"] if info is not None else NATIVE_FALLBACK_SYMBOL
     return display_amount(wallet.scaled(wei, NATIVE_DECIMALS), symbol)
 
 
