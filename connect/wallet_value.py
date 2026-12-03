@@ -223,10 +223,11 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         ]
         for asset in self._erc20_assets(chain):
             self._reading = f"{asset} on {chain}"
-            decimals = wallet.token_decimals(w3, asset, chain)
-            total = sum(
-                wallet.asset_balance(w3, asset, holder, chain)[0] for holder in holders
-            )
+            reads = [
+                wallet.asset_balance(w3, asset, holder, chain) for holder in holders
+            ]
+            total = sum(balance for balance, _ in reads)
+            decimals = reads[0][1]
             try:
                 symbol = wallet.token_symbol(w3, asset, chain)
             except wallet.SymbolUnreadable as e:
@@ -234,7 +235,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             holdings.append(Holding(chain, symbol, wallet.scaled(total, decimals)))
         if chain == ROBINHOOD_CHAIN:
             self._reading = f"the Stock Tokens on {chain}"
-            holdings.extend(self._stock_holdings(chain, info["chain_id"], holders))
+            holdings.extend(self._stock_holdings(w3, chain, info["chain_id"], holders))
         return holdings
 
     def _erc20_assets(self, chain: str) -> list[str]:
@@ -249,10 +250,9 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
 
     def _stock_holdings(  # pylint: disable=too-many-locals
-        self, chain: str, chain_id: int, holders: tuple[str, str]
+        self, w3: Web3, chain: str, chain_id: int, holders: tuple[str, str]
     ) -> list[Holding]:
         tokens = self._stock_tokens(chain_id)  # never empty: Unreadable instead
-        w3 = self._signer.w3(chain)
         addresses = [token.address for token in tokens]
         totals: Counter[str] = Counter()
         reads: Counter[str] = Counter()

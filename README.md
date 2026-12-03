@@ -301,8 +301,8 @@ paid from the Agent Safe and capped per message at its own cap
 (`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it
 is derived; a cap holds only for its own chain's mech, so an
 `OCB_CHAT_MECH_<CHAIN>` override naming any other mech, even another chain's
-shipped one, has none and the chat is off under one, logged); a chain with no chat mech answers 502, and so does a
-chain on which the pinned mech-client names no marketplace, since the request
+shipped one, has none and the chat is off under one, logged); a chain on which
+the pinned mech-client names no marketplace answers 502 too, since the request
 cannot be sent there.
 
 The chat's context is this instance only: chain, coding tool, minutes per

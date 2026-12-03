@@ -665,15 +665,19 @@ def test_a_trade_report_is_posted_and_never_raises(monkeypatch, capsys) -> None:
     assert "could not report" in capsys.readouterr().err
 
 
-def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
-    """A send made under a trade names it, so the server writes no Sent funds card."""
+def _recording_client(monkeypatch, answer: dict) -> tuple:
+    """Return a Polygon client whose posts are recorded, each answered with `answer`."""
     client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
     posted: list = []
     monkeypatch.setattr(
-        client,
-        "_post",
-        lambda path, payload: posted.append(payload) or {"tx_hash": "0x1"},
+        client, "_post", lambda path, payload: posted.append(payload) or answer
     )
+    return client, posted
+
+
+def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
+    """A send made under a trade names it, so the server writes no Sent funds card."""
+    client, posted = _recording_client(monkeypatch, {"tx_hash": "0x1"})
     client.send_transaction({"to": "0x" + "11" * 20})
     with client.action("funds") as outer:
         with client.action("trade") as inner:
@@ -686,11 +690,7 @@ def test_sends_carry_the_action_they_belong_to(monkeypatch) -> None:
 
 def test_an_action_s_card_is_reported_under_its_own_id(monkeypatch) -> None:
     """The handle reports under the id its sends carried, never a free string."""
-    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
-    posted: list = []
-    monkeypatch.setattr(
-        client, "_post", lambda path, payload: posted.append(payload) or {"written": 1}
-    )
+    client, posted = _recording_client(monkeypatch, {"written": 1})
     with client.action("trade") as action:
         assert action.report("Opened a position", [], "slippage")
     assert (posted[0]["action_id"], posted[0]["reason"]) == (action.id, "slippage")
@@ -698,11 +698,7 @@ def test_an_action_s_card_is_reported_under_its_own_id(monkeypatch) -> None:
 
 def test_a_report_sends_no_more_fields_than_the_feed_takes(monkeypatch) -> None:
     """Past FIELDS_LIMIT the whole card would be refused: the extra fields go."""
-    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
-    posted: list = []
-    monkeypatch.setattr(
-        client, "_post", lambda path, payload: posted.append(payload) or {"written": 1}
-    )
+    client, posted = _recording_client(monkeypatch, {"written": 1})
     fields = [{"label": f"F{i}", "value": "x"} for i in range(15)]
     assert client.report_action("t1", "Opened a position", fields)
     assert [f["label"] for f in posted[0]["fields"]] == [f"F{i}" for i in range(12)]
@@ -805,13 +801,7 @@ def test_a_report_the_feed_could_not_take_yet_is_sent_again(monkeypatch) -> None
 
 def test_long_fields_are_cut_to_what_the_feed_takes(monkeypatch) -> None:
     """A 400-character market name still makes a card the server accepts."""
-    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "polygon")
-    posted: list = []
-    monkeypatch.setattr(
-        client,
-        "_post",
-        lambda path, payload: posted.append(payload) or {"written": True},
-    )
+    client, posted = _recording_client(monkeypatch, {"written": True})
     field = {"label": "M" * 70, "value": "q" * 400, "url": "https://polymarket.com/x"}
     linked = "https://polymarket.com/" + "s" * (signer_client.URL_LIMIT - 23)
     too_long = {"label": "Market", "value": "x", "url": linked + "s"}

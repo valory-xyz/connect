@@ -48,7 +48,7 @@ from connect import signer as signer_module
 from connect import wallet
 from connect import workspace
 from connect import workspace as workspace_module
-from connect.activity import ActivityLog, MAX_LOG_BYTES, Metric
+from connect.activity import ActivityLog, MAX_LOG_BYTES, MINUTES_CHANGED_KIND, Metric
 from connect.config import (
     AppConfig,
     ChainConfig,
@@ -878,6 +878,15 @@ def _performance(store_path: Path) -> dict:
     return json.loads((store_path / "agent_performance.json").read_text())
 
 
+def _minutes_changes(store_path: Path) -> list[dict]:
+    """Return the audit's minutes-per-run changes, oldest first."""
+    return [
+        entry
+        for entry in audit_entries(store_path)
+        if entry["kind"] == MINUTES_CHANGED_KIND
+    ]
+
+
 def _session_sets_target(store_path: Path, target: t.Any) -> None:
     """Edit activity_goal.target in place, as the session is told to."""
     payload = _performance(store_path)
@@ -929,11 +938,7 @@ class TestActivityGoal:
         activity.write_performance()
         activity.write_performance()
         assert _performance(store_path)["activity_goal"]["target"] == 30
-        changes = [
-            entry
-            for entry in audit_entries(store_path)
-            if entry["kind"] == "minutes_per_run_changed"
-        ]
+        changes = _minutes_changes(store_path)
         assert [(c["old"], c["new"]) for c in changes] == [(15, 30)]
 
     @pytest.mark.parametrize("bad", [-1, 1.5, True, "30", None])
@@ -2224,11 +2229,7 @@ class TestMinutesPerRunFromPearl:
         assert _performance(store_path)["activity_goal"]["target"] == 0
         assert _performance(store_path)["activity_goal"]["is_met"] is True
         assert activity.minutes_per_run == 0
-        (change,) = [
-            e
-            for e in audit_entries(store_path)
-            if e["kind"] == "minutes_per_run_changed"
-        ]
+        (change,) = _minutes_changes(store_path)
         assert (change["old"], change["new"], change["by"]) == (15, 0, "pearl")
 
     def test_restating_the_value_is_not_audited(
@@ -2247,11 +2248,7 @@ class TestMinutesPerRunFromPearl:
         _session_sets_target(store_path, 40)
         assert activity.set_minutes_per_run(20) == 40
         assert _performance(store_path)["activity_goal"]["target"] == 20
-        changes = [
-            (e["old"], e["new"])
-            for e in audit_entries(store_path)
-            if e["kind"] == "minutes_per_run_changed"
-        ]
+        changes = [(e["old"], e["new"]) for e in _minutes_changes(store_path)]
         assert changes == [(15, 40), (40, 20)]
 
     @pytest.mark.parametrize("minutes", [-1, True, 1.5, "15"])
@@ -2290,11 +2287,7 @@ class TestMinutesPerRunFromPearl:
         activity.set_minutes_per_run(20)
         _session_sets_target(store_path, 40)
         assert activity.minutes_per_run == 40
-        changes = [
-            (e["old"], e["new"])
-            for e in audit_entries(store_path)
-            if e["kind"] == "minutes_per_run_changed"
-        ]
+        changes = [(e["old"], e["new"]) for e in _minutes_changes(store_path)]
         assert changes[-1] == (20, 40)
 
     def test_a_change_whose_audit_fails_still_stands(

@@ -432,27 +432,15 @@ def test_recent_returns_the_newest_entries_oldest_first(store_path: Path) -> Non
     assert [e["text"] for e in feed.recent(1, MESSAGE_KIND) or []] == ["hello"]
 
 
-def test_recent_messages_reads_back_what_exchange_wrote(store_path: Path) -> None:
-    """The chat's history in its typed shape; a line Feed would not write is left out."""
-    feed = Feed(store_path, seeded(store_path))
-    feed.exchange("hi", "c1", "hello")
-    with (store_path / FEED_FILE).open("a", encoding="utf-8") as stray:
-        stray.write(json.dumps({"id": 99, "ts": 0, "kind": MESSAGE_KIND}) + "\n")
-    assert feed.recent_messages(10) == [
-        Message(USER_ROLE, "hi"),
-        Message(AGENT_ROLE, "hello"),
-    ]
-
-
 @pytest.mark.parametrize(
     "line",
-    [{"role": USER_ROLE, "text": 5}, {"role": "system", "text": "x"}],
-    ids=["text-not-a-string", "unknown-role"],
+    [{}, {"role": USER_ROLE, "text": 5}, {"role": "system", "text": "x"}],
+    ids=["no-fields", "text-not-a-string", "unknown-role"],
 )
 def test_recent_messages_leaves_out_a_line_feed_would_not_write(
     store_path: Path, line: dict
 ) -> None:
-    """A chat line whose text is not a string, or whose role is unknown, is left out."""
+    """What exchange wrote reads back typed; a chat line Feed would not write is left out."""
     feed = Feed(store_path, seeded(store_path))
     feed.exchange("hi", "c1", "hello")
     with (store_path / FEED_FILE).open("a", encoding="utf-8") as stray:

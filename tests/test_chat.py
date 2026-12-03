@@ -1000,7 +1000,7 @@ def test_a_request_with_a_bearer_token_is_refused(
     response = client.post(
         "/api/v1/chat",
         json={"text": "hi", "client_id": "c1"},
-        headers={"Authorization": f"Bearer {TOKEN}"},
+        headers=AUTH,
     )
     assert response.status_code == 403
     assert not fake_mech.requests
