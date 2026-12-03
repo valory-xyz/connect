@@ -28,12 +28,7 @@ the bench imports it, so a rename here fails the bench's suite instead of
 drifting. Names the bench imports keep their reference spelling, upper-case
 formatters included.
 
-Not every text is emitted by Connect yet. `WEI_DESCRIPTION`, `MINED_PREFIX`,
-`MINED_REVERT`, `INTENT_UNKNOWN_TOKEN`, `LOST_RESPONSE`, `SIGNER_REFUSED`,
-`UNAUTHORIZED_BODY`, `ABI_UNVERIFIED`,
-`UNKNOWN_SELECTOR` and the `MECH_*` texts are the reference's wording for
-behaviour still to be matched; until each is wired, Connect answers those
-cases in its own words.
+Some texts are the reference's wording for behaviour Connect does not match yet.
 """
 
 # pylint: disable=invalid-name
@@ -254,8 +249,8 @@ def guard_payment_token_approve(tracker: str, token: str) -> GuardText:
     )
 
 
-# get_abi answers in Connect's own way until it matches the reference's
-# (unverified sources an error), so it publishes Connect's own description
+# get_abi answers in Connect's own way (an unverified source is no error), so
+# it publishes Connect's own description
 GET_ABI_DESCRIPTION = (
     "Report what Connect can say about a contract's ABI, following EIP-1967. "
     "Only ABIs Connect ships: well-known contracts by address on the chains they "
@@ -268,7 +263,8 @@ GET_ABI_DESCRIPTION = (
 # which the reference's description does not name, so it publishes Connect's own
 TRANSACTION_STATUS_DESCRIPTION = (
     "Settlement of a transaction hash you already hold: success (mined, with its "
-    "block), reverted, pending (sent but not yet mined) or not_found."
+    "block), reverted, pending (sent but not yet mined) or not_found (which, right "
+    "after a send, may mean the node has not seen it yet: do not resend)."
 )
 
 # Pearl keeps this warning on the field, beside the reference's tool text
@@ -292,11 +288,6 @@ def gate_overspend(symbol: str, spends: int, allows: int) -> str:
 def gate_receive_min(symbol: str, receives: int, needs: int) -> str:
     """Return the `receive-min` problem's detail."""
     return f"{symbol}: receives {receives}, intent needs {needs}"
-
-
-def gate_undeclared_recipient(address: str) -> str:
-    """Return the `undeclared-recipient` problem's detail."""
-    return address
 
 
 def gate_undeclared_approval(symbol: str, spender: str, amount: object) -> str:
@@ -338,6 +329,11 @@ UNAUTHORIZED_BODY: t.Mapping[str, str] = MappingProxyType({"detail": "unauthoriz
 ECHO_LIMIT = 60
 
 
+def _echo(value: object) -> str:
+    """Return a caller's value as a refusal quotes it, cut to `ECHO_LIMIT` characters."""
+    return repr(str(value)[:ECHO_LIMIT])
+
+
 def INVALID_REQUEST(type_name: str, message: str) -> str:
     """Return the error for malformed input on a tool call."""
     return f"invalid request: {type_name}: {message}"
@@ -345,14 +341,12 @@ def INVALID_REQUEST(type_name: str, message: str) -> str:
 
 def ADDRESS_INVALID(field: str, value: object) -> str:
     """Return the refusal of an address argument that is not 0x + 40 hex digits."""
-    return (
-        f"{field} must be a 0x address (40 hex digits), got {str(value)[:ECHO_LIMIT]!r}"
-    )
+    return f"{field} must be a 0x address (40 hex digits), got {_echo(value)}"
 
 
 def HEX_INVALID(field: str, value: object) -> str:
     """Return the refusal of a hex argument that is not whole-byte hex."""
-    return f"{field} must be hex (0x and whole bytes), got {str(value)[:ECHO_LIMIT]!r}"
+    return f"{field} must be hex (0x and whole bytes), got {_echo(value)}"
 
 
 # Connect's own refusal of a base-unit amount it cannot read exactly: it names
@@ -382,7 +376,7 @@ def tool_failed(tool: str) -> str:
 
 def block_invalid(tags: t.Iterable[str], block: str) -> str:
     """Return the refusal of a `chain_call` block that is no tag and no number."""
-    return f"block must be one of {', '.join(tags)} or a number, got {block[:ECHO_LIMIT]!r}"
+    return f"block must be one of {', '.join(tags)} or a number, got {_echo(block)}"
 
 
 def block_negative(number: int) -> str:
@@ -391,14 +385,10 @@ def block_negative(number: int) -> str:
 
 
 def AMOUNT_INEXACT(value: object) -> str:
-    """Return the refusal of an amount a JSON number cannot carry exactly.
-
-    The value is truncated as `ADDRESS_INVALID` truncates it, so no refusal
-    echoes a long value whole.
-    """
+    """Return the refusal of an amount a JSON number cannot carry exactly."""
     return (
-        f"amount {str(value)[:ECHO_LIMIT]!r} is not an exact integer: send large amounts "
-        "as a decimal string"
+        f"amount {_echo(value)} is not an exact integer: send large amounts as a "
+        "decimal string"
     )
 
 

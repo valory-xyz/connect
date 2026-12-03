@@ -81,7 +81,6 @@ FORMATTED = [
     (texts.GATE_PROBLEM("reverts", "boom"), "intent gate: rule 'reverts' (boom)"),
     (texts.gate_overspend("USDC", 5, 3), "USDC: spends 5, intent allows 3"),
     (texts.gate_receive_min("WETH", 1, 2), "WETH: receives 1, intent needs 2"),
-    (texts.gate_undeclared_recipient(ADDR), ADDR),
     (texts.gate_undeclared_approval("USDC", ADDR, "all"), f"USDC to {ADDR}, all"),
     (texts.INTENT_UNKNOWN_TOKEN("FOO"), "intent: unknown token 'FOO' (use an address)"),
     (

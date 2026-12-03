@@ -36,7 +36,6 @@ from connect.texts import (
     gate_receive_min,
     gate_token_cap_positions,
     gate_undeclared_approval,
-    gate_undeclared_recipient,
 )
 
 TokenKey = str  # an ERC-20 address, lower-case, or "native"
@@ -849,7 +848,7 @@ def check_intent(diff: AssetDiff, intent: Intent | None) -> list[Problem]:
             problems.append(
                 Problem(
                     rule="undeclared-recipient",
-                    detail=gate_undeclared_recipient(entry["address"]),
+                    detail=entry["address"],
                 )
             )
     granted = intent.get("approvals", [])

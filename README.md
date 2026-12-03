@@ -111,12 +111,14 @@ other non-aea agent. It:
      ignored (its `address` is still checked for shape), and `safe_transaction` (on MCP only) reads an
      unpublished `operation`, 0 (CALL) or 1 (DELEGATECALL), so a DELEGATECALL is refused by the
      guardrail's `no-delegatecall` rule rather than by a parameter check. Three texts stay Connect's own: `get_abi`'s description,
-     until its answers match the reference's; `transaction_status`'s, which
+     since its answers are Connect's own; `transaction_status`'s, which
      names `pending` too; and the warning on
      `mech_request`'s `request_context` field that `legacy_on_chain=true`
      publishes it to IPFS for good. `transaction_status` answers `success` (with its `block`),
      `reverted`, `pending` (a transaction the node holds but has not mined) or
-     `not_found` (a hash the node does not know, or a malformed one); a send that
+     `not_found` (a hash the node does not know, or a malformed one; right
+     after a send it may only not have seen it yet, so it never proves a send
+     failed); a send that
      waited reports `success` / `reverted` / `pending`. The tools are `wallet_info`,
      `safe_transaction`, `send_transaction`, `preflight_transaction`,
      `simulate_transaction`, `transaction_status`, `chain_call`, `get_abi`,
