@@ -25,6 +25,7 @@ import json
 import logging
 import threading
 import time
+import types
 import typing as t
 from decimal import Decimal
 from pathlib import Path
@@ -1456,16 +1457,17 @@ def test_each_trade_title_is_taken(client: TestClient, title: str) -> None:
 
 
 def slow_context(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    """Make building the chat's context take `seconds` on the chat's clock."""
-    offset = [0.0]
-    real_monotonic = time.monotonic
-    monkeypatch.setattr(
-        chat_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-    )
+    """Make building the chat's context take exactly `seconds` on the chat's clock.
+
+    The chat's clock moves only here, so a slow runner changes nothing.
+    """
+    now = [0.0]
+    stepped = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time)
+    monkeypatch.setattr(chat_module, "time", stepped)
     context = chat_module.chat_context
 
     def slow(state: t.Any) -> dict:
-        offset[0] += seconds
+        now[0] += seconds
         return context(state)
 
     monkeypatch.setattr(chat_module, "chat_context", slow)
@@ -1478,7 +1480,7 @@ def test_the_chat_waits_for_its_mech_inside_the_route_s_bound(
     slow_context(monkeypatch, 15.0)
     fake_mech.answers.append(answer("ok"))
     say(client, "hi")
-    assert fake_mech.requests[0]["timeout"] <= chat_module.CHAT_TURN_SECONDS - 15.0
+    assert fake_mech.requests[0]["timeout"] == chat_module.CHAT_TURN_SECONDS - 15.0
     assert chat_module.CHAT_TURN_SECONDS < chat_routes.CHAT_TIMEOUT_SECONDS
     assert (
         chat_routes.CHAT_TIMEOUT_SECONDS
@@ -1736,5 +1738,5 @@ def test_a_turn_just_above_the_floor_is_sent_with_what_is_left(
     response = say(client, "hi")
     assert response.status_code == 200
     [request] = fake_mech.requests
-    assert request["timeout"] <= chat_module.MIN_MECH_SECONDS + 1.0
+    assert request["timeout"] == chat_module.MIN_MECH_SECONDS + 1.0
     assert request["min_wait"] == chat_module.MIN_MECH_SECONDS
