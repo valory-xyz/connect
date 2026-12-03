@@ -104,7 +104,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
     *,
     replay_only: bool,
     carding: Carding | None = None,
-) -> Settled:
+) -> dict:
     """Run one signer method and map its input errors to a 400.
 
     The address is passed positionally: `send` reads it as the EOA's outer
@@ -132,13 +132,15 @@ def _dispatch(  # pylint: disable=too-many-arguments
         )
 
     try:
-        return run_send(
-            carding,
-            send,
-            chain=body.chain,
-            target=address,
-            value=body.value,
-            data=body.data,
+        return dict(
+            run_send(
+                carding,
+                send,
+                chain=body.chain,
+                target=address,
+                value=body.value,
+                data=body.data,
+            )
         )
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -154,14 +156,12 @@ def _authorize(request: Request, action: str, body: _SendBody | None = None) -> 
 def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
     """Sign and send one transaction from the agent EOA."""
     replay_only = _authorize(request, "send_transaction", body)
-    return dict(
-        _dispatch(
-            request,
-            request.app.state.signer.send,
-            body,
-            body.to,
-            replay_only=replay_only,
-        )
+    return _dispatch(
+        request,
+        request.app.state.signer.send,
+        body,
+        body.to,
+        replay_only=replay_only,
     )
 
 
@@ -173,15 +173,13 @@ def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
     leaves the safe.
     """
     replay_only = _authorize(request, "safe_transaction", body)
-    return dict(
-        _dispatch(
-            request,
-            request.app.state.signer.send_via_safe,
-            body,
-            body.target,
-            replay_only=replay_only,
-            carding=Carding(request.app.state.cards, body.action_id),
-        )
+    return _dispatch(
+        request,
+        request.app.state.signer.send_via_safe,
+        body,
+        body.target,
+        replay_only=replay_only,
+        carding=Carding(request.app.state.cards, body.action_id),
     )
 
 

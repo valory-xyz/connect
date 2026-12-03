@@ -207,23 +207,19 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         `action_id` of the trade it belongs to (reported with
         feed-event) to keep it off the feed.
         """
-        return dict(
-            await _dispatch(
-                signer.send_via_safe,
-                signer,
-                chain=chain,
-                address=target,
-                value=value,
-                data=data,
-                intent=_for_token(grants, ctx, intent),
-                request_id=request_id,
-                replay_only=is_replay(
-                    _ctx_request(ctx), "safe_transaction", request_id
-                ),
-                wait_for_receipt=wait_for_receipt,
-                timeout=timeout,
-                carding=Carding(cards, action_id),
-            )
+        return await _dispatch(
+            signer.send_via_safe,
+            signer,
+            chain=chain,
+            address=target,
+            value=value,
+            data=data,
+            intent=_for_token(grants, ctx, intent),
+            request_id=request_id,
+            replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
+            wait_for_receipt=wait_for_receipt,
+            timeout=timeout,
+            carding=Carding(cards, action_id),
         )
 
     @mcp.tool()
@@ -246,22 +242,18 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         Returns, request_id and `intent` semantics are safe_transaction's;
         an EOA send never shows in Pearl's feed.
         """
-        return dict(
-            await _dispatch(
-                signer.send,
-                signer,
-                chain=chain,
-                address=to,
-                value=value,
-                data=data,
-                intent=_for_token(grants, ctx, intent),
-                request_id=request_id,
-                replay_only=is_replay(
-                    _ctx_request(ctx), "send_transaction", request_id
-                ),
-                wait_for_receipt=wait_for_receipt,
-                timeout=timeout,
-            )
+        return await _dispatch(
+            signer.send,
+            signer,
+            chain=chain,
+            address=to,
+            value=value,
+            data=data,
+            intent=_for_token(grants, ctx, intent),
+            request_id=request_id,
+            replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
+            wait_for_receipt=wait_for_receipt,
+            timeout=timeout,
         )
 
     @mcp.tool(annotations=READ_ONLY)
@@ -610,7 +602,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     wait_for_receipt: bool,
     timeout: int,
     carding: Carding | None = None,
-) -> Settled:
+) -> dict:
     """Validate, run one signer method off the event loop, and settle it."""
     try:
         amount = parse_amount(value)
@@ -629,7 +621,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         )
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
-    return await asyncio.to_thread(
+    sent = await asyncio.to_thread(
         run_send,
         carding,
         _run,
@@ -638,3 +630,4 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         value=amount,
         data=data,
     )
+    return dict(sent)
