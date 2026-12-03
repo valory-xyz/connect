@@ -37,7 +37,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
 from connect.activity import ActivityLog
-from connect.texts import ECHO_LIMIT, bounded
+from connect.texts import bounded, cut
 
 # Names a session plausibly reaches for, and the parameter it meant: the safe
 # path's call target is `target`, not the EOA path's `to`, and vice versa.
@@ -59,7 +59,7 @@ def unknown_parameters_message(
     named = set(expected if published is None else published)
 
     def show(name: str) -> str:
-        name = name[:ECHO_LIMIT]  # the caller's own text
+        name = cut(name)
         hint = next(
             (
                 aliases[name]
@@ -114,8 +114,12 @@ def _check_known(
             if on_refusal is not None:
                 on_refusal(message)
             # typed, so the HTTP audit finds its own refusals by type, not text
+            # the caller's names are the context's, not the template's; pydantic
+            # fills the context in order, so `message` goes last
             raise PydanticCustomError(
-                UNKNOWN_PARAMETER_RULE, message, {AUDITED: on_refusal is not None}
+                UNKNOWN_PARAMETER_RULE,
+                "{message}",
+                {AUDITED: on_refusal is not None, "message": message},
             )
     return data
 

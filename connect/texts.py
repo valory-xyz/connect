@@ -329,9 +329,14 @@ UNAUTHORIZED_BODY: t.Mapping[str, str] = MappingProxyType({"detail": "unauthoriz
 ECHO_LIMIT = 60
 
 
+def cut(value: object) -> str:
+    """Return a caller's value as text, cut to `ECHO_LIMIT` characters."""
+    return str(value)[:ECHO_LIMIT]
+
+
 def _echo(value: object) -> str:
-    """Return a caller's value as a refusal quotes it, cut to `ECHO_LIMIT` characters."""
-    return repr(str(value)[:ECHO_LIMIT])
+    """Return a caller's value as a refusal quotes it."""
+    return repr(cut(value))
 
 
 # the most problems one refusal names; the rest are counted, never named

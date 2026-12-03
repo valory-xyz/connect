@@ -73,7 +73,6 @@ from connect.texts import (
     AMOUNT_REFUSED,
     CAP_REFUSED,
     CHAIN_REQUIRED,
-    ECHO_LIMIT,
     GET_ABI_DESCRIPTION,
     INVALID_REQUEST,
     REQUEST_CONTEXT_NOTE,
@@ -84,6 +83,7 @@ from connect.texts import (
     VALUE_REFUSED,
     WEI_DESCRIPTION,
     bounded,
+    cut,
     tool_failed,
 )
 
@@ -112,7 +112,7 @@ Amount = t.Annotated[
     Field(description=WEI_DESCRIPTION),
 ]
 
-# a base-unit cap on the tool surface: never spent, so no JSON integer is inexact
+# a base-unit cap on the tool surface: never spent, so exact_json_ints never refuses one
 Cap = t.Annotated[
     str,
     BeforeValidator(_read_as_amount(CAP_REFUSED)),
@@ -192,7 +192,7 @@ def argument_problems(error: ValidationError) -> str:
 
 def _problem(issue: ErrorDetails) -> str:
     # a dict argument's key is the caller's, so each part of the path is cut
-    where = ".".join(str(part)[:ECHO_LIMIT] for part in issue["loc"])
+    where = ".".join(cut(part) for part in issue["loc"])
     return f"{where}: {issue['msg']}" if where else issue["msg"]
 
 
@@ -248,7 +248,10 @@ class ConnectMCP(FastMCP):
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
-            check_exact_amounts(parsed, exact_json_ints=self._switches.exact_json_ints)
+            check_exact_amounts(
+                parsed if "intent" in taken else {**parsed, "intent": None},
+                exact_json_ints=self._switches.exact_json_ints,
+            )
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             empty = [

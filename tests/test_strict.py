@@ -123,6 +123,25 @@ def test_message_falls_back_to_the_closest_name_or_none() -> None:
     assert unknown_parameters_message({"value"}, {"value"}) is None
 
 
+@pytest.mark.parametrize("name", ["{audited}", "{message}"])
+@pytest.mark.parametrize("audited", [False, True])
+def test_a_parameter_named_like_a_template_field_is_named_as_sent(
+    audited: bool, name: str
+) -> None:
+    """The caller's names are never read as a template: `{audited}` stays itself."""
+
+    class Body(StrictBody):
+        """A body taking one value."""
+
+        value: int = 0
+
+    model = strict_arg_model(Body, lambda _: None, {"value"}) if audited else Body
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate({name: 1})
+    (error,) = refused.value.errors()
+    assert error["msg"] == f"unknown parameter '{name}'; this call takes value"
+
+
 def test_only_a_refusal_recorded_where_refused_reads_as_audited() -> None:
     """The mount skips its own audit only for a refusal the strict model recorded."""
 

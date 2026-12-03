@@ -391,13 +391,37 @@ async def test_a_to_that_target_overrides_is_logged_as_ignored(
         await mcp.call_tool(
             "safe_transaction", {**arguments, "target": "", "to": RECIPIENT}
         )
+        await mcp.call_tool("safe_transaction", {**arguments, "to": ""})
         assert "ignored" not in caplog.text
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "bb" * 20})
     assert (
         "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
     )
     assert all(bytes.fromhex(RECIPIENT[2:]) in raw for raw in fake_w3.eth.sent)
-    assert len(fake_w3.eth.sent) == 3
+    assert len(fake_w3.eth.sent) == 4
+
+
+@pytest.mark.parametrize(
+    ("switches", "refusal"),
+    [(TEST_INTERFACE, None), (PRODUCTION, "unknown parameter 'intent'")],
+)
+async def test_an_intent_on_a_tool_without_one_is_never_read_for_its_amounts(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches, refusal: str | None
+) -> None:
+    """Preflight takes no intent: ignored with S2 off, unknown with it on, never inexact."""
+    call = make_mcp(switches).call_tool(
+        "preflight_transaction",
+        {
+            "chain": "testchain",
+            "target": RECIPIENT,
+            "intent": {"spend": {"native": 1.5}},
+        },
+    )
+    if refusal is None:
+        await call
+        return
+    with pytest.raises(ToolError, match=refusal):
+        await call
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:

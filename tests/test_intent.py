@@ -920,24 +920,38 @@ def test_an_unread_intent_key_is_ignored_unless_strict() -> None:
 
 
 def test_an_ignored_intent_key_is_named_never_its_value() -> None:
-    """The names the gate logs: top-level and per approval, each cut to 40."""
+    """The names the gate logs: top-level and per approval, each cut to 60."""
     long_key = "k" * 100
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": "SECRET-2"}
     raw = {"recieve_min": {"native": "SECRET-1"}, long_key: 1, "approvals": [approval]}
     names = intent.ignored_keys(intent.Capped(raw))
-    assert names == ["k" * 40, "recieve_min", "approvals[0].max"]
+    assert names == ["k" * 60, "recieve_min", "approvals[0].max"]
     assert "SECRET" not in str(names)
     assert intent.ignored_keys("not an intent") == []
 
 
 def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """Unknown keys are the caller's: each cut to 40, past PROBLEM_LIMIT only counted."""
+    """Unknown keys are the caller's: each cut to 60, past PROBLEM_LIMIT only counted."""
     raw = {f"{i}" + "k" * 100: 1 for i in range(texts.PROBLEM_LIMIT + 2)}
     _, problems = intent.parse_intent(raw, strict_parameters=True)
-    shown = ", ".join(repr(f"{i}" + "k" * 39) for i in range(texts.PROBLEM_LIMIT))
+    shown = ", ".join(repr(f"{i}" + "k" * 59) for i in range(texts.PROBLEM_LIMIT))
     assert problems == [
         intent.Problem(
             rule="bad-intent", detail=f"unknown intent keys [{shown}, and 2 more]"
+        )
+    ]
+
+
+def test_a_strict_approval_refusal_cuts_and_counts_the_caller_s_keys() -> None:
+    """An approval's unknown keys are cut to 60, past PROBLEM_LIMIT only counted."""
+    approval = {"token": TOKEN, "spender": SPENDER, "amount": 1}
+    approval |= {f"{i}" + "m" * 100: 2 for i in range(texts.PROBLEM_LIMIT + 2)}
+    _, problems = intent.parse_intent({"approvals": [approval]}, strict_parameters=True)
+    shown = ", ".join(repr(f"{i}" + "m" * 59) for i in range(texts.PROBLEM_LIMIT))
+    assert problems == [
+        intent.Problem(
+            rule="bad-intent",
+            detail=f"unknown intent approval keys [{shown}, and 2 more]",
         )
     ]
 

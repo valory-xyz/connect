@@ -35,6 +35,7 @@ from connect.texts import (
     GateRule,
     NOT_SENT_SUFFIX,
     bounded,
+    cut,
     gate_overspend,
     gate_receive_min,
     gate_token_cap_positions,
@@ -700,8 +701,7 @@ def ignored_keys(raw: t.Any) -> list[str]:
 
 
 def _unread(raw: dict, known: set[str]) -> list[str]:
-    """Return the keys of `raw` outside `known`, sorted, each cut to 40 characters."""
-    return sorted(str(k)[:40] for k in set(raw) - known)
+    return sorted(cut(k) for k in set(raw) - known)
 
 
 def _listed(names: list[str]) -> str:
