@@ -30,6 +30,7 @@ import typing as t
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.fastmcp.tools import Tool
 from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
@@ -88,25 +89,25 @@ def _check_known(
     cls: type[BaseModel],
     data: t.Any,
     on_refusal: OnRefusal | None = None,
-    unread: t.Collection[str] = frozenset(),
+    listed: t.Collection[str] | None = None,
 ) -> t.Any:
     """Before-validator body: refuse a mapping that carries unknown keys.
 
-    `unread` are fields this position neither lists nor reads (S3): a strict
-    model refuses them by name like any other unknown key.
+    `listed` is what this position publishes (every field when None); a field
+    it does not list counts as unknown, unless it is kept out of the schema on
+    purpose (`SkipJsonSchema`), which is taken but never named.
     """
     if isinstance(data, dict):
-        fields = [
-            (name, field)
-            for name, field in cls.model_fields.items()
-            if (field.alias or name) not in unread
-        ]
-        expected = {field.alias or name for name, field in fields}
-        published = {
-            field.alias or name
-            for name, field in fields
-            if not any(isinstance(m, SkipJsonSchema) for m in field.metadata)
+        names = {field.alias or name: field for name, field in cls.model_fields.items()}
+        skipped = {
+            n
+            for n, field in names.items()
+            if any(isinstance(m, SkipJsonSchema) for m in field.metadata)
         }
+        published = {
+            n for n in names if n not in skipped and (listed is None or n in listed)
+        }
+        expected = published | skipped
         message = unknown_parameters_message(data, expected, published)
         if message is not None:
             if on_refusal is not None:
@@ -138,12 +139,9 @@ class StrictBody(BaseModel):
 def strict_arg_model(
     model: type[BaseModel],
     on_refusal: OnRefusal,
-    unread: t.Collection[str] = frozenset(),
+    listed: t.Collection[str],
 ) -> type[BaseModel]:
-    """Return a subclass of an MCP tool's argument model that refuses unknown keys.
-
-    `unread` fields count as unknown: the position does not take them.
-    """
+    """Return a subclass of an MCP tool's argument model that refuses unknown keys."""
 
     class Strict(model):  # type: ignore[valid-type, misc]
         """The tool's arguments, with unknown ones refused by name."""
@@ -153,7 +151,7 @@ def strict_arg_model(
         @model_validator(mode="before")
         @classmethod
         def _refuse_unknown(cls, data: t.Any) -> t.Any:
-            return _check_known(cls, data, on_refusal, unread)
+            return _check_known(cls, data, on_refusal, listed)
 
     Strict.__name__ = Strict.__qualname__ = model.__name__
     return Strict
@@ -162,13 +160,9 @@ def strict_arg_model(
 def make_tools_strict(
     mcp: FastMCP,
     activity: ActivityLog,
-    unread: t.Callable[[str], t.Collection[str]],
+    listed_of: t.Callable[[Tool], t.Collection[str]],
 ) -> None:
-    """Make every registered tool refuse arguments it does not take, audited.
-
-    `unread(tool)` names what this position does not take of a tool's own
-    arguments (`tool_schema.unread`), so those are refused by name too.
-    """
+    """Make every registered tool refuse arguments it does not list, audited."""
     for tool in mcp._tool_manager.list_tools():  # pylint: disable=protected-access
 
         def audit(message: str, name: str = tool.name) -> None:
@@ -177,7 +171,7 @@ def make_tools_strict(
             )
 
         tool.fn_metadata.arg_model = strict_arg_model(
-            tool.fn_metadata.arg_model, audit, unread(tool.name)
+            tool.fn_metadata.arg_model, audit, listed_of(tool)
         )
 
 

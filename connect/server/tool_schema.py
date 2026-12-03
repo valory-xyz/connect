@@ -22,9 +22,9 @@
 
 FastMCP renders a tool's arguments from its signature, as pydantic would: an
 optional argument as a nullable union with a `title` and a `default`. The
-reference publishes bare types instead (B3), and Connect presents every
-argument that way. Its own extra arguments (S3) and the typed intent (S4) are
-published only in the positions that turn them on.
+reference publishes bare types instead, and Connect presents every argument
+that way. Its own extra arguments and the typed intent are published only in
+the positions that turn them on.
 """
 
 import copy
@@ -32,9 +32,10 @@ import typing as t
 
 from connect.switches import Switches
 
-# S3: the arguments a tool takes that the reference's does not (S18 adds
-# `intent` on send_transaction); with the switch off they are not published
-# and, if sent, not read
+# the arguments a tool takes that the reference's does not, `intent` on
+# send_transaction included; with `extra_tool_parameters` off they are not
+# published, and one sent anyway is dropped and logged, or refused by name
+# with `strict_parameters` on
 EXTRA_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "safe_transaction": frozenset({"wait_for_receipt", "timeout"}),
     "send_transaction": frozenset({"wait_for_receipt", "timeout", "intent"}),
@@ -57,22 +58,37 @@ def unread(tool: str, switches: Switches) -> frozenset[str]:
     return EXTRA_PARAMETERS.get(tool, frozenset())
 
 
+def listed(
+    tool: str, parameters: t.Mapping[str, t.Any], switches: Switches
+) -> frozenset[str]:
+    """Return the arguments of `tool` this position publishes, from FastMCP's rendering."""
+    return frozenset(parameters.get("properties", {})) - unread(tool, switches)
+
+
+def required(
+    tool: str, parameters: t.Mapping[str, t.Any], switches: Switches
+) -> list[str]:
+    """Return the arguments of `tool` this position publishes as required."""
+    names = listed(tool, parameters, switches)
+    return [n for n in parameters.get("required", []) if n in names]
+
+
 def published(tool: str, parameters: t.Mapping[str, t.Any], switches: Switches) -> dict:
     """Return the input schema `tool` publishes in this position.
 
     `parameters` is FastMCP's rendering of the tool's arguments; it is never
     changed, so the argument model the boundary validates against stays whole.
     """
-    hidden = unread(tool, switches)
+    names = listed(tool, parameters, switches)
     properties = {
         name: _argument(tool, name, schema, switches)
         for name, schema in parameters.get("properties", {}).items()
-        if name not in hidden
+        if name in names
     }
     schema: dict[str, t.Any] = {
         "type": "object",
         "properties": properties,
-        "required": [n for n in parameters.get("required", []) if n in properties],
+        "required": required(tool, parameters, switches),
     }
     if switches.rich_intent_schema and "intent" in properties:
         schema["$defs"] = copy.deepcopy(parameters.get("$defs", {}))

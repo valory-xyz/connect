@@ -1104,8 +1104,52 @@ async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable
         await mcp.call_tool(tool, {**EXTRA_CALLS[tool], extra: EXTRA_VALUES[extra]})
     (kwargs,) = reached
     assert (kwargs[extra] == EXTRA_VALUES[extra]) is extras
-    ignored = f"ignored ['{extra}'] on {tool}: extra_tool_parameters is off"
+    ignored = f"ignored ['{extra}'] on {tool}: not read in this position"
     assert (ignored in caplog.text) is not extras
+
+
+def test_an_ignored_argument_is_logged_once_per_call_over_the_transport(
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The mount checks a call and the MCP app checks it again; one line is logged."""
+    app = make_app(
+        test_signer, app_config, activity, token=TOKEN, switches=TEST_INTERFACE
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+        with caplog.at_level("WARNING", logger="agent"):
+            _rpc(
+                client,
+                "tools/call",
+                {
+                    "name": "simulate_transaction",
+                    "arguments": {
+                        "chain": "testchain",
+                        "target": RECIPIENT,
+                        "via_safe": True,
+                    },
+                },
+            )
+    lines = [r.message for r in caplog.records if r.message.startswith("ignored")]
+    assert lines == [
+        "ignored ['via_safe'] on simulate_transaction: not read in this position"
+    ]
+
+
+async def test_an_unknown_argument_is_logged_by_name_when_ignored(
+    make_mcp: t.Callable[..., FastMCP], caplog: pytest.LogCaptureFixture
+) -> None:
+    """With strict_parameters off a misspelled argument is dropped, but not silently."""
+    with caplog.at_level("WARNING", logger="agent"):
+        await make_mcp(TEST_INTERFACE).call_tool(
+            "wallet_info", {"chain": "testchain", "requestId": "r1"}
+        )
+    assert "ignored ['requestId'] on wallet_info: not read in this position" in (
+        caplog.text
+    )
 
 
 async def test_under_strict_parameters_an_unlisted_extra_is_refused_by_name(

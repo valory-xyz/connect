@@ -234,23 +234,32 @@ class ConnectMCP(FastMCP):
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
         """Refuse a registered tool's malformed arguments; return them aliased.
 
-        The one input check: every address and hex argument as sent, then the
-        tool's own model (amounts, types, strictness). The MCP mount runs it
-        before authorizing, so a refused call never draws on a budget and
-        reads the same over the transport as in process.
+        The one input check, which the MCP mount runs before authorizing, so a
+        refused call never draws on a budget and reads the same over the
+        transport as in process.
 
         :raises ToolError: the refusal, in the words the agent reads.
         """
+        return self._checked(name, arguments)[0]
+
+    def _checked(
+        self, name: str, arguments: dict[str, t.Any]
+    ) -> tuple[dict[str, t.Any], list[str]]:
+        """Return `check_call`'s arguments, and the names sent that it will not read."""
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             raise ToolError(UNKNOWN_TOOL(name))
+        taken = {
+            field.alias or field_name
+            for field_name, field in tool.fn_metadata.arg_model.model_fields.items()
+        } - tool_schema.unread(name, self._switches)
+        if name in TOOLS_TAKING_TO_FOR_TARGET:
+            taken.add("to")
+        ignored = sorted(arguments.keys() - taken)
         try:  # the arguments' check is Connect's; one inside a tool body is not
             check_arguments(arguments)
-            unread = sorted(tool_schema.unread(name, self._switches) & arguments.keys())
-            if unread and not self._switches.strict_parameters:  # strict names them
-                logger.warning(
-                    "ignored %s on %s: extra_tool_parameters is off", unread, name
-                )
+            if not self._switches.strict_parameters:  # strict refuses them by name
+                unread = tool_schema.unread(name, self._switches)
                 arguments = {k: v for k, v in arguments.items() if k not in unread}
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
@@ -259,10 +268,9 @@ class ConnectMCP(FastMCP):
                 check_exact_json_ints(parsed)
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
-            listed = tool_schema.published(name, tool.parameters, self._switches)
             empty = [
                 f"{field}: Field required"
-                for field in listed["required"]
+                for field in tool_schema.required(name, tool.parameters, self._switches)
                 if arguments.get(field) == ""
             ]
             if empty:
@@ -278,11 +286,24 @@ class ConnectMCP(FastMCP):
         except Exception as e:  # e.g. a JSON intent nested past the stack
             logger.error("tool %s failed: %s", name, logged_cause(e))
             raise ToolError(tool_failed(name)) from e
-        return arguments
+        return arguments, ignored
+
+    def apply_strict_parameters(self, activity: ActivityLog) -> None:
+        """With `strict_parameters` on, have every tool refuse what it does not list."""
+        if self._switches.strict_parameters:
+            make_tools_strict(
+                self,
+                activity,
+                lambda tool: tool_schema.listed(
+                    tool.name, tool.parameters, self._switches
+                ),
+            )
 
     async def call_tool(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
         """Call a tool, raising its own error text with no transport prefix."""
-        arguments = self.check_call(name, arguments)
+        arguments, ignored = self._checked(name, arguments)
+        if ignored:  # logged here, once: the mount checks a call too
+            logger.warning("ignored %s on %s: not read in this position", ignored, name)
         try:
             return await super().call_tool(name, arguments)
         except ToolError as e:
@@ -563,11 +584,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             """
             return await asyncio.to_thread(lambda: settings_store.load().to_dict())
 
-    if signer.switches.strict_parameters:
-        # a parameter a tool does not take is refused by name, never dropped
-        make_tools_strict(
-            mcp, activity, lambda tool: tool_schema.unread(tool, signer.switches)
-        )
+    mcp.apply_strict_parameters(activity)
     return mcp
 
 
