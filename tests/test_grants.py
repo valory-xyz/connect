@@ -1299,10 +1299,7 @@ def test_mcp_an_intent_amount_a_json_number_may_have_rounded_is_refused_at_the_m
     refusal: str,
     as_string: bool,
 ) -> None:
-    """Every amount inside an intent follows the value rule, in Pearl's position too.
-
-    A JSON-string intent is decoded first, as the tool decodes it.
-    """
+    """Every amount inside an intent follows the value rule, in Pearl's position too."""
     refused = _mcp_call(
         client,
         WORKSPACE,

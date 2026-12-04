@@ -49,15 +49,13 @@ HINTS: dict[str, dict[str, str]] = {
 
 
 def unknown_parameters_message(
-    given: t.Iterable[str],
-    expected: t.Collection[str],
-    published: t.Collection[str] | None = None,
+    given: t.Iterable[str], expected: t.Collection[str]
 ) -> str | None:
-    """Name the unknown parameters and those `published` (else `expected`), or None."""
+    """Name the unknown parameters and those `expected`, or None."""
     unknown = sorted(set(given) - set(expected))
     if not unknown:
         return None
-    named = set(expected if published is None else published)
+    named = set(expected)
 
     def show(name: str) -> str:
         name = cut(name)

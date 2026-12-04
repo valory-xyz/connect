@@ -33,7 +33,7 @@ from mech_client.utils.redaction import redacted_cause
 from web3 import Web3
 from web3.exceptions import ContractLogicError, TransactionNotFound, Web3RPCError
 
-from connect.texts import REVERT_REASON_UNKNOWN
+from connect.texts import EXECUTION_REVERTED
 
 logger = logging.getLogger("agent")
 
@@ -165,9 +165,9 @@ def send_failure(error: Exception, *, knows_hash: t.Callable[[], bool] | None) -
     `knows_hash` is None for a send that failed before broadcasting.
     """
     if isinstance(error, ContractLogicError):
-        reason = str(error.message or REVERT_REASON_UNKNOWN)
-        if REVERT_REASON_UNKNOWN not in reason:
-            reason = f"{REVERT_REASON_UNKNOWN}: {reason}"
+        reason = str(error.message or EXECUTION_REVERTED)
+        if EXECUTION_REVERTED not in reason:
+            reason = f"{EXECUTION_REVERTED}: {reason}"
         return f"send failed: {reason}"
     if knows_hash is not None and (
         not isinstance(error, (Web3RPCError, ValueError))

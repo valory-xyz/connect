@@ -194,6 +194,18 @@ class Signer:
         """Address."""
         return self._account.address
 
+    def call_as_sent(
+        self, chain: str, target: str, value: int, data: str, *, via_safe: bool
+    ) -> TxParams:
+        """Return a call as its sender makes it: the safe's call, or the EOA's."""
+        sender = self._config.chain(chain).safe_address if via_safe else self.address
+        return {
+            "from": Web3.to_checksum_address(t.cast(str, sender)),
+            "to": Web3.to_checksum_address(target),
+            "value": value,
+            "data": t.cast(t.Any, "0x" + safe_module.calldata_hex(data)),
+        }
+
     def holds_request(self, request_id: str, via_safe: bool) -> bool:
         """Whether a send under this request id completed or is still sending.
 

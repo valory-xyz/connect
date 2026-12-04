@@ -79,16 +79,15 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
             checked_hex(name, arguments[name])
 
 
-def check_exact_amounts(arguments: t.Mapping[str, t.Any]) -> None:
-    """Refuse an inexact float in `value` or an intent amount, as the reference reads it."""
-    for amount in _call_amounts(arguments):
+def check_intent_amounts(arguments: t.Mapping[str, t.Any]) -> None:
+    """Refuse an inexact float among an intent's amounts, as `value`'s is refused."""
+    for amount in _intent_amounts(arguments):
         if isinstance(amount, float) and not is_exact_float(amount):
             raise InputError(AMOUNT_INEXACT(amount))
 
 
-def _call_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
-    """Yield `value` and every amount the intent names, whatever shape it was sent in."""
-    yield arguments.get("value")
+def _intent_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
+    """Yield every amount the intent names, whatever shape it was sent in."""
     raw = arguments.get("intent")
     if not isinstance(raw, dict):
         return

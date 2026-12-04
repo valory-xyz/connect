@@ -302,9 +302,8 @@ def MINED_REVERT(tx_hash: str, reason: object) -> str:
     return f"transaction {tx_hash} reverted: {reason}"
 
 
-# a revert with no reason of its own: a mined revert whose replay gave none, or
-# a simulation the RPC refused with no message
-REVERT_REASON_UNKNOWN = "execution reverted"
+# the reference's revert wording: a reasonless revert's text, a send revert's prefix
+EXECUTION_REVERTED = "execution reverted"
 
 
 LOST_RESPONSE = "the response was lost; the request may or may not have taken effect"

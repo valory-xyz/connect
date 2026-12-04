@@ -637,11 +637,7 @@ def implied_intent(value: int, target: str, *, positions_locked: bool) -> Intent
 
 
 def parse_intent(raw: t.Any) -> tuple[Intent | None, list[Problem]]:
-    """Validate a caller's intent; return it normalised, or a bad-intent problem.
-
-    A key the gate does not read is ignored, as the reference ignores it;
-    `ignored_keys` names it for the log.
-    """
+    """Validate a caller's intent; return it normalised, or a bad-intent problem."""
     if not isinstance(raw, Capped):
         return _parse(raw)
     parsed, problems = _parse(raw.raw)

@@ -37,7 +37,7 @@ from web3.types import TxParams
 from connect.input_errors import is_tx_hash
 from connect.signer import Signer, SignerError
 from connect.signer_errors import cause_of, logged_cause
-from connect.texts import MINED_REVERT, REVERT_REASON_UNKNOWN
+from connect.texts import EXECUTION_REVERTED, MINED_REVERT
 
 RECEIPT_POLL_SECONDS = 2
 MAX_RECEIPT_TIMEOUT = 300
@@ -97,7 +97,7 @@ Settled = Unwaited | Pending | Receipted
 
 @t.final
 class SendAnswer(TypedDict):
-    """What an MCP send answers (B8): mined, or still pending past the wait."""
+    """What an MCP send answers: mined, or still pending past the wait."""
 
     tx_hash: str
     status: t.Literal["success", "pending"]
@@ -157,17 +157,10 @@ def settled(
 def send_answer(
     w3: Web3, sent: Settled, request_id: str | None, call: TxParams
 ) -> SendAnswer:
-    """Answer a waited send as the reference does; raise on a mined revert.
-
-    `call` is the call the sender made, replayed at the block before the
-    revert's to read its reason. A send still pending past the wait answers
-    `pending`, Connect's own third status, so its hash is never lost.
-
-    :raises SignerError: `texts.MINED_REVERT`, for a mined revert.
-    """
+    """Answer a waited send as the reference does; raise `MINED_REVERT` on a revert."""
     if "receipt" in sent:
         if sent["status"] == "reverted":
-            reason = revert_reason(w3, call, sent["block"])
+            reason = revert_reason(w3, call, sent["tx_hash"], sent["block"])
             raise SignerError(MINED_REVERT(sent["tx_hash"], reason))
         return {
             "tx_hash": sent["tx_hash"],
@@ -184,20 +177,20 @@ def send_answer(
     return answer
 
 
-def revert_reason(w3: Web3, call: TxParams, block: int) -> str:
-    """Replay `call` on the state it met in `block`; its revert reason, else a fixed one.
-
-    One replay per revert, on the parent block's state: the transactions mined
-    before it in its own block are not replayed, so the reason is not always
-    exact, and a replay that does not revert, or fails, gives the fixed text.
-    """
+def revert_reason(w3: Web3, call: TxParams, tx_hash: str, block: int) -> str:
+    """Replay `call` at the parent block for its revert reason, else `EXECUTION_REVERTED`."""
     try:
         w3.eth.call(call, block_identifier=max(block - 1, 0))
     except ContractLogicError as e:
-        return e.message or REVERT_REASON_UNKNOWN
+        return e.message or EXECUTION_REVERTED
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.warning("could not replay a reverted call: %s", logged_cause(e))
-    return REVERT_REASON_UNKNOWN
+        logger.warning(
+            "could not replay %s, reverted in block %d: %s",
+            tx_hash,
+            block,
+            logged_cause(e),
+        )
+    return EXECUTION_REVERTED
 
 
 def poll_settled(

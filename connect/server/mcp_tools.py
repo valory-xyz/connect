@@ -38,7 +38,6 @@ from pydantic import BeforeValidator, ConfigDict, Field, ValidationError, with_c
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
-from web3.types import TxParams
 
 from connect import chain_read
 from connect import settings as settings_config
@@ -50,7 +49,7 @@ from connect.idempotency import InFlightError
 from connect.input_errors import (
     InputError,
     check_arguments,
-    check_exact_amounts,
+    check_intent_amounts,
     checked_hex,
 )
 from connect.intent import AgentIntent, parse_amount
@@ -120,7 +119,7 @@ Amount = t.Annotated[
     Field(description=WEI_DESCRIPTION),
 ]
 
-# a base-unit cap on the tool surface: refused in its own words, never as a spend
+# a base-unit cap on the tool surface, refused as a cap, not as an amount
 Cap = t.Annotated[
     str,
     BeforeValidator(_read_as_amount(CAP_REFUSED)),
@@ -250,7 +249,7 @@ class ConnectMCP(FastMCP):
             }
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
-            check_exact_amounts({k: v for k, v in parsed.items() if k in taken})
+            check_intent_amounts({k: v for k, v in parsed.items() if k in taken})
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             empty = [
@@ -348,7 +347,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             intent=_for_token(grants, ctx, intent),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
-            sender=lambda on: t.cast(str, config.chain(on).safe_address),
+            via_safe=True,
             carding=Carding(cards, None),
         )
 
@@ -373,7 +372,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             intent=_for_token(grants, ctx, None),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
-            sender=lambda _on: signer.address,
+            via_safe=False,
         )
 
     @mcp.tool(
@@ -388,11 +387,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         via_safe: bool = True,
         ctx: Context | None = None,
     ) -> dict:
-        """Answer whether the token and the guardrail permit a safe call.
-
-        Nothing is simulated, and `via_safe` is accepted and ignored: the
-        answer is about the safe's call, as the reference's is.
-        """
+        """Answer whether the token and the guardrail permit the safe's call."""
         del via_safe
         refused = _token_refusal(
             grants,
@@ -622,14 +617,10 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     intent: AgentIntent,
     request_id: str | None,
     replay_only: bool,
-    sender: t.Callable[[str], str],
+    via_safe: bool,
     carding: Carding | None = None,
 ) -> dict:
-    """Validate, run one signer method off the event loop, and settle it (B8).
-
-    `sender` names who makes the call on a chain, so a mined revert's call can
-    be replayed for its reason.
-    """
+    """Validate, run one signer method off the event loop, and answer its receipt."""
     try:
         amount = parse_amount(value)
     except (TypeError, ValueError) as e:
@@ -656,12 +647,9 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         value=amount,
         data=data,
     )
-    call: TxParams = {
-        "from": sender(chain),
-        "to": address,
-        "value": amount,
-        "data": t.cast(t.Any, data),
-    }
-    return dict(
-        await asyncio.to_thread(send_answer, signer.w3(chain), sent, request_id, call)
-    )
+
+    def _answer() -> dict:
+        call = signer.call_as_sent(chain, address, amount, data, via_safe=via_safe)
+        return dict(send_answer(signer.w3(chain), sent, request_id, call))
+
+    return await asyncio.to_thread(_answer)

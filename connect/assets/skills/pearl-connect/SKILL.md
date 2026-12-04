@@ -184,8 +184,7 @@ flow `mech_request` uses.
   `usage`. A tool call the model made comes back as a fenced bash block in
   `completion` — read it, never run it unseen.
 
-Two things decide which flow you can use, and both are worth checking before
-composing a prompt:
+Check these before composing a prompt:
 
 - **Payment asset.** `mech_tools(priority_mech=...)` reports it as
   `payment_token`: `native`, or the token's address on that chain. Go by the

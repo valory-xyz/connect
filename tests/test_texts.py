@@ -296,7 +296,7 @@ CONNECT_OWN = [
         texts.tool_failed("safe_transaction"),
         "safe_transaction failed (the cause is in Connect's log)",
     ),
-    (texts.REVERT_REASON_UNKNOWN, "execution reverted"),
+    (texts.EXECUTION_REVERTED, "execution reverted"),
     (
         texts.gate_token_cap_positions(f"{ADDR} #7"),
         f"moves {ADDR} #7 out, and a value-capped token may not move positions",

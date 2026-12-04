@@ -883,7 +883,7 @@ async def test_a_missing_or_empty_target_is_refused_by_name(
 async def test_a_misspelled_target_is_refused_naming_target(
     make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
 ) -> None:
-    """`targett` is not read, so target is missing, by name (B2)."""
+    """`targett` is not read, so target is missing, by name."""
     with pytest.raises(ToolError) as refused:
         await make_mcp(switches).call_tool(
             "safe_transaction", {"chain": "testchain", "targett": RECIPIENT}
@@ -1010,7 +1010,7 @@ async def test_a_large_json_integer_in_an_intent_is_taken_in_every_position(
     monkeypatch: pytest.MonkeyPatch,
     switches: Switches,
 ) -> None:
-    """B4: an intent's spend past 2^53 reaches the gate exactly."""
+    """An intent's spend past 2^53 reaches the gate exactly."""
     seen: list[t.Any] = []
 
     def simulate(*_args: t.Any, **kwargs: t.Any) -> dict:
@@ -1101,7 +1101,7 @@ async def test_a_large_json_integer_is_taken_as_sent_in_every_position(
     monkeypatch: pytest.MonkeyPatch,
     switches: Switches,
 ) -> None:
-    """B4: 10^18 + 1 reaches the signer exactly, as an integer and as its string."""
+    """10^18 + 1 reaches the signer exactly, as an integer and as its string."""
     seen = _record_safe_sends(monkeypatch)
     mcp = make_mcp(switches)
     arguments = {"chain": "testchain", "target": RECIPIENT}
@@ -1231,7 +1231,8 @@ async def test_every_position_lists_the_reference_s_tools(
 
 
 IGNORED = "not an argument it reads"
-# the arguments each tool needs, and the arguments only Connect once took
+# the arguments each tool needs, and arguments no tool reads, which each call
+# must ignore and log by name
 FORMER_EXTRA_CALLS: dict[str, dict[str, t.Any]] = {
     "safe_transaction": {"chain": "testchain", "target": RECIPIENT},
     "send_transaction": {"chain": "testchain", "to": RECIPIENT},
@@ -1275,7 +1276,7 @@ async def test_a_former_extra_is_ignored_and_logged_in_every_position(
     tool: str,
     switches: Switches,
 ) -> None:
-    """An argument only Connect once took reaches no tool, and its name is logged."""
+    """An argument the tool does not read reaches no tool, and its name is logged."""
     mcp = make_mcp(switches)
     reached: list[dict] = []
 

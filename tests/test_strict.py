@@ -163,9 +163,11 @@ def _placeholder(name: str, schema: dict) -> t.Any:
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
 async def test_every_mcp_tool_drops_an_unknown_parameter(
-    make_mcp: t.Callable[..., FastMCP], store_path: t.Any, switches: Switches
+    make_mcp: t.Callable[..., FastMCP],
+    caplog: pytest.LogCaptureFixture,
+    switches: Switches,
 ) -> None:
-    """Every tool's input check names an argument it does not read, and refuses nothing."""
+    """No tool body receives a name it does not take, and each call logs it."""
     mcp = make_mcp(switches)
     tools = await mcp.list_tools()
     assert len(tools) > 10
@@ -175,11 +177,19 @@ async def test_every_mcp_tool_drops_an_unknown_parameter(
             name: _placeholder(name, properties[name])
             for name in tool.inputSchema.get("required", [])
         }
-        _, ignored = mcp._checked(  # type: ignore[attr-defined]  # pylint: disable=protected-access
-            tool.name, {**required, "zzz": 1}
-        )
-        assert ignored == ["zzz"], tool.name
-    assert not [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        reached: list[dict] = []
+
+        async def record(_reached: list = reached, **kwargs: t.Any) -> dict:
+            _reached.append(kwargs)
+            return {}
+
+        registered = mcp._tool_manager.get_tool(tool.name)  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        registered.fn = record
+        with caplog.at_level("WARNING", logger="agent"):
+            await mcp.call_tool(tool.name, {**required, "zzz": 1})
+        (kwargs,) = reached
+        assert "zzz" not in kwargs, tool.name
+        assert f"ignored ['zzz'] on {tool.name}" in caplog.text, tool.name
 
 
 async def test_a_misspelled_max_payment_leaves_the_default_cap(
@@ -200,7 +210,7 @@ async def test_a_misspelled_max_payment_leaves_the_default_cap(
 async def test_send_transaction_with_target_and_no_to_is_refused_by_name(
     mcp: FastMCP, fake_w3: FakeW3
 ) -> None:
-    """B2: the EOA path requires `to`, so a call naming only `target` lacks it."""
+    """The EOA path requires `to`, so a call naming only `target` lacks it."""
     with pytest.raises(ToolError, match=r"^invalid request: ValidationError: to: "):
         await mcp.call_tool(
             "send_transaction", {"chain": "testchain", "target": RECIPIENT}

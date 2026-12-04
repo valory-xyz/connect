@@ -1302,7 +1302,7 @@ class TestMcpTools:
     async def test_send_transaction_answers_the_reference_s_three_keys(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """B8: a send waits for its receipt and answers tx_hash, status, request_id."""
+        """A send waits for its receipt and answers tx_hash, status, request_id."""
         fake_w3.eth.receipt = {
             "status": 1,
             "blockNumber": 7,
@@ -1332,7 +1332,7 @@ class TestMcpTools:
     async def test_safe_transaction_settles_like_any_other_send(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """`success` with no receipt when it mines; `pending` past the wait (decision A)."""
+        """`success` with no receipt when it mines; `pending` past the wait."""
         fake_w3.eth.receipt = {
             "status": 1,
             "blockNumber": 7,
@@ -1365,11 +1365,7 @@ class TestMcpTools:
         monkeypatch: pytest.MonkeyPatch,
         tool: str,
     ) -> None:
-        """B8: status 0 raises `transaction <hash> reverted: <reason>` (decision C).
-
-        The reason is the call replayed once, as its sender made it, on the
-        state of the block before the one it was mined in.
-        """
+        """A mined revert raises with the call replayed once at the parent block."""
         fake_w3.eth.receipt = {
             **{"status": 1, "blockNumber": 7, "gasUsed": 21000, "logs": []},
             "status": 0,
@@ -1381,9 +1377,9 @@ class TestMcpTools:
             raise ContractLogicError("execution reverted: STF", data="0x")
 
         monkeypatch.setattr(fake_w3.eth, "call", replay)
-        target = "0x" + "aa" * 20
+        target = "0x" + "aa" * 20  # lower case and bare hex: both taken as sent
         with pytest.raises(SignerError) as raised:
-            await tools[tool]("testchain", target, value=3, data="0x1234")
+            await tools[tool]("testchain", target, value=3, data="ABCD")
         assert re.fullmatch(
             r"transaction 0x[0-9a-f]{64} reverted: execution reverted: STF",
             str(raised.value),
@@ -1391,11 +1387,16 @@ class TestMcpTools:
         assert str(raised.value).startswith(texts.MINED_PREFIX)
         safe = app_config.chain("testchain").safe_address
         sender = safe if tool == "safe_transaction" else test_signer.address
-        assert replays == [
-            ({"from": sender, "to": target, "value": 3, "data": "0x1234"}, 6)
-        ]
+        # web3 refuses an address that is not checksummed before asking the RPC
+        replayed = {
+            "from": Web3.to_checksum_address(t.cast(str, sender)),
+            "to": Web3.to_checksum_address(target),
+            "value": 3,
+            "data": "0xabcd",
+        }
+        assert replays == [(replayed, 6)]
 
-    @pytest.mark.parametrize("replayed", ["succeeds", "fails"])
+    @pytest.mark.parametrize("replayed", ["succeeds", "fails", "says-nothing"])
     async def test_a_revert_whose_replay_gives_no_reason_reads_the_fixed_text(
         self,
         tools: dict[str, t.Callable],
@@ -1413,14 +1414,16 @@ class TestMcpTools:
         def replay(call: dict, block_identifier: t.Any = None) -> bytes:
             if replayed == "fails":
                 raise ConnectionError("https://rpc.example/v2/" + "SECRET" + "KEY")
+            if replayed == "says-nothing":
+                raise ContractLogicError("", data="0x")
             return b""
 
         monkeypatch.setattr(fake_w3.eth, "call", replay)
         with caplog.at_level("WARNING", logger="agent"):
             with pytest.raises(SignerError) as raised:
                 await tools["safe_transaction"]("testchain", "0x" + "aa" * 20)
-        assert str(raised.value).endswith(f" reverted: {texts.REVERT_REASON_UNKNOWN}")
-        logged = "could not replay a reverted call" in caplog.text
+        assert str(raised.value).endswith(f" reverted: {texts.EXECUTION_REVERTED}")
+        logged = "could not replay 0x" in caplog.text
         assert logged is (replayed == "fails")
         assert "SECRETKEY" not in caplog.text
 

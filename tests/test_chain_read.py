@@ -101,6 +101,7 @@ def test_chain_call_reports_result_or_revert() -> None:
     assert chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x313ce567") == {
         "result": "0x" + "00" * 31 + "12"
     }
+    assert w3.eth.blocks == ["latest"]  # the reference reads the latest block
     w3.eth.raise_for.add(TOKEN)
     reverted = chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x313ce567")
     assert reverted == {"reverted": True, "reason": "execution reverted"}

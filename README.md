@@ -140,16 +140,17 @@ other non-aea agent. It:
      an error, `transaction <hash> reverted: <reason>`: the reason is the call
      replayed once, from its sender, on the state of the block before the
      one it was mined in (`receipts.revert_reason`), or
-     `texts.REVERT_REASON_UNKNOWN` (`execution reverted`) when the replay
+     `texts.EXECUTION_REVERTED` (`execution reverted`) when the replay
      does not revert or fails. The tools are `wallet_info`,
      `safe_transaction`, `send_transaction`, `preflight_transaction`,
      `simulate_transaction`, `transaction_status`, `chain_call`, `get_abi`,
      `decode_calldata`,
      `sign_message`, `mech_tools`, `mech_request`, `mech_result` (plus a
      read-only `settings` tool when `EXPOSE_MODE_TO_AGENT` is on). Every
-     base-unit amount the tools take (`value` on the four transaction tools
-     and every amount in their `intent` — `spend`, `receive_min` and each
-     approval's `amount` — and `max_payment` on `mech_request`) is declared a
+     base-unit amount the tools take (`value` on the four transaction tools,
+     every amount in the `intent` of `safe_transaction` and
+     `simulate_transaction` — `spend`, `receive_min` and each approval's
+     `amount` — and `max_payment` on `mech_request`) is declared a
      string in the published
      schema and read as OnchainBench's reference reads it, as the HTTP routes
      read `value` too: a decimal or 0x-hex string of ASCII digits, so a client
@@ -1263,8 +1264,7 @@ id resolution or the labels.
 `MechService.request`'s optional `request_context` dict (the `mech_request`
 tool takes none: its arguments are the reference's) is passed through
 unmodified as a
-top-level key of the request metadata, for the tool to read; the bundled skill
-documents the keys the predict tools look for. Off-chain it is part of the
+top-level key of the request metadata, for the tool to read. Off-chain it is part of the
 document the request-id digest commits to, so that digest is derived over the
 very bytes mech-client will hash. On-chain the document goes to IPFS with its
 CID in the request event, making the context as public and permanent as the
@@ -1335,7 +1335,7 @@ Connect. Two public modules carry that contract:
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`,
-  `REVERT_REASON_UNKNOWN` and the descriptions it keeps: `get_abi`'s, since
+  `EXECUTION_REVERTED` and the descriptions it keeps: `get_abi`'s, since
   its answers are Connect's own; and `transaction_status`'s, which names
   `pending` too. The bench imports
   the module, so a rename fails its suite.

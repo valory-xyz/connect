@@ -31,7 +31,7 @@ NoIntentPolicy = t.Literal["strict", "simulate-only"]
 class Switches:
     """One position per switch; the defaults are the production positions."""
 
-    # `strict` is kept as a candidate for both sides after run 1; off in both
+    # `strict` holds a no-intent call to its implied intent; neither position uses it
     no_intent_policy: NoIntentPolicy = "simulate-only"
     # POST /sign-and-send, a signing route the reference does not serve
     rest_signing_routes: bool = True
