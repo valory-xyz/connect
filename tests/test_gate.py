@@ -38,6 +38,7 @@ from connect import chain_read
 from connect import guard as guard_module
 from connect import intent as intent_module
 from connect import signer as signer_module
+from connect import tokens as tokens_module
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
@@ -59,14 +60,17 @@ from connect.texts import (
     GUARD_NO_SELF_CALL,
     GUARD_RAW_DIGEST,
     GUARD_UNDECODABLE,
+    INTENT_UNKNOWN_TOKEN,
     guard_marketplace,
     guard_not_allowed,
 )
 
 from tests.conftest import (
+    Erc20Fake,
     FakeW3,
     approval_log,
     audit_entries,
+    erc20_contracts,
     on_fake_chain,
     pay,
     position_out_log,
@@ -119,6 +123,104 @@ def tools(
     mcp = make_mcp(STRICT)
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}
+
+
+@pytest.fixture(name="usdc_on_chain")
+def _usdc_on_chain_fixture(
+    app_config: AppConfig, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make TOKEN a known token of the service called USDC, read fresh (B18)."""
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    app_config.fund_requirements = {
+        "testchain": {"safe": {TOKEN: {"threshold": 0, "topup": 0}}}
+    }
+    fake_w3.eth.contract = erc20_contracts(  # type: ignore[attr-defined]
+        {TOKEN: Erc20Fake("USDC")}
+    )
+
+
+@pytest.mark.usefixtures("usdc_on_chain")
+class TestIntentTokenSymbols:
+    """B18: an intent's token keys may be a symbol the wallet knows."""
+
+    def test_a_spend_named_by_symbol_covers_that_token_s_move(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """The symbol is resolved to the token, so its own move is declared."""
+        fake_w3.eth.contracts.add(SPENDER)  # paid to a contract: no recipient rule
+        fake_w3.provider.logs = [transfer_log(SAFE, SPENDER, 4, address=TOKEN)]
+
+        test_signer.send_via_safe(
+            "testchain", TOKEN, data=TOKEN_CALL, intent={"spend": {"USDC": 4}}
+        )
+
+        assert len(fake_w3.eth.sent) == 1
+
+    def test_a_spend_named_by_symbol_is_held_to_its_own_limit(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """The limit binds the token the symbol names, which the refusal states.
+
+        `intent allows 3` is the proof: an unresolved key would have declared
+        nothing for this token and the refusal would read `allows 0`.
+        """
+        fake_w3.eth.contracts.add(SPENDER)
+        fake_w3.provider.logs = [transfer_log(SAFE, SPENDER, 4, address=TOKEN)]
+
+        with pytest.raises(SignerError) as refused:
+            test_signer.send_via_safe(
+                "testchain", TOKEN, data=TOKEN_CALL, intent={"spend": {"usdc": 3}}
+            )
+
+        assert f"rule 'overspend' ({TOKEN}: spends 4, intent allows 3)" in str(
+            refused.value
+        )
+        assert not fake_w3.eth.sent
+
+    def test_an_intent_naming_a_symbol_no_token_answers_to_is_refused(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """An unknown symbol is the caller's mistake, named, with nothing sent."""
+        with pytest.raises(SignerError) as refused:
+            test_signer.send_via_safe(
+                "testchain", TOKEN, data=TOKEN_CALL, intent={"spend": {"FOO": 1}}
+            )
+
+        assert INTENT_UNKNOWN_TOKEN("FOO") in str(refused.value)
+        assert "rule 'bad-intent'" in str(refused.value)
+        assert not fake_w3.eth.sent
+
+    def test_a_symbol_is_unknown_where_a_token_cannot_be_read(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """A token that cannot answer its symbol names nothing, so the key is unknown."""
+
+        def unreachable(tx: dict) -> bytes:
+            raise ConnectionError(f"rpc down for {tx['to']}")
+
+        fake_w3.eth.call = unreachable  # type: ignore[method-assign]
+
+        with pytest.raises(SignerError) as refused:
+            test_signer.send_via_safe(
+                "testchain", TOKEN, data=TOKEN_CALL, intent={"spend": {"USDC": 4}}
+            )
+
+        assert INTENT_UNKNOWN_TOKEN("USDC") in str(refused.value)
+        assert not fake_w3.eth.sent
+
+    def test_a_symbol_on_a_chain_with_no_client_is_unknown_not_an_error(
+        self, test_signer: Signer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The resolver is reached with the chain a caller named, which may be any string.
+
+        A token cap asks it before the signer has validated the chain, so it
+        must answer rather than raise — and answer that the symbol is
+        unknown, never that it resolved.
+        """
+        with caplog.at_level(logging.WARNING, logger="agent"):
+            assert test_signer.token_by_symbol("nosuchchain", "USDC") is None
+        assert "token symbols are unreadable on nosuchchain" in caplog.text
 
 
 class TestSignerGate:

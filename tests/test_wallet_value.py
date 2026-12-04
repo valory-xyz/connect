@@ -34,7 +34,9 @@ from eth_utils import to_checksum_address
 from eth_utils.abi import get_abi_output_types
 from web3 import Web3
 
-from connect import chains, wallet, wallet_value
+from connect import chains
+from connect import tokens as tokens_module
+from connect import wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chain_read import MAX_SYMBOL_CHARS
 from connect.chains import NATIVE_ERC20_FACES
@@ -190,8 +192,8 @@ class ChainW3(FakeW3):
 @pytest.fixture(autouse=True)
 def _fresh_token_caches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test reads its own token metadata."""
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
 
 
 def make_signer(
@@ -1413,3 +1415,51 @@ def test_a_chain_with_no_safe_has_no_holder_and_so_no_token(
     assert entry["balances"] == {"native": None, "eoa_native": "7"}
     assert entry["tokens"] == {}
     assert answer["actionable_chains"] == []
+
+
+def test_a_symbol_two_known_tokens_answer_to_names_neither(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keeping one would make an intent's token key depend on the read order (B18)."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
+            PUSD.lower(): Token("USDC", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    with caplog.at_level("WARNING", logger="agent"):
+        entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+        resolved = signer.token_by_symbol("polygon", "USDC")
+
+    assert entry["tokens"] == {}
+    assert resolved is None
+    assert "USDC names 2 known tokens on polygon" in caplog.text
+
+
+def test_symbols_differing_only_in_case_resolve_to_neither(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both are listed under their own spelling; a lookup cannot tell them apart."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
+            PUSD.lower(): Token("usdc", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    with caplog.at_level("WARNING", logger="agent"):
+        entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+        resolved = signer.token_by_symbol("polygon", "UsDc")
+
+    assert set(entry["tokens"]) == {"usdc", "USDC"}
+    assert resolved is None
+    assert "UsDc names 2 known tokens on polygon" in caplog.text

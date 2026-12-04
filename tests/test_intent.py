@@ -28,6 +28,7 @@ from web3 import Web3
 
 from connect import intent as gate
 from connect import simulate as intent
+from connect import texts
 
 from tests.conftest import (
     abi_word,
@@ -1232,3 +1233,79 @@ def test_a_balance_the_trace_source_cannot_read_moved_nothing(answer: t.Any) -> 
     assert diff["tokens"] == {}
     assert diff["called"] == [TOKEN.lower()]
     assert diff["ok"] is True
+
+
+USDC_SYMBOL = "USDC"
+
+
+def _symbols(table: dict[str, str]) -> gate.TokenLookup:
+    """Return a lookup over `table`, which is what the wallet knows on a chain."""
+    return lambda symbol: table.get(symbol)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["native", "NATIVE", TOKEN.upper().replace("0X", "0x"), TOKEN],
+    ids=["native", "native upper", "mixed-case address", "address"],
+)
+def test_a_native_or_address_token_key_needs_no_symbol_table(key: str) -> None:
+    """B18: a key the gate can read itself never reaches the lookup."""
+
+    def never(symbol: str) -> str:
+        raise AssertionError(f"the lookup was asked for {symbol}")
+
+    parsed, problems = gate.parse_intent({"spend": {key: 1}}, tokens=never)
+
+    assert problems == []
+    assert parsed is not None
+    assert list(parsed["spend"]) == ["native" if "native" in key.lower() else TOKEN]
+
+
+def test_a_symbol_the_wallet_knows_resolves_everywhere_an_intent_names_a_token() -> (
+    None
+):
+    """B18: `spend`, `receive_min` and an approval's `token` resolve the same way."""
+    tokens = _symbols({"USDC": TOKEN.upper().replace("0X", "0x"), "WETH": CONTRACT})
+
+    parsed, problems = gate.parse_intent(
+        {
+            "spend": {"USDC": 5},
+            "receive_min": {"WETH": 7},
+            "approvals": [{"token": USDC_SYMBOL, "spender": SPENDER, "amount": 1}],
+        },
+        tokens=tokens,
+    )
+
+    assert problems == []
+    assert parsed == {
+        "spend": {TOKEN: 5},
+        "receive_min": {CONTRACT: 7},
+        "recipients": [],
+        "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
+    }
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [None, _symbols({"USDC": TOKEN})],
+    ids=["no table", "a table without it"],
+)
+def test_a_symbol_no_token_answers_to_is_bad_intent(
+    tokens: gate.TokenLookup | None,
+) -> None:
+    """B18: the refusal names the key the caller sent and asks for an address."""
+    _, problems = gate.parse_intent({"spend": {"FOO": 1}}, tokens=tokens)
+
+    assert rules(problems) == ["bad-intent"]
+    assert problems[0]["detail"] == texts.INTENT_UNKNOWN_TOKEN("FOO")
+
+
+def test_a_symbol_naming_the_native_face_is_booked_as_native() -> None:
+    """A resolved address is booked exactly as a written one: the face is native."""
+    parsed, problems = gate.parse_intent(
+        {"spend": {"CELO": 1}}, tokens=_symbols({"CELO": CELO_FACE})
+    )
+
+    assert problems == []
+    assert parsed is not None
+    assert list(parsed["spend"]) == ["native"]

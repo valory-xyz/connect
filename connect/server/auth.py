@@ -41,6 +41,7 @@ import threading
 import time
 import typing as t
 from collections import OrderedDict, deque
+from functools import partial
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
@@ -96,6 +97,9 @@ ACTION_SCOPES: dict[str, Scope] = {
 }
 # `tx` actions that spend no value, so no value cap draws on them
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
+
+# resolves an intent's token symbol on one chain: `Signer.token_by_symbol` (B18)
+TokenResolver = t.Callable[[str, str], str | None]
 
 
 def _intent_argument(arguments: t.Mapping[str, t.Any]) -> t.Any:
@@ -227,20 +231,30 @@ def _key(token: str) -> str:
 
 def _declared(
     arguments: t.Mapping[str, t.Any],
+    tokens: TokenResolver | None = None,
 ) -> tuple[dict[str, int], list[intent_module.IntentApproval]]:
     """Return what a call may spend, and the approvals its intent allows.
 
     The spend is the intent's `spend` and the call's native value.
 
     The intent is read exactly as the tool will read it: a JSON string is
-    decoded first (FastMCP does the same before validating), and the intent
+    decoded first (FastMCP does the same before validating), the same
+    resolver turns a token symbol into an address (B18), and the intent
     gate's own parser decides what it declares, so the cap and the gate can
     never read two different intents.
 
     :raises GrantRefused: a malformed intent or a value that is not a whole
         number >= 0, before any budget is drawn on.
     """
-    parsed, problems = intent_module.parse_intent(_intent_argument(arguments))
+    chain = arguments.get("chain")
+    lookup = (
+        partial(tokens, chain)
+        if tokens is not None and isinstance(chain, str)
+        else None
+    )
+    parsed, problems = intent_module.parse_intent(
+        _intent_argument(arguments), tokens=lookup
+    )
     if problems:
         raise GrantRefused("bad-intent", problems[0]["detail"])
     declared = dict((parsed or {}).get("spend", {}))
@@ -273,9 +287,15 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         workspace_token: str,
         *,
         held: t.Callable[[str, bool], bool],
+        tokens: TokenResolver | None = None,
         scoped: bool = True,
     ) -> None:
         """Hold the workspace token; `held`: whether the signer holds a request id.
+
+        `tokens` is the signer's own `token_by_symbol`, so a cap reads an
+        intent's token symbols exactly as the gate does (B18). Without it a
+        symbol is unknown, which refuses the call rather than capping it
+        under a key the gate would read differently.
 
         `scoped` is the signer's `scoped_tokens` (connect/switches.py). Off,
         no scope, cap or expiry is enforced and no call is read as capped: the
@@ -283,6 +303,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         The token itself is still required, as the reference requires one.
         """
         self._held = held
+        self._tokens = tokens
         self._scoped = scoped
         # what each (token, action, request_id) has drawn, so a retry of a
         # request this token already paid for is not drawn again; forgotten
@@ -542,7 +563,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         draw: bool,
     ) -> str | None:
         """Hold a send to the caps; return the request id whose draw was relieved."""
-        declared, approvals = _declared(arguments)  # refuses malformed first
+        # refuses a malformed intent first
+        declared, approvals = _declared(arguments, self._tokens)
         self._check_approvals(grant, approvals)
         per_tx = grant.max_value_per_tx
         if per_tx is not None:

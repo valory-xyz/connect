@@ -34,7 +34,8 @@ from pathlib import Path
 import pytest
 from web3.exceptions import TransactionNotFound
 
-from connect import safe, wallet
+from connect import safe
+from connect import tokens as tokens_module
 from connect.config import AppConfig
 from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
@@ -114,8 +115,8 @@ def cards_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> FeedCards:
     """Card writer over the fake chain, with fresh token metadata."""
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
     fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
     return feed_cards(app_config, test_signer, watch=True)
 
@@ -838,8 +839,8 @@ def test_an_unwaited_token_transfer_reads_its_token_on_the_watcher(
 ) -> None:
     """The caller's thread never waits on the token's own reads."""
     # nothing an earlier test cached may stand in for a read
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
     contracts: list[str] = []
 
     def contract(address: str, abi: t.Any) -> Token:

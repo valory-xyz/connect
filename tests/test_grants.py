@@ -2063,3 +2063,46 @@ def test_the_store_holds_a_bounded_number_of_live_tokens(
     with pytest.raises(GrantRefused) as refused:
         store.mint(child, grant())
     assert refused.value.rule == "token-limit"
+
+
+def test_a_cap_reads_an_intent_s_token_symbols_as_the_gate_does() -> None:
+    """B18: the cap draws on the token the symbol names, not on the symbol.
+
+    The gate and the cap are handed the same resolver, so a capped token
+    cannot be held to one key while the gate reads another.
+    """
+    store = GrantStore(
+        WORKSPACE,
+        held=lambda rid, via_safe: False,
+        tokens=lambda chain, symbol: (
+            USDC if (chain, symbol) == ("gnosis", "USDC") else None
+        ),
+    )
+    capped = store.mint(WORKSPACE, grant(max_value_per_tx={USDC: 5}))
+    call = {"chain": "gnosis", "intent": {"spend": {"USDC": 5}}}
+
+    store.authorize(capped, "safe_transaction", call)
+
+    with pytest.raises(GrantRefused) as past:
+        store.authorize(
+            capped, "safe_transaction", {**call, "intent": {"spend": {"USDC": 6}}}
+        )
+    assert past.value.rule == "token-cap-per-tx"
+
+
+def test_a_cap_refuses_an_intent_symbol_no_token_answers_to() -> None:
+    """An unknown symbol is a malformed intent at the cap too: nothing is drawn."""
+    store = GrantStore(
+        WORKSPACE, held=lambda rid, via_safe: False, tokens=lambda chain, symbol: None
+    )
+    capped = store.mint(WORKSPACE, grant(max_value_per_session={USDC: 10}))
+
+    with pytest.raises(GrantRefused) as refused:
+        store.authorize(
+            capped,
+            "safe_transaction",
+            {"chain": "gnosis", "intent": {"spend": {"FOO": 1}}},
+        )
+
+    assert refused.value.rule == "bad-intent"
+    assert texts.INTENT_UNKNOWN_TOKEN("FOO") in str(refused.value)

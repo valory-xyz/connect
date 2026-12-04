@@ -63,6 +63,7 @@ from connect.signer_errors import (
 )
 from connect.switches import PRODUCTION, Switches
 from connect.texts import GateRule, VALUE_REFUSED, bounded
+from connect.tokens import token_by_symbol
 
 logger = logging.getLogger("agent")
 
@@ -561,6 +562,22 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             source=self._switches.diff_source,
         )
 
+    def token_by_symbol(self, chain: str, symbol: str) -> str | None:
+        """Return the known token on `chain` called `symbol`, or None (B18).
+
+        The one resolver of an intent's token symbols, which the token caps
+        read too (`server/auth.py`), so a cap and the gate resolve one intent
+        the same way. A chain or a read that does not answer leaves the
+        symbol unknown, which the caller is told; it never admits a key.
+        """
+        try:
+            return token_by_symbol(self.w3(chain), self._config, chain, symbol)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # the RPC library's text may name the RPC URL and its key
+            logger.warning("token symbols are unreadable on %s", chain)
+            logger.debug("symbol lookup on %s failed", chain, exc_info=True)
+            return None
+
     def _evaluate(
         self, chain: str, call: _GateCall, raw_intent: t.Any
     ) -> tuple[intent_module.AssetDiff | None, intent_module.Intent | None, list]:
@@ -568,7 +585,9 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         problem = intent_module.calldata_problem(call.data)
         if problem is not None:
             return None, None, [problem]
-        parsed, problems = intent_module.parse_intent(raw_intent)
+        parsed, problems = intent_module.parse_intent(
+            raw_intent, tokens=partial(self.token_by_symbol, chain)
+        )
         if problems:
             return None, None, problems
         ignored = intent_module.ignored_keys(raw_intent)

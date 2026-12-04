@@ -364,6 +364,40 @@ def app_config(store_path: Path) -> AppConfig:
     )
 
 
+class _Answered(t.NamedTuple):
+    """One contract read, already answered."""
+
+    value: t.Any
+
+    def call(self) -> t.Any:
+        """Return the answer."""
+        return self.value
+
+
+class Erc20Fake:
+    """An ERC-20 the token reads can ask for its `symbol()` and `decimals()`."""
+
+    def __init__(self, symbol: str, decimals: int = 6) -> None:
+        """Initialize."""
+        self._symbol = symbol
+        self._decimals = decimals
+        self.functions = self
+
+    def symbol(self) -> _Answered:
+        """Answer the token's symbol."""
+        return _Answered(self._symbol)
+
+    def decimals(self) -> _Answered:
+        """Answer the token's decimals."""
+        return _Answered(self._decimals)
+
+
+def erc20_contracts(tokens: dict[str, Erc20Fake]) -> t.Callable[..., Erc20Fake]:
+    """Return a `w3.eth.contract` factory over `tokens`, keyed by address in any case."""
+    known = {address.lower(): token for address, token in tokens.items()}
+    return lambda address, abi: known[address.lower()]
+
+
 class FakeEth:
     """Minimal Web3.eth stand-in for signer tests."""
 

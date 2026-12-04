@@ -49,6 +49,7 @@ from connect.simulate import (  # noqa: F401  pylint: disable=unused-import
 from connect.texts import (
     GATE_PROBLEM,
     GateRule,
+    INTENT_UNKNOWN_TOKEN,
     NOT_SENT_SUFFIX,
     cut,
     gate_overspend,
@@ -56,6 +57,10 @@ from connect.texts import (
     gate_token_cap_positions,
     gate_undeclared_approval,
 )
+
+# resolves an intent's token key that is neither `native` nor an address: the
+# address of the known token with that symbol on the call's chain, or None (B18)
+TokenLookup = t.Callable[[str], str | None]
 
 _DECIMAL_AMOUNT = re.compile(r"[0-9]+", re.ASCII)
 _HEX_AMOUNT = re.compile(r"0x[0-9a-fA-F]+", re.ASCII)
@@ -140,27 +145,36 @@ def implied_intent(value: int, target: str, *, positions_locked: bool) -> Intent
     )
 
 
-def parse_intent(raw: t.Any) -> tuple[Intent | None, list[Problem]]:
-    """Validate a caller's intent; return it normalised, or a bad-intent problem."""
+def parse_intent(
+    raw: t.Any, *, tokens: TokenLookup | None = None
+) -> tuple[Intent | None, list[Problem]]:
+    """Validate a caller's intent; return it normalised, or a bad-intent problem.
+
+    `tokens` resolves a token key that is neither `native` nor an address: a
+    symbol the wallet knows on this call's chain (B18). Without it a symbol
+    is unknown, as it is on a chain whose tokens answer no such symbol.
+    """
     if not isinstance(raw, Capped):
-        return _parse(raw)
-    parsed, problems = _parse(raw.raw)
+        return _parse(raw, tokens)
+    parsed, problems = _parse(raw.raw, tokens)
     if parsed is not None:
         parsed["positions_locked"] = True
     return parsed, problems
 
 
-def _parse(raw: t.Any) -> tuple[Intent | None, list[Problem]]:
+def _parse(
+    raw: t.Any, tokens: TokenLookup | None
+) -> tuple[Intent | None, list[Problem]]:
     if raw is None:
         return None, []
     if not isinstance(raw, dict):
         return None, [_bad("the intent must be an object")]
     try:
         intent = Intent(
-            spend=_amounts(raw.get("spend") or {}, "spend"),
-            receive_min=_amounts(raw.get("receive_min") or {}, "receive_min"),
+            spend=_amounts(raw.get("spend") or {}, "spend", tokens),
+            receive_min=_amounts(raw.get("receive_min") or {}, "receive_min", tokens),
             recipients=[_address(a) for a in raw.get("recipients") or []],
-            approvals=[_approval(a) for a in raw.get("approvals") or []],
+            approvals=[_approval(a, tokens) for a in raw.get("approvals") or []],
         )
     except KeyError as e:
         return None, [_bad(f"an intent approval is missing {e}")]
@@ -196,11 +210,16 @@ def _bad(detail: str) -> Problem:
     return Problem(rule="bad-intent", detail=detail)
 
 
-def _token(key: t.Any) -> TokenKey:
+def _token(key: t.Any, tokens: TokenLookup | None = None) -> TokenKey:
     text = str(key).lower()
     if text == NATIVE:
         return NATIVE
-    return _address(text)
+    if text.startswith("0x"):
+        return _address(text)
+    address = tokens(str(key)) if tokens is not None else None
+    if address is None:
+        raise ValueError(INTENT_UNKNOWN_TOKEN(cut(str(key))))
+    return address.lower()
 
 
 def _address(value: t.Any) -> str:
@@ -234,34 +253,37 @@ def parse_amount(value: t.Any) -> int:
     return parsed
 
 
-def balance_key(key: t.Any) -> TokenKey:
+def balance_key(key: t.Any, tokens: TokenLookup | None = None) -> TokenKey:
     """Return the key a balance change of `key` is booked under in a diff.
 
     A native ERC-20 face (Celo's CELO) moves the native balance, and its
     moves are booked under "native", so a spend or receive_min naming the face
-    must too. Raises ValueError for anything but "native" or an address.
+    must too. Raises ValueError for anything but "native", an address, or a
+    symbol `tokens` knows (B18).
     """
-    token = _token(key)
+    token = _token(key, tokens)
     return NATIVE if token in NATIVE_ERC20_FACES else token
 
 
-def _amounts(raw: t.Any, where: str) -> dict[TokenKey, int]:
+def _amounts(
+    raw: t.Any, where: str, tokens: TokenLookup | None = None
+) -> dict[TokenKey, int]:
     if not isinstance(raw, dict):
         raise TypeError(f"intent '{where}' must be an object of token -> amount")
     amounts: dict[TokenKey, int] = {}
     for token, value in raw.items():
-        key = balance_key(token)
+        key = balance_key(token, tokens)
         if key in amounts:
             raise ValueError(f"intent '{where}' names {key} twice")
         amounts[key] = parse_amount(value)
     return amounts
 
 
-def _approval(raw: t.Any) -> IntentApproval:
+def _approval(raw: t.Any, tokens: TokenLookup | None = None) -> IntentApproval:
     if not isinstance(raw, dict):
         raise TypeError("each intent approval must be {token, spender, amount}")
     return IntentApproval(
-        token=_token(raw["token"]),
+        token=_token(raw["token"], tokens),
         spender=_address(raw["spender"]),
         amount=parse_amount(raw["amount"]),
     )

@@ -482,7 +482,21 @@ either position, a call that cannot be simulated answers `fits_intent: false`
 with its problem. `simulate_transaction` is always about the safe's call: an
 EOA send is not gated, so there is nothing of one to answer. Only the CELO face's `Transfer` is native:
 its `Approval` is an approval like any other, and an intent naming the face in
-`spend` or `receive_min` means `"native"` (naming both is `bad-intent`). Under a
+`spend` or `receive_min` means `"native"` (naming both is `bad-intent`).
+A token key is `native`, an ERC-20 address in any case, or a symbol a token the
+wallet knows on that chain answers to, also in any case (`spend`,
+`receive_min` and an approval's `token` alike; `connect/tokens.py`). The known
+tokens are the ones `wallet_info` lists: the service's ERC-20s and the ones the
+bundled skills keep in the safe. A key that is neither `native` nor
+`0x`-prefixed is looked up there, and a symbol no known token answers to — or
+that two of them do, or that a chain Connect cannot read would have named — is
+`bad-intent`, `intent: unknown token '<key>' (use an address)`, with nothing
+sent: an unreadable chain never admits a key. The symbols come from the
+tokens' own `symbol()`, read once each per chain, so an intent keyed by
+address costs no read at all and one keyed by symbol costs them only the first
+time. A token cap is held to the same resolved address, through the same
+resolver (`Signer.token_by_symbol`), so a cap and the gate can never read one
+intent two ways. Under a
 value-capped token the gate also refuses any ERC-721/1155 position leaving the
 sender (`token-cap-positions`; README, "Scoped tokens"). An ERC-721 or
 ERC-1155 id, in the diff's `positions` and `approvals` and in a refusal, is

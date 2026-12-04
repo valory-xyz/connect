@@ -295,7 +295,12 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
-    grants = GrantStore(token, held=signer.holds_request, scoped=switches.scoped_tokens)
+    grants = GrantStore(
+        token,
+        held=signer.holds_request,
+        tokens=signer.token_by_symbol,
+        scoped=switches.scoped_tokens,
+    )
     cards = FeedCards(feed, signer)
     mcp = build_mcp(
         signer,

@@ -98,6 +98,9 @@ The call is simulated before signing and refused, naming the rule, if it does
 more than that. What a refusal won't tell you:
 
 - `recipients` lists accounts only; contracts the call pays need no entry.
+- A token key is `native`, the token's address, or a symbol one of the tokens
+  in `wallet_info`'s `tokens` answers to (`{"spend": {"USDC": "500"}}`). A
+  symbol nothing there answers to is refused: use the address.
 - A revoke to 0 needs no declaring; `setApprovalForAll` counts as a maximum.
 - A Permit2 grant (`approve` on Permit2, or a permit the router carries) is
   always declared as an approval of the token to its spender, even within an
