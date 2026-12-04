@@ -104,6 +104,9 @@ class Fork:
         self.call_result = "0x" + _word(7)
         self.symbol = "USDC"
         self.results: dict[str, t.Any] = {}
+        self.snapshots = 0  # how many the `trace` diff source has taken
+        self.open_snapshot: str | None = None  # one it has not reverted to yet
+        self.simulated: list[dict] = []  # the calls it ran inside a snapshot
 
     def __call__(self, method: str, params: list) -> dict:
         """Answer one JSON-RPC call, recording the method and its parameters."""
@@ -132,8 +135,39 @@ class Fork:
             "eth_getTransactionReceipt": lambda: self._receipt(params[0]),
             "eth_getTransactionByHash": lambda: {"hash": params[0]},
             "eth_simulateV1": lambda: self._simulated(params[0]),
+            # the `trace` diff source's own calls, which the test interface
+            # takes (S17): a fork answers all three
+            "evm_snapshot": lambda: self._snapshot(),
+            "evm_revert": lambda: self._revert(),
+            "debug_traceTransaction": lambda: self._frames(),
         }
         return answers[method]()
+
+    def _snapshot(self) -> str:
+        """Answer one snapshot id, as a fork does."""
+        self.snapshots += 1
+        self.open_snapshot = hex(self.snapshots)
+        return self.open_snapshot
+
+    def _revert(self) -> bool:
+        """Undo the open snapshot, as a fork does."""
+        self.open_snapshot = None
+        return True
+
+    def _frames(self) -> dict:
+        """Answer the call tracer: the traced call, and the native move inside it."""
+        call = self.simulated[-1]
+        value = str(call.get("value", "0x0"))
+        return {
+            "from": call["from"],
+            "to": call["to"],
+            "value": value,
+            "calls": (
+                [{"from": call["from"], "to": call["to"], "value": value}]
+                if int(value, 16)
+                else []
+            ),
+        }
 
     def _called(self, call: dict) -> str:
         """Answer an eth_call: a token's `symbol()`, else the fixed result."""
@@ -142,8 +176,15 @@ class Fork:
         return self.call_result
 
     def _broadcast(self, transaction: dict) -> str:
-        """Record one broadcast and answer its hash."""
-        self.sent.append(transaction)
+        """Record one broadcast and answer its hash.
+
+        A send inside an open snapshot is the `trace` diff source's own, which
+        it reverts: it is a simulation, not a broadcast.
+        """
+        if self.open_snapshot is not None:
+            self.simulated.append(transaction)
+        else:
+            self.sent.append(transaction)
         return TX_HASH
 
     def _receipt(self, tx_hash: str) -> dict:
@@ -154,7 +195,7 @@ class Fork:
             "status": self.status,
             "gasUsed": "0x5208",
             "cumulativeGasUsed": "0x5208",
-            "logs": [],
+            "logs": list(self.logs),
             "contractAddress": None,
             "effectiveGasPrice": hex(10**9),
             "type": "0x2",
@@ -742,8 +783,17 @@ def test_every_rpc_call_goes_through_the_given_transport(
     # web3 reads the chain id around its own calls; what matters is that it,
     # like everything else, is a call on the given transport
     assert [call for call in fork.calls if call != "eth_chainId"] == [
-        "eth_simulateV1",
-        "eth_getCode",
+        # the `trace` diff source (S17), which the test interface takes: the
+        # call is run on the fork and reverted before anything is signed
+        "evm_snapshot",
+        "anvil_impersonateAccount",
+        "eth_sendTransaction",
+        "eth_getTransactionReceipt",
+        "debug_traceTransaction",
+        "eth_getCode",  # whether the recipient of its value is a contract
+        "eth_call",  # the sender's balance of the address its frames reached
+        "evm_revert",
+        "eth_call",  # and the same read again, on the state before the call
         "eth_getTransactionCount",
         "eth_estimateGas",
         "eth_getBlockByNumber",

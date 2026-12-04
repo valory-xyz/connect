@@ -540,6 +540,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         guardrail_extra_rules=False,
         scoped_tokens=False,
         auth_hardening=False,
+        diff_source="trace",
     )
     assert PRODUCTION == Switches(
         no_intent_policy="simulate-only",
@@ -548,6 +549,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         guardrail_extra_rules=True,
         scoped_tokens=True,
         auth_hardening=True,
+        diff_source="logs",
     )
 
 

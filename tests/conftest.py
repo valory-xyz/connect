@@ -70,6 +70,7 @@ from connect.settings import (
     derive_mac_key,
 )
 from connect.signer import Signer, _ChainState
+from connect.simulate import BALANCE_OF_SELECTOR
 from connect.switches import PRODUCTION, Switches
 from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
@@ -573,13 +574,23 @@ def position_out_log(
     }
 
 
-class FakeProvider:
+class FakeProvider:  # pylint: disable=too-many-instance-attributes
     """eth_simulateV1 stand-in: the call succeeds, and native value is logged.
 
     `logs` adds logs to every simulation; `status` and `error` make it revert;
     `unavailable` makes the RPC refuse the method, as forno.celo.org does.
     `prepaid` answers the gate's prepaid balance reads: tracker -> (balance
     before the call, balance after it).
+
+    It answers the `trace` diff source too (S17), from the same fields, so a
+    test that arms a diff gets the same verdict at either switch position: a
+    snapshot, the call mined with those logs, call-tracer frames for the
+    native moves, `balanceOf` reads that fall back to the state the snapshot
+    holds once it is reverted, and the revert itself. `holdings` is what the
+    sender holds of a token before the call (its delta after it is the one
+    the logs describe), and `silent` names a token that moves without logging
+    it and a contract that is called without logging anything — the coverage
+    `trace` buys and `logs` cannot have.
     """
 
     def __init__(self) -> None:
@@ -592,11 +603,25 @@ class FakeProvider:
         self.traced = True  # False: an RPC that ignores traceTransfers
         self.symbols: dict[str, str] = {}  # token -> symbol() answer, 0x-hex
         self.prepaid: dict[str, tuple[int, int]] = {}
+        self.holdings: dict[str, int] = {}  # token -> what the sender held
+        self.silent: dict[str, int] = {}  # token -> a move it never logged
+        self.silent_calls: list[str] = []  # addresses reached, logging nothing
+        self.tracer = True  # False: a node with no debug_traceTransaction
+        self.snapshots: list[str] = []  # every snapshot taken, in order
+        self.reverted: list[str] = []  # and every one reverted to
+        self.impersonated: list[str] = []
+        self.sent: list[dict] = []  # the traced calls mined on the fork
 
     def make_request(self, method: str, params: list) -> dict:
-        """Answer eth_simulateV1, and a token's symbol() read with no answer."""
+        """Answer eth_simulateV1, the `trace` source's own calls, and symbol()."""
+        if method in _FORK_METHODS:
+            return _FORK_METHODS[method](self, params)
         if method == "eth_call":
-            return {"result": self.symbols.get(params[0]["to"], "0x")}
+            if self.error is not None and params[0].get("from"):
+                # the `trace` source replaying a reverted call for its reason,
+                # which a fork answers with the error itself
+                return {"error": self.error}
+            return {"result": self._read(params[0])}
         assert method == "eth_simulateV1"
         # what the gate's diff depends on: without traceTransfers a real node
         # emits no native Transfer logs, and a plain value send would look
@@ -635,6 +660,139 @@ class FakeProvider:
         balance = self.prepaid[read["to"]][when]
         data = "0x" + abi_word(balance)
         return {"status": "0x1", "returnData": data, "gasUsed": "0x5208", "logs": []}
+
+    def _read(self, call: dict) -> str:
+        """Answer one eth_call: a token's symbol, or the sender's balance of it."""
+        data = str(call.get("data", ""))
+        if data.startswith(BALANCE_OF_SELECTOR):
+            token = str(call["to"]).lower()
+            held = self.holdings.get(token, TRACED_HOLDING)
+            return "0x" + abi_word(
+                held if self._at_snapshot() else held + self._moved(token)
+            )
+        return self.symbols.get(call["to"], "0x")
+
+    def _at_snapshot(self) -> bool:
+        """Whether the fork is back at the state the last snapshot holds."""
+        return bool(self.reverted) and self.reverted[-1:] == self.snapshots[-1:]
+
+    def _moved(self, token: str) -> int:
+        """Return what the call moved of `token`: its logged sum, plus a silent move."""
+        moved = self.silent.get(token, 0)
+        for log in self.logs:
+            if str(log.get("address", "")).lower() != token:
+                continue
+            topics = [str(x).lower() for x in log.get("topics") or []]
+            if len(topics) != 3 or topics[0] != TRANSFER:
+                continue
+            amount = int(str(log.get("data", "0x0")), 16)
+            moved -= amount if _topic_is(topics[1], self._sender()) else 0
+            moved += amount if _topic_is(topics[2], self._sender()) else 0
+        return moved
+
+    def _sender(self) -> str:
+        """Return the sender of the call being traced."""
+        return str(self.sent[-1]["from"]).lower() if self.sent else ""
+
+    def _snapshot(self, _params: list) -> dict:
+        self.snapshots.append(hex(len(self.snapshots) + 1))
+        return {"result": self.snapshots[-1]}
+
+    def _revert(self, params: list) -> dict:
+        self.reverted.append(str(params[0]))
+        return {"result": True}
+
+    def _impersonate(self, params: list) -> dict:
+        self.impersonated.append(str(params[0]))
+        return {"result": None}
+
+    def _send(self, params: list) -> dict:
+        """Mine the traced call, recording it as a simulation of the same shape."""
+        call = dict(params[0])
+        if not str(call["data"]).startswith("0x"):
+            return {"error": {"code": -32602, "message": "invalid hex prefix"}}
+        self.sent.append(call)
+        self.simulated.append(call)
+        return {"result": TRACED_TX_HASH}
+
+    def _receipt(self, _params: list) -> dict:
+        """Return the traced call's receipt, with the logs the simulation has."""
+        call = self.sent[-1]
+        logs = list(self.logs)
+        value = int(str(call.get("value", "0x0")), 16)
+        if value:  # a fork needs no traceTransfers: the frames carry it
+            logs.insert(0, transfer_log(call["from"], call["to"], value))
+        return {
+            "result": {
+                "status": self.status,
+                "gasUsed": "0x5208",
+                "transactionHash": TRACED_TX_HASH,
+                "logs": [log for log in logs if not _is_native_log(log)],
+            }
+        }
+
+    def _frames(self, _params: list) -> dict:
+        """Return the call tracer's frames: the call, its native moves, silent calls."""
+        if not self.tracer:
+            return {"error": {"code": -32601, "message": "method not whitelisted"}}
+        call = self.sent[-1]
+        inner = [
+            {"from": src, "to": dst, "value": hex(amount)}
+            for src, dst, amount in _native_moves_of(self.logs)
+        ]
+        inner += [
+            {"from": call["from"], "to": address} for address in self.silent_calls
+        ]
+        return {
+            "result": {
+                "from": call["from"],
+                "to": call["to"],
+                "value": call.get("value", "0x0"),
+                "calls": inner,
+            }
+        }
+
+
+# the hash the fake fork mines every traced call under, and what the sender
+# holds of a token it says nothing about: enough that a balance read either
+# side of the call is a whole number whatever the call moved
+TRACED_TX_HASH = "0x" + "7a" * 32
+TRACED_HOLDING = 10**30
+_FORK_METHODS: dict[str, t.Callable[[FakeProvider, list], dict]] = {
+    "evm_snapshot": FakeProvider._snapshot,
+    "evm_revert": FakeProvider._revert,
+    "anvil_impersonateAccount": FakeProvider._impersonate,
+    "eth_sendTransaction": FakeProvider._send,
+    "eth_getTransactionReceipt": FakeProvider._receipt,
+    "debug_traceTransaction": FakeProvider._frames,
+}
+
+
+def _topic_is(topic: str, address: str) -> bool:
+    """Whether a 32-byte topic names `address`."""
+    return topic.removeprefix("0x")[-40:] == address.lower().removeprefix("0x")
+
+
+def _is_native_log(log: dict) -> bool:
+    """Whether a log is the synthetic native-move one `eth_simulateV1` adds."""
+    return str(log.get("address", "")).lower() == NATIVE_LOG_ADDRESS
+
+
+def _native_moves_of(logs: list[dict]) -> list[tuple[str, str, int]]:
+    """Read the synthetic native moves a test armed, as the fork's frames would."""
+    moves = []
+    for log in logs:
+        topics = [str(x).lower() for x in log.get("topics") or []]
+        if not _is_native_log(log) or len(topics) != 3 or topics[0] != TRANSFER:
+            continue
+        moves.append(
+            (
+                "0x" + topics[1].removeprefix("0x")[-40:],
+                "0x" + topics[2].removeprefix("0x")[-40:],
+                int(str(log.get("data", "0x0")), 16),
+            )
+        )
+    return moves
 
 
 def canary_result(block: dict, traced: bool = True) -> dict:

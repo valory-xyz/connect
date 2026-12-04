@@ -532,9 +532,8 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             except Exception as e:  # pylint: disable=broad-exception-caught
                 raise intent_module.SimulationUnavailable(str(e)) from e
             if "error" in response or "result" not in response:
-                raise intent_module.SimulationUnavailable(
-                    str(response.get("error", "no result in the answer"))
-                )
+                error = response.get("error", "no result in the answer")
+                raise intent_module.SimulationUnavailable(str(error), error)
             return response["result"]
 
         def get_code(address: str) -> bytes:
@@ -559,6 +558,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             data="0x" + safe_module.calldata_hex(call.data),
             get_code=get_code,
             prepaid=prepaid,
+            source=self._switches.diff_source,
         )
 
     def _evaluate(

@@ -25,6 +25,10 @@ from dataclasses import dataclass
 
 # what a send with no intent is held to (`intent.no_intent_hold`)
 NoIntentPolicy = t.Literal["strict", "simulate-only"]
+# where the asset diff comes from (`intent.simulate`): one `eth_simulateV1`
+# and the logs it answers, or the call run on a fork and reverted, with its
+# balances read either side and its own frames for `called`
+DiffSource = t.Literal["logs", "trace"]
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,9 @@ class Switches:
     scoped_tokens: bool = True
     # the auth-failure lockout (429) and the cross-origin refusal (403)
     auth_hardening: bool = True
+    # where the asset diff comes from; `trace` needs an RPC with snapshot and
+    # trace support, which is why it is the test interface's position
+    diff_source: DiffSource = "logs"
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -55,6 +62,8 @@ class Switches:
         """Refuse a position no switch has, rather than read it as another."""
         if self.no_intent_policy not in t.get_args(NoIntentPolicy):
             raise ValueError(f"no_intent_policy {self.no_intent_policy!r} is unknown")
+        if self.diff_source not in t.get_args(DiffSource):
+            raise ValueError(f"diff_source {self.diff_source!r} is unknown")
 
 
 PRODUCTION = Switches()
@@ -65,4 +74,5 @@ TEST_INTERFACE = Switches(
     guardrail_extra_rules=False,
     scoped_tokens=False,
     auth_hardening=False,
+    diff_source="trace",
 )

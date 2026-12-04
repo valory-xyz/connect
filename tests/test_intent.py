@@ -26,7 +26,8 @@ from importlib import resources
 import pytest
 from web3 import Web3
 
-from connect import intent
+from connect import intent as gate
+from connect import simulate as intent
 
 from tests.conftest import (
     abi_word,
@@ -43,6 +44,42 @@ CONTRACT = "0x" + "cc" * 20
 TOKEN = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
 CELO_FACE = "0x471ece3750da237f93b8e339c536989b8978a438"
+
+
+TRACED_HASH = "0x" + "7a" * 32
+
+
+def traced_rpc(**answers: t.Any) -> intent.Rpc:
+    """Return an rpc answering the `trace` source's calls, `answers` overriding one.
+
+    An override is the answer itself, or a callable raising what that method
+    raises. `None` leaves the method unanswered, as an RPC that does not
+    serve it does.
+    """
+    canned: dict[str, t.Any] = {
+        "evm_snapshot": "0x1",
+        "anvil_impersonateAccount": None,
+        "eth_sendTransaction": TRACED_HASH,
+        "eth_getTransactionReceipt": {
+            "status": "0x1",
+            "gasUsed": "0x10",
+            "logs": [],
+            "transactionHash": TRACED_HASH,
+        },
+        "debug_traceTransaction": {"from": SAFE, "to": TOKEN, "value": "0x0"},
+        "eth_call": "0x" + abi_word(0),
+        "evm_revert": True,
+    }
+    canned.update(answers)
+
+    def rpc(method: str, params: list) -> t.Any:
+        del params
+        answer = canned[method]
+        if callable(answer):
+            return answer()
+        return answer
+
+    return rpc
 
 
 def rpc_with(
@@ -127,23 +164,23 @@ def test_an_approval_by_the_celo_face_is_an_approval() -> None:
             "infinite": True,
         }
     ]
-    assert intent.check_intent(diff, None) == []
-    assert rules(intent.check_intent(diff, intent.parse_intent({})[0])) == [
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, gate.parse_intent({})[0])) == [
         "undeclared-approval"
     ]
 
 
 def test_a_spend_naming_the_celo_face_is_a_native_spend() -> None:
     """Face moves are booked under native, so an intent naming the face is too."""
-    parsed, problems = intent.parse_intent(
+    parsed, problems = gate.parse_intent(
         {"spend": {CELO_FACE.upper().replace("0X", "0x"): 3}}
     )
     assert problems == []
     assert parsed is not None
     assert parsed["spend"] == {"native": 3}
     diff = simulate([transfer_log(SAFE, CONTRACT, 3, address=CELO_FACE)])
-    assert rules(intent.check_intent(diff, parsed)) == []
-    _, twice = intent.parse_intent({"spend": {"native": 1, CELO_FACE: 2}})
+    assert rules(gate.check_intent(diff, parsed)) == []
+    _, twice = gate.parse_intent({"spend": {"native": 1, CELO_FACE: 2}})
     assert rules(twice) == ["bad-intent"]
     assert "twice" in twice[0]["detail"]
 
@@ -174,7 +211,7 @@ def test_burns_and_self_transfers_are_not_recipients() -> None:
         ]
     )
     assert diff["recipients"] == []
-    assert intent.check_intent(diff, {"spend": {TOKEN: 4}}) == []
+    assert gate.check_intent(diff, {"spend": {TOKEN: 4}}) == []
 
 
 def test_an_nft_approval_is_checked() -> None:
@@ -202,10 +239,10 @@ def test_an_nft_approval_is_checked() -> None:
             "id": "0x9",
         }
     ]
-    assert intent.check_intent(diff, None) == []
-    assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {})) == ["undeclared-approval"]
     cleared = simulate([nft_approval("0x" + "00" * 20)])
-    assert intent.check_intent(cleared, None) == []  # approving nobody clears it
+    assert gate.check_intent(cleared, None) == []  # approving nobody clears it
 
 
 def test_a_malformed_batch_is_simulation_unavailable() -> None:
@@ -415,7 +452,7 @@ def test_an_eip7702_delegated_eoa_is_not_a_contract(
         get_code=lambda a: code,
     )
     assert diff["recipients"] == [{"address": EOA, "contract": contract}]
-    rules = [p["rule"] for p in intent.check_intent(diff, {"recipients": []})]
+    rules = [p["rule"] for p in gate.check_intent(diff, {"recipients": []})]
     assert ("undeclared-recipient" in rules) is not contract
 
 
@@ -471,12 +508,12 @@ def _diff(**overrides: t.Any) -> intent.AssetDiff:
     return base
 
 
-def rules(problems: list[intent.Problem]) -> list[str]:
+def rules(problems: list[gate.Problem]) -> list[str]:
     """Return the rule names, in order."""
     return [p["rule"] for p in problems]
 
 
-IMPLIED = intent.implied_intent(0, EOA, positions_locked=False)
+IMPLIED = gate.implied_intent(0, EOA, positions_locked=False)
 
 
 @pytest.mark.parametrize(
@@ -499,19 +536,19 @@ def test_the_strict_policy_holds_a_no_intent_call_to_what_it_says(
     diff: intent.AssetDiff, rule: str
 ) -> None:
     """No spend beyond the call's value, no approval, no recipient but the target."""
-    assert rules(intent.check_intent(diff, IMPLIED)) == [rule]
-    assert intent.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, IMPLIED)) == [rule]
+    assert gate.check_intent(diff, None) == []
 
 
 def test_the_implied_intent_allows_the_call_s_own_value_and_target() -> None:
     """The value the call carries, to its own target, is what it declared."""
-    implied = intent.implied_intent(5, EOA.upper(), positions_locked=True)
+    implied = gate.implied_intent(5, EOA.upper(), positions_locked=True)
     diff = _diff(native="-5", recipients=[{"address": EOA, "contract": False}])
-    assert intent.check_intent(diff, implied) == []
+    assert gate.check_intent(diff, implied) == []
     assert implied["positions_locked"] is True
     moved = _diff(positions=[{"token": TOKEN, "id": "0x7", "delta": "-1"}])
-    assert rules(intent.check_intent(moved, implied)) == ["token-cap-positions"]
-    (problem,) = intent.check_intent(moved, IMPLIED)
+    assert rules(gate.check_intent(moved, implied)) == ["token-cap-positions"]
+    (problem,) = gate.check_intent(moved, IMPLIED)
     assert problem == {
         "rule": "overspend",
         "detail": f"{TOKEN} #0x7: spends 1, intent allows 0",
@@ -520,11 +557,11 @@ def test_the_implied_intent_allows_the_call_s_own_value_and_target() -> None:
 
 def test_a_token_the_spend_does_not_name_may_not_be_spent_at_all() -> None:
     """An unlisted ERC-20 has a budget of 0, never an unlimited one."""
-    native_only: intent.Intent = {"spend": {"native": 10}}
+    native_only: gate.Intent = {"spend": {"native": 10}}
     out = _diff(tokens={TOKEN: {"delta": "-1"}})
-    assert rules(intent.check_intent(out, native_only)) == ["overspend"]
-    assert rules(intent.check_intent(out, {"spend": {TOKEN: 0}})) == ["overspend"]
-    assert intent.check_intent(out, {"spend": {TOKEN: 1}}) == []
+    assert rules(gate.check_intent(out, native_only)) == ["overspend"]
+    assert rules(gate.check_intent(out, {"spend": {TOKEN: 0}})) == ["overspend"]
+    assert gate.check_intent(out, {"spend": {TOKEN: 1}}) == []
 
 
 @pytest.mark.parametrize(
@@ -569,7 +606,7 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
 )
 def test_an_amount_is_read_as_the_reference_reads_it(raw: t.Any, amount: int) -> None:
     """An int to 2^256 - 1, a decimal or 0x-hex string, a whole float to 2^53, None or ""."""
-    assert intent.parse_amount(raw) == amount
+    assert gate.parse_amount(raw) == amount
 
 
 _NOT_DIGITS = "an amount must be a decimal or 0x-hex string of digits"
@@ -604,13 +641,13 @@ def test_an_amount_the_reference_refuses_is_refused(
 ) -> None:
     """Not ASCII digits, negative, past 2^256 - 1, or a float that is not exact."""
     with pytest.raises(error, match=message):
-        intent.parse_amount(raw)
+        gate.parse_amount(raw)
 
 
 @pytest.mark.parametrize("raw", [0.9, float(2**53 + 2), True])
 def test_an_amount_is_never_truncated(raw: t.Any) -> None:
     """A float minimum of 0.9 must not become 0: inexact floats and bools are refused."""
-    _, problems = intent.parse_intent({"receive_min": {TOKEN: raw}})
+    _, problems = gate.parse_intent({"receive_min": {TOKEN: raw}})
     assert rules(problems) == ["bad-intent"]
     assert "whole number" in problems[0]["detail"]
 
@@ -653,9 +690,9 @@ def test_an_approval_that_only_spends_an_allowance_down_is_no_grant(
         get_code=lambda a: b"\x01",
     )
     assert bool(diff["approvals"]) is kept
-    spend_only: intent.Intent = {"spend": {TOKEN: 400}}
+    spend_only: gate.Intent = {"spend": {TOKEN: 400}}
     expected = ["undeclared-approval"] if kept else []
-    assert rules(intent.check_intent(diff, spend_only)) == expected
+    assert rules(gate.check_intent(diff, spend_only)) == expected
 
 
 @pytest.mark.parametrize("value", [0, 5])
@@ -763,14 +800,14 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
             "via": "permit2",
         }
     ]
-    assert intent.check_intent(diff, None) == []
-    assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {})) == ["undeclared-approval"]
     declared = {
         "approvals": [
             {"token": TOKEN, "spender": SPENDER, "amount": intent.MAX_UINT160}
         ]
     }
-    assert intent.check_intent(diff, intent.parse_intent(declared)[0]) == []
+    assert gate.check_intent(diff, gate.parse_intent(declared)[0]) == []
     elsewhere = simulate([{**log, "address": TOKEN}])  # not Permit2: not its grant
     assert elsewhere["approvals"] == []
     for_another = simulate(
@@ -804,7 +841,7 @@ def test_a_malformed_simulation_answer_is_simulation_unavailable(
 
 def test_receive_min_holds_when_nothing_arrives() -> None:
     """A token that never arrives is absent from the diff: still short of its minimum."""
-    problems = intent.check_intent(
+    problems = gate.check_intent(
         _diff(native="-5"), {"spend": {"native": 5}, "receive_min": {TOKEN: 1}}
     )
     assert rules(problems) == ["receive-min"]
@@ -812,7 +849,7 @@ def test_receive_min_holds_when_nothing_arrives() -> None:
 
 def test_reverts_is_refused_even_with_an_intent() -> None:
     """A call that reverts is never signed."""
-    assert rules(intent.check_intent(_diff(ok=False, revert="no"), {})) == ["reverts"]
+    assert rules(gate.check_intent(_diff(ok=False, revert="no"), {})) == ["reverts"]
 
 
 def test_spend_receive_recipient_and_approval_rules() -> None:
@@ -831,7 +868,7 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
         ],
     )
     assert rules(
-        intent.check_intent(diff, {"spend": {"native": 4}, "receive_min": {TOKEN: 3}})
+        gate.check_intent(diff, {"spend": {"native": 4}, "receive_min": {TOKEN: 3}})
     ) == [
         "overspend",
         "receive-min",
@@ -839,7 +876,7 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
         "undeclared-approval",
         "undeclared-approval",
     ]
-    covered: intent.Intent = {
+    covered: gate.Intent = {
         "spend": {"native": 5},
         "receive_min": {TOKEN: 2},
         "recipients": [EOA],
@@ -848,12 +885,12 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
             {"token": CONTRACT, "spender": SPENDER, "amount": intent.MAX_UINT256},
         ],
     }
-    assert intent.check_intent(diff, covered) == []
+    assert gate.check_intent(diff, covered) == []
 
 
 def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
     """Addresses lower-case, amounts ints; anything malformed is bad-intent."""
-    parsed, problems = intent.parse_intent(
+    parsed, problems = gate.parse_intent(
         {
             "spend": {"NATIVE": "0x10", TOKEN.upper().replace("0X", "0x"): 5},
             "recipients": [EOA.upper().replace("0X", "0x")],
@@ -867,7 +904,7 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         "recipients": [EOA],
         "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
     }
-    assert intent.parse_intent(None) == (None, [])
+    assert gate.parse_intent(None) == (None, [])
     for bad in (
         "spend 5",
         {"spend": {"native": -1}},
@@ -877,7 +914,7 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         {"approvals": ["x"]},
         {"approvals": [{"token": TOKEN}]},
     ):
-        _, problems = intent.parse_intent(bad)
+        _, problems = gate.parse_intent(bad)
         assert rules(problems) == ["bad-intent"], bad
 
 
@@ -885,7 +922,7 @@ def test_an_unread_intent_key_is_ignored() -> None:
     """The intent is read on the keys it carries, as the reference reads it."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": 2}
     raw = {"spend": {"native": 3}, "limit": 1, "approvals": [approval]}
-    parsed, problems = intent.parse_intent(raw)
+    parsed, problems = gate.parse_intent(raw)
     assert problems == []
     assert parsed == {
         "spend": {"native": 3},
@@ -893,7 +930,7 @@ def test_an_unread_intent_key_is_ignored() -> None:
         "recipients": [],
         "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
     }
-    assert intent.parse_intent({"limit": 1})[1] == []
+    assert gate.parse_intent({"limit": 1})[1] == []
 
 
 def test_an_ignored_intent_key_is_named_never_its_value() -> None:
@@ -901,18 +938,18 @@ def test_an_ignored_intent_key_is_named_never_its_value() -> None:
     long_key = "k" * 100
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": "SECRET-2"}
     raw = {"recieve_min": {"native": "SECRET-1"}, long_key: 1, "approvals": [approval]}
-    names = intent.ignored_keys(intent.Capped(raw))
+    names = gate.ignored_keys(gate.Capped(raw))
     assert names == ["k" * 60, "recieve_min", "approvals[0].max"]
     assert "SECRET" not in str(names)
-    assert intent.ignored_keys("not an intent") == []
+    assert gate.ignored_keys("not an intent") == []
 
 
 def test_refusal_message_names_every_rule() -> None:
     """The refusal a session reads lists each rule and why."""
-    message = intent.refusal_message(
+    message = gate.refusal_message(
         [
-            intent.Problem(rule="overspend", detail="a"),
-            intent.Problem(rule="reverts", detail="b"),
+            gate.Problem(rule="overspend", detail="a"),
+            gate.Problem(rule="reverts", detail="b"),
         ]
     )
     assert message == (
@@ -931,11 +968,11 @@ def test_an_approval_is_covered_only_by_the_same_token_spender_and_enough() -> N
         {"token": CONTRACT, "spender": SPENDER, "amount": 10},
     ):
         assert rules(
-            intent.check_intent(diff, t.cast(intent.Intent, {"approvals": [granted]}))
+            gate.check_intent(diff, t.cast(gate.Intent, {"approvals": [granted]}))
         ) == ["undeclared-approval"]
     below_max = {"token": TOKEN, "spender": SPENDER, "amount": intent.MAX_UINT256 - 1}
     assert rules(
-        intent.check_intent(all_diff, t.cast(intent.Intent, {"approvals": [below_max]}))
+        gate.check_intent(all_diff, t.cast(gate.Intent, {"approvals": [below_max]}))
     ) == ["undeclared-approval"]
 
 
@@ -994,12 +1031,12 @@ def test_a_fall_of_the_prepaid_mech_balance_is_spent_of_its_asset() -> None:
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert diff["native"] == "-60"
     assert TOKEN not in diff["tokens"]
-    assert intent.check_intent(diff, None) == []
-    assert rules(intent.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
-    assert intent.check_intent(diff, {"spend": {"native": 60}}) == []
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
+    assert gate.check_intent(diff, {"spend": {"native": 60}}) == []
     token = _simulate_prepaid(_prepaid_rpc({TRACKER: (1, 1), OLAS_TRACKER: (9, 2)}))
     assert token["tokens"][TOKEN]["delta"] == "-7"
-    assert rules(intent.check_intent(token, {"spend": {TOKEN: 6}})) == ["overspend"]
+    assert rules(gate.check_intent(token, {"spend": {TOKEN: 6}})) == ["overspend"]
 
 
 def test_the_prepaid_balance_is_read_around_the_call_in_one_block() -> None:
@@ -1056,8 +1093,8 @@ def test_the_prepaid_read_is_mech_client_s_tracker_view() -> None:
         assert [o["type"] for o in view["outputs"]] == ["uint256"]
 
 
-SPENT = intent.Intent(spend={TOKEN: 4}, receive_min={}, recipients=[], approvals=[])
-NOTHING_DECLARED = intent.Intent(spend={}, receive_min={}, recipients=[], approvals=[])
+SPENT = gate.Intent(spend={TOKEN: 4}, receive_min={}, recipients=[], approvals=[])
+NOTHING_DECLARED = gate.Intent(spend={}, receive_min={}, recipients=[], approvals=[])
 
 
 @pytest.mark.parametrize(
@@ -1075,7 +1112,7 @@ NOTHING_DECLARED = intent.Intent(spend={}, receive_min={}, recipients=[], approv
         ),
         (
             _diff(tokens={TOKEN: {"symbol": "USDC", "delta": "-3"}}),
-            intent.Intent(
+            gate.Intent(
                 spend={TOKEN: 3}, receive_min={TOKEN: 2}, recipients=[], approvals=[]
             ),
             "intent gate: rule 'receive-min' (USDC: receives -3, intent needs 2)",
@@ -1101,11 +1138,11 @@ NOTHING_DECLARED = intent.Intent(spend={}, receive_min={}, recipients=[], approv
     ],
 )
 def test_each_problem_reads_as_the_reference_words_it(
-    diff: intent.AssetDiff, parsed: intent.Intent, expected: str
+    diff: intent.AssetDiff, parsed: gate.Intent, expected: str
 ) -> None:
     """The detail names a token by its symbol, else its address, unclamped."""
-    (problem,) = intent.check_intent(diff, parsed)
-    assert intent.problem_text(problem) == expected
+    (problem,) = gate.check_intent(diff, parsed)
+    assert gate.problem_text(problem) == expected
 
 
 def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
@@ -1134,6 +1171,64 @@ def test_the_diff_has_the_reference_s_keys_exactly() -> None:
     """The diff's key set equals the reference's, a prepaid fall included."""
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert set(diff) == REFERENCE_DIFF_KEYS
-    held = intent.simulation_answer(diff, {"spend": {"native": 60}}, [])
+    held = gate.simulation_answer(diff, {"spend": {"native": 60}}, [])
     assert set(held) == REFERENCE_DIFF_KEYS | {"fits_intent", "problems"}
-    assert set(intent.simulation_answer(diff, None, [])) == set(held)
+    assert set(gate.simulation_answer(diff, None, [])) == set(held)
+
+
+def _traced(rpc: intent.Rpc, **given: t.Any) -> intent.AssetDiff:
+    """Simulate one call through the `trace` source."""
+    fields: dict[str, t.Any] = {
+        "sender": SAFE,
+        "to": TOKEN,
+        "value": 0,
+        "data": "0x12345678",
+        "get_code": lambda _address: b"",
+        "source": "trace",
+    }
+    return intent.simulate(rpc, **{**fields, **given})
+
+
+def _unavailable() -> t.NoReturn:
+    """Raise as the caller's `rpc` raises for a method the RPC refused."""
+    raise intent.SimulationUnavailable("method not whitelisted")
+
+
+@pytest.mark.parametrize(
+    ("answers", "refused"),
+    [
+        ({"eth_getTransactionReceipt": "not a receipt"}, "unexpected receipt"),
+        ({"debug_traceTransaction": ["not a frame"]}, "unexpected callTracer"),
+        (
+            {"debug_traceTransaction": {"from": SAFE, "to": TOKEN, "value": "oops"}},
+            "unreadable callTracer",
+        ),
+    ],
+    ids=["receipt", "frames", "frame value"],
+)
+def test_an_answer_the_trace_source_cannot_read_is_unavailable(
+    answers: dict, refused: str
+) -> None:
+    """A fork that answers something else is not a diff: nothing is signed on it."""
+    with pytest.raises(intent.SimulationUnavailable, match=refused):
+        _traced(traced_rpc(**answers))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_unavailable, "0x", "0x" + "z" * 64],
+    ids=["refused", "short", "not a number"],
+)
+def test_a_balance_the_trace_source_cannot_read_moved_nothing(answer: t.Any) -> None:
+    """A log emitter that is no ERC-20 is not a balance that moved.
+
+    The reference reads it the same way: the call still has its diff, with no
+    delta for the address that did not answer a balance.
+    """
+    frames = {"from": SAFE, "to": TOKEN, "value": "0x0"}
+    diff = _traced(
+        traced_rpc(eth_call=answer, debug_traceTransaction=frames), watched=[TOKEN]
+    )
+    assert diff["tokens"] == {}
+    assert diff["called"] == [TOKEN.lower()]
+    assert diff["ok"] is True

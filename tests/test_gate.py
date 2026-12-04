@@ -1248,6 +1248,98 @@ def test_a_send_that_failed_before_broadcasting_frees_its_request_id(
     assert len(fake_w3.eth.sent) == 1
 
 
+class TestDiffSource:
+    """S17: the two sources answer one shape, and `trace` sees more of the call."""
+
+    def test_the_diff_s_key_set_is_the_same_in_both_positions(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """B10's key set, asserted under each position: only the source differs."""
+        fake_w3.provider.logs = [_approval_log(10), transfer_log(SAFE, SPENDER, 3)]
+        answers = [
+            signer_with(switches).simulate("testchain", TOKEN, value=3, data=TOKEN_CALL)
+            for switches in (PRODUCTION, TEST_INTERFACE)
+        ]
+        logged, traced = answers
+        assert logged.keys() == traced.keys()
+        # the same call and the same verdict; only `called` differs, and only
+        # by what `logs` cannot see — an address that emitted no log
+        assert {k: v for k, v in logged.items() if k != "called"} == {
+            k: v for k, v in traced.items() if k != "called"
+        }
+        assert set(logged["called"]) < set(traced["called"])
+        assert SPENDER in traced["called"]
+        assert logged.keys() == {
+            "ok",
+            "revert",
+            "native",
+            "tokens",
+            "recipients",
+            "approvals",
+            "positions",
+            "called",
+            "gas_used",
+            "fits_intent",
+            "problems",
+        }
+        # the call's own value and the transfer it logged, and the approval
+        assert logged["native"] == "-6"
+        assert [a["spender"] for a in logged["approvals"]] == [SPENDER]
+
+    def test_trace_sees_a_token_that_logged_nothing_and_a_silent_contract(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """What the fork buys: a move with no log, and a call that emitted none.
+
+        The same simulation under `logs` reports neither: a token that moves
+        without a `Transfer` is invisible to it, and a contract that logged
+        nothing is not among the addresses it can name.
+        """
+        silent = "0x" + "d1" * 20
+        fake_w3.provider.silent = {TOKEN: -7}
+        fake_w3.provider.silent_calls = [silent]
+        traced = signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, data=TOKEN_CALL
+        )
+        assert traced["tokens"][TOKEN]["delta"] == "-7"
+        assert silent in traced["called"]
+        logged = signer_with(PRODUCTION).simulate("testchain", TOKEN, data=TOKEN_CALL)
+        assert logged["tokens"] == {}
+        assert silent not in logged["called"]
+
+    def test_the_traced_call_is_reverted_whatever_it_did(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """A simulation leaves the fork as it found it, and signs nothing."""
+        signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, value=1, data=TOKEN_CALL
+        )
+        provider = fake_w3.provider
+        assert provider.snapshots
+        assert provider.reverted == provider.snapshots
+        assert provider.impersonated == [SAFE]
+        assert fake_w3.eth.sent == []  # nothing was broadcast for it
+
+    def test_an_rpc_without_the_tracer_is_simulation_unavailable(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """A node that cannot trace cannot answer either source."""
+        fake_w3.provider.unavailable = True  # the `logs` source's own refusal
+        logged = signer_with(PRODUCTION).simulate("testchain", TOKEN, data=TOKEN_CALL)
+        assert _rules(logged["problems"]) == ["simulation-unavailable"]
+        fake_w3.provider.unavailable = False
+        fake_w3.provider.tracer = False  # the `trace` source's own
+        traced = signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, data=TOKEN_CALL
+        )
+        assert _rules(traced["problems"]) == ["simulation-unavailable"]
+
+    def test_an_unknown_diff_source_is_refused(self) -> None:
+        """A position no source has must not read as another."""
+        with pytest.raises(ValueError, match="diff_source 'guess' is unknown"):
+            Switches(diff_source="guess")  # type: ignore[arg-type]
+
+
 class TestSimulate:
     """Signer.simulate backs the simulate_transaction tool."""
 

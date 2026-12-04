@@ -1424,6 +1424,14 @@ alias on the way in, so nothing the operator set stops binding.
   the restricted-mode raw-digest refusal; off, as in the reference, an agent
   may call a marketplace, a payment token's approve is held to the whitelist
   like any call, and `sign_message` signs any digest in restricted mode),
+  `diff_source` (where the asset diff comes from: `logs` in Pearl, one
+  `eth_simulateV1` with `traceTransfers`; `trace` in the test interface, the
+  call run on a fork and reverted, its token deltas from balances read either
+  side and its `called` and native moves from `debug_traceTransaction`. The
+  shape is identical; `trace` additionally sees a token that moves without
+  logging it, a log that understates a move, and a contract that emitted
+  nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
+  call tracer, which Pearl's RPCs do not have),
   `scoped_tokens` ([Scoped tokens](#scoped-tokens); on in Pearl: scopes,
   per-token caps, a call with no known grant read as capped, and
   `POST /tokens`; off, the reference has none of it, so the route is not
