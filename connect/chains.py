@@ -32,15 +32,27 @@ from importlib import resources
 
 from connect.safe import ZERO_ADDRESS
 
-# Connect's chain names are the middleware's Chain values; mech-client names a
-# few of them differently in its own config.
-MECH_CLIENT_CHAIN_NAMES = {"arbitrum_one": "arbitrum"}
+# Connect's chain names are OnchainBench's (B25), which mech-client shares;
+# the table stays as the one place a name that ever differs is translated.
+MECH_CLIENT_CHAIN_NAMES: dict[str, str] = {}
+
+# what the operator's configuration may still call a chain: the middleware's
+# own Chain values, which name Arbitrum One `arbitrum_one`. Read only where
+# the operator names a chain — the ledger env vars, the safes, the fund
+# requirements and a persisted whitelist — never from an agent's `chain`.
+CHAIN_ALIASES = {"arbitrum_one": "arbitrum"}
 
 
 def mech_client_chain(chain: str) -> str:
     """Return the name mech-client gives Connect's `chain`, in any case."""
     chain = chain.lower()
     return MECH_CLIENT_CHAIN_NAMES.get(chain, chain)
+
+
+def canonical_chain(chain: str) -> str:
+    """Return the chain Connect calls `chain`, in any case: an alias resolved."""
+    chain = chain.lower()
+    return CHAIN_ALIASES.get(chain, chain)
 
 
 class ChainInfo(t.TypedDict):
@@ -63,7 +75,7 @@ Transport = t.Callable[[str, list], dict]
 # chain -> (chain id, native symbol). Ethereum carries no agent but is a
 # configured ledger in the service, so it is listed for completeness.
 _CHAINS: dict[str, tuple[int, str]] = {
-    "arbitrum_one": (42161, "ETH"),
+    "arbitrum": (42161, "ETH"),
     "base": (8453, "ETH"),
     "celo": (42220, "CELO"),
     "ethereum": (1, "ETH"),
@@ -76,7 +88,7 @@ _CHAINS: dict[str, tuple[int, str]] = {
 
 # chain -> block explorer, for the transaction link on a feed card
 EXPLORERS: dict[str, str] = {
-    "arbitrum_one": "https://arbiscan.io",
+    "arbitrum": "https://arbiscan.io",
     "base": "https://basescan.org",
     "celo": "https://celoscan.io",
     "ethereum": "https://etherscan.io",
@@ -101,7 +113,7 @@ NATIVE_ERC20_FACES: dict[str, str] = {
 # away from stays refused while a persisted whitelist still holds it. It is
 # append-only: a test fails on a pinned mech-client naming one it does not hold.
 MECH_MARKETPLACES: dict[str, frozenset[str]] = {
-    "arbitrum_one": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
+    "arbitrum": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
     "base": frozenset({"0xf24ee42eda0fc9b33b7d41b06ee8ccd2ef7c5020"}),
     "celo": frozenset({"0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"}),
     "ethereum": frozenset({"0x3d6494ce09a9f40c0b5a92bdbd7c7a9b0e3912b1"}),

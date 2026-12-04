@@ -54,7 +54,7 @@ from eth_account.signers.local import LocalAccount
 from web3 import Web3
 
 from connect.activity import ActivityLog
-from connect.chains import SUPPORTED_CHAINS, mech_client_chain
+from connect.chains import SUPPORTED_CHAINS, canonical_chain, mech_client_chain
 from connect.launch_errors import HarnessUnusable
 from connect.safe import ZERO_ADDRESS
 
@@ -130,9 +130,7 @@ CHAT_MECHS: dict[str, ChatMechDefault] = {
     "robinhood": ChatMechDefault("0xd3f392C8384cAa4D2864ACba826374337d43a100", 200_000),
     "base": ChatMechDefault("0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91", 200_000),
     "optimism": ChatMechDefault("0x8122Dcd1E271d0F793827D13410333852DBB9dAb", 200_000),
-    "arbitrum_one": ChatMechDefault(
-        "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6", 200_000
-    ),
+    "arbitrum": ChatMechDefault("0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6", 200_000),
     "celo": ChatMechDefault("0x8F73F6325279c02db659012304D3f30256A2DE1f", 200_000),
     "ethereum": ChatMechDefault("0xE6Cd08295a2a99d63C983619a074BE80217C1429", 200_000),
 }
@@ -190,7 +188,7 @@ class Protected:
                     raise ValueError(
                         f"'{address}' is not a valid address (chain '{chain}')"
                     )
-            normalized[str(chain).lower()] = tuple(
+            normalized[canonical_chain(str(chain))] = tuple(
                 sorted(str(a).lower() for a in addresses)
             )
         return cls(mode=str(mode), whitelist=normalized)

@@ -1386,6 +1386,13 @@ Connect. Two public modules carry that contract:
   `EXECUTION_REVERTED` and the one description it keeps,
   `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.
+Chain names are the reference's too: Arbitrum One is `arbitrum`, the name every
+tool's `chain` argument takes, and `arbitrum_one` is not a chain. The
+operator's own configuration may still carry the middleware's name for it —
+the ledger variables, the safes, the fund requirements and a whitelist
+persisted before the rename — and `chains.canonical_chain` resolves that one
+alias on the way in, so nothing the operator set stops binding.
+
 - `connect.switches` — `Switches`, the settings that may differ between
   `PRODUCTION` (what Pearl runs) and `TEST_INTERFACE` (the reference's
   behaviour). Where Connect and the reference both have a behaviour and they

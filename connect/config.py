@@ -34,7 +34,7 @@ from typing import Literal, TypedDict, cast
 
 from web3 import Web3
 
-from connect.chains import ChainInfo, Transport
+from connect.chains import ChainInfo, Transport, canonical_chain
 from connect.input_errors import InputError
 from connect.run_goal import check_target
 from connect.safe import ZERO_ADDRESS
@@ -212,7 +212,7 @@ def _parse_safes(raw: str) -> dict[str, str]:
         raise ValueError(f"{SAFES_ENV} is not valid JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ValueError(f"{SAFES_ENV} must be a JSON object of chain -> address")
-    return {str(k).lower(): str(v) for k, v in parsed.items()}
+    return {canonical_chain(str(k)): str(v) for k, v in parsed.items()}
 
 
 FUND_REQUIREMENT_ROLES = ("agent", "safe")
@@ -294,7 +294,7 @@ def _parse_fund_requirements(
                     f"{FUND_REQUIREMENTS_ENV} entry for {role} on chain '{chain}' "
                     "must be an object of asset -> requirement"
                 )
-        result[chain.lower()] = {
+        result[canonical_chain(chain)] = {
             str(role): {
                 str(asset): _parse_fund_requirement(value, f"{role} {asset} on {chain}")
                 for asset, value in assets.items()
@@ -462,7 +462,9 @@ def load_config(env: dict[str, str] | None = None) -> AppConfig:
             and key.endswith(RPC_ENV_SUFFIX)
             and value.strip()
         ):
-            chain_name = key[len(RPC_ENV_PREFIX) : -len(RPC_ENV_SUFFIX)].lower()
+            chain_name = canonical_chain(
+                key[len(RPC_ENV_PREFIX) : -len(RPC_ENV_SUFFIX)]
+            )
             chains[chain_name] = ChainConfig(rpc_url=value.strip())
 
     for chain_name, safe in _parse_safes(env.get(SAFES_ENV, "")).items():

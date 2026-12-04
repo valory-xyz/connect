@@ -871,7 +871,18 @@ class TestDefaults:
         assert all(len(addresses) == 1 for addresses in whitelist.values())
         # keyed by Connect's chain names, which the guard looks up
         assert set(whitelist) <= set(SUPPORTED_CHAINS)
-        assert set(whitelist["arbitrum_one"]) == MECH_MARKETPLACES["arbitrum_one"]
+        assert set(whitelist["arbitrum"]) == MECH_MARKETPLACES["arbitrum"]
+
+    def test_a_persisted_whitelist_keeps_the_chain_it_named(self) -> None:
+        """B25: a file written before the rename still binds Arbitrum One.
+
+        The whitelist is the operator's, and a key the guard never looks up
+        again would silently stop binding — the alias resolves it on load.
+        """
+        protected = Protected.from_raw(
+            {"mode": MODE_RESTRICTED, "whitelist": {"ARBITRUM_ONE": [WHITELISTED]}}
+        )
+        assert protected.whitelist == {"arbitrum": (WHITELISTED.lower(),)}
 
     def test_extra_default_whitelist_merged(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3048,11 +3059,11 @@ class TestMech:
         app_config: AppConfig,
         patched_mech: FakeMarketplaceService,
     ) -> None:
-        """Connect's arbitrum_one reaches mech-client as its arbitrum."""
-        app_config.chains["arbitrum_one"] = ChainConfig(
+        """Connect's chain name is the one mech-client reads (B25: both arbitrum)."""
+        app_config.chains["arbitrum"] = ChainConfig(
             rpc_url="http://127.0.0.1:9", safe_address=SAFE
         )
-        mech_service._service("arbitrum_one")  # pylint: disable=protected-access
+        mech_service._service("arbitrum")  # pylint: disable=protected-access
         assert patched_mech.chain_config == "arbitrum"
 
     def test_the_listing_and_the_prepaid_balance_read_name_arbitrum_as_mech_client_does(
@@ -3067,7 +3078,7 @@ class TestMech:
 
         monkeypatch.setattr(mech_module, "query_mm_mechs_info", query)
         mech_service._list_mechs(  # pylint: disable=protected-access
-            "arbitrum_one", limit=1, offset=0
+            "arbitrum", limit=1, offset=0
         )
         assert listed == ["arbitrum"]
         read: list[str] = []
@@ -3080,9 +3091,9 @@ class TestMech:
         deposits = t.cast(t.Any, SimpleNamespace(ledger_api=SimpleNamespace(api=None)))
         allowances = mech_service._allowances  # pylint: disable=protected-access
         allowances._spendable(  # pylint: disable=protected-access
-            deposits, "arbitrum_one", PaymentType.USDC_TOKEN, SAFE
+            deposits, "arbitrum", PaymentType.USDC_TOKEN, SAFE
         )
-        usdc = settings_module.prepaid_balance_trackers("arbitrum_one").values()
+        usdc = settings_module.prepaid_balance_trackers("arbitrum").values()
         assert read
         assert read[0] in usdc
 
@@ -11308,7 +11319,7 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
     ("chain", "chat_mech", "marketplace"),
     [
         (
-            "arbitrum_one",
+            "arbitrum",
             "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
             "0xf76953444C35F1FcE2F6CA1b167173357d3F5C17",
         ),

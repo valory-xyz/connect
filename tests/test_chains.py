@@ -40,7 +40,7 @@ from tests.conftest import FakeW3
 
 def test_arbitrum_and_celo_are_marketplace_chains() -> None:
     """Arbitrum and Celo report their ids, natives and the pinned mech-client's marketplace."""
-    assert chains.chain_info("arbitrum_one") == {
+    assert chains.chain_info("arbitrum") == {
         "chain_id": 42161,
         "native_symbol": "ETH",
         "marketplace": True,
@@ -58,8 +58,7 @@ def test_marketplace_follows_mech_client_config() -> None:
     """A chain is a marketplace chain exactly when mech-client has a contract there."""
     assert t.cast(dict, chains.chain_info("gnosis"))["marketplace"] is True
     marketplaces = {"arbitrum": "0x" + "11" * 20, "celo": chains.ZERO_ADDRESS}
-    # Connect's arbitrum_one is mech-client's arbitrum
-    assert chains._has_marketplace("arbitrum_one", marketplaces) is True
+    assert chains._has_marketplace("arbitrum", marketplaces) is True
     assert chains._has_marketplace("celo", marketplaces) is False
     assert chains._has_marketplace("unknown", marketplaces) is False
 
@@ -105,17 +104,32 @@ def test_every_marketplace_chain_loads_mech_client_s_config() -> None:
     for chain, info in chains.SUPPORTED_CHAINS.items():
         if info["marketplace"]:
             assert get_mech_config(chains.mech_client_chain(chain), agent_mode=True)
-    assert chains.mech_client_chain("Arbitrum_One") == "arbitrum"
+    assert chains.mech_client_chain("Arbitrum") == "arbitrum"
     assert chains.mech_client_chain("gnosis") == "gnosis"
+    # the middleware's own name for Arbitrum One, which the operator's
+    # configuration may still carry, resolves to Connect's (B25)
+    assert chains.canonical_chain("ARBITRUM_ONE") == "arbitrum"
+    assert chains.canonical_chain("Gnosis") == "gnosis"
+    assert set(chains.SUPPORTED_CHAINS) == {
+        "ethereum",
+        "gnosis",
+        "polygon",
+        "arbitrum",
+        "optimism",
+        "base",
+        "celo",
+        "mode",
+        "robinhood",
+    }
 
 
 def test_arbitrum_is_found_in_mech_client_s_payment_tables() -> None:
     """Untranslated, each read below finds nothing on Arbitrum, and says so silently."""
-    trackers = prepaid_balance_trackers("arbitrum_one")
+    trackers = prepaid_balance_trackers("arbitrum")
     assert trackers
-    tracker, is_token = deposit_tracker("arbitrum_one", PaymentType.NATIVE.value)
+    tracker, is_token = deposit_tracker("arbitrum", PaymentType.NATIVE.value)
     assert tracker in trackers
     assert not is_token
-    usdc = payment_report(PaymentType.USDC_TOKEN, "arbitrum_one")["payment_token"]
+    usdc = payment_report(PaymentType.USDC_TOKEN, "arbitrum")["payment_token"]
     assert usdc is not None
     assert usdc.lower() in trackers.values()
