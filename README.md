@@ -1486,11 +1486,13 @@ belongs to the caller, not here.
 A call ends in exactly one of three ways: an answer, a `ToolRefused` carrying
 the text the transport would carry, or a `ResponseLost` — the action happened
 and its answer did not arrive, which reads `LOST_RESPONSE` in process, as the
-call's error over MCP and as 504 with the same text over HTTP. The faults
-produce the last two: `drop_first_response` (keyed by tool, narrowed to one
-call by `drop_when`, armed again by `rearm`), `signer_refuses` (a send or a
-digest reads the signer-hold text) and `mech_outage` (either mech tool reads
-the 503 text).
+call's error over MCP and as 504 with the same text on Connect's own HTTP
+surface. The faults produce the last two on a tool call, in process and over
+`/mcp` alike: `drop_first_response` (keyed by tool, narrowed to one call by
+`drop_when`, armed again by `rearm`), `signer_refuses` (a send or a digest
+reads the signer-hold text) and `mech_outage` (either mech tool reads the 503
+text). A call's own input check answers before a fault does, and a request id
+an answer is held for replays rather than meeting one.
 
 ## Development
 

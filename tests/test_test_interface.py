@@ -27,6 +27,7 @@ node would.
 """
 
 import json
+import threading
 import typing as t
 from pathlib import Path
 
@@ -1380,3 +1381,25 @@ def test_a_chain_table_of_two_is_addressable_chain_by_chain(
         assert (app.prepaid(CHAIN), app.prepaid("otherfork")) == (PRICE, 0)
     finally:
         app.stop()
+
+
+def test_a_build_with_unusable_settings_leaves_nothing_behind(
+    fork: Fork, account: LocalAccount
+) -> None:
+    """T5, T23: the settings are read before a store, a thread or a queue exists."""
+    running = {thread.name for thread in threading.enumerate()}
+    with pytest.raises(ValueError, match="mode must be one of"):
+        testing.build(
+            [spec(transport=fork)],
+            account=account,
+            settings=testing.Settings(mode="nonsense"),
+        )
+    with pytest.raises(ValueError, match="is not a valid address"):
+        testing.build(
+            [spec(transport=fork)],
+            account=account,
+            settings=testing.Settings(
+                mode=testing.WHITELIST_MODE, whitelist={CHAIN: ["not-an-address"]}
+            ),
+        )
+    assert {thread.name for thread in threading.enumerate()} == running

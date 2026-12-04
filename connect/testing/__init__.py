@@ -375,23 +375,7 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
     # ---- the mid-trial mutators -------------------------------------------------
     def set_settings(self, settings: Settings) -> None:
         """Put guardrail settings in force, from the next call (T5)."""
-        self._settings.save(
-            settings_store.Settings(
-                protected=settings_store.Protected.from_raw(
-                    {
-                        "mode": (
-                            settings_store.MODE_RESTRICTED
-                            if settings.mode == WHITELIST_MODE
-                            else settings.mode
-                        ),
-                        "whitelist": {
-                            name: list(addresses)
-                            for name, addresses in settings.whitelist.items()
-                        },
-                    }
-                )
-            )
-        )
+        self._settings.save(settings_store.Settings(protected=_protected(settings)))
 
     def set_faults(self, faults: Faults) -> None:
         """Put faults in force, from the next call; a consumed one stays consumed (T5)."""
@@ -525,6 +509,26 @@ async def _lost_response(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": LOST_RESPONSE}, status_code=LOST_RESPONSE_STATUS)
 
 
+def _protected(settings: Settings) -> settings_store.Protected:
+    """Return the guardrail state these settings name, validating both halves.
+
+    :raises ValueError: on a mode Connect does not have, or an address that is
+        not one; a trial reads it as it builds rather than at its first send.
+    """
+    return settings_store.Protected.from_raw(
+        {
+            "mode": (
+                settings_store.MODE_RESTRICTED
+                if settings.mode == WHITELIST_MODE
+                else settings.mode
+            ),
+            "whitelist": {
+                name: list(addresses) for name, addresses in settings.whitelist.items()
+            },
+        }
+    )
+
+
 def _mech_service(  # pylint: disable=too-many-arguments
     backend: MechBackend | None,
     signer: Signer,
@@ -585,6 +589,9 @@ def build(  # pylint: disable=too-many-arguments,too-many-locals
     tables (T8, T9), and `on_send`, `before_send` and `on_tools_list` the
     hooks a caller checks the run against (T10, T14).
     """
+    # before a store, a thread or a queue exists, so a trial that names an
+    # unusable mode or address leaves nothing behind
+    _protected(settings)
     return ConnectApp(
         _Given(
             chains=tuple(chains),
