@@ -27,7 +27,7 @@ from connect.switches import Switches
 
 # the arguments a tool takes that the reference's does not
 EXTRA_PARAMETERS: t.Mapping[str, frozenset[str]] = {
-    "safe_transaction": frozenset({"wait_for_receipt", "timeout"}),
+    "safe_transaction": frozenset({"wait_for_receipt", "timeout", "action_id"}),
     "send_transaction": frozenset({"wait_for_receipt", "timeout", "intent"}),
     "simulate_transaction": frozenset({"via_safe"}),
     "chain_call": frozenset({"block"}),

@@ -58,8 +58,10 @@ from connect.server.auth import (
     is_replay,
     request_token,
 )
-from connect.server.receipts import settled, settlement
+from connect.server.feed_cards import Carding, FeedCards, run_send
+from connect.server.receipts import Settled, settled, settlement
 from connect.server.strict import (
+    ActionId,
     AuditedRefusal,
     already_audited,
     argument_names,
@@ -308,6 +310,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     mech: MechService,
     settings_store: SettingsStore,
     grants: GrantStore,
+    cards: FeedCards,
 ) -> ConnectMCP:
     """Build mcp."""
     # Read once per build: tool registration happens here while wallet_info's
@@ -348,6 +351,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
+        action_id: ActionId | None = None,
         wait_for_receipt: bool = False,
         timeout: int = 60,
         operation: SkipJsonSchema[Operation] = OPERATION_CALL,
@@ -365,6 +369,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
             wait_for_receipt=wait_for_receipt,
             timeout=timeout,
+            carding=Carding(cards, action_id),
         )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["send_transaction"])
@@ -489,7 +494,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     @mcp.tool(description=TRANSACTION_STATUS_DESCRIPTION, annotations=READ_ONLY)
     async def transaction_status(chain: str, tx_hash: str) -> dict:
         """Report how a transaction settled."""
-        return await asyncio.to_thread(lambda: settlement(signer.w3(chain), tx_hash))
+        return dict(await asyncio.to_thread(settlement, signer.w3(chain), tx_hash))
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["sign_message"])
     async def sign_message(digest: str) -> dict:
@@ -516,18 +521,26 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
         return await asyncio.to_thread(
-            mech.request,
-            prompt,
-            tool,
+            cards.track_offchain_request,
+            tool=tool,
             chain=chain,
-            legacy_on_chain=legacy_on_chain,
-            priority_mech=priority_mech,
-            auto_deposit=auto_deposit,
-            timeout=timeout,
-            max_payment=None if max_payment is None else parse_amount(max_payment),
-            request_id=request_id,
-            request_context=request_context,
-            top_up_budget=_top_up_budget(grants, ctx),
+            mech=priority_mech,
+            request=functools.partial(
+                mech.request,
+                prompt,
+                tool,
+                chain=chain,
+                legacy_on_chain=legacy_on_chain,
+                priority_mech=priority_mech,
+                auto_deposit=auto_deposit,
+                timeout=timeout,
+                max_payment=(
+                    None if max_payment is None else parse_amount(max_payment)
+                ),
+                request_id=request_id,
+                request_context=request_context,
+                top_up_budget=_top_up_budget(grants, ctx),
+            ),
         )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
@@ -633,7 +646,7 @@ def _token_refusal(
     return None
 
 
-async def _dispatch(  # pylint: disable=too-many-arguments
+async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     method: t.Callable[..., str],
     signer: Signer,
     *,
@@ -646,19 +659,15 @@ async def _dispatch(  # pylint: disable=too-many-arguments
     replay_only: bool,
     wait_for_receipt: bool,
     timeout: int,
+    carding: Carding | None = None,
 ) -> dict:
-    """Validate, run one signer method off the event loop, and settle it.
-
-    The two send tools differ only in which signer method acts and what its
-    address means (EOA recipient vs. the safe's call target); everything else —
-    the value guard, the worker-thread offload, the settle — is shared here.
-    """
+    """Validate, run one signer method off the event loop, and settle it."""
     try:
         amount = parse_amount(value)
     except (TypeError, ValueError) as e:
         raise InputError(VALUE_REFUSED) from e
 
-    def _run() -> dict:
+    def _run() -> Settled:
         tx_hash = method(
             chain,
             address,
@@ -670,4 +679,13 @@ async def _dispatch(  # pylint: disable=too-many-arguments
         )
         return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
 
-    return await asyncio.to_thread(_run)
+    sent = await asyncio.to_thread(
+        run_send,
+        carding,
+        _run,
+        chain=chain,
+        target=address,
+        value=amount,
+        data=data,
+    )
+    return dict(sent)

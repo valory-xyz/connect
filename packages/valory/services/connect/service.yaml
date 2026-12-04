@@ -56,7 +56,7 @@ config:
       poa_chain: ${IS_POA_CHAIN:bool:false}
       default_gas_price_strategy: ${DEFAULT_GAS_PRICE_STRATEGY:str:eip1559}
     celo:
-      address: ${CELO_LEDGER_RPC:str:https://celo-rpc.publicnode.com}
+      address: ${CELO_LEDGER_RPC:str:https://proxy.autonolas.tech/mech/celo-rpc}
       chain_id: ${CELO_CHAIN_ID:int:42220}
       poa_chain: ${IS_POA_CHAIN:bool:false}
       default_gas_price_strategy: ${DEFAULT_GAS_PRICE_STRATEGY:str:eip1559}

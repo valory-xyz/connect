@@ -39,10 +39,18 @@ from connect.activity import (
     ActivityLog,
     PERFORMANCE_FILE,
 )
+from connect.chat import ChatAgent
 from connect.config import AppConfig
+from connect.feed import Feed
 from connect.guard import Guard
 from connect.mech import MechService
-from connect.server import pearl_routes, settings_routes, signer_routes, strict
+from connect.server import (
+    chat_routes,
+    pearl_routes,
+    settings_routes,
+    signer_routes,
+    strict,
+)
 from connect.server.auth import (
     ALLOWED_HOSTS,
     AuthFailureLimiter,
@@ -50,12 +58,15 @@ from connect.server.auth import (
     RequireAuth,
     require_local_origin,
 )
+from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
 from connect.server.mcp_tools import build_mcp
 from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
 from connect.signer_errors import logged_cause
+from connect.switches import Switches
+from connect.wallet_value import FIGURES_REFRESH_SECONDS, WalletValuer
 from connect.workspace import UI_INDEX, Workspace, load_ui_bundle
 
 logger = logging.getLogger("agent")
@@ -71,6 +82,18 @@ AGENT_TOPUP_INTERVAL_SECONDS = 3600.0
 
 # bounds how late a due checkpoint is sent
 STAKING_CHECKPOINT_INTERVAL_SECONDS = 600.0
+
+
+def refresh_figures(
+    config: AppConfig, signer: Signer, feed: Feed, valuer: WalletValuer
+) -> None:
+    """Seed the Transactions count until it holds one, then value the Agent Wallet."""
+    feed.count.seed(
+        lambda: wallet.agent_safe_nonce(config, signer),
+        floor=feed.counted,
+        chains=", ".join(config.safe_chains) or "no chain",
+    )
+    valuer.refresh()
 
 
 async def refresh_performance(activity: ActivityLog) -> None:
@@ -93,8 +116,8 @@ def _send_agent_topup(  # pylint: disable=too-many-arguments,too-many-positional
         # outlive a switch back to restricted for its TTL
         if guard.mode() == MODE_RESTRICTED:
             guard.allow_agent_topup_once(chain=chain, amount_cap=amount)
-        # audited below under its own kind, so Pearl's transactions metric and
-        # last_activity show only what the agent did
+        # audited below under its own kind, so Pearl's last_activity shows
+        # only what the agent did
         tx_hash = signer.send_via_safe(
             chain,
             signer.address,
@@ -232,6 +255,20 @@ async def checkpoint_staking(
     )
 
 
+def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> None:
+    """Route the HTTP surface; the signing routes behind `auth`, at `switches`."""
+    app.include_router(pearl_routes.router)
+    app.include_router(chat_routes.chat_router)
+    app.include_router(
+        settings_routes.router, dependencies=[Depends(require_local_origin)]
+    )
+    signing_auth = [Depends(auth)]
+    app.include_router(signer_routes.router, dependencies=signing_auth)
+    if switches.rest_signing_routes:
+        app.include_router(signer_routes.eoa_router, dependencies=signing_auth)
+    app.include_router(chat_routes.feed_router, dependencies=signing_auth)
+
+
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     signer: Signer,
     config: AppConfig,
@@ -242,12 +279,16 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     settings_store: SettingsStore,
     mech: MechService,
     workspace: Workspace,
+    feed: Feed,
+    valuer: WalletValuer,
+    chat: ChatAgent,
 ) -> FastAPI:
     """Create app, at the signer's switch positions (`connect.switches`)."""
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
     grants = GrantStore(token, signer=signer)
+    cards = FeedCards(feed, signer)
     mcp = build_mcp(
         signer,
         config,
@@ -256,12 +297,25 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         mech=mech,
         settings_store=settings_store,
         grants=grants,
+        cards=cards,
     )
 
     @asynccontextmanager
     async def lifespan(running: FastAPI) -> t.AsyncIterator[None]:
         tasks = [
             asyncio.create_task(refresh_performance(activity)),
+            # on its own cadence: a slow RPC must not hold back the run window
+            asyncio.create_task(
+                _every(
+                    lambda: FIGURES_REFRESH_SECONDS,
+                    "could not refresh the header figures",
+                    refresh_figures,
+                    config,
+                    signer,
+                    feed,
+                    valuer,
+                )
+            ),
             asyncio.create_task(
                 checkpoint_staking(config, signer, guard, activity, workspace)
             ),
@@ -284,6 +338,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             mech.queue.close()  # release STORE_PATH's queue store
+            cards.close()
 
     app = FastAPI(title="connect", lifespan=lifespan)
     # DNS-rebinding defense: a rebound hostname reaches the socket with the
@@ -299,6 +354,10 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.mech = mech
     app.state.auth_limiter = limiter
     app.state.workspace = workspace
+    app.state.feed = feed
+    app.state.cards = cards
+    app.state.valuer = valuer
+    app.state.chat = chat
     # stale from the start: the monotonic clock can begin near 0 after a boot
     app.state.funds_cache = {
         "at": float("-inf"),
@@ -314,14 +373,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         strict.audit_unknown_parameters(activity, request.url.path, exc.errors())
         return await request_validation_exception_handler(request, exc)
 
-    app.include_router(pearl_routes.router)
-    app.include_router(
-        settings_routes.router, dependencies=[Depends(require_local_origin)]
-    )
-    signing_auth = [Depends(RequireAuth(grants, activity, limiter))]
-    app.include_router(signer_routes.router, dependencies=signing_auth)
-    if switches.rest_signing_routes:
-        app.include_router(signer_routes.eoa_router, dependencies=signing_auth)
+    _include_routers(app, RequireAuth(grants, activity, limiter), switches)
     app.mount(
         "/mcp",
         AuthMiddleware(

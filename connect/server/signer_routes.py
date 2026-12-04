@@ -38,8 +38,9 @@ from connect.server.auth import (
     refused_route,
     request_token,
 )
-from connect.server.receipts import settled
-from connect.server.strict import StrictBody
+from connect.server.feed_cards import Carding, run_send
+from connect.server.receipts import Settled, settled
+from connect.server.strict import ActionId, StrictBody
 from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
@@ -87,6 +88,8 @@ class SafeTransactionRequest(_SendBody):
     """
 
     target: str
+    # the skill action the send belongs to (FeedCards.track_transfer)
+    action_id: ActionId | None = None
 
 
 class SignMessageRequest(StrictBody):
@@ -102,6 +105,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
     address: str,
     *,
     replay_only: bool,
+    carding: Carding | None = None,
 ) -> dict:
     """Run one signer method and map its input errors to a 400.
 
@@ -111,8 +115,10 @@ def _dispatch(  # pylint: disable=too-many-arguments
     token's intent is `intent.Capped`: no position may leave under it.
     `replay_only` is set for a retry whose draw was spared (`_authorize`).
     """
-    intent = request.app.state.grants.intent_for(request_token(request), body.intent)
-    try:
+    state = request.app.state
+    intent = state.grants.intent_for(request_token(request), body.intent)
+
+    def send() -> Settled:
         tx_hash = method(
             body.chain,
             address,
@@ -123,15 +129,23 @@ def _dispatch(  # pylint: disable=too-many-arguments
             intent=intent,
             replay_only=replay_only,
         )
+        return settled(
+            state.signer, body.chain, tx_hash, body.wait_for_receipt, body.timeout
+        )
+
+    try:
+        return dict(
+            run_send(
+                carding,
+                send,
+                chain=body.chain,
+                target=address,
+                value=body.value,
+                data=body.data,
+            )
+        )
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return settled(
-        request.app.state.signer,
-        body.chain,
-        tx_hash,
-        body.wait_for_receipt,
-        body.timeout,
-    )
 
 
 def _authorize(request: Request, action: str, body: _SendBody | None = None) -> bool:
@@ -145,7 +159,11 @@ def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
     """Sign and send one transaction from the agent EOA."""
     replay_only = _authorize(request, "send_transaction", body)
     return _dispatch(
-        request, request.app.state.signer.send, body, body.to, replay_only=replay_only
+        request,
+        request.app.state.signer.send,
+        body,
+        body.to,
+        replay_only=replay_only,
     )
 
 
@@ -163,6 +181,7 @@ def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
         body,
         body.target,
         replay_only=replay_only,
+        carding=Carding(request.app.state.cards, body.action_id),
     )
 
 

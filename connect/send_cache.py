@@ -23,7 +23,7 @@ import hashlib
 import threading
 import typing as t
 
-from connect.signer_errors import SendUnknown, SignerError
+from connect.signer_errors import ReplayRefused, SendUnknown
 
 MAX_CACHED_RESULTS = 1024
 
@@ -33,7 +33,7 @@ class _Sent(t.NamedTuple):
 
     tx_hash: str
     stamp: str
-    # False for a broadcast the RPC never answered (SendUnknown)
+    # False for a broadcast that may have landed (SendUnknown)
     confirmed: bool
 
 
@@ -44,7 +44,7 @@ def _same_call(key: str, cached: _Sent, stamp: str) -> str:
     :raises SendUnknown: again, for a broadcast that may not have landed.
     """
     if cached.stamp != stamp:
-        raise SignerError(
+        raise ReplayRefused(
             f"request id '{key}' was already used for a different call; "
             "choose a new id rather than replaying this one, which would "
             "report a transaction that was never sent for it"
@@ -82,7 +82,7 @@ class IdempotencyCache:
             if cached is not None:
                 return _same_call(key, cached, stamp)
             if key in self._in_flight:
-                raise SignerError(
+                raise ReplayRefused(
                     f"request '{key}' is already in flight; retry shortly"
                 )
             self._in_flight.add(key)

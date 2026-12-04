@@ -25,6 +25,7 @@ and send_via_safe() are its two callers; off-chain mech requests use
 Signer.sign_digest(). The key never leaves this module's LocalAccount.
 """
 
+import functools
 import logging
 import threading
 import typing as t
@@ -41,7 +42,7 @@ from web3.types import TxParams
 
 from connect import intent as intent_module
 from connect import safe as safe_module
-from connect.activity import ActivityLog
+from connect.activity import ActivityLog, TRANSACTION_KIND
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError, checked_exec, floor
 from connect.safe import OPERATION_CALL, Operation
@@ -52,11 +53,13 @@ from connect.send_cache import (
 )
 from connect.settings import prepaid_balance_trackers
 from connect.signer_errors import (
+    ReplayRefused,
     SEND_UNKNOWN,
     SendUnknown,
     SignerError,
     cause_of,
     logged_cause,
+    node_knows,
     send_failure,
 )
 from connect.switches import PRODUCTION, Switches
@@ -317,10 +320,10 @@ class Signer:
     def _refuse_lost_replay(self, request_id: str) -> t.NoReturn:
         """Refuse a spared retry that has no completed send to answer from."""
         if self._requests.holds(request_id):
-            raise SignerError(
+            raise ReplayRefused(
                 f"request '{request_id}' is already in flight; retry shortly"
             )
-        raise SignerError(
+        raise ReplayRefused(
             f"request '{request_id}' was authorized as a retry of a send that has "
             "since failed (or whose result was forgotten); nothing was sent for "
             "this retry. Retry again to send "
@@ -751,7 +754,14 @@ class Signer:
                 # (e.g. "nonce too low" after a pool drop): forget it so the
                 # next send resyncs from the node's pending count.
                 state.next_nonce = None
-                said = send_failure(e, broadcasting=signed is not None)
+                said = send_failure(
+                    e,
+                    knows_hash=(
+                        None
+                        if signed is None
+                        else functools.partial(node_knows, state.w3, signed.hash)
+                    ),
+                )
                 if signed is None or said != SEND_UNKNOWN:
                     self._send_failed(chain, to, value, e, audit=audit)
                     raise SignerError(said) from e
@@ -771,7 +781,7 @@ class Signer:
             state.next_nonce = tx["nonce"] + 1
         if audit:
             self._activity.record(
-                "transaction",
+                TRANSACTION_KIND,
                 chain=chain,
                 to=to,
                 value=str(value),

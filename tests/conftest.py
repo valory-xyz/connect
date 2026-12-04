@@ -27,6 +27,7 @@ import threading
 import time
 import typing as t
 import urllib.request
+from concurrent.futures import Executor, Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,7 +44,10 @@ from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
+from connect.chain_read import SYMBOL_SELECTOR
+from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
+from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.guard import Guard
 from connect.intent import APPROVAL, NATIVE_LOG_ADDRESS, TRANSFER, TRANSFER_SINGLE
 from connect.mech import MechService
@@ -52,6 +56,7 @@ from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
 from connect.server.auth import GrantStore
+from connect.server.feed_cards import FeedCards
 from connect.server.mcp_tools import build_mcp
 from connect.settings import (
     MODE_RESTRICTED,
@@ -64,6 +69,7 @@ from connect.settings import (
 )
 from connect.signer import Signer, _ChainState
 from connect.switches import PRODUCTION, Switches
+from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
 TEST_PASSWORD = "test-password"  # nosec B105
@@ -327,6 +333,14 @@ def audit_entries(store_path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def feed_on_disk(store_path: Path) -> list[dict]:
+    """Read feed.jsonl as the middleware serves it; nothing for a fresh store."""
+    path = store_path / FEED_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
 def audit_kinds(store_path: Path) -> list[str]:
     """Return the recorded kinds, in order."""
     return [entry["kind"] for entry in audit_entries(store_path)]
@@ -360,9 +374,15 @@ class FakeEth:
         self.base_fee: int | None = 10**9
         self.priority_fee_raises = False
         self.contracts: set[str] = set()
+        self.held: set[bytes] = set()  # hashes get_transaction finds
         self.receipt_waits: list[float] = []  # the timeout of each receipt wait
-        self.mempool: set[str] = set()  # hashes known to the node but unmined
         self._lock = threading.Lock()
+
+    def call(self, tx: dict) -> bytes:
+        """Answer a raw symbol() with what the test's contract fake says, ABI-encoded."""
+        assert tx["data"] == SYMBOL_SELECTOR
+        contract = self.contract(tx["to"], None)  # type: ignore[attr-defined]  # pylint: disable=no-member
+        return abi_encode(["string"], [contract.functions.symbol().call()])
 
     def get_balance(self, address: str) -> int:
         """Return the fixed balance."""
@@ -372,18 +392,17 @@ class FakeEth:
         """Return code for the addresses configured as contracts, else none."""
         return b"\x01" if address.lower() in self.contracts else b""
 
+    def get_transaction(self, tx_hash: object) -> dict:
+        """Answer a transaction the node holds (`held`), else TransactionNotFound."""
+        if bytes(t.cast(bytes, tx_hash)) not in self.held:
+            raise TransactionNotFound(f"{tx_hash!r} not found")
+        return {"hash": tx_hash}
+
     def get_transaction_receipt(self, tx_hash: object) -> dict:
         """Return the configured receipt or raise TransactionNotFound (as web3 does)."""
         if self.receipt is None:
             raise TransactionNotFound(f"{tx_hash!r} not mined")
         return self.receipt
-
-    def get_transaction(self, tx_hash: object) -> dict:
-        """Return a transaction the node knows, or raise TransactionNotFound."""
-        key = tx_hash.hex() if isinstance(tx_hash, bytes) else str(tx_hash)
-        if key.removeprefix("0x") not in self.mempool:
-            raise TransactionNotFound(f"{tx_hash!r} not found")
-        return {"hash": tx_hash}
 
     def wait_for_transaction_receipt(
         self, tx_hash: object, timeout: float = 120, poll_latency: float = 0.1
@@ -426,7 +445,7 @@ class FakeEth:
         """Record the raw tx and return its keccak hash."""
         if self.fail_broadcast:
             # what web3 7 raises for a node's rejection: not a ValueError
-            raise Web3RPCError("nonce too low")
+            raise Web3RPCError("insufficient funds for gas * price + value")
         with self._lock:
             self.sent.append(bytes(raw))
         return HexBytes(Web3.keccak(bytes(raw)))
@@ -739,14 +758,16 @@ def make_mcp(  # pylint: disable=too-many-arguments
     """Return a factory for the MCP server over the test wiring, per switch set."""
 
     def _make(switches: Switches = PRODUCTION) -> FastMCP:
+        signer = signer_with(switches)
         return build_mcp(
-            signer_with(switches),
+            signer,
             app_config,
             activity,
             guard=guard,
             mech=mech_service,
             settings_store=settings_store,
             grants=grant_store("workspace-token"),
+            cards=feed_cards(app_config, signer),
         )
 
     return _make
@@ -784,9 +805,49 @@ def make_app(
             # populates it — so a test that needs it broken breaks populate(),
             # rather than reaching into the app's state to fake a flag
             workspace=Workspace(config.store_path, token, record_key=b"k" * 32),
+            feed=Feed(config.store_path, LifetimeCount(config.store_path)),
+            valuer=WalletValuer(config, signer, fetch=no_prices),
+            chat=ChatAgent(None),
         )
 
     return _make
+
+
+class InlineExecutor(Executor):
+    """Runs what is submitted at once, so a test reads its effect straight after."""
+
+    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
+    ) -> Future:
+        """Run `fn` now and return its settled future."""
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            future.set_exception(e)
+        return future
+
+
+class IdleExecutor(Executor):
+    """Takes what is submitted and never runs it: no test waits on a receipt it never set."""
+
+    def submit(  # type: ignore[override]  # pylint: disable=arguments-differ
+        self, fn: t.Callable[..., t.Any], /, *args: t.Any, **kwargs: t.Any
+    ) -> Future:
+        """Drop `fn`."""
+        return Future()
+
+
+def feed_cards(config: AppConfig, signer: Signer, watch: bool = False) -> FeedCards:
+    """Return the server's card writer over a fresh feed; `watch` runs receipt waits inline."""
+    store = config.store_path
+    watcher = InlineExecutor() if watch else IdleExecutor()
+    return FeedCards(Feed(store, LifetimeCount(store)), signer, watcher)
+
+
+def no_prices(url: str, params: dict | None = None) -> t.Any:
+    """Price APIs are never reached from tests."""
+    raise ConnectionError(f"no network in tests: {url}")
 
 
 class _Response(io.BytesIO):

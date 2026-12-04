@@ -34,6 +34,7 @@ our swaps as theirs would be a lie, so parity is asserted up to that suffix.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import runpy
@@ -59,9 +60,12 @@ import evm  # noqa: E402  pylint: disable=wrong-import-position
 import permit  # noqa: E402  pylint: disable=wrong-import-position
 import pools  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
+import signer_client  # noqa: E402  pylint: disable=wrong-import-position
 import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
 import swap  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
+
+from connect.server.chat_routes import FeedEventReport  # noqa: E402
 
 V4_CALLDATA = "0x3593564c000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000000000000000000000000006aa92d1f00000000000000000000000000000000000000000000000000000000000000011000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000420000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000003070b0e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000002800000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000005fc5360d0400a0fd4f2af552add042d716f1d16800000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000001a0000000000000000000000000000000000000000000000000000000003b9aca000000000000000000000000000000000000000000000000003dfbc473d1438df600000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000d0601ce157db5bdc3162bbac2a2c8af5320d9eec00000000000000000000000000000000000000000000000000000000000000640000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000c847858d25ba9af7d74b59c71d8b21d400000000000000000000000000000000000000000000000000000000000000000000600000000000000000000000005fc5360d0400a0fd4f2af552add042d716f1d168000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000060000000000000000000000000d0601ce157db5bdc3162bbac2a2c8af5320d9eec000000000000000000000000c9bebba9f481b12ce6f3ea54c4b182c9636ec4210000000000000000000000000000000000000000000000000000000000000000756e6978000001a0a4bc1e778000b899fd00baea0100"
 V4_DEADLINE = 1789472031
@@ -1242,7 +1246,36 @@ class _FakeSigner:
         """Answer chain_info with this safe."""
         self.sent: list[dict] = []
         self.signed: list[bytes] = []
+        self.reports: list[dict] = []
+        self.sent_under: list[str | None] = []
         self._safe = safe
+
+    # the real scoping, so its nesting and restore are what runs
+    _action_id: str | None = None
+    action = signer_client.SignerClient.action
+
+    def report_action(
+        self,
+        action_id: str,
+        title: str,
+        fields: list[dict],
+        failure: str | None = None,
+    ) -> bool:
+        """Record the trade card the skill reports, as the server would take it."""
+        body: dict = {"action_id": action_id, "title": title, "fields": fields}
+        if failure is not None:
+            body.update(failed=True, reason=failure)
+        FeedEventReport.model_validate(body)
+        self.reports.append(
+            {
+                "action_id": action_id,
+                "title": title,
+                "fields": fields,
+                "failed": failure is not None,
+                "reason": failure,
+            }
+        )
+        return True
 
     def sign_digest(self, digest: bytes) -> str:
         """Sign the way the connect signer does: raw digest, 65-byte answer."""
@@ -1256,6 +1289,7 @@ class _FakeSigner:
     def send_transaction(self, tx: dict) -> str:
         """Record and return a hash."""
         self.sent.append(tx)
+        self.sent_under.append(self._action_id)
         return "0x" + f"{len(self.sent):064x}"
 
 
@@ -1333,6 +1367,15 @@ def test_a_real_run_confirms_every_call_and_pays_the_safe(
     printed = capsys.readouterr().out.splitlines()
     for index, tx in enumerate(signer.sent, start=1):
         assert printed.count(f"{tx['what']}: 0x{index:064x}") == 1
+    # one card for the whole trade, and every send under its action
+    (card,) = signer.reports
+    assert card["title"] == "Bought a Stock Token"
+    assert card["fields"] == [
+        {"label": "Token", "value": "NVDA"},
+        {"label": "Amount", "value": "1,000.00 USDG"},
+    ]
+    assert not card["failed"]
+    assert signer.sent_under == [card["action_id"]] * 2
     swap_data = signer.sent[-1]["data"]
     assert uniswap.permit_action_in(swap_data) is not None
     recipient = uniswap._decode_execute(  # pylint: disable=protected-access
@@ -1400,6 +1443,34 @@ def test_a_reverted_call_stops_the_sequence_and_says_what_landed(
     with pytest.raises(evm.SwapError, match="reverted; confirmed so far"):
         swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
     assert len(signer.sent) == 1
+    (card,) = signer.reports
+    assert card["failed"]
+    assert card["reason"] == "A transaction of the trade reverted."
+    assert card["title"] == "Bought a Stock Token"
+    assert card["fields"] == [
+        {"label": "Token", "value": "NVDA"},
+        {"label": "Amount", "value": "1,000.00 USDG"},
+    ]
+
+
+def test_a_trade_whose_fate_is_unknown_reports_no_card(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A send that may have landed is neither done nor failed."""
+    del traded
+    signer = _FakeSigner()
+
+    def lost(tx: dict) -> str:
+        raise ConnectionError("timed out")
+
+    monkeypatch.setattr(signer, "send_transaction", lost)
+    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    with pytest.raises(evm.SendError):
+        swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
+    assert not signer.reports
 
 
 def _quote_payload(
@@ -2155,6 +2226,106 @@ def test_sell_sizes_the_amount_in_the_token_being_sold(
     assert signer.sent == []
 
 
+class _BalanceW3(_ReceiptW3):
+    """Answers the safe's USDG balance: the first until `signer` sends, then the second."""
+
+    def __init__(self, balances: list[t.Optional[int]]) -> None:
+        """Answer balanceOf with these, before and after the trade; None fails the read."""
+        super().__init__()
+        self.balances = balances
+        self.signer: t.Optional[_FakeSigner] = None  # whose send moves the balance
+
+    def call(self, tx: dict) -> bytes:
+        """Answer a USDG balanceOf as the chain stands; anything else as before."""
+        if bytes(tx["data"])[:4] == evm.SEL_BALANCE_OF and tx["to"] == USDG:
+            assert self.signer is not None
+            balance = self.balances[1 if self.signer.sent else 0]
+            if balance is None:
+                raise ConnectionError("rpc down")
+            return balance.to_bytes(32, "big")
+        return super().call(tx)
+
+
+def _sell_card(traded: dict, monkeypatch: pytest.MonkeyPatch, w3: _BalanceW3) -> dict:
+    """Sell 5 NVDA quoted at 1,249.50 USDG and return the one card it reports."""
+    traded["quoted"] = int(5 * 249.9 * 10**6)
+    signer = _FakeSigner()
+    w3.signer = signer
+    monkeypatch.setattr(evm, "connect", lambda _chain: (w3, signer))
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    # a failed sell re-raises after reporting its card: the card is what is checked
+    with contextlib.suppress(evm.SendError):
+        swap._cmd_sell(_plan_args(shares=5.0))  # pylint: disable=protected-access
+    (card,) = signer.reports
+    assert card["fields"][0] == {"label": "Token", "value": "NVDA"}
+    return card
+
+
+def test_a_sell_reports_the_usdg_it_received(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sold a Stock Token shows the USDG the safe gained, never a value or profit."""
+    w3 = _BalanceW3([100 * 10**6, 1_351_250_000])
+    card = _sell_card(traded, monkeypatch, w3)
+    assert card["title"] == "Sold a Stock Token"
+    assert card["fields"][1] == {"label": "Amount", "value": "1,251.25 USDG"}
+
+
+@pytest.mark.parametrize(
+    "balances",
+    [[None, 1_351_250_000], [100 * 10**6, None], [100 * 10**6, 100 * 10**6]],
+    ids=["before unreadable", "after unreadable", "no gain"],
+)
+def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
+    traded: dict, monkeypatch: pytest.MonkeyPatch, balances: list
+) -> None:
+    """The trade still reports; its amount is the quote, marked as one."""
+    card = _sell_card(traded, monkeypatch, _BalanceW3(balances))
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
+def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read after the send can't fail the trade: USDG's decimals come first."""
+    traded["quoted"] = int(5 * 249.9 * 10**6)
+    signer = _FakeSigner()
+    w3 = _BalanceW3([100 * 10**6, None])
+    w3.signer = signer
+    monkeypatch.setattr(evm, "connect", lambda _chain: (w3, signer))
+
+    def decimals(_w3: t.Any, token: str) -> int:
+        if signer.sent:
+            raise evm.SwapError("rpc down")
+        return 6 if token == USDG else 18
+
+    monkeypatch.setattr(swap.evm, "token_decimals", decimals)
+    sold = swap._cmd_sell(_plan_args(shares=5.0))  # pylint: disable=protected-access
+    assert sold == 0
+    (card,) = signer.reports
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
+def test_a_failed_sell_shows_the_usdg_it_was_quoted(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing arrived, so the failed card shows the quote, in USDG like the rest."""
+    # the signer's own answer, as the real classifier reads it
+    refusal = signer_client.SignerRequestError.answered(
+        400, "intent gate: rule 'overspend' (USDG: spends 2, intent allows 1)"
+    )
+    monkeypatch.setattr(
+        _FakeSigner,
+        "send_transaction",
+        lambda self, tx: (_ for _ in ()).throw(refusal),
+    )
+    card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6]))
+    assert card["reason"] == "The trade was refused before it was signed."
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
 class _QuoterW3:
     """Records the one quoter call and answers with a fixed output."""
 
@@ -2513,3 +2684,42 @@ def test_decode_execute_refuses_mismatched_commands_and_foreign_actions() -> Non
         uniswap.verify_execute(
             foreign, V4_POOL, USDG, NVDA, V4_AMOUNT, V4_MIN, V4_RECIPIENT, V4_DEADLINE
         )
+
+
+def test_a_refused_trade_reports_a_short_reason(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signer's long refusal stays out of the card; the card is still written."""
+    del traded
+    signer = _FakeSigner()
+
+    def refuse(tx: dict) -> str:
+        raise signer_client.SignerRequestError.answered(
+            403, "rule 'intent': " + "; ".join(["problem"] * 200)
+        )
+
+    monkeypatch.setattr(signer, "send_transaction", refuse)
+    monkeypatch.setattr(evm, "connect", lambda _chain: (_ReceiptW3(), signer))
+    monkeypatch.setattr(
+        swap.evm, "token_decimals", lambda _w3, token: 6 if token == USDG else 18
+    )
+    with pytest.raises(evm.SendError):
+        swap._cmd_buy(_plan_args())  # pylint: disable=protected-access
+    (card,) = signer.reports
+    assert card["reason"] == "The trade was refused before it was signed."
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ("REVERTED_BEFORE_SIGNING", "The trade would revert, so it was not sent."),
+        ("REFUSED_BEFORE_SIGNING", "The trade was refused before it was signed."),
+        ("REVERTED_ON_CHAIN", "A transaction of the trade reverted."),
+    ],
+)
+def test_a_failed_trade_s_reason_follows_how_it_failed(
+    outcome: str, reason: str
+) -> None:
+    """The send's outcome, not its message text, names the reason."""
+    error = evm.SendError("reverted? refused?", [], getattr(evm, outcome))
+    assert swap._failure_reason(error) == reason  # pylint: disable=protected-access

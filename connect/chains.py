@@ -37,6 +37,12 @@ from connect.safe import ZERO_ADDRESS
 MECH_CLIENT_CHAIN_NAMES = {"arbitrum_one": "arbitrum"}
 
 
+def mech_client_chain(chain: str) -> str:
+    """Return the name mech-client gives Connect's `chain`, in any case."""
+    chain = chain.lower()
+    return MECH_CLIENT_CHAIN_NAMES.get(chain, chain)
+
+
 class ChainInfo(t.TypedDict):
     """What one supported chain offers a session."""
 
@@ -60,6 +66,19 @@ _CHAINS: dict[str, tuple[int, str]] = {
     "robinhood": (4663, "ETH"),
 }
 
+# chain -> block explorer, for the transaction link on a feed card
+EXPLORERS: dict[str, str] = {
+    "arbitrum_one": "https://arbiscan.io",
+    "base": "https://basescan.org",
+    "celo": "https://celoscan.io",
+    "ethereum": "https://etherscan.io",
+    "gnosis": "https://gnosis.blockscout.com",
+    "mode": "https://explorer.mode.network",
+    "optimism": "https://optimistic.etherscan.io",
+    "polygon": "https://polygonscan.com",
+    "robinhood": "https://robinhoodchain.blockscout.com",
+}
+
 # Chains whose native coin also has an ERC-20 face (Celo's CELO): a transfer
 # through the face logs its own Transfer, while a plain native send logs only
 # the synthetic one eth_simulateV1 emits, so the gate counts both as native.
@@ -74,7 +93,10 @@ NATIVE_ERC20_FACES: dict[str, str] = {
 # away from stays refused while a persisted whitelist still holds it. It is
 # append-only: a test fails on a pinned mech-client naming one it does not hold.
 MECH_MARKETPLACES: dict[str, frozenset[str]] = {
+    "arbitrum_one": frozenset({"0xf76953444c35f1fce2f6ca1b167173357d3f5c17"}),
     "base": frozenset({"0xf24ee42eda0fc9b33b7d41b06ee8ccd2ef7c5020"}),
+    "celo": frozenset({"0x17d96ba4532fe91809326092fe4d5606a7b7a0d8"}),
+    "ethereum": frozenset({"0x3d6494ce09a9f40c0b5a92bdbd7c7a9b0e3912b1"}),
     "gnosis": frozenset({"0x735faab1c4ec41128c367afb5c3bac73509f70bb"}),
     "optimism": frozenset({"0x46c0d07f55d4f9b5eed2fc9680b5953e5fd7b461"}),
     "polygon": frozenset({"0x343f2b005cf6d70ba610cd9f1f1927049414b582"}),
@@ -98,8 +120,9 @@ def _marketplaces() -> dict[str, str]:
 
 def _has_marketplace(chain: str, marketplaces: t.Mapping[str, str]) -> bool:
     """Whether mech-client knows a non-zero marketplace contract on `chain`."""
-    name = MECH_CLIENT_CHAIN_NAMES.get(chain, chain)
-    return marketplaces.get(name, ZERO_ADDRESS).lower() != ZERO_ADDRESS
+    return (
+        marketplaces.get(mech_client_chain(chain), ZERO_ADDRESS).lower() != ZERO_ADDRESS
+    )
 
 
 def supported_chains() -> dict[str, ChainInfo]:
@@ -117,6 +140,12 @@ def supported_chains() -> dict[str, ChainInfo]:
 
 
 SUPPORTED_CHAINS: dict[str, ChainInfo] = supported_chains()
+
+
+def explorer_tx_url(chain: str, tx_hash: str) -> str | None:
+    """Return the explorer page of `tx_hash` on `chain`, or None for an unknown chain."""
+    base = EXPLORERS.get(chain.lower())
+    return None if base is None else f"{base}/tx/{tx_hash}"
 
 
 def chain_info(chain: str) -> ChainInfo | None:

@@ -429,16 +429,18 @@ def main() -> None:
     ret.add_argument("--shares", type=float, default=None, help="default: all")
     args = parser.parse_args()
     cs = pm.ConnectSigner.from_workspace()
-    if args.command == "balances":
-        cmd_balances(cs)
-    elif args.command == "wrap":
-        cmd_wrap(cs, args.amount)
-    elif args.command == "top-up":
-        cmd_top_up(cs, args.amount)
-    elif args.command == "sweep":
-        cmd_sweep(cs, args.token_ids, args.force)
-    elif args.command == "return-position":
-        cmd_return_position(cs, args.token_id, args.shares)
+    # moves around a trade, not transfers the user made: no Sent funds card
+    with cs.action("polymarket-funds"):
+        if args.command == "balances":
+            cmd_balances(cs)
+        elif args.command == "wrap":
+            cmd_wrap(cs, args.amount)
+        elif args.command == "top-up":
+            cmd_top_up(cs, args.amount)
+        elif args.command == "sweep":
+            cmd_sweep(cs, args.token_ids, args.force)
+        elif args.command == "return-position":
+            cmd_return_position(cs, args.token_id, args.shares)
 
 
 if __name__ == "__main__":

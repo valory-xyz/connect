@@ -205,6 +205,7 @@ def labelled(addresses: t.Iterable[str]) -> dict:
 # --- API hosts -----------------------------------------------------------------
 CLOB_HOST = "https://clob.polymarket.com"
 GAMMA_API = "https://gamma-api.polymarket.com"
+MARKET_URL = "https://polymarket.com/market/{slug}"
 DATA_API = "https://data-api.polymarket.com"
 # A paginated data-API read needing more pages than this is refused.
 DATA_API_MAX_PAGES = 200
@@ -256,9 +257,13 @@ DEFAULT_RELAYER_PROXY_URL = "https://mpp.valory.xyz"
 
 HTTP_TIMEOUT = 30
 
-# Re-export the sibling client's error type so callers can ``except
-# pm.ConnectError`` without importing signer_client themselves.
+# re-exported so the scripts never reach into signer_client
 ConnectError = signer_client.SignerRequestError
+FeedField = signer_client.FeedField
+BLANK_VALUE = signer_client.BLANK_VALUE
+send_outcome = signer_client.send_outcome
+REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
+REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
 
 
 # --- connect signer client ------------------------------------------------------
@@ -853,6 +858,7 @@ MIN_MARKETABLE_USD = 1.0
 _CENT = Decimal("0.01")
 
 BUY_SIDE = "BUY"
+SELL_SIDE = "SELL"
 
 
 def _blocked_reason(usd: float, spendable: float, shortfall: float) -> str | None:
@@ -1043,6 +1049,18 @@ def position_contract(token_id: t.Any) -> str:
     return POSITION_MANAGER if v2_module(token_id) else CTF
 
 
+def gamma_params(**params: t.Any) -> dict:
+    """Return Gamma query `params`, asking for v1 and v2 rows alike."""
+    return {**params, "version": GAMMA_VERSIONS}
+
+
+def gamma_token_params(token_id: t.Any) -> dict:
+    """Return Gamma's query for the market that trades `token_id`."""
+    if v2_module(token_id):
+        return gamma_params(position_ids=str(token_id))
+    return {"clob_token_ids": str(token_id)}
+
+
 def require_supported_market(token_id: str) -> None:
     """Refuse an outcome token unless an open market this skill trades lists it.
 
@@ -1051,12 +1069,7 @@ def require_supported_market(token_id: str) -> None:
     token no open market lists is refused as well.
     """
     module = v2_module(token_id)
-    params = (
-        {"position_ids": str(token_id), "version": GAMMA_VERSIONS}
-        if module
-        else {"clob_token_ids": str(token_id)}
-    )
-    markets = http_get_json(f"{GAMMA_API}/markets", params=params)
+    markets = http_get_json(f"{GAMMA_API}/markets", params=gamma_token_params(token_id))
     listed = markets if isinstance(markets, list) else []
     versions = {market.get("version") for market in listed if isinstance(market, dict)}
     if module > 1 or versions != {"v2" if module else "v1"}:
@@ -1085,6 +1098,83 @@ def constants_report() -> dict:
         },
         "dw_trading_approvals": approval_contracts(),
     }
+
+
+# Pearl's feed titles, from the server's feed.TRADE_TITLES
+TITLE_OPENED: t.Final = "Opened a position"
+TITLE_CLOSED: t.Final = "Closed a position"
+TITLE_REDEEMED: t.Final = "Redeemed a position"
+# the labels of their card fields
+MARKET_LABEL: t.Final = "Market"
+SIDE_LABEL: t.Final = "Side"
+AMOUNT_LABEL: t.Final = "Amount"
+
+
+def json_field(market: dict, key: str) -> t.Any:
+    """Read a Gamma field that may be a JSON-encoded string (list) or native."""
+    value = market.get(key)
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def trading_ids(market: dict) -> t.Any:
+    """Return the ids a market trades by: V2 position ids, else CLOB token ids."""
+    v2 = market.get("version") == "v2"
+    return json_field(market, "positionIds" if v2 else "clobTokenIds")
+
+
+def _gamma_market(params: dict, what: str) -> dict:
+    """Return the market Gamma answers `params` with, or {} with a stderr warning."""
+    try:
+        markets = http_get_json(f"{GAMMA_API}/markets", params=params)
+    except (requests.RequestException, ValueError) as e:
+        print(f"warning: no market for {what} on Gamma ({e})", file=sys.stderr)
+        return {}
+    market = markets[0] if isinstance(markets, list) and markets else {}
+    if not market:
+        print(f"warning: Gamma knows no market {what}", file=sys.stderr)
+    return market if isinstance(market, dict) else {}
+
+
+def _market_field(market: dict) -> FeedField:
+    """Return a card's Market, linked when Gamma knows it."""
+    field: FeedField = {
+        "label": MARKET_LABEL,
+        "value": str(market.get("question") or "Polymarket market"),
+    }
+    if isinstance(market.get("slug"), str) and market["slug"]:
+        field["url"] = MARKET_URL.format(slug=market["slug"])
+    return field
+
+
+def market_field_for_token(token_id: str) -> FeedField:
+    """Return a traded token's Market field alone, for a card that shows no Side."""
+    return _market_field(_gamma_market(gamma_token_params(token_id), token_id))
+
+
+def market_and_side_for_token(token_id: str) -> list[FeedField]:
+    """Return a traded token's card fields: its Market and the Side it is."""
+    market = _gamma_market(gamma_token_params(token_id), token_id)
+    ids = trading_ids(market)
+    tokens = [str(x) for x in ids] if isinstance(ids, list) else []
+    outcomes = json_field(market, "outcomes")
+    outcomes = outcomes if isinstance(outcomes, list) else []
+    if str(token_id) in tokens and len(outcomes) == len(tokens):
+        side = str(outcomes[tokens.index(str(token_id))])
+    else:
+        print(f"warning: no outcome named for token {token_id}", file=sys.stderr)
+        side = BLANK_VALUE
+    return [_market_field(market), {"label": SIDE_LABEL, "value": side}]
+
+
+def market_field_for_condition(condition_id: str) -> FeedField:
+    """Return a redeemed condition's Market field, asking Gamma for closed markets."""
+    params = gamma_params(condition_ids=str(condition_id), closed="true")
+    return _market_field(_gamma_market(params, condition_id))
 
 
 if __name__ == "__main__":

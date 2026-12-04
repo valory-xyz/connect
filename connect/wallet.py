@@ -26,9 +26,17 @@ import logging
 import typing as t
 from collections.abc import Collection
 from dataclasses import dataclass
+from decimal import Decimal
 
+from eth_abi import encode as abi_encode
 from web3 import Web3
 
+from connect.chain_read import (
+    MULTICALL3,
+    SYMBOL_SELECTOR,
+    decode_symbol,
+    selector_bytes,
+)
 from connect.chains import chain_info
 from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
@@ -53,20 +61,138 @@ ERC20_ABI = [
         "outputs": [{"name": "", "type": "uint8"}],
     },
 ]
+SAFE_NONCE_ABI = [
+    {
+        "name": "nonce",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [{"name": "", "type": "uint256"}],
+    }
+]
+BALANCE_OF_SELECTOR = selector_bytes("balanceOf(address)")
+UI_MULTIPLIER_SELECTOR = selector_bytes("uiMultiplier()")
+# a native coin's decimals on every chain Connect runs on
+NATIVE_DECIMALS = 18
+# a Stock Token's uiMultiplier() scale; a test pins it to the stocktokens skill's
+UI_MULTIPLIER_SCALE = 10**18
+MULTICALL3_ABI = [
+    {
+        "name": "aggregate3",
+        "type": "function",
+        "stateMutability": "payable",
+        "inputs": [
+            {
+                "name": "calls",
+                "type": "tuple[]",
+                "components": [
+                    {"name": "target", "type": "address"},
+                    {"name": "allowFailure", "type": "bool"},
+                    {"name": "callData", "type": "bytes"},
+                ],
+            }
+        ],
+        "outputs": [
+            {
+                "name": "returnData",
+                "type": "tuple[]",
+                "components": [
+                    {"name": "success", "type": "bool"},
+                    {"name": "returnData", "type": "bytes"},
+                ],
+            }
+        ],
+    }
+]
 
 _decimals_cache: dict[tuple[str, str], int] = {}
+_symbol_cache: dict[tuple[str, str], str] = {}
+
+
+def _token(w3: Web3, asset: str) -> t.Any:
+    return w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
+
+
+def scaled(amount: int, decimals: int) -> Decimal:
+    """Return base units as whole tokens."""
+    return Decimal(amount).scaleb(-decimals)
+
+
+def token_decimals(w3: Web3, asset: str, chain: str) -> int:
+    """Return an ERC-20's decimals, read once per chain and token."""
+    key = (chain, asset.lower())
+    if key not in _decimals_cache:
+        _decimals_cache[key] = int(_token(w3, asset).functions.decimals().call())
+    return _decimals_cache[key]
+
+
+class SymbolUnreadable(ValueError):
+    """A token answered no usable symbol(); names the token and chain."""
+
+
+def token_symbol(w3: Web3, asset: str, chain: str) -> str:
+    """Return an ERC-20's symbol, capped, read once per chain and token; or SymbolUnreadable."""
+    key = (chain, asset.lower())
+    if key not in _symbol_cache:
+        raw = w3.eth.call(
+            {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
+        )
+        symbol = decode_symbol(bytes(raw))
+        if not symbol.strip():  # not cached: a bad read must not stick for the run
+            raise SymbolUnreadable(f"the symbol() of {asset} on {chain}")
+        _symbol_cache[key] = symbol
+    return _symbol_cache[key]
 
 
 def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, int]:
     """Return (balance, decimals) for a native or ERC-20 asset."""
     address = Web3.to_checksum_address(address)
     if asset.lower() == NATIVE_ASSET:
-        return w3.eth.get_balance(address), 18
-    token = w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
-    key = (chain, asset.lower())
-    if key not in _decimals_cache:
-        _decimals_cache[key] = token.functions.decimals().call()
-    return token.functions.balanceOf(address).call(), _decimals_cache[key]
+        return w3.eth.get_balance(address), NATIVE_DECIMALS
+    decimals = token_decimals(w3, asset, chain)
+    return _token(w3, asset).functions.balanceOf(address).call(), decimals
+
+
+def _uint_calls(w3: Web3, tokens: t.Sequence[str], data: bytes) -> dict[str, int]:
+    """Make one uint256 call on each token in one Multicall3 read; failed reads left out."""
+    calls = [(Web3.to_checksum_address(token), True, data) for token in tokens]
+    multicall = w3.eth.contract(
+        address=Web3.to_checksum_address(MULTICALL3), abi=MULTICALL3_ABI
+    )
+    answers = multicall.functions.aggregate3(calls).call()
+    return {
+        token: int.from_bytes(bytes(answer)[:32], "big")
+        for token, (ok, answer) in zip(tokens, answers)
+        if ok and len(answer) >= 32
+    }
+
+
+def token_balances(w3: Web3, tokens: t.Sequence[str], holder: str) -> dict[str, int]:
+    """Return `holder`'s balance of each token, failed reads left out."""
+    holder_word = abi_encode(["address"], [Web3.to_checksum_address(holder)])
+    return _uint_calls(w3, tokens, BALANCE_OF_SELECTOR + holder_word)
+
+
+def ui_multipliers(w3: Web3, tokens: t.Sequence[str]) -> dict[str, int]:
+    """Return each token's `uiMultiplier()` (UI_MULTIPLIER_SCALE); failures left out."""
+    return _uint_calls(w3, tokens, UI_MULTIPLIER_SELECTOR)
+
+
+def agent_safe_nonce(config: AppConfig, signer: Signer) -> int:
+    """Return how many transactions the Agent Safe executed, over every chain carrying it."""
+    return sum(
+        safe_nonce(signer.w3(chain), chain_config.safe_address)
+        for chain, chain_config in config.chains.items()
+        if chain_config.safe_address
+    )
+
+
+def safe_nonce(w3: Web3, safe: str) -> int:
+    """Return the safe's nonce: how many transactions it has executed."""
+    contract = w3.eth.contract(
+        address=Web3.to_checksum_address(safe), abi=SAFE_NONCE_ABI
+    )
+    return int(contract.functions.nonce().call())
 
 
 @dataclass(frozen=True)

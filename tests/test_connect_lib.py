@@ -43,6 +43,7 @@ import evm  # noqa: E402  pylint: disable=wrong-import-position
 import ipfs  # noqa: E402  pylint: disable=wrong-import-position
 import permit  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
+import signer_client  # noqa: E402  pylint: disable=wrong-import-position
 import state  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 import web  # noqa: E402  pylint: disable=wrong-import-position
@@ -267,11 +268,33 @@ def test_send_calls_names_a_send_that_failed() -> None:
 def test_send_calls_marks_a_refused_send_inert() -> None:
     """A send the signer refused before signing moved nothing."""
     signer = _Signer(
-        error=RuntimeError("signer returned HTTP 401: invalid or missing bearer token")
+        error=signer_client.SignerRequestError.answered(
+            401, "invalid or missing bearer token"
+        )
     )
     with pytest.raises(evm.SendError, match="nothing was broadcast") as caught:
         evm.send_calls(_ReceiptW3(), signer, [evm.weth_deposit_call(WETH, 1)])
     assert caught.value.inert
+
+
+@pytest.mark.parametrize(
+    ("outcome", "inert"),
+    [
+        ("MAY_HAVE_BROADCAST", False),
+        ("REVERTED_ON_CHAIN", True),
+        ("REFUSED_BEFORE_SIGNING", True),
+        ("REVERTED_BEFORE_SIGNING", True),
+    ],
+)
+def test_only_a_possible_broadcast_is_not_inert(outcome: str, inert: bool) -> None:
+    """Inertness follows the outcome alone, so the two cannot disagree."""
+    assert evm.SendError("x", [], getattr(evm, outcome)).inert is inert
+
+
+def test_an_unknown_send_outcome_is_refused() -> None:
+    """A free string could make a possible broadcast read as a failed card."""
+    with pytest.raises(ValueError, match="unknown send outcome"):
+        evm.SendError("x", [], t.cast(t.Any, "It failed somehow."))
 
 
 REFUSED = "refused it before"
@@ -280,34 +303,59 @@ MAY = "may still"
 
 
 @pytest.mark.parametrize(
-    ("error", "outcome"),
+    ("status", "detail", "outcome"),
     [
         *(
-            (f"signer returned HTTP {status}: {prefix}...", REFUSED)
-            for status, prefixes in evm.SIGNER_REFUSALS.items()
+            (status, f"{prefix}...", REFUSED)
+            for status, prefixes in signer_client.SIGNER_REFUSALS.items()
             for prefix in prefixes
         ),
-        (
-            "signer returned HTTP 400: send failed: ('execution reverted: GS013', '0x')",
-            REVERTED,
-        ),
-        ("signer returned HTTP 400: send failed: read timed out", MAY),
-        ("signer returned HTTP 400: send failed: nonce too low", MAY),
-        ("signer returned HTTP 400: request 'x' is already in flight; retry", MAY),
-        ("signer returned HTTP 400: nope", MAY),
-        ("signer returned HTTP 400: safe may not call itself", MAY),
-        ("signer returned HTTP 401: cross-origin requests are not allowed", MAY),
-        ("signer returned HTTP 409: invalid or missing bearer token", MAY),
-        ("signer returned HTTP 500: execution reverted", MAY),
-        ("signer returned HTTP 500: Internal Server Error", MAY),
-        ("send not confirmed after 3 attempts (timed out)", MAY),
+        (400, "send failed: ('execution reverted: GS013', '0x')", REVERTED),
+        (400, "send failed: read timed out", MAY),
+        (400, "send failed: nonce too low", MAY),
+        (400, "request 'x' is already in flight; retry", MAY),
+        (400, "nope", MAY),
+        (400, "safe may not call itself", MAY),
+        (401, "cross-origin requests are not allowed", MAY),
+        (409, "invalid or missing bearer token", MAY),
+        (500, "execution reverted", MAY),
+        (500, "Internal Server Error", MAY),
     ],
 )
 def test_send_outcome_says_nothing_broadcast_only_for_known_refusals(
-    error: str, outcome: str
+    status: int, detail: str, outcome: str
 ) -> None:
     """Only known refusals and simulation reverts are final."""
-    assert outcome in evm.send_outcome(RuntimeError(error))
+    error = signer_client.SignerRequestError.answered(status, detail)
+    assert outcome in evm.send_outcome(error)
+
+
+class _Answered(Exception):
+    """An error that is not the signer's, carrying a status and detail anyway."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        """Initialize."""
+        super().__init__(status, detail)
+        self.status, self.detail = status, detail
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        signer_client.SignerRequestError(
+            "send not confirmed after 3 attempts (timed out)"
+        ),
+        # read by its status, never its words
+        RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
+        # a status and detail on another error are not the signer's answer
+        _Answered(400, "intent gate: rule 'overspend' (x)"),
+    ],
+)
+def test_an_error_the_signer_did_not_answer_may_have_broadcast(
+    error: Exception,
+) -> None:
+    """No HTTP answer from the signer: nothing tells the send never went out."""
+    assert MAY in evm.send_outcome(error)
 
 
 def test_send_calls_names_a_call_that_never_confirmed() -> None:

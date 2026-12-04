@@ -1364,6 +1364,7 @@ EXTRA_VALUES: dict[str, t.Any] = {
     "offset": 2,
     "legacy_on_chain": True,
     "request_context": {"market": "m"},
+    "action_id": "trade-1",
 }
 
 

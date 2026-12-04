@@ -22,6 +22,8 @@
 import dataclasses
 import json
 import logging
+import re
+import time
 import typing as t
 
 from mech_client import (
@@ -48,10 +50,34 @@ from mech_client.services.marketplace_service import (
     NONCE_MODE_EXPLICIT,
 )
 
-from connect.activity import ActivityLog
-from connect.signer_errors import SendUnknown, SignerError, logged_cause
+from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
+from connect.signer_errors import (
+    SendUnknown,
+    SignerError,
+    cause_matches,
+    logged_cause,
+)
 
 logger = logging.getLogger("agent")
+
+DEFAULT_DELIVERY_TIMEOUT = 300.0
+# A tool call must not pin its worker forever, and waiting longer than the mech
+# itself was given cannot help: mech-client writes responseTimeout=300 into the
+# request, so past that the mech is out of time by the request's own terms.
+# 900s matches mech-client's own delivery-watcher default and leaves room past
+# responseTimeout for settlement and log indexing.
+MAX_DELIVERY_TIMEOUT = 900.0
+# mech_result resumes a wait rather than starting one, so it polls briefly by
+# default: the caller decides when to give up, and a long block here buys
+# nothing a second call would not.
+DEFAULT_RESULT_TIMEOUT = 30.0
+# by default, nothing is paid once the whole timeout is used up before sending
+MIN_DELIVERY_WAIT = 0.0
+
+
+def clamp_timeout(timeout: float) -> float:
+    """Clamp a caller-supplied wait to [1, MAX_DELIVERY_TIMEOUT] seconds."""
+    return min(max(float(timeout), 1.0), MAX_DELIVERY_TIMEOUT)
 
 
 # what one request armed, each entry withdrawing one grant (MechAllowances.revoke)
@@ -77,6 +103,10 @@ class MechNotSent(MechError):
     """
 
 
+class MechNoTimeLeft(MechNotSent):
+    """A request not sent because too little of its timeout was left to wait for an answer."""
+
+
 class MechRefused(MechError):
     """The mech refused a request that was posted to it.
 
@@ -87,8 +117,12 @@ class MechRefused(MechError):
     """
 
 
+class MechTopUpShortfall(MechRefused):
+    """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
+
+
 class MechDepositUnknown(MechError):
-    """The 402 top-up's deposit was broadcast and never answered: it may have landed.
+    """The 402 top-up's deposit was broadcast and may have landed (`SendUnknown`).
 
     The mech answered the posted request 402, so mech-client holds its nonce
     until it settles; the spend is not settled, so `request()` keeps a
@@ -99,8 +133,8 @@ class MechDepositUnknown(MechError):
         """Initialize."""
         super().__init__(
             "the mech asked for a top-up (HTTP 402), and the safe's deposit "
-            f"{tx_hash} was broadcast without an answer from the RPC, so it may "
-            "have landed (the cause is in Connect's log). The mech refused the "
+            f"{tx_hash} was broadcast and may have landed (the cause is in "
+            "Connect's log). The mech refused the "
             "request itself, and its nonce stays held until it settles. Read "
             "the deposit's receipt (transaction_status) before sending again: "
             "a resend may top up again."
@@ -113,7 +147,7 @@ def top_up_failure(error: Exception) -> Exception:
 
     mech-client's agent-mode executor wraps every Safe send failure, the 402
     top-up's included, in a bare Exception, which no `not_sent` can name: a
-    deposit the RPC never answered becomes MechDepositUnknown.
+    deposit that may have landed becomes MechDepositUnknown.
     """
     cause: BaseException | None = error
     while cause is not None:
@@ -300,6 +334,34 @@ def delivery_outcomes(deliveries: t.Mapping[str, DeliveryResult]) -> dict:
     }
 
 
+def record_blocked(  # pylint: disable=too-many-arguments
+    activity: ActivityLog, chain: str, tool: str, reason: str, detail: str
+) -> None:
+    """Audit a request refused by policy, before raising it to the caller."""
+    activity.record(
+        MECH_REQUEST_BLOCKED_KIND, chain=chain, tool=tool, reason=reason, detail=detail
+    )
+
+
+def time_left(
+    deadline: float, min_wait: float, activity: ActivityLog, plan: RequestPlan
+) -> float:
+    """Return the seconds to `deadline`; below `min_wait`, audit it and pay nothing.
+
+    A prepaid deposit already made is named: it stays in the mech balance.
+    """
+    left = deadline - time.monotonic()
+    if left < min_wait:
+        deposited = plan.prefunded.amount
+        kept = (
+            f"; its prepaid {deposited} stays in the mech balance" if deposited else ""
+        )
+        detail = f"{left:.1f}s left{kept}"
+        record_blocked(activity, plan.chain, plan.tool, "no-time-left", detail)
+        raise MechNoTimeLeft(f"only {max(left, 0.0):.1f}s left; nothing was sent{kept}")
+    return left
+
+
 def record_failed_runs(activity: ActivityLog, chain: str, report: t.Mapping) -> None:
     """Audit each run a report names in `failed_runs`, with what it was charged."""
     charges = report.get("reported_charges") or {}
@@ -410,18 +472,31 @@ def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechE
 
     Before the POST nothing left Connect (MechNotSent). After it, the failure
     is the 402 top-up's, refused before any deposit was sent: the mech
-    refused the request, and its nonce stays held (MechRefused).
+    refused the request, and its nonce stays held (MechRefused, or
+    MechTopUpShortfall when the cause names a balance shortfall).
     """
     if not posted:
         return MechNotSent(f"mech request not sent: {said(error, what)}")
-    return MechRefused(
+    refused = MechTopUpShortfall if _names_a_shortfall(error) else MechRefused
+    return refused(
         "the mech asked for a top-up (HTTP 402), which failed: "
         f"{said(error, what)}; the nonce stays held until it settles{note}"
     )
 
 
+# a balance too small for a send; 0xe450d38c is OpenZeppelin 5's raw shortfall
+_SHORTFALL = re.compile(
+    r"insufficient (funds|balance)|exceeds balance|0xe450d38c", re.IGNORECASE
+)
+
+
+def _names_a_shortfall(error: BaseException) -> bool:
+    """Whether the failed top-up's cause chain says the balance was too small."""
+    return cause_matches(error, _SHORTFALL)
+
+
 def lost_answer(  # pylint: disable=too-many-arguments
-    plan: "RequestPlan",
+    plan: RequestPlan,
     sent: list[tuple[int, PreSignHook]],
     armed: dict[int, bytes],
     error: Exception,

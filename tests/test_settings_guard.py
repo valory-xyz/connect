@@ -20,12 +20,14 @@
 """Tests for the tamper-evident settings store, the guardrail, and mech wiring."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import socket
 import threading
 import time
+import types
 import typing as t
 from dataclasses import fields
 from datetime import datetime, timezone
@@ -85,8 +87,8 @@ from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import texts
 from connect import workspace as workspace_module
-from connect.activity import ActivityLog
-from connect.chains import MECH_MARKETPLACES
+from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
+from connect.chains import MECH_MARKETPLACES, SUPPORTED_CHAINS
 from connect.config import (
     AppConfig,
     ChainConfig,
@@ -113,10 +115,13 @@ from connect.mech_types import (
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
+    MechNoTimeLeft,
+    MechTopUpShortfall,
     Prefunded,
     PricedMech,
     RequestPlan,
     UNSAID,
+    time_left,
 )
 from connect.safe import (
     APPROVE_SELECTOR,
@@ -154,7 +159,12 @@ from connect.settings import (
     token_approve_targets,
 )
 from connect.signer import Signer, SignerError, _ChainState
-from connect.signer_errors import SEND_FAILED, SendUnknown
+from connect.signer_errors import (
+    SEND_FAILED,
+    SendUnknown,
+    TopUpBudgetSpent,
+    cause_chain,
+)
 
 from tests.conftest import (
     EXEC_TRANSACTION_OVERFLOW,
@@ -163,6 +173,8 @@ from tests.conftest import (
     TOKEN_EXPIRES_AT,
     audit_entries,
     audit_kinds,
+    feed_cards,
+    feed_on_disk,
     grant_store,
     pay,
 )
@@ -863,6 +875,9 @@ class TestDefaults:
         assert "0xce11e14225575945b8e6dc0d4f2dd4c570f79d9f" not in whitelist["gnosis"]
         assert set(whitelist) >= {"gnosis", "base", "polygon", "optimism"}
         assert all(len(addresses) == 1 for addresses in whitelist.values())
+        # keyed by Connect's chain names, which the guard looks up
+        assert set(whitelist) <= set(SUPPORTED_CHAINS)
+        assert set(whitelist["arbitrum_one"]) == MECH_MARKETPLACES["arbitrum_one"]
 
     def test_extra_default_whitelist_merged(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2596,6 +2611,21 @@ def _admit_every_transaction(_chain: str, _to: str, _data: str) -> None:
     """Admit every transaction: the MechSigner check of its own tests."""
 
 
+def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Shift the mech's clock by the returned offset, which the test advances."""
+    offset = [0.0]
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(
+        mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
+    )
+    return offset
+
+
+def test_the_blocked_kind_is_the_word_the_audit_log_keeps() -> None:
+    """The kind is persisted in the audit log: a rename would break its readers."""
+    assert MECH_REQUEST_BLOCKED_KIND == "mech_request_blocked"
+
+
 class TestMech:
     """MechSigner adapter and MechService orchestration."""
 
@@ -2715,6 +2745,50 @@ class TestMech:
         monkeypatch.setattr(se, "EthereumClient", lambda uri: object())
         monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
         return fake
+
+    def test_the_service_names_its_chain_as_mech_client_does(
+        self,
+        mech_service: MechService,
+        app_config: AppConfig,
+        patched_mech: FakeMarketplaceService,
+    ) -> None:
+        """Connect's arbitrum_one reaches mech-client as its arbitrum."""
+        app_config.chains["arbitrum_one"] = ChainConfig(
+            rpc_url="http://127.0.0.1:9", safe_address=SAFE
+        )
+        mech_service._service("arbitrum_one")  # pylint: disable=protected-access
+        assert patched_mech.chain_config == "arbitrum"
+
+    def test_the_listing_and_the_prepaid_balance_read_name_arbitrum_as_mech_client_does(
+        self, mech_service: MechService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The mech listing and the prepaid deposit's balance read find Arbitrum."""
+        listed: list[str] = []
+
+        def query(chain: str) -> list:
+            listed.append(chain)
+            return []
+
+        monkeypatch.setattr(mech_module, "query_mm_mechs_info", query)
+        mech_service._list_mechs(  # pylint: disable=protected-access
+            "arbitrum_one", limit=1, offset=0
+        )
+        assert listed == ["arbitrum"]
+        read: list[str] = []
+
+        def balance(_api: object, asset: str, _safe: str, _chain: str) -> tuple:
+            read.append(asset.lower())
+            return 0, None
+
+        monkeypatch.setattr(allowances_module, "asset_balance", balance)
+        deposits = t.cast(t.Any, SimpleNamespace(ledger_api=SimpleNamespace(api=None)))
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        allowances._spendable(  # pylint: disable=protected-access
+            deposits, "arbitrum_one", PaymentType.USDC_TOKEN, SAFE
+        )
+        usdc = settings_module.prepaid_balance_trackers("arbitrum_one").values()
+        assert read
+        assert read[0] in usdc
 
     def test_request_reports_whose_terms_apply(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
@@ -2865,6 +2939,7 @@ class TestMech:
         # the resolved chain travels with the result, so a caller that omitted
         # it can still tell which chain was paid
         assert result["chain"] == "testchain"
+        assert result["mech"] == OTHER  # the mech paid, for the feed's card
         assert result["tx_hash"] == patched_mech.result["tx_hash"]
         assert result["delivery_results"] == {"ab": {"answer": "42"}}
         call = patched_mech.calls[0]
@@ -3058,7 +3133,9 @@ class TestMech:
             )
         assert not patched_mech.calls
         (blocked,) = [
-            e for e in audit_entries(store_path) if e["kind"] == "mech_request_blocked"
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert blocked["reason"] == "over-derived-cap"
         assert str(2 * over) in blocked["detail"]  # the cap it would have signed
@@ -3092,7 +3169,9 @@ class TestMech:
         assert not patched_mech.report_calls  # refused before the report's lookups
         assert not patched_mech.prepaid.deposits
         (blocked,) = [
-            e for e in audit_entries(store_path) if e["kind"] == "mech_request_blocked"
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert blocked["reason"] == "over-max-payment"
         assert "mech_offchain_digest" not in audit_kinds(store_path)
@@ -4716,7 +4795,7 @@ class TestMech:
             "a", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
         )
         service._dispatch(  # pylint: disable=protected-access
-            plan_b, "b", timeout=1, request_id=None
+            plan_b, "b", timeout=1, request_id=None, min_wait=0.0
         )
         assert [call["prompts"] for call in patched_mech.calls] == [("a",), ("b",)]
         assert not guard._deposit_allowances  # pylint: disable=protected-access
@@ -4824,6 +4903,8 @@ class TestMech:
             service.request(
                 "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
+        # a refused deposit is not a shortfall: the chat must not ask for funds
+        assert not isinstance(refused.value, MechTopUpShortfall)
         assert "nonce stays held" in str(refused.value)
         assert "mech_request_rejected" in audit_kinds(app_config.store_path)
         assert not service._pending  # pylint: disable=protected-access
@@ -5330,6 +5411,58 @@ class TestMech:
         ]
         assert refused["amount"] == str(cap)
 
+    def test_a_402_top_up_the_budget_refuses_says_so(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A spent budget is its own refusal, so the chat can name its daily limit."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        patched_mech.top_up = 10**16
+        with pytest.raises(MechRefused) as refused:
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=lambda amount: "spent",
+            )
+        assert any(
+            isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
+        )
+        assert not fake_w3.eth.sent
+
+    def test_a_top_up_past_the_cap_is_not_the_budget_s_refusal(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only the budget's own refusal is TopUpBudgetSpent, never one past the cap."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        patched_mech.top_up = 10**17  # above the request's max_payment
+        with pytest.raises(MechRefused, match="above the") as refused:
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=lambda amount: "spent",
+            )
+        assert not any(
+            isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
+        )
+        assert not fake_w3.eth.sent
+
     def test_a_prepaid_deposit_the_budget_refuses_leaves_the_402_path(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
@@ -5366,7 +5499,7 @@ class TestMech:
         assert refused["reason"] == refusal
         assert "mech_prefund" not in audit_kinds(store_path)
 
-    def test_a_prepaid_deposit_the_rpc_never_answered_is_reported(  # pylint: disable=too-many-arguments
+    def test_a_prepaid_deposit_the_rpc_never_answered_is_reported(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -5580,7 +5713,7 @@ class TestMech:
         assert drawn == []
         assert not guard._deposit_allowances  # pylint: disable=protected-access
         kinds = audit_kinds(store_path)
-        assert "mech_request_blocked" in kinds
+        assert MECH_REQUEST_BLOCKED_KIND in kinds
         assert "mech_prefund" not in kinds
         assert "mech_deposit_allowance" not in kinds
 
@@ -6255,10 +6388,10 @@ class TestMech:
                 priority_mech=OTHER,
                 top_up_budget=None,
             )
-        # 2. mech unreachable off-chain
+        # 2. mech unreachable off-chain: refused before payment, so not sent
         patched_mech.info = native_mech_info(10**16)
         patched_mech.metadata = {"tools": ["prediction-online"]}
-        with pytest.raises(MechError, match="cannot serve off-chain requests"):
+        with pytest.raises(MechNotSent, match="cannot serve off-chain requests"):
             mech_service.request(
                 "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
@@ -6266,7 +6399,7 @@ class TestMech:
         blocked = [
             entry
             for entry in audit_entries(store_path)
-            if entry["kind"] == "mech_request_blocked"
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
         ]
         assert [entry["reason"] for entry in blocked] == [
             "over-max-payment",
@@ -6917,7 +7050,7 @@ class TestMech:
     ) -> None:
         """A payment type added upstream must not inherit someone else's units."""
         monkeypatch.delitem(mech_budget.DEFAULT_MAX_PAYMENT, PaymentType.NATIVE)
-        with pytest.raises(MechError, match="no default budget"):
+        with pytest.raises(MechNotSent, match="no default budget"):
             mech_service.request(
                 "q",
                 "t",
@@ -7146,6 +7279,322 @@ class TestMech:
             if bound > 1:  # with 1 s, a coarse clock may or may not leave a wait
                 assert waits
 
+    def test_request_timeout_counts_the_reads_before_payment(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Slow reads before payment leave the delivery only what is left of the wait."""
+        waits: list[float] = []
+        offset = shifted_mech_clock(monkeypatch)
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += 30.0
+            return prepare(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert waits
+        assert all(wait <= 70.0 for wait in waits)
+
+    def test_request_timeout_starts_before_the_prompt_check(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The timeout counts from the call, the checks before the reads included."""
+        waits: list[float] = []
+        offset = shifted_mech_clock(monkeypatch)
+        check = mech_module.check_chat_prompt
+
+        def slow_check(*args: t.Any, **kwargs: t.Any) -> None:
+            offset[0] += 30.0
+            check(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_module, "check_chat_prompt", slow_check)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert waits
+        assert all(wait <= 70.0 for wait in waits)
+
+    def test_a_request_with_time_left_above_min_wait_is_sent(
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Above the caller's floor, the request goes out and waits what is left."""
+        waits: list[float] = []
+        offset = shifted_mech_clock(monkeypatch)
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += 90.0
+            return prepare(*args, **kwargs)
+
+        def result(key: str, timeout: float) -> dict:
+            waits.append(timeout)
+            return {"delivered": False}
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        monkeypatch.setattr(mech_service, "result", result)
+        patched_mech.result = {**patched_mech.result, "deliveries": {}}
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            legacy_on_chain=True,
+            timeout=100,
+            min_wait=5.0,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert patched_mech.calls
+        assert all(wait <= 10.0 for wait in waits)
+        assert not [
+            entry
+            for entry in audit_entries(store_path)
+            if entry.get("reason") == "no-time-left"
+        ]
+
+    @pytest.mark.parametrize(
+        ("spent", "min_wait"), [(100.5, 0.0), (96.0, 5.0)], ids=["spent", "caller"]
+    )
+    def test_nothing_is_paid_without_time_left_to_wait(  # pylint: disable=too-many-arguments
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        spent: float,
+        min_wait: float,
+    ) -> None:
+        """Reads that use up the timeout leave nothing to pay for an answer never waited on."""
+        offset = shifted_mech_clock(monkeypatch)
+        prepare = mech_service._prepare  # pylint: disable=protected-access
+
+        def slow_prepare(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            offset[0] += spent
+            return prepare(*args, **kwargs)
+
+        monkeypatch.setattr(mech_service, "_prepare", slow_prepare)
+        with pytest.raises(MechNoTimeLeft, match="nothing was sent"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                legacy_on_chain=True,
+                timeout=100,
+                min_wait=min_wait,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        assert [
+            entry["reason"]
+            for entry in audit_entries(store_path)
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ] == ["no-time-left"]
+
+    @pytest.mark.parametrize("path", ["nonce-lock", "prefund", "explicit"])
+    def test_a_wait_past_the_reads_still_pays_nothing_without_time_left(  # pylint: disable=too-many-arguments
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        path: str,
+    ) -> None:
+        """A request that waits out its margin on the nonce lock or prefund is not paid."""
+        on_chain = path == "nonce-lock"
+        if path == "explicit":
+            app_config.mech_nonce_mode = MECH_NONCE_MODE_EXPLICIT
+        offset = shifted_mech_clock(monkeypatch)
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        exclusive, prefund = nonces.exclusive, allowances.prefund
+
+        @contextlib.contextmanager
+        def held_lock(*args: t.Any, **kwargs: t.Any) -> t.Iterator[None]:
+            with exclusive(*args, **kwargs):
+                offset[0] += 96.0  # another request held the lock this long
+                yield
+
+        def slow_prefund(*args: t.Any, **kwargs: t.Any) -> None:
+            offset[0] += 96.0
+            prefund(*args, **kwargs)
+
+        if on_chain:
+            monkeypatch.setattr(nonces, "exclusive", held_lock)
+        else:
+            monkeypatch.setattr(allowances, "prefund", slow_prefund)
+        with pytest.raises(MechNoTimeLeft, match="nothing was sent"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                legacy_on_chain=on_chain,
+                timeout=100,
+                min_wait=5.0,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        assert not self._signed_ids(store_path)  # no explicit id was armed
+        assert [
+            entry["reason"]
+            for entry in audit_entries(store_path)
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ] == ["no-time-left"]
+
+    def test_no_prefund_is_made_once_the_wait_is_used_up(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Time spent before the prefund refuses the request before any deposit."""
+        offset = shifted_mech_clock(monkeypatch)
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        prefunds: list[object] = []
+        monkeypatch.setattr(allowances, "prefund", lambda *a, **k: prefunds.append(a))
+        contract = patched_mech.contract
+
+        def slow_contract() -> FakeMarketplaceContract:
+            offset[0] += 96.0  # the marketplace read took this long
+            return contract
+
+        monkeypatch.setattr(patched_mech, "marketplace_contract", slow_contract)
+        with pytest.raises(MechNoTimeLeft):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                timeout=100,
+                min_wait=5.0,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not prefunds
+        assert not patched_mech.calls
+
+    def test_a_refusal_after_a_prefund_names_the_deposit(
+        self,
+        store_path: Path,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A deposit the prefund made is not hidden behind "nothing was sent"."""
+        offset = shifted_mech_clock(monkeypatch)
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+
+        def depositing(plan: RequestPlan, *args: t.Any) -> None:
+            plan.prefunded.amount = 7
+            offset[0] += 96.0
+
+        monkeypatch.setattr(allowances, "prefund", depositing)
+        with pytest.raises(MechNoTimeLeft, match="prepaid 7 stays in the mech balance"):
+            mech_service.request(
+                "q",
+                "t",
+                chain="testchain",
+                timeout=100,
+                min_wait=5.0,
+                priority_mech=OTHER,
+                top_up_budget=None,
+            )
+        assert not patched_mech.calls
+        (blocked,) = [
+            entry
+            for entry in audit_entries(store_path)
+            if entry["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ]
+        assert "prepaid 7" in blocked["detail"]
+
+    @pytest.mark.parametrize(("left", "sent"), [(5.0, True), (4.999, False)])
+    def test_time_left_refuses_only_below_the_floor(
+        self,
+        activity: ActivityLog,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        left: float,
+        sent: bool,
+    ) -> None:
+        """Exactly min_wait left is enough; any less pays nothing and is audited."""
+        monkeypatch.setattr(
+            mech_types_module, "time", types.SimpleNamespace(monotonic=lambda: 0.0)
+        )
+        plan = t.cast(
+            RequestPlan,
+            types.SimpleNamespace(chain="c", tool="t", prefunded=Prefunded()),
+        )
+        if sent:
+            assert time_left(left, 5.0, activity, plan) == left
+        else:
+            with pytest.raises(MechNoTimeLeft):
+                time_left(left, 5.0, activity, plan)
+        blocked = audit_kinds(store_path).count(MECH_REQUEST_BLOCKED_KIND)
+        assert blocked == (0 if sent else 1)
+
+    def test_a_resend_is_not_refused_for_time_its_first_attempt_had(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only the first attempt is held to min_wait: a resend may follow a deposit."""
+        offset = shifted_mech_clock(monkeypatch)
+
+        def resent(*args: t.Any, send: t.Callable, **kwargs: t.Any) -> dict:
+            send(0, PreSignHook(kwargs["on_request_id"]))
+            offset[0] += 96.0  # the gap before mech-client's resend
+            return t.cast(dict, send(0, PreSignHook(kwargs["on_request_id"])))
+
+        monkeypatch.setattr(mech_module, "send_with_nonce", resent)
+        mech_service.request(
+            "q",
+            "t",
+            chain="testchain",
+            timeout=100,
+            min_wait=5.0,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert len(patched_mech.calls) == 2
+
     def test_an_on_chain_report_claims_no_off_chain_validity(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
@@ -7200,7 +7649,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         assert patched_mech.calls[-1]["nonce_mode"] == MECH_NONCE_MODE_EXPLICIT
@@ -7612,12 +8061,20 @@ class TestMech:
         assert done["delivery_results"] == {"ab": {"a": 1}}
         assert "pending_request_ids" not in done
         patched_mech.contract.nonce += 1
+        offset = shifted_mech_clock(monkeypatch)
+        send = patched_mech.send_request
+
+        async def slow_send(**kwargs: object) -> dict:
+            offset[0] += 31.0  # the send spends the whole budget
+            return await send(**kwargs)
+
+        monkeypatch.setattr(patched_mech, "send_request", slow_send)
         short = mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=0.5,
+            timeout=30,
             top_up_budget=None,
         )
         assert short["pending_request_ids"] == ["ab"]  # no time left to resume
@@ -8632,6 +9089,14 @@ class TestMech:
             "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
         )
         monkeypatch.setattr(mech_nonces_module, "POLL_SECONDS", 0.01, raising=True)
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        exclusive = nonces.exclusive
+
+        def brief(*args: t.Any, timeout: float, **kwargs: t.Any) -> t.Any:
+            # a short lock wait, so the request's own budget is not what runs out
+            return exclusive(*args, timeout=0.05, **kwargs)
+
+        monkeypatch.setattr(nonces, "exclusive", brief)
         with pytest.raises(MechError, match="rule 'mech-in-flight'"):
             mech_service.request(
                 "q",
@@ -8639,7 +9104,7 @@ class TestMech:
                 chain="testchain",
                 priority_mech=OTHER,
                 legacy_on_chain=True,
-                timeout=1,
+                timeout=30,
                 top_up_budget=None,
             )
         patched_mech.contract.nonce += 1  # the off-chain one settled
@@ -8855,7 +9320,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,  # the wait runs out before the delivery arrives
+            timeout=30,  # _watch answers nothing: the wait ends with no delivery
             top_up_budget=None,
         )
         assert out["pending_request_ids"] == ["ab"]
@@ -8918,12 +9383,16 @@ class TestMech:
         ) -> None:
             """Free the slot, then let the next request take the freed nonce."""
             free(chain, sender, slots)
+            # the read's watch is done: the next request's own wait sees nothing
+            monkeypatch.setattr(
+                mech_module.MechService, "_watch", staticmethod(nothing)
+            )
             mech_service.request(
                 "q",
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                timeout=1,  # its own delivery is read later
+                timeout=30,  # its own delivery is read later
                 top_up_budget=None,
             )
 
@@ -8952,7 +9421,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         monkeypatch.setattr(mech_module.MechService, "_watch", staticmethod(late))
@@ -8996,7 +9465,7 @@ class TestMech:
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                timeout=1,
+                timeout=30,
                 top_up_budget=None,
             )
             return report(chain)
@@ -9013,7 +9482,7 @@ class TestMech:
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            timeout=1,
+            timeout=30,
             top_up_budget=None,
         )
         monkeypatch.setattr(mech_module.MechService, "_watch", staticmethod(late))
@@ -9348,6 +9817,7 @@ class TestSettingsEndpoints:
                 {"id": "codex_cli", "available": True},
                 {"id": "ocb_cli", "available": True},
             ],
+            "minutes_per_run": 15,
         }
 
     def test_wrong_password_is_throttled_401(
@@ -9436,7 +9906,11 @@ class TestSettingsEndpoints:
         opened: list[tuple[str, bool]] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -9456,6 +9930,46 @@ class TestSettingsEndpoints:
         assert opened == [("codex_desktop", True)]
         assert "session_launched" in audit_kinds(store_path)
 
+    def test_session_types_the_prompt_it_is_given(
+        self,
+        client: TestClient,
+        store_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An optional prompt reaches the launcher and the answer keeps its shape."""
+        prompts: list[str | None] = []
+
+        def record(
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
+        ) -> str:
+            prompts.append(prompt)
+            return harness
+
+        monkeypatch.setattr(workspace_module.Workspace, "open_session", record)
+        response = client.post("/session", json={"prompt": "Buy 10 USDG of TSLA"})
+        assert response.status_code == 200
+        assert set(response.json()) == {"launched", "harness", "requested"}
+        assert prompts == ["Buy 10 USDG of TSLA"]
+        assert audit_entries(store_path)[-1]["prompted"] is True
+        too_long = client.post("/session", json={"prompt": "x" * 2001})
+        assert too_long.status_code == 400
+        longest = client.post("/session", json={"prompt": "x" * 2000})
+        assert longest.status_code == 200
+        client.post("/session", json={"prompt": "   "})
+        assert prompts[-1] is None  # blank: the opening question, not a request
+        assert audit_entries(store_path)[-1]["prompted"] is False
+        monkeypatch.setattr(
+            workspace_module.Workspace,
+            "open_session",
+            lambda self, harness, **kw: "codex_cli",  # a terminal drops the prompt
+        )
+        client.post("/session", json={"prompt": "go"})
+        assert audit_entries(store_path)[-1]["prompted"] is False
+
     def test_session_reports_the_harness_it_opened(
         self,
         client: TestClient,
@@ -9472,7 +9986,7 @@ class TestSettingsEndpoints:
         monkeypatch.setattr(
             workspace_module.Workspace,
             "open_session",
-            lambda self, harness, *, fallback=False: "claude_code_desktop",
+            lambda self, harness, *, fallback=False, prompt=None: "claude_code_desktop",
         )
         response = client.post("/session")
         assert response.status_code == 200
@@ -9501,7 +10015,11 @@ class TestSettingsEndpoints:
         """
 
         def refuse(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             raise workspace_module.LaunchError(f"could not open {harness}")
 
@@ -9515,7 +10033,11 @@ class TestSettingsEndpoints:
             "harness": "claude_code_cli",
             "requested": "claude_code_cli",
             "reason": "not_installed",
-            "error": "could not open claude_code_cli",
+            # fixed words; the failure's own text stays in the log and the trail
+            "error": (
+                "Could not open the coding tool. Is it installed? If you use "
+                "another one, change the coding tool in the agent UI."
+            ),
         }
         # the trail carries both harnesses on this outcome too
         entry = audit_entries(store_path)[-1]
@@ -9524,6 +10046,7 @@ class TestSettingsEndpoints:
             "claude_code_cli",
             "claude_code_cli",
         )
+        assert entry["error"] == "could not open claude_code_cli"  # the cause, kept
 
     def test_session_rejects_cross_origin(self, client: TestClient) -> None:
         """A webpage must not be able to spawn agent sessions."""
@@ -9537,7 +10060,11 @@ class TestSettingsEndpoints:
         opened: list[tuple[str, bool]] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -9570,7 +10097,11 @@ class TestSettingsEndpoints:
         opened: list[str] = []
 
         def record(
-            self: workspace_module.Workspace, harness: str, *, fallback: bool = False
+            self: workspace_module.Workspace,
+            harness: str,
+            *,
+            fallback: bool = False,
+            prompt: str | None = None,
         ) -> str:
             opened.append(harness)
             return harness
@@ -9897,10 +10428,84 @@ class TestSettingsEndpoints:
         to the matching patch model (or freeze it deliberately, as the
         whitelist is).
         """
-        assert set(SettingsPatch.model_fields) - {"password"} == {
+        # minutes_per_run lives in agent_performance.json, not the settings file
+        assert set(SettingsPatch.model_fields) - {"password", "minutes_per_run"} == {
             f.name for f in fields(Settings)
         }
         assert set(ProtectedPatch.model_fields) == {f.name for f in fields(Protected)}
+
+    def test_minutes_per_run_is_patched_with_no_password(
+        self, client: TestClient, store_path: Path
+    ) -> None:
+        """A change applies at once, reads back, and writes one card."""
+        response = client.patch("/settings", json={"minutes_per_run": 0})
+        assert response.status_code == 200
+        assert response.json()["minutes_per_run"] == 0
+        assert client.get("/settings").json()["minutes_per_run"] == 0
+        performance = json.loads((store_path / "agent_performance.json").read_text())
+        assert performance["activity_goal"]["target"] == 0
+        client.patch("/settings", json={"minutes_per_run": 0})  # no change, no card
+        cards = feed_on_disk(store_path)
+        assert [c["fields"] for c in cards] == [
+            [
+                {"label": "Setting", "value": "Minutes per run"},
+                {"label": "New value", "value": "0 minutes"},
+            ]
+        ]
+        assert cards[0]["title"] == "Changed a setting"
+
+    @pytest.mark.parametrize("minutes", [-1, 1.5, True, "15", None])
+    def test_invalid_minutes_per_run_changes_nothing(
+        self, client: TestClient, minutes: t.Any
+    ) -> None:
+        """Only a whole number >= 0 is taken; anything else is a 422 or a no-op 400."""
+        response = client.patch("/settings", json={"minutes_per_run": minutes})
+        assert response.status_code == (400 if minutes is None else 422)
+        assert client.get("/settings").json()["minutes_per_run"] == 15
+
+    def test_minutes_per_run_follows_the_run_goal_s_own_rule(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tighter rule is a 422 at the schema, never a 500 past it."""
+
+        def at_most_60(target: object) -> int:
+            if not isinstance(target, int) or target > 60:
+                raise ValueError("too long")
+            return target
+
+        monkeypatch.setattr(settings_routes, "check_target", at_most_60)
+        response = client.patch("/settings", json={"minutes_per_run": 61})
+        assert response.status_code == 422
+        assert client.get("/settings").json()["minutes_per_run"] == 15
+
+    def test_a_coding_tool_change_writes_one_card(
+        self, client: TestClient, store_path: Path
+    ) -> None:
+        """The harness change is carded with the tool's name, a restatement is not."""
+        client.patch("/settings", json={"harness": "codex_desktop"})
+        client.patch("/settings", json={"harness": "codex_desktop"})
+        (card,) = feed_on_disk(store_path)
+        assert card["fields"] == [
+            {"label": "Setting", "value": "Coding tool"},
+            {"label": "New value", "value": "Codex Desktop"},
+        ]
+
+    def test_a_harness_and_minutes_in_one_patch_both_apply(
+        self, client: TestClient
+    ) -> None:
+        """Neither half of a valid patch is dropped."""
+        body = client.patch(
+            "/settings", json={"harness": "codex_desktop", "minutes_per_run": 7}
+        ).json()
+        assert (body["harness"], body["minutes_per_run"]) == ("codex_desktop", 7)
+
+    def test_a_refused_harness_leaves_minutes_alone(self, client: TestClient) -> None:
+        """One request, one outcome: a 400 on the harness changes nothing else."""
+        response = client.patch(
+            "/settings", json={"harness": "cursor", "minutes_per_run": 3}
+        )
+        assert response.status_code == 400
+        assert client.get("/settings").json()["minutes_per_run"] == 15
 
     def test_failed_patch_changes_nothing(self, client: TestClient) -> None:
         """A patch is atomic: an invalid protected half also drops the harness half."""
@@ -10003,6 +10608,7 @@ def _build_tools(  # pylint: disable=too-many-arguments
         mech=mech_service,
         settings_store=settings_store,
         grants=grant_store("workspace-token"),
+        cards=feed_cards(app_config, test_signer),
     )
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}
@@ -10357,6 +10963,37 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
     for chain, address in named.items():
         assert address in MECH_MARKETPLACES[connect_name.get(chain, chain)], chain
     assert MECH_MARKETPLACES["gnosis"] == {GNOSIS_MARKETPLACE}
+
+
+# What each chain's deployed chat mech answers to mechMarketplace(), read on
+# chain, and what the mech-client release naming them puts in configs/mechs.json:
+# a source apart from chains.py.
+@pytest.mark.parametrize(
+    ("chain", "chat_mech", "marketplace"),
+    [
+        (
+            "arbitrum_one",
+            "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+            "0xf76953444C35F1FcE2F6CA1b167173357d3F5C17",
+        ),
+        (
+            "celo",
+            "0x8F73F6325279c02db659012304D3f30256A2DE1f",
+            "0x17d96ba4532fe91809326092fE4D5606A7B7a0d8",
+        ),
+        (
+            "ethereum",
+            "0xE6Cd08295a2a99d63C983619a074BE80217C1429",
+            "0x3d6494CE09a9f40c0B5a92BdBD7c7A9b0e3912b1",
+        ),
+    ],
+)
+def test_the_chat_mech_chains_marketplaces_are_refused_before_mech_client_names_them(
+    chain: str, chat_mech: str, marketplace: str
+) -> None:
+    """Arbitrum and Celo ship chat mechs, so the marketplace each one answers to is guarded."""
+    assert settings_module.CHAT_MECHS[chain].mech == chat_mech
+    assert MECH_MARKETPLACES[chain] == {marketplace.lower()}
 
 
 @pytest.mark.parametrize("variable", ["MECHX_LEDGER_CHAIN_ID", "MECHX_GAS_LIMIT"])

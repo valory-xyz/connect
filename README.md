@@ -35,10 +35,15 @@ other non-aea agent. It:
    - Settings: `GET /settings` (open) and `PATCH /settings` (merge-patch of
      the canonical shape; the keystore password gates the `protected`
      object — currently the mode; the whitelist is read-only until its
-     editing semantics are specced — while the `harness` preference needs none).
+     editing semantics are specced — while the `harness` preference and
+     `minutes_per_run`, a whole number >= 0 applied at once, need none; `GET`
+     reports `minutes_per_run` too).
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
+   - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
+     skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
+     [Pearl chat](#pearl-chat)
    - `POST /session` (origin-gated, no token): opens an agent session in the
      configured harness (`claude_code_cli` →
      `claude-cli://open?cwd=…`, `codex_desktop` →
@@ -46,10 +51,16 @@ other non-aea agent. It:
      `claude://code/new?folder=…`, see [Codex](#codex) and [OCB](#ocb)) and
      answers `{launched, harness, requested, reason?, error?}` — `harness` is
      the one that opened, `requested` the one it aimed for, and `reason`
-     (only when nothing opened) is `not_installed`, or `install_failed` /
-     `launch_failed` for OCB. An optional `{"harness": …}`
+     (only when nothing opened) is `not_installed`, `none_opened` (every
+     tool tried as a fallback, none opened), or `install_failed`,
+     `install_pending` (OCB still installing: retry in a minute) or
+     `launch_failed` for OCB; `error` is then fixed words for that reason
+     (each `LaunchError` class's `message`), the failure itself only in the log and
+     the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
-     rewriting what the operator chose
+     rewriting what the operator chose, and an optional `{"prompt": …}`
+     (at most `workspace.MAX_PROMPT_CHARS` characters, else a 400) is typed into the session's prompt box in
+     place of the opening question (a terminal harness opens without it)
    - a bearer-authed signing surface: `POST /safe-transaction` (the safe's call:
      `target`, `value`, `data`), `POST /sign-and-send` (the EOA's, routed only
      with the `rest_signing_routes` switch, on in Pearl: `to`,
@@ -59,7 +70,9 @@ other non-aea agent. It:
      reaches the caller, on these routes and the MCP tools alike, as Connect's
      own words: a refusal names its rule; a revert in gas estimation keeps the
      contract's reason; an RPC that cannot take the transaction or simulate it
-     is a fixed message (a broadcast it never answered says the transaction
+     is a fixed message (a broadcast it never answered, or answered that it
+     already holds — "already known", or "nonce too low" for a transaction
+     the node holds or could not be asked about — says the transaction
      may have been sent and names its hash, which the `send_failed` audit
      entry and the log carry with its nonce and `request_id`; a `request_id`
      it was sent under stays held with that hash, so a retry under it sends
@@ -224,7 +237,12 @@ anything else is logged and overwritten with the current target. The file
 sits in `STORE_PATH`, so the user's value survives restarts. The first read of
 a process that finds a value other than the configured one is audited as
 `minutes_per_run_restored`: it may be the value from before the restart, or
-an edit the session made while Connect was stopped. When the session may
+an edit the session made while Connect was stopped. The user changes it from Pearl, on the Profile
+(`PATCH /settings {"minutes_per_run"}`) or by confirming the chat's proposal,
+both through `pearl_actions.change_minutes_per_run`: any session edit is
+adopted first, the change applies at once, and it is audited as
+`minutes_per_run_changed` with `by: "pearl"`. Until it reaches the disk, no
+write reads the file back over it. When the session may
 change it is the brief's to say
 ([`connect/assets/CLAUDE.md`](connect/assets/CLAUDE.md), "Minutes per run");
 that is instruction, not enforcement, which is why every change is audited.
@@ -232,6 +250,132 @@ The target starts as `CONNECTION_CONFIGS_CONFIG_MINUTES_PER_RUN` (default
 15). The first write stores it in the file, and the file's value wins from
 then on, so a later change to the env var doesn't reach an existing install.
 A value that is not a whole number >= 0 is a configuration error.
+
+## Pearl feed
+
+Pearl's modern Overview reads `STORE_PATH/feed.jsonl` through the
+middleware's `GET /api/v2/service/{id}/feed`, line by line and as-is. The
+server is its only writer (`connect/feed.py`); ids increase strictly across
+restarts. A card is `{id, ts, kind: "event", title, fields: [{label, value,
+url?}]}`, values display-ready; a chat line is `{id, ts, kind: "message",
+role, text, client_id}`. The feed starts empty when an instance first runs a
+Connect that writes it: nothing older is backfilled, and a Connect with no
+file shows an empty feed. A keyed card (a skill's trade under its `action_id`,
+a Sent funds card under its transaction, an off-chain request under its mech
+request) carries its key as `card_key`, which the server reads back at start,
+so a repeat is dropped across a restart too; while the file cannot be read
+back, a keyed card is refused (`POST /feed-event` answers 503) rather than
+risk a second one.
+
+| Card | Written by | Fields |
+|---|---|---|
+| Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order, the fill the CLOB reports at placement, its on-chain settlement not awaited, or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, and no two fields with one label, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market, and the shares when they can be read, for a redeem (a V1 redemption that pays nothing out, a losing side, writes none; one whose payout is unknown, because the positions could not be listed or do not list the condition, writes none when it goes through, and a failed card when it is refused or reverts); Token and USDG spent, or the USDG a sell added to the Agent Safe (`~` and the quote when that balance can't be read, or for a failed sell), for a Stock Token |
+| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
+| Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`), never for a refused reuse of a request id, `MechAnswerUnknown`, `MechDepositUnknown` or a signer error, which `MechService.request` keeps as spend-uncertain | Agent, Answer or "No answer", Paid |
+| Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
+| `<Action>` failed | whoever writes the action | its fields, Reason |
+
+A safe send carrying an `action_id` (`safe_transaction` and
+`POST /safe-transaction` take one; the EOA's send paths do not, and a
+skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
+trade's card and makes no Sent funds card of its own. A Sent funds card is
+written once the transaction settles: from the receipt when the caller
+waited, else from a background receipt wait; a send that may have landed
+(`SendUnknown`), a retry the signer refused as
+`ReplayRefused`, or a send that never settles gets no card, and a send refused
+before it was signed or a revert gets "Sending funds failed". Cards show amounts only, never a value, profit
+or result.
+
+**Header figures.** `agent_performance.json` `metrics` carries two figures,
+each written only once known, which Pearl renders as-is (each row has the
+`is_primary` Pearl requires and orders by: `Transactions` first):
+`Transactions` — a lifetime count in `STORE_PATH/transactions.json`, seeded
+once from the Agent Safe's nonce (summed over the chains carrying it; a
+failed read is retried every refresh with no figure meanwhile), then +1 per
+successful trade or Sent funds card; it never goes down — and `Agent Wallet`,
+the USD value of the Agent Safe and Agent Signer (`connect/wallet_value.py`):
+native coins, the service's ERC-20s, the ERC-20s the bundled skills keep in
+the safe (`wallet_value.SKILL_TOKENS`) and, on Robinhood Chain, every Stock
+Token the Robinhood registry lists;
+stablecoins at $1, POL/ETH/CELO (WETH as ETH) from CoinGecko, Stock Tokens at Robinhood's bid/ask mid times the token's
+on-chain `uiMultiplier()` (read only for held tokens), prices cached. A
+failed read or price keeps the last value: so does a Stock Token balance read
+for only some holders, while one read for no holder is left out and logged.
+Both are refreshed on their own task every `FIGURES_REFRESH_SECONDS`, one
+refresh at a time, so a slow RPC never holds
+back the file's own rewrite. A damaged or missing `transactions.json` is read
+from its backup (`transactions.json.bak`); without one the count is re-seeded no
+lower than the feed's own successful trade and transfer cards. A card whose
+count was never saved (Connect stopped first, or the disk refused the save) is
+added at the next start: the count saves the highest feed id it holds.
+
+## Pearl chat
+
+`POST /api/v1/chat` (origin-gated, no token: a browser page from another
+origin is refused, a request with no Origin passes) is the middleware's chat
+route: it forwards `{text, client_id}` with no Origin and no token, and passes
+the answer through. Nothing Pearl's forward carries can tell it from another
+local process, so the spend is bounded by a budget instead: `ChatBudget` admits
+`CHAT_MESSAGES_PER_WINDOW` messages, and top-ups up to as many capped prices,
+per rolling `CHAT_BUDGET_WINDOW_SECONDS`, refusing past either with a 502 in
+its daily-limit words; each
+frees up as the window rolls past it, and a restart clears it. A
+request carrying any `Authorization` header (a session's token) is refused with
+a 403. Connect
+answers `200 {message, reply}` (both feed lines, also written to the feed),
+`402 {error: "Not enough funds to send this message."}` when the mech's
+top-up failed and its cause names a balance shortfall (`MechTopUpShortfall`; a
+cap refusal or an RPC failure is a 502), `409` while a reply is pending, and
+`503` when the feed cannot save the exchange (its proposal is then not held;
+after a confirmed action the 503 says the action was done (or, for a hand-off
+that opened nothing, that nothing was opened) and carries its `launch`; after a
+decline it says the proposal was cancelled; a confirmed
+action still running at `CHAT_TIMEOUT_SECONDS` is a 503 too, saying it started,
+with `launch: null`, so Pearl never offers a resend that would be a new paid
+question),
+`502` when a mech failure proves nothing was paid (`MechNotSent`,
+`MechRefused`, the refusals before payment included, a turn out of time apart), when the delivered
+answer has no usable reply, or when the chain has no chat mech, and `504` past
+`CHAT_TIMEOUT_SECONDS`, when the turn has less than `MIN_MECH_SECONDS` of its
+`CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then,
+whether the chat's context, the mech's own reads, its prefund or its wait for
+the nonce lock used it up), or on any
+other mech failure, which may have paid (a lost answer, a deposit or
+send that may have landed, an answer still pending), always in fixed words
+— never 400/404/405, which the middleware reads as "no chat". Past
+`CHAT_TIMEOUT_SECONDS` the work runs on and the chat stays busy (409) until it ends; a paid
+request keeps its watch, a confirmed action completes, and how it ended is
+logged (a confirmed action's at warning). Each message is a `chat` request to
+the instance chain's chat mech (`OCB_CHAT_MECHS`) through `MechService`,
+paid from the Agent Safe and capped per message at its own cap
+(`CHAT_MECHS` in `settings.py` pairs each shipped mech with it and says how it
+is derived; a cap holds only for its own chain's mech, so an
+`OCB_CHAT_MECH_<CHAIN>` override naming any other mech, even another chain's
+shipped one, has none and the chat is off under one, logged); a chain on which
+the pinned mech-client names no marketplace answers 502 too, since the request
+cannot be sent there.
+
+The chat's context is this instance only: chain, coding tool, minutes per
+run, the Transactions figure, wallet holdings (amounts, never a USD value),
+recent cards and recent sessions, transactions and session mech requests (no
+amounts); a feed, log or wallet it cannot read, or wallet balances too old to
+be current (`WALLET_MAX_AGE_SECONDS`), is given as unavailable, never as
+empty. It never acts on its
+own. The model may propose one of two actions: a new minutes per run, or
+opening a session with a request typed in; an action the server cannot use
+is dropped, and the reply says there is nothing to confirm
+(`chat.NOT_PROPOSED`); its failures answer as the status contract above says. The server holds the proposal and
+asks the user to confirm (any other message drops it, even one left
+unanswered); a short "yes" (or "no") is recognised by the
+server without the model, and only then is the action carried out (a "yes"
+with nothing held, as after a restart, is answered unpaid with
+`chat.NOTHING_HELD`, never sent to the model): minutes
+per run through the same code as `PATCH /settings`, a hand-off through the
+same code as `POST /session` with `prompt`. The hand-off reply names the tool
+that actually opened (Codex CLI and OCB open blank, so the reply carries the
+request) and its `launch` field is the `POST /session` answer, so Pearl can
+raise its launch-failure alert; a hand-off that never reached a launcher answers
+`reason: not_opened` (`launch_errors.NOT_OPENED_REASON`).
 
 ## Codex
 
@@ -410,8 +554,8 @@ safe) has a chat mech: `OCB_CHAT_MECH_<CHAIN>` if set (e.g.
 `OCB_CHAT_MECH_GNOSIS=0x...`, a QA override Pearl never sets; anything but an
 address is a configuration error), else that chain's entry in
 `OCB_CHAT_MECHS` (`connect/settings.py`), which ships the deployed chat mech
-for gnosis, polygon, robinhood, base and optimism (a `None` entry would mean
-no confirmed chat mech on that chain). `__main__.resolve_ocb_mech` resolves it once at boot, and both
+for each chain it lists (a chain missing from `CHAT_MECHS` has no
+confirmed chat mech). `__main__.resolve_ocb_mech` resolves it once at boot, and both
 this rule and the launch line read that value. When it finds none it logs
 why: no single chain carries a safe, or the instance chain has no confirmed
 mech and no override; an override for any other chain is logged as having no
@@ -427,7 +571,7 @@ Without both, every install fails with `install_failed`. Selecting `ocb_cli`
 in `PATCH /settings` starts the install in the background and returns.
 `POST /session` with `ocb_cli` joins an install already running, or starts
 one, and waits for it at most `OCB_SESSION_WAIT_SECONDS` (240 s, inside
-Pearl's ~300 s request): past that it answers `install_failed` ("still being
+Pearl's ~300 s request): past that it answers `install_pending` ("still being
 installed") while the install goes on, so a Retry finds it done. The script
 runs as `sh install.sh <VERSION>` in STORE_PATH, in its own session, with
 stdin closed, `harness_env()` without `OCB_AGENT_SPEC` or uv's index and
@@ -437,7 +581,9 @@ facilitator at startup, so the extra is required), and the
 `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
 whole process group is killed, uv and curl included. It brings uv and a
 Python of its own, prints the absolute path of `ocb-agent` on success, and a
-one-line reason on stderr otherwise; that line becomes `/session`'s `error`.
+one-line reason on stderr otherwise; that line goes to the log and the
+`session_launch_failed` record, and `/session` answers `install_failed` in
+fixed words.
 Connect records the path, with the requirement it installed
 (`olas-ocb-agent[facilitator]==<VERSION>`), in `.ocb-agent.json` in
 STORE_PATH's parent (the service's own folder), outside the workspace and
@@ -487,7 +633,7 @@ A third holds in every mode too: the mech marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
-own table, so the rule holds when mech-client's configuration cannot be read
+own table (`chains.MECH_MARKETPLACES`), so the rule holds when mech-client's configuration cannot be read
 and still covers an address a later pin moved away from) through any
 agent-facing send path — `safe_transaction`, `send_transaction` (to the
 marketplace, or an `execTransaction` carrying a call to it) and their HTTP
@@ -618,9 +764,8 @@ never move. An EOA that cannot pay the gas fails the send at estimation, which
 costs nothing. A top-up that is mined successfully is audited as
 `agent_topup`; one that is refused, fails to send, reverts or is not mined in
 time, as `agent_topup_failed`. Those two entries are the top-up's whole audit:
-it is not a `transaction`, `send_failed` or `blocked` entry, it does not count
-towards the `transactions` metric in `agent_performance.json`, and it never
-becomes its `last_activity`. In restricted mode the send passes through a
+it is not a `transaction`, `send_failed` or `blocked` entry, and it never
+becomes `last_activity` in `agent_performance.json`. In restricted mode the send passes through a
 one-shot allowance for exactly that transfer, capped at the amount sent.
 
 `GET /funds-status` reports each entry's deficit as funds-manager does:
@@ -663,16 +808,16 @@ on chain, off-chain requests included.
   When it is not, it writes the reminder to `pearl-session-notice.md` in the
   workspace, which the brief tells the session to say first; otherwise it
   removes the file. A read that fails, or takes over `REMINDER_READ_SECONDS`,
-  is logged and never reminds, and neither it nor the write can fail the
-  launch. Every launch reads on one worker thread, and a read that times out
+  is logged and leaves the file as it was, and neither it nor the write can
+  fail the launch. Every launch reads on one worker thread, and a read that times out
   while still queued is dropped, so a hung RPC leaves one read behind, not one
   per launch. After the block number, the six reads (five `eth_call`s and the
   pinned block's timestamp) are made at once, so the read costs two round
   trips, not seven. The checkpoint's periodic tick (below) reads and writes
   the notice the same way after each check, once the workspace is usable, so
   a session opened from the coding tool, with no `POST /session`, finds it at
-  most one interval old. A tick whose read fails leaves the file as it was:
-  "could not tell" never removes a reminder a launch wrote. The brief and the
+  most one interval old. A tick whose read fails leaves the file as it was too:
+  "could not tell" never removes a reminder. The brief and the
   `pearl-connect` skill both tell the session to relay the file, so a harness
   that reads only one of them still does. A tick and a launch writing at once cannot follow a
   link: the loser's exclusive create fails, and that is logged.
@@ -709,13 +854,16 @@ rebinding defeats some browser-side protections. Hence: every route that moves
 funds or changes the guardrail requires the bearer token (or the keystore
 password for the `protected` settings and the mech queue's hard cancel, which
 no bearer token can authorize), Origin headers are validated, only
-loopback Host headers are accepted, and no CORS is enabled. Two state-changing
-routes are gated on **origin locality alone**, because the FE that calls them
-holds no token: `POST /session` (spawns an agent session on the operator's
-machine) and the harness half of `PATCH /settings`. Neither can move funds or
-widen the guardrail; the deliberate trade is that any local process — including
-the agent's own session — can open a session window or change which harness
-it opens in. Repeated auth failures are audited to the activity log and
+loopback Host headers are accepted, and no CORS is enabled. Three
+state-changing routes are gated on **origin locality alone**, because what
+calls them holds no token: `POST /session` (spawns an agent session on the
+operator's machine), the harness and `minutes_per_run` half of
+`PATCH /settings`, and `POST /api/v1/chat`, which the middleware forwards with
+no Origin and no token. The first two cannot move funds or widen the
+guardrail: any local process, the agent's own session included, can open a
+session window, change which harness it opens in, or change minutes per run.
+The chat does spend from the Agent Safe, so its spend is bounded by its own
+`ChatBudget` instead ([Pearl chat](#pearl-chat)). Repeated auth failures are audited to the activity log and
 rate-limited (429) so a probed token is loud, not silent. The
 token itself is header-only, rotated per run, dies with the process, and the
 provisioned workspace ships a `.gitignore` so it is never committed and, for
@@ -762,7 +910,7 @@ above binds only a token minted from it, so an agent that can read
 |---|---|
 | `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
 | `mech` | `mech_request` |
-| `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message` |
+| `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
 Value caps are checked against the spend the call's intent declares (and its
 native `value`), which the intent gate then holds the transaction to; a capped
@@ -942,8 +1090,8 @@ signer or guard refusal) never reached the mech, so it frees the nonce. A
 signer or guard refusal of the 402 top-up (mech-client's agent executor
 wraps it in a bare exception; Connect unwraps it) is the mech's refusal of a
 posted request: its nonce stays held, and it is audited as
-`mech_request_rejected`. A top-up deposit the RPC
-never answered may have landed: its nonce stays held, and the request fails
+`mech_request_rejected`. A top-up deposit whose broadcast may have landed
+(`SendUnknown`): its nonce stays held, and the request fails
 with an error naming the deposit's
 hash and promising no replay, the deposit is audited as
 `mech_deposit_unconfirmed`, and a caller's `request_id` is held as possibly

@@ -22,9 +22,11 @@
 import json
 import logging
 import mimetypes
+import threading
 import time
 import typing as t
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from eth_account.signers.local import LocalAccount
@@ -37,13 +39,16 @@ from connect import wallet as wallet_module
 from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.feed import Counted, Feed, LifetimeCount
 from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES
 from connect.signer import Signer
+from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
+from connect.wallet_value import WalletValuer
 
-from tests.conftest import FakeW3, audit_entries, audit_kinds, pay
+from tests.conftest import FakeW3, audit_entries, audit_kinds, feed_on_disk, pay
 
 TOKEN = "unit-test-token"  # nosec B105
 
@@ -254,9 +259,10 @@ class TestOpenEndpoints:
                 f"the bundled UI offers no {harness!r}: bundle a connect-ui "
                 "release that does (docs/agent-ui.md)"
             )
+        assert "minutes_per_run" in bundle  # it reads and sets minutes per run
         # the canonical shape it renders, exactly as GET /settings returns it
         served = client.get("/settings").json()
-        assert set(served) == {"protected", "harness", "harnesses"}
+        assert set(served) == {"protected", "harness", "harnesses", "minutes_per_run"}
         assert set(served["protected"]) == {"mode", "whitelist"}
 
     def test_api_survives_a_bundle_without_a_ui(
@@ -452,6 +458,106 @@ class TestPerformanceRefresh:
         assert "agent_performance.json" in caplog.text
 
 
+class TestHeaderFigures:
+    """The refresh that seeds the Transactions count and values the wallet."""
+
+    def test_a_blocked_figures_refresh_never_holds_the_performance_write(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The run window keeps its rewrite while the wallet's RPCs hang."""
+        monkeypatch.setattr(app_module, "PERFORMANCE_REFRESH_SECONDS", 0.01)
+        release = threading.Event()
+        monkeypatch.setattr(app_module, "refresh_figures", lambda *a: release.wait(5))
+        writes: list[int] = []
+        write = activity.write_performance
+
+        def counted() -> None:
+            writes.append(1)
+            write()
+
+        monkeypatch.setattr(activity, "write_performance", counted)
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        with TestClient(app, base_url="http://127.0.0.1:8716"):
+            assert _wait_for(lambda: len(writes) >= 3)
+            release.set()
+
+    def test_a_failed_refresh_still_writes_the_file(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The figures are best effort; agent_performance.json is not."""
+        monkeypatch.setattr(app_module, "PERFORMANCE_REFRESH_SECONDS", 0.01)
+
+        def broken(*args: t.Any) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(app_module, "refresh_figures", broken)
+        performance = app_config.store_path / "agent_performance.json"
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        with caplog.at_level(logging.ERROR, logger="agent"):
+            with TestClient(app, base_url="http://127.0.0.1:8716"):
+                assert _wait_for(performance.exists)
+                assert _wait_for(lambda: "header figures" in caplog.text)
+
+    def test_the_lifespan_runs_the_real_figures_refresh(  # pylint: disable=too-many-arguments
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The task seeds the app's own count and values the app's own valuer."""
+        monkeypatch.setattr(app_module, "FIGURES_REFRESH_SECONDS", 0.01)
+        monkeypatch.setattr(wallet_module, "safe_nonce", lambda w3, safe: 7)
+        app = make_app(test_signer, app_config, activity, token=TOKEN)
+        refreshed: list[int] = []
+        monkeypatch.setattr(app.state.valuer, "refresh", lambda: refreshed.append(1))
+        with caplog.at_level(logging.ERROR, logger="agent"):
+            with TestClient(app, base_url="http://127.0.0.1:8716"):
+                assert _wait_for(lambda: app.state.feed.count.value == 7)
+                assert _wait_for(lambda: bool(refreshed))
+        assert "header figures" not in caplog.text
+
+    def test_the_count_is_seeded_from_every_safe_s_nonce(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Seeded once from the safes' nonces; the wallet is valued every time."""
+        reads: list[str] = []
+        refreshed: list[int] = []
+
+        def nonce(w3: t.Any, safe: str) -> int:
+            reads.append(safe)
+            return 7
+
+        monkeypatch.setattr(wallet_module, "safe_nonce", nonce)
+        feed = Feed(app_config.store_path, LifetimeCount(app_config.store_path))
+        valuer = t.cast(
+            WalletValuer, SimpleNamespace(refresh=lambda: refreshed.append(1))
+        )
+        for _ in range(9):  # more counted cards than the nonce: the floor wins
+            feed.event("Opened a position", [])
+        app_module.refresh_figures(app_config, test_signer, feed, valuer)
+        app_module.refresh_figures(app_config, test_signer, feed, valuer)
+        assert feed.count.value == 9
+        assert len(reads) == 1  # seeded once, never read again
+        assert refreshed == [1, 1]
+
+
 class TestAuth:
     """TestAuth."""
 
@@ -558,6 +664,33 @@ class TestAuth:
         paths = app.openapi()["paths"]
         assert "/sign-and-send" not in paths
         assert "/safe-transaction" in paths
+
+    def test_a_safe_transfer_is_one_sent_funds_card_unless_under_an_action(
+        self, client: TestClient, fake_w3: FakeW3, app_config: AppConfig
+    ) -> None:
+        """Exactly one card and +1 on the count; a skill's own move makes none."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        count = client.app.state.feed.count  # type: ignore[attr-defined]
+        count.seed(lambda: 4, floor=lambda: Counted(0, 0))
+        body = {
+            "chain": "testchain",
+            "target": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "wait_for_receipt": True,
+        }
+        for extra in ({}, {"action_id": "trade-1", "request_id": "other"}):
+            response = client.post(
+                "/safe-transaction", json={**body, **extra}, headers=auth()
+            )
+            assert response.status_code == 200
+        eoa_send = {**body, "to": body["target"], "request_id": "eoa"}
+        del eoa_send["target"]
+        response = client.post("/sign-and-send", json=eoa_send, headers=auth())
+        assert response.status_code == 200  # an EOA send is never carded
+        (card,) = feed_on_disk(app_config.store_path)
+        assert card["title"] == "Sent funds"
+        assert count.value == 5
 
     def test_safe_transaction(self, client: TestClient, fake_w3: FakeW3) -> None:
         """The route names the inner call; the server composes the safe's tx."""
@@ -867,3 +1000,50 @@ def test_the_app_holds_the_one_queue_store_and_releases_it_on_shutdown(
             NonceAllocator(app_config.store_path, settle_timeout=1, gap_retries=0)
         assert refused.value.rule == RULE_QUEUE_LOCKED
     NonceAllocator(app_config.store_path, settle_timeout=1, gap_retries=0).close()
+
+
+class TestNoCardWhereNothingIsKnown:
+    """Sends the feed must not show."""
+
+    def test_a_refused_retry_of_a_transfer_writes_no_failed_card(
+        self,
+        client: TestClient,
+        test_signer: Signer,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A retry refused before signing is not a transfer that failed."""
+
+        def in_flight(*args: t.Any, **kwargs: t.Any) -> str:
+            raise ReplayRefused("request 'r' is already in flight; retry shortly")
+
+        monkeypatch.setattr(test_signer, "send_via_safe", in_flight)
+        body = {
+            "chain": "testchain",
+            "target": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "request_id": "r",
+        }
+        assert (
+            client.post("/safe-transaction", json=body, headers=auth()).status_code
+            == 400
+        )
+        assert not (app_config.store_path / "feed.jsonl").exists()
+
+    def test_an_eoa_send_writes_no_card(
+        self, client: TestClient, fake_w3: FakeW3, app_config: AppConfig
+    ) -> None:
+        """The EOA's sends are gas, not the Agent Wallet's transfers."""
+        fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
+        body = {
+            "chain": "testchain",
+            "to": "0x" + "aa" * 20,
+            "value": "0x10",
+            "intent": pay("0x" + "aa" * 20, 16),
+            "wait_for_receipt": True,
+        }
+        assert (
+            client.post("/sign-and-send", json=body, headers=auth()).status_code == 200
+        )
+        assert not (app_config.store_path / "feed.jsonl").exists()

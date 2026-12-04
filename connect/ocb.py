@@ -38,7 +38,7 @@ import threading
 import typing as t
 from pathlib import Path
 
-from connect.launch_errors import InstallError
+from connect.launch_errors import InstallError, InstallPending
 from connect.private_files import write_private
 from connect.settings import OCB_MODEL_BUDGET_USD
 
@@ -309,7 +309,7 @@ class OcbInstaller:
         install = self.start()
         install.join(wait)
         if install.is_alive():
-            raise InstallError("OCB is still being installed; retry in a minute")
+            raise InstallPending(InstallPending.message)
         installed = self.path()
         if installed is not None:
             return installed

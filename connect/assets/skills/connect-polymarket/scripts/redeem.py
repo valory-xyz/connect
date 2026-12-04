@@ -43,11 +43,19 @@ Usage:
 """
 
 import argparse
+import sys
 
 import pm_common as pm
+import requests
 from polymarket.calls import router_redeem_call
+from web3.exceptions import Web3Exception
 
 POSITIONS_PAGE_LIMIT = 500
+REDEEM_REVERTED = "The redemption reverted on chain."
+FAILURE_REASONS = {
+    pm.REFUSED_BEFORE_SIGNING: "The redemption was refused before it was signed.",
+    pm.REVERTED_BEFORE_SIGNING: "The redemption would revert, so it was not sent.",
+}
 
 
 def _redeemable(cs: pm.ConnectSigner) -> list:
@@ -92,27 +100,81 @@ def _ensure_adapter_approvals(
     return results
 
 
+def _shares(amount: int) -> pm.FeedField:
+    """Return a redeem card's Amount field for `amount` share units."""
+    return {"label": pm.AMOUNT_LABEL, "value": f"{pm.units_to_usd(amount):,.2f} shares"}
+
+
 def _redeem_one(
-    cs: pm.ConnectSigner, condition_id: str, outcome_index: int, neg_risk: bool
+    cs: pm.ConnectSigner,
+    condition_id: str,
+    outcome_index: int,
+    neg_risk: bool,
+    position: dict | None = None,
 ) -> dict:
     """One safe call to the matching adapter's redeemPositions.
 
     Returns the receipt dict (including `status`); the caller decides whether
     a `status != 1` is fatal (single redeem) or collected (batch redeem).
+    A data-API `position` with no value pays nothing out: no card. With no
+    `position` the payout is unknown, so only a failure is carded.
     """
     adapter = (
         pm.NEG_RISK_CTF_COLLATERAL_ADAPTER if neg_risk else pm.CTF_COLLATERAL_ADAPTER
     )
     # The deployed adapters ignore the index-set argument (they read both
-    # position balances themselves); [1 << outcomeIndex] documents intent.
+    # position balances themselves, so one call redeems both outcomes);
+    # [1 << outcomeIndex] documents intent.
     data = pm.encode_redeem_positions(condition_id, [1 << outcome_index])
-    # positions are burned for collateral; nothing else may leave the safe
-    tx_hash = cs.safe_transaction(adapter, data, intent={})
-    return {
-        "condition_id": condition_id,
-        "adapter": adapter,
-        **cs.wait_receipt(tx_hash),
-    }
+    if position is None:
+        return _redeemed(cs, condition_id, adapter, data, [], failures_only=True)
+    if not position.get("currentValue"):
+        return _redeemed(cs, condition_id, adapter, data, None)
+    amount = _held_shares(cs, condition_id, position)
+    fields = [_shares(amount)] if amount else []
+    return _redeemed(cs, condition_id, adapter, data, fields)
+
+
+def _held_shares(cs: pm.ConnectSigner, condition_id: str, position: dict) -> int | None:
+    """Read the safe's shares of `position` for the card; None when unreadable."""
+    if not position.get("asset"):
+        return None
+    try:
+        # the exact on-chain balance: the data API rounds sizes
+        return pm.erc1155_balance_of(
+            cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
+        )
+    except (OSError, ValueError, Web3Exception) as exc:
+        print(
+            f"warning: could not read the shares of {position['asset']} "
+            f"({condition_id}): {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _payout_row(
+    rows: list, condition_id: str, outcome_index: int | None = None
+) -> dict | None:
+    """Return the V1 row that stands for `condition_id`'s one redemption.
+
+    Its valued row, else its row at `outcome_index`, else its first row (no
+    value: no card); None when the data API lists none.
+    """
+    mine = [
+        p
+        for p in rows
+        if not pm.v2_module(p.get("asset"))
+        and str(p.get("conditionId")).lower() == condition_id.lower()
+    ]
+    return (
+        next((p for p in mine if p.get("currentValue")), None)
+        or next(
+            (p for p in mine if int(p.get("outcomeIndex") or 0) == outcome_index),
+            None,
+        )
+        or next(iter(mine), None)
+    )
 
 
 def _ensure_router_approval(cs: pm.ConnectSigner) -> list:
@@ -136,12 +198,48 @@ def _redeem_v2(cs: pm.ConnectSigner, position_id: int) -> dict | None:
         amount=amount,
     )
     _ensure_router_approval(cs)
-    tx_hash = cs.safe_transaction(call.to, call.data, intent={})
-    return {
-        "condition_id": condition_id,
-        "adapter": pm.ROUTER,
-        **cs.wait_receipt(tx_hash),
-    }
+    return _redeemed(cs, condition_id, call.to, call.data, [_shares(amount)])
+
+
+def _redeemed(
+    cs: pm.ConnectSigner,
+    condition_id: str,
+    to: str,
+    data: str,
+    amount_fields: list[pm.FeedField] | None,
+    *,
+    failures_only: bool = False,
+) -> dict:
+    """Send one redemption and card it unless `amount_fields` is None.
+
+    `failures_only` cards a refused or reverted redemption but not a mined one.
+    """
+    with cs.action("polymarket-redeem") as action:
+
+        def report(failure: str | None) -> None:
+            if amount_fields is None or (failure is None and failures_only):
+                return
+            market = pm.market_field_for_condition(condition_id)
+            action.report(pm.TITLE_REDEEMED, [market, *amount_fields], failure)
+
+        try:
+            # positions are burned for collateral; nothing else may leave the safe
+            tx_hash = cs.safe_transaction(to, data, intent={})
+        except pm.ConnectError as exc:
+            reason = FAILURE_REASONS.get(pm.send_outcome(exc))
+            if reason is not None:  # a possible broadcast gets no card
+                report(reason)
+            raise
+        result = {
+            "condition_id": condition_id,
+            "adapter": to,
+            **cs.wait_receipt(tx_hash),
+        }
+        if result.get("status") == 1:
+            report(None)
+        elif result.get("status") == 0:
+            report(REDEEM_REVERTED)
+    return result
 
 
 def cmd_list(cs: pm.ConnectSigner) -> None:
@@ -180,8 +278,24 @@ def cmd_redeem(
             raise SystemExit("claim this V2 position with its --position-id")
         cmd_redeem_position(cs, position_id)
         return
+    try:
+        rows: list | None = _redeemable(cs)
+    except (requests.RequestException, ValueError, SystemExit) as exc:
+        print(
+            f"warning: could not list {condition_id}'s positions; "
+            f"a redemption that goes through gets no feed card: {exc}",
+            file=sys.stderr,
+        )
+        rows = None
+    row = _payout_row(rows or [], condition_id, outcome_index)
+    if rows is not None and row is None:
+        print(
+            f"warning: no redeemable position is listed for {condition_id}; "
+            "a redemption that goes through gets no feed card",
+            file=sys.stderr,
+        )
     _ensure_adapter_approvals(cs)
-    result = _redeem_one(cs, condition_id, outcome_index, neg_risk)
+    result = _redeem_one(cs, condition_id, outcome_index, neg_risk, row)
     pm.check_mined(result, f"redemption of {condition_id}")
     pm.print_json(result)
 
@@ -224,9 +338,13 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
         elif module:
             # the data API marks a resolved V2 market's losing side redeemable too
             reason = "no_value" if module == 1 else "unsupported_v2"
+        elif condition_id and _payout_row(positions, condition_id) is not position:
+            reason = "same_condition"  # one redemption per condition
         elif condition_id:
             _ensure_adapter_approvals(cs)
-            results.append(_redeem_one(cs, condition_id, outcome_index, neg_risk))
+            results.append(
+                _redeem_one(cs, condition_id, outcome_index, neg_risk, position)
+            )
         if reason:
             skipped.append(
                 {

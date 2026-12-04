@@ -36,7 +36,10 @@ from connect.config import AppConfig
 from connect.input_errors import ADDRESS_ARGUMENTS, HEX_ARGUMENTS
 from connect.intent import parse_intent
 from connect.mech import MechService
+from connect.server.chat_routes import FeedEventReport
+from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
+    MAX_ACTION_ID_CHARS,
     StrictBody,
     already_audited,
     audit_unknown_parameters,
@@ -181,8 +184,8 @@ async def test_a_misspelled_target_is_refused_by_name(
     # a model-level refusal has no argument to name before it
     assert str(refused.value) == (
         "invalid request: ValidationError: unknown parameter 'targett' (did you "
-        "mean 'target'?); this call takes chain, data, intent, request_id, "
-        "target, timeout, value, wait_for_receipt"
+        "mean 'target'?); this call takes action_id, chain, data, intent, "
+        "request_id, target, timeout, value, wait_for_receipt"
     )
     assert not fake_w3.eth.sent
     (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
@@ -258,6 +261,42 @@ async def test_send_transaction_hints_the_other_way(mcp: FastMCP) -> None:
         await mcp.call_tool(
             "send_transaction", {"chain": "testchain", "target": RECIPIENT}
         )
+
+
+@pytest.mark.parametrize("action_id", ["", "a" * (MAX_ACTION_ID_CHARS + 1)])
+async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
+    mcp: FastMCP, fake_w3: FakeW3, action_id: str
+) -> None:
+    """One limit, so no surface takes an id /feed-event would then refuse."""
+    with pytest.raises(ToolError):
+        await mcp.call_tool(
+            "safe_transaction",
+            {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
+        )
+    assert not fake_w3.eth.sent
+    bodies: list[tuple[type[t.Any], dict[str, t.Any]]] = [
+        (SafeTransactionRequest, {"chain": "c", "target": RECIPIENT}),
+        (FeedEventReport, {"title": "Sent funds", "fields": []}),
+    ]
+    for model, body in bodies:
+        with pytest.raises(ValidationError):
+            model.model_validate({**body, "action_id": action_id})
+
+
+@pytest.mark.parametrize("action_id", ["a", "a" * MAX_ACTION_ID_CHARS])
+async def test_an_action_id_at_either_limit_is_taken_on_every_surface(
+    mcp: FastMCP, fake_w3: FakeW3, action_id: str
+) -> None:
+    """The shortest and the longest id both pass, wherever an id is given."""
+    await mcp.call_tool(
+        "safe_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
+    )
+    assert len(fake_w3.eth.sent) == 1
+    report = {"title": "Bought a Stock Token", "fields": [], "action_id": action_id}
+    assert FeedEventReport.model_validate(report).action_id == action_id
+    send = {"chain": "c", "target": RECIPIENT, "action_id": action_id}
+    assert SafeTransactionRequest.model_validate(send).action_id == action_id
 
 
 async def test_known_arguments_still_work(mcp: FastMCP, fake_w3: FakeW3) -> None:
