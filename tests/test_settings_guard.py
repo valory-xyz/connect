@@ -2469,6 +2469,12 @@ PRICED_TOOL = "tool"
 # off-chain mech-client signs twice the advertised cost (half MAX_DERIVED_CAP_FACTOR
 # of it is the limit it signs without an explicit max_cost)
 SIGNED_CAP = 2 * ON_CHAIN_RATE
+# B27: one prepaid deposit puts in a tenth of a whole unit of the payment
+# asset, or one call's price when that is more. Exact integers, as the scope
+# asks; `test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset` ties them to
+# the table the server reads
+NATIVE_PREPAID = 10**17
+USDC_PREPAID = 10**5
 # a mech priced above the native default max_payment, and that default
 DEARER_PRICE = 10**18
 DEFAULT_CAP = 10**17
@@ -5347,7 +5353,7 @@ class TestMech:
             lambda chain, payment_type: (TRACKER, False),
         )
 
-    def test_a_balance_below_one_call_is_prepaid_with_the_armed_cap(  # pylint: disable=too-many-arguments
+    def test_a_balance_below_one_call_is_prepaid_with_a_tenth_of_a_unit(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -5355,12 +5361,14 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A safe that cannot prepay one call deposits the cap before the request.
+        """A safe that cannot prepay one call deposits the reference's amount.
 
         The mech admits a request only while the prepaid balance covers it, so
-        the whole cap the allowance was armed for goes in, not the one-call
-        shortfall a 402 would name: the balance stays ahead of the requests
-        behind this one, and the request itself goes out afterwards.
+        a tenth of a whole unit goes in, not the one-call shortfall a 402
+        would name: the balance stays ahead of the requests behind this one,
+        and the request itself goes out afterwards. The request's own
+        `max_payment` bounds what the mech is paid, not what the safe moves
+        into its own prepaid balance.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
@@ -5376,23 +5384,23 @@ class TestMech:
         )
         # read once to decide, once to see the deposit land
         assert patched_mech.prepaid.reads == [(SAFE, PaymentType.NATIVE)] * 2
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert len(fake_w3.eth.sent) == 1
         assert len(patched_mech.calls) == 1
         assert patched_mech.calls[0]["auto_deposit"] is True
         (prefund,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_prefund"
         ]
-        assert prefund["amount"] == str(cap)
+        assert prefund["amount"] == str(NATIVE_PREPAID)
         assert prefund["balance"] == "0"
         assert prefund["tracker"] == TRACKER
 
     @pytest.mark.parametrize(
         ("expected_cost", "deposited"),
         [
-            # priced at twice 1e16: 1.5e16 does not cover one call, so the
-            # armed cap (10x the signed cap) goes in
-            ({"asset": "native", "amount": str(ON_CHAIN_RATE)}, 20 * ON_CHAIN_RATE),
+            # priced at twice 1e16: 1.5e16 does not cover one call, so a
+            # tenth of a whole unit goes in
+            ({"asset": "native", "amount": str(ON_CHAIN_RATE)}, NATIVE_PREPAID),
             # unpriced: one call at the on-chain price is covered, no deposit
             (None, None),
         ],
@@ -5406,7 +5414,11 @@ class TestMech:
         expected_cost: dict | None,
         deposited: int | None,
     ) -> None:
-        """A priced mech holds the cap per call, so the balance is checked against it."""
+        """A priced mech holds the cap per call, so the balance is checked against it.
+
+        The bar is the signed cap; what goes in is the reference's amount,
+        which the cap does not size (B27).
+        """
         self._native_tracker(monkeypatch)
         patched_mech.info = native_mech_info(ON_CHAIN_RATE)
         patched_mech.metadata = priced_manifest(expected_cost)
@@ -5454,8 +5466,14 @@ class TestMech:
         assert "mech_prefund" not in audit_kinds(store_path)
 
     @pytest.mark.parametrize(
-        ("payment_type", "asset"),
-        [(PaymentType.OLAS_TOKEN, "olas"), (PaymentType.USDC_TOKEN, "usdc")],
+        ("payment_type", "asset", "deposited"),
+        [
+            # OLAS has 18 decimals, so a tenth of a unit is the larger
+            (PaymentType.OLAS_TOKEN, "olas", NATIVE_PREPAID),
+            # this mech is priced far above a tenth of a USDC, so its own
+            # price is what goes in
+            (PaymentType.USDC_TOKEN, "usdc", 10**16),
+        ],
     )
     def test_a_token_paid_mech_is_prepaid_through_the_token_deposit(  # pylint: disable=too-many-arguments
         self,
@@ -5465,12 +5483,15 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
         payment_type: PaymentType,
         asset: str,
+        deposited: int,
     ) -> None:
         """A token-paid mech is prepaid the same way, through deposit(uint256).
 
         mech-client's deposit path covers both assets, so nothing about the
         asset is decided here: the deposit is the token's own call, and the
         top-up bound reads its amount out of that call rather than a value.
+        What goes in is a tenth of a whole unit of the asset, or one call's
+        price when that is more (B27), so the asset's decimals decide it.
         """
         monkeypatch.setattr(
             allowances_module,
@@ -5495,7 +5516,7 @@ class TestMech:
             top_up_budget=None,
         )
         assert patched_mech.prepaid.reads == [(SAFE, payment_type)] * 2
-        assert patched_mech.prepaid.deposits == [(cap, asset)]
+        assert patched_mech.prepaid.deposits == [(deposited, asset)]
         assert len(fake_w3.eth.sent) == 2  # the approve, then the deposit
 
     def test_a_prepaid_deposit_is_clamped_to_what_the_safe_can_pay(  # pylint: disable=too-many-arguments
@@ -5532,33 +5553,114 @@ class TestMech:
         assert patched_mech.prepaid.deposits == [(15 * 10**15, "native")]
         assert len(patched_mech.calls) == 1
 
-    def test_a_safe_short_of_one_call_prepays_nothing(  # pylint: disable=too-many-arguments
+    def test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset(self) -> None:
+        """B27's amount, asserted as exact integers against what the tool reports.
+
+        A tenth of a whole unit of the payment asset is also the default
+        `max_payment` the mech tools publish, so the two cannot drift.
+        """
+        native = PricedMech(OTHER, 42, 1, NATIVE_PAYMENT_TYPE)
+        usdc = PricedMech(OTHER, 42, 1, PaymentType.USDC_TOKEN.value)
+        assert allowances_module.prepaid_deposit(native) == NATIVE_PREPAID == 10**17
+        assert allowances_module.prepaid_deposit(usdc) == USDC_PREPAID == 10**5
+        assert mech_budget.DEFAULT_MAX_PAYMENT[PaymentType.NATIVE] == NATIVE_PREPAID
+        assert mech_budget.DEFAULT_MAX_PAYMENT[PaymentType.USDC_TOKEN] == USDC_PREPAID
+        # one call's price when that is more
+        dear = PricedMech(OTHER, 42, 7 * NATIVE_PREPAID, NATIVE_PAYMENT_TYPE)
+        assert allowances_module.prepaid_deposit(dear) == 7 * NATIVE_PREPAID
+
+    @pytest.mark.parametrize(
+        ("payment_type", "asset"),
+        [
+            (NATIVE_PAYMENT_TYPE, "native"),
+            (PaymentType.USDC_TOKEN.value, "USDC"),
+            (PaymentType.OLAS_TOKEN.value, "OLAS"),
+        ],
+    )
+    def test_the_top_up_refusal_names_the_payment_asset(
+        self, payment_type: str, asset: str
+    ) -> None:
+        """B16's top-up text names the asset, read from mech-client's predicates."""
+        assert allowances_module.deposit_asset(payment_type) == asset
+
+    def test_auto_deposit_off_with_a_short_balance_is_refused(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """B27: nothing may be deposited, so a balance short of one call is refused.
+
+        The refusal is B16's no-prepaid text, before anything is sent or
+        deposited, and a balance that does cover the call is left alone.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = ON_CHAIN_RATE - 1
+        fake_w3.eth.balance = 10**18  # the safe could pay, were it allowed to
+        with pytest.raises(MechNotSent, match=f"^{re.escape(texts.MECH_NO_PREPAID)}$"):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                auto_deposit=False,
+                top_up_budget=None,
+            )
+        assert patched_mech.prepaid.deposits == []
+        assert not fake_w3.eth.sent
+        assert not patched_mech.calls
+        (blocked,) = [
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ]
+        assert blocked["reason"] == "no-prepaid-balance"
+        # a balance that covers the call is sent with no deposit at all
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            auto_deposit=False,
+            top_up_budget=None,
+        )
+        assert patched_mech.prepaid.deposits == []
+        assert len(patched_mech.calls) == 1
+
+    def test_a_safe_that_cannot_cover_the_deposit_is_refused(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A safe that cannot cover even the shortfall leaves the 402 path alone.
+        """B27: a safe that cannot cover the deposit is refused, not sent.
 
-        A deposit that still cannot pay for this call buys nothing, and
-        mech-client would refuse it; the request goes out for the mech to
-        answer or to price, as it did before.
+        The prepaid balance does not cover this call, so the mech would answer
+        402, and the safe cannot pay the deposit that would clear it. Nothing
+        is deposited and nothing is sent; the refusal is B16's top-up text,
+        naming the payment asset.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**15  # the mech's rate is 10**16
-        mech_service.request(
-            "q",
-            "tool",
-            chain="testchain",
-            priority_mech=OTHER,
-            max_payment=4 * 10**16,
-            top_up_budget=None,
-        )
+        with pytest.raises(
+            MechNotSent, match=f"^{re.escape(texts.MECH_DEPOSIT_FAILED('native'))}$"
+        ):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=None,
+            )
         assert patched_mech.prepaid.deposits == []
         assert not fake_w3.eth.sent
-        assert len(patched_mech.calls) == 1
+        assert not patched_mech.calls
 
     def test_a_prepaid_deposit_mech_client_refuses_leaves_the_402_path(  # pylint: disable=too-many-arguments
         self,
@@ -5647,7 +5749,7 @@ class TestMech:
         The guard spends a deposit allowance whole, so the prepaid deposit
         consumes the one the request armed. What is left of the cap is armed
         again, and only that: both deposits pass, and together they stay
-        inside the request's max_payment.
+        inside the request's deposit cap.
         """
         self._native_tracker(monkeypatch)
         service, _ = self._restricted_mech_service(
@@ -5672,7 +5774,8 @@ class TestMech:
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert caps == [str(4 * 10**16), str(3 * 10**16)]  # the cap, then its rest
+        # the cap (the prepaid deposit, above max_payment here), then its rest
+        assert caps == [str(NATIVE_PREPAID), str(NATIVE_PREPAID - prefund)]
         assert "blocked" not in audit_kinds(store_path)
 
     def test_a_prepaid_deposit_draws_on_the_session_budget(  # pylint: disable=too-many-arguments
@@ -5697,16 +5800,15 @@ class TestMech:
             drawn.append(amount)
             return None
 
-        cap = 4 * 10**16
         mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            max_payment=cap,
+            max_payment=4 * 10**16,
             top_up_budget=budget,
         )
-        assert drawn == [cap]
+        assert drawn == [NATIVE_PREPAID]
 
     def test_a_prefund_and_a_402_top_up_share_one_cap(  # pylint: disable=too-many-arguments
         self,
@@ -5720,28 +5822,27 @@ class TestMech:
 
         The cap bounds the request, not each deposit: a request that prepaid
         the whole cap and is still asked for a shortfall is refused, so no
-        request moves more than its max_payment however the mech asks for it.
+        request moves more than that cap however the mech asks for it.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
-        cap = 4 * 10**16
-        patched_mech.top_up = cap  # the mech asks for a shortfall anyway
+        patched_mech.top_up = NATIVE_PREPAID  # the mech asks for one anyway
         with pytest.raises(MechRefused, match="above the 0 this request may still"):
             mech_service.request(
                 "q",
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                max_payment=cap,
+                max_payment=4 * 10**16,
                 top_up_budget=None,
             )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert len(fake_w3.eth.sent) == 1  # the prepaid deposit, and nothing more
         (refused,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
         ]
-        assert refused["amount"] == str(cap)
+        assert refused["amount"] == str(NATIVE_PREPAID)
 
     def test_a_402_top_up_the_budget_refuses_says_so(
         self,
@@ -5778,9 +5879,11 @@ class TestMech:
     ) -> None:
         """Only the budget's own refusal is TopUpBudgetSpent, never one past the cap."""
         self._native_tracker(monkeypatch)
-        patched_mech.prepaid.balance = 0
+        # a balance that covers this call, so nothing is prepaid and the
+        # whole deposit cap is still there for the mech's shortfall to pass
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
         fake_w3.eth.balance = 10**18
-        patched_mech.top_up = 10**17  # above the request's max_payment
+        patched_mech.top_up = 2 * NATIVE_PREPAID  # above the request's deposit cap
         with pytest.raises(MechRefused, match="above the") as refused:
             mech_service.request(
                 "q",
@@ -5962,14 +6065,15 @@ class TestMech:
             max_payment=cap,
             top_up_budget=None,
         )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert "mech_prefund" not in audit_kinds(store_path)
         caps = [
             e["amount_cap"]
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert caps == [str(cap), str(cap)]  # the send may still deposit all of it
+        # the send may still deposit all of the cap
+        assert caps == [str(NATIVE_PREPAID)] * 2
 
     def test_a_prepaid_deposit_whose_receipt_is_lost_is_spend_uncertain(  # pylint: disable=too-many-arguments
         self,
@@ -6089,7 +6193,7 @@ class TestMech:
             max_payment=cap,
             top_up_budget=None,
         )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
 
     def test_a_prepaid_deposit_is_counted_across_mech_client_s_resends(
         self,
@@ -6107,6 +6211,7 @@ class TestMech:
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
         cap, prepaid = 4 * 10**16, 3 * 10**16
+        bound = NATIVE_PREPAID  # the deposit cap here: above this max_payment
         plan = request_plan(
             priced, max_payment=cap, prefunded=Prefunded(amount=prepaid)
         )
@@ -6116,13 +6221,13 @@ class TestMech:
         assert hook.deposited == prepaid  # mech-client's own bound counts it too
         resend = PreSignHook(deposited=hook.deposited)  # as a resend's hook starts
         with allowances.auto_deposit_armed(plan, resend):
-            over = exec_transaction_calldata(TRACKER, value=cap - prepaid + 1)
-            with pytest.raises(SignerError, match=f"above the {cap - prepaid} "):
+            over = exec_transaction_calldata(TRACKER, value=bound - prepaid + 1)
+            with pytest.raises(SignerError, match=f"above the {bound - prepaid} "):
                 allowances.check_top_up("testchain", SAFE, over)
             allowances.check_top_up(
                 "testchain",
                 SAFE,
-                exec_transaction_calldata(TRACKER, value=cap - prepaid),
+                exec_transaction_calldata(TRACKER, value=bound - prepaid),
             )
         assert resend.deposited == prepaid  # handed over once, not once per send
 
@@ -6159,11 +6264,12 @@ class TestMech:
             other.start()
             other.join(0.3)  # long enough to prepay, were it not for the lock
             assert prepaying.prefunded.amount == 0
-            over = exec_transaction_calldata(TRACKER, value=5 * 10**16)
-            with pytest.raises(SignerError, match="above the 20000000000000000 "):
+            over = exec_transaction_calldata(TRACKER, value=NATIVE_PREPAID + 1)
+            with pytest.raises(SignerError, match=f"above the {NATIVE_PREPAID} "):
                 allowances.check_top_up("testchain", SAFE, over)
         other.join(5)
-        assert prepaying.prefunded.amount == 4 * 10**16  # once the lock was free
+        # once the lock was free; what goes in is the reference's amount
+        assert prepaying.prefunded.amount == NATIVE_PREPAID
 
     def test_a_token_approve_whose_receipt_is_lost_did_not_prepay(  # pylint: disable=too-many-arguments
         self,
@@ -6311,8 +6417,8 @@ class TestMech:
         for thread in threads:
             thread.join(5)
             assert not thread.is_alive()
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
-        assert sorted(plan.prefunded.amount for plan in plans) == [0, cap]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
+        assert sorted(plan.prefunded.amount for plan in plans) == [0, NATIVE_PREPAID]
 
     def test_a_prepaid_deposit_that_moved_nothing_returns_its_draw(  # pylint: disable=too-many-arguments
         self,
@@ -6331,7 +6437,7 @@ class TestMech:
         self._native_tracker(monkeypatch)
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
-        session = 9 * 10**16
+        session = 2 * NATIVE_PREPAID  # room for the deposit and for the check below
         grants = grant_store("root")
         token = grants.mint(
             "root",
@@ -6364,7 +6470,7 @@ class TestMech:
             top_up_budget=budget,
         )
         allowances.prefund(plan, SAFE, lambda: 0)
-        assert patched_mech.prepaid.deposits == [(4 * 10**16, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert plan.prefunded.amount == 0
         grants.draw_mech_top_up(token, session)  # the whole session is still there
 
@@ -6390,26 +6496,27 @@ class TestMech:
         monkeypatch.setattr(
             allowances_module, "payment_token", lambda kind, chain: PAYMENT_TOKEN
         )
+        # 0.06 USDC held, 0.01 of it the operator's floor, against a mech
+        # priced at 0.01: a tenth of a USDC is what the deposit wants
         fake_w3.eth.contract = (  # type: ignore[attr-defined]
-            lambda address, abi: erc20_holding(2 * 10**16, decimals=6)
+            lambda address, abi: erc20_holding(6 * 10**4, decimals=6)
         )
         app_config.fund_requirements = {
-            "testchain": {
-                "safe": {PAYMENT_TOKEN: {"threshold": 5 * 10**15, "topup": 0}}
-            }
+            "testchain": {"safe": {PAYMENT_TOKEN: {"threshold": 10**4, "topup": 0}}}
         }
-        patched_mech.info = (PaymentType.USDC_TOKEN, 42, 10**16)
+        patched_mech.info = (PaymentType.USDC_TOKEN, 42, 10**4)
         patched_mech.prepaid.balance = 0
         mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            max_payment=4 * 10**16,
+            max_payment=4 * 10**4,
             top_up_budget=None,
         )
-        # the token balance less the token's floor, not the 4 * 10**16 cap
-        assert patched_mech.prepaid.deposits == [(15 * 10**15, "usdc")]
+        # the token balance less the token's floor, not the whole USDC_PREPAID
+        assert USDC_PREPAID == 10**5 > 5 * 10**4
+        assert patched_mech.prepaid.deposits == [(5 * 10**4, "usdc")]
 
     def test_a_request_without_a_slot_yet_still_counts_as_in_flight(  # pylint: disable=too-many-arguments
         self,
@@ -6453,12 +6560,12 @@ class TestMech:
         assert patched_mech.prepaid.deposits == []  # two calls owed, two covered
         # the first holds no slot of record yet: three are owed now
         allowances.prefund(second, SAFE, in_flight)
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         count = allowances._unreserved_count  # pylint: disable=protected-access
         assert count("testchain") == 2
         allowances.prefund(second, SAFE, in_flight)  # counted once, not per call
         assert count("testchain") == 2
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         # and only until the request is done with, whatever became of it
         allowances.revoke(second.armed)
         assert count("testchain") == 1
@@ -8270,7 +8377,7 @@ class TestMech:
                 max_payment=cap,
                 top_up_budget=None,
             )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
 
     @pytest.mark.parametrize(
         ("status", "reason", "error", "rule"),
@@ -8530,7 +8637,7 @@ class TestMech:
         assert deposit["chain"] == "testchain"
         assert deposit["request_id"] == "r1"
 
-    def test_a_top_up_above_max_payment_is_refused_before_any_deposit(
+    def test_a_top_up_above_the_deposit_cap_is_refused_before_any_deposit(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -8538,19 +8645,20 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """One request deposits at most its max_payment, within mech-client's ratio.
+        """One request deposits at most its deposit cap, whatever the mech asks.
 
-        The mech asks for more than max_payment (yet within 10x its price):
-        nothing is deposited, the audit shows no deposit, and the mech's
-        refusal names the bound.
+        The mech asks for more than the cap: nothing is deposited, the audit
+        shows no deposit, and the mech's refusal names the bound. The cap here
+        is the prepaid deposit's own amount, which is above this max_payment.
         """
         monkeypatch.setattr(
             allowances_module,
             "deposit_tracker",
             lambda chain, payment_type: (TRACKER, False),
         )
-        patched_mech.top_up = 6 * 10**16  # the mech's price is 10**16
-        with pytest.raises(MechRefused, match="above the 50000000000000000"):
+        patched_mech.prepaid.balance = ON_CHAIN_RATE  # this call is covered
+        patched_mech.top_up = 2 * NATIVE_PREPAID
+        with pytest.raises(MechRefused, match=f"above the {NATIVE_PREPAID}"):
             mech_service.request(
                 "q",
                 "tool",
@@ -8568,11 +8676,11 @@ class TestMech:
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert allowance["amount_cap"] == str(5 * 10**16)
+        assert allowance["amount_cap"] == str(NATIVE_PREPAID)
         (refused,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
         ]
-        assert refused["amount"] == str(6 * 10**16)
+        assert refused["amount"] == str(2 * NATIVE_PREPAID)
         patched_mech.top_up = 5 * 10**16  # at the bound: deposited
         mech_service.request(
             "q",
@@ -8643,6 +8751,9 @@ class TestMech:
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
         deposit = bytes.fromhex(DEPOSIT_SELECTOR) + abi_encode(["uint256"], [7])
+        over = bytes.fromhex(DEPOSIT_SELECTOR) + abi_encode(
+            ["uint256"], [NATIVE_PREPAID + 1]
+        )
         with allowances.auto_deposit_armed(request_plan(priced), PreSignHook()):
             for to, data in (
                 (OTHER, exec_transaction_calldata(TRACKER, data=deposit)),
@@ -8656,9 +8767,12 @@ class TestMech:
                 ),
             ):
                 allowances.check_top_up("testchain", to, data)
-            with pytest.raises(SignerError, match="the top-up of 7 is above the 6"):
+            with pytest.raises(
+                SignerError,
+                match=f"the top-up of {NATIVE_PREPAID + 1} is above the ",
+            ):
                 allowances.check_top_up(
-                    "testchain", SAFE, exec_transaction_calldata(TRACKER, data=deposit)
+                    "testchain", SAFE, exec_transaction_calldata(TRACKER, data=over)
                 )
         # disarmed once the send ends: nothing is held as a top-up
         allowances.check_top_up(

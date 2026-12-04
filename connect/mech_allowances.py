@@ -39,13 +39,16 @@ from connect.activity import ActivityLog
 from connect.chains import mech_client_chain
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.guard import Guard
+from connect.mech_budget import DEFAULT_MAX_PAYMENT
 from connect.mech_types import (
     Armed,
     InFlight,
     MechDepositUnknown,
+    MechNotSent,
     PricedMech,
     RequestPlan,
     TopUpBudget,
+    record_blocked,
     top_up_failure,
 )
 from connect.safe import (
@@ -56,6 +59,7 @@ from connect.safe import (
 )
 from connect.settings import MODE_RESTRICTED
 from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_of
+from connect.texts import MECH_DEPOSIT_FAILED, MECH_NO_PREPAID
 from connect.wallet import asset_balance
 
 logger = logging.getLogger("agent")
@@ -93,13 +97,46 @@ class _Sends:
         return tx_hash
 
 
+def prepaid_deposit(priced: PricedMech) -> int:
+    """Return what one prepaid deposit puts in, as the reference does (B27).
+
+    One call's price, or a tenth of a whole unit of the payment asset when
+    that is more — `mech_budget.DEFAULT_MAX_PAYMENT`, which is that same
+    tenth. A deposit worth its gas carries several calls, and what it leaves
+    is the safe's own prepaid balance either way, not a payment to a mech.
+    `_prepare` has already refused a payment type with no default, so the
+    fallback is only there to keep this total.
+    """
+    kind = PaymentType(priced.payment_type)
+    return max(priced.rate, DEFAULT_MAX_PAYMENT.get(kind, priced.rate))
+
+
+def deposit_asset(payment_type: str) -> str:
+    """Name the asset a deposit moves, as the reference names it in B16's text.
+
+    Read from mech-client's own predicates, so nothing here keeps a table of
+    its payment assets.
+    """
+    kind = PaymentType(payment_type)
+    if kind.is_usdc():
+        return "USDC"
+    if kind.is_olas():
+        return "OLAS"
+    return "native"
+
+
 def deposit_cap(priced: PricedMech, max_payment: int) -> int:
     """Return the most one request may deposit, prepaid and on a 402 together.
 
-    The request's `max_payment`, within the ratio of the mech's per-request
-    rate mech-client itself enforces on a shortfall.
+    The prepaid deposit itself, or the request's `max_payment` within the
+    ratio of the mech's per-request rate mech-client enforces on a shortfall,
+    whichever is more. mech-client still holds a 402 shortfall to that ratio
+    itself, so the headroom above it is only ever the prepaid deposit's.
     """
-    return min(_MAX_AUTO_DEPOSIT_RATIO * priced.rate, max_payment)
+    return max(
+        prepaid_deposit(priced),
+        min(_MAX_AUTO_DEPOSIT_RATIO * priced.rate, max_payment),
+    )
 
 
 class _Short(t.NamedTuple):
@@ -371,9 +408,13 @@ class MechAllowances:
         and the grant it arms are the chain's, which the send takes the same
         lock for.
 
+        :raises MechNotSent: `auto_deposit` is off and the prepaid balance
+            does not cover the call (B16's no-prepaid text), or the safe
+            cannot cover the deposit (B16's top-up text); audited either way,
+            with nothing deposited.
         :raises MechDepositUnknown: a deposit that may have landed; audited.
         """
-        if not plan.auto_deposit or not plan.offchain:
+        if not plan.offchain:
             return
         armed: Armed = []
         with self._deposit_lock(plan.chain):
@@ -381,13 +422,18 @@ class MechAllowances:
             # before either deposit is mined would both deposit the cap
             short = self._shortfall(plan, safe, in_flight)
             self._hold_slot(plan)
-            if short is None:
+            if short is None:  # nothing to prepay, or refused above
                 return
             try:
                 self._arm_deposit(plan, armed, plan.prefunded.amount)
                 plan.prefunded.amount += self._deposit_shortfall(plan, safe, short)
             finally:
                 self.revoke(armed)
+
+    def _refuse(self, plan: RequestPlan, reason: str, detail: str) -> t.NoReturn:
+        """Audit a request refused before any deposit, then raise it as not sent."""
+        record_blocked(self._activity, plan.chain, plan.tool, reason, detail)
+        raise MechNotSent(detail)
 
     def _shortfall(
         self, plan: RequestPlan, safe: str, in_flight: InFlight
@@ -420,20 +466,40 @@ class MechAllowances:
                 "could not read what the safe can prepay on %s: %s", chain, cause_of(e)
             )
             return None
-        amount = min(deposit_cap(priced, plan.max_payment), spendable)
+        amount = min(prepaid_deposit(priced), spendable)
         # worth its gas: one call's price, or the whole shortfall if that is
         # less — a deposit the mech's own bar still refuses buys nothing
         least = min(priced.rate, needed - balance)
-        if amount < least:
-            logger.info(
-                "not prepaying the mech balance on %s: the safe can spend %s of "
-                "the %s it would take",
-                chain,
-                spendable,
-                least,
-            )
+        if not plan.auto_deposit or amount < least:
+            # the mech admits a call its prepaid balance covers and answers
+            # 402 below that, so a balance short of this one call is what
+            # cannot be paid for; the in-flight bar only decides what to
+            # prepay. B27 refuses that here rather than paying for a request
+            # the mech will not serve
+            self._refuse_unpayable(plan, balance, spendable, least)
             return None
         return _Short(deposits, sends, balance, amount)
+
+    def _refuse_unpayable(
+        self, plan: RequestPlan, balance: int, spendable: int, least: int
+    ) -> None:
+        """Refuse a request nothing can pay for (B27); return where one still can."""
+        priced = plan.priced
+        if balance < priced.rate:
+            if not plan.auto_deposit:  # nothing may be deposited to clear the 402
+                self._refuse(plan, "no-prepaid-balance", MECH_NO_PREPAID)
+            self._refuse(
+                plan,
+                "deposit-unaffordable",
+                MECH_DEPOSIT_FAILED(deposit_asset(priced.payment_type)),
+            )
+        logger.info(
+            "not prepaying the mech balance on %s: the safe can spend %s of "
+            "the %s it would take",
+            plan.chain,
+            spendable,
+            least,
+        )
 
     @staticmethod
     def _prepays(plan: RequestPlan) -> bool:
