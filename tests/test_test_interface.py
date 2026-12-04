@@ -420,11 +420,14 @@ def test_a_signer_hold_refuses_every_signing_tool(
     """T4, B16: a send and a digest read the reference's signer-hold text."""
     app.set_faults(testing.Faults(signer_refuses=True))
     assert refusal(app, "safe_transaction", send()) == SIGNER_REFUSED
+    eoa = {"chain": CHAIN, "to": RECIPIENT, "value": "1"}
+    assert refusal(app, "send_transaction", eoa) == SIGNER_REFUSED
     assert refusal(app, "sign_message", {"digest": "0x" + "11" * 32}) == SIGNER_REFUSED
     assert not fork.sent
-    # the reference records a refusal for the send and none for the digest
+    # the reference records a refusal for each send and none for the digest
     assert [(r["kind"], r.get("rule")) for r in records] == [
-        ("refusal", "signer-unavailable")
+        ("refusal", "signer-unavailable"),
+        ("refusal", "signer-unavailable"),
     ]
 
 
@@ -875,6 +878,7 @@ def test_an_app_stops_and_another_builds_on_the_same_transport(
     fork: Fork, account: LocalAccount
 ) -> None:
     """T23: the store, the queue and the loop are released, so a rebuild works."""
+    running = {thread.name for thread in threading.enumerate()}
     first = testing.build([spec(transport=fork)], account=account)
     store = first._store  # pylint: disable=protected-access
     assert store.exists()
@@ -882,6 +886,8 @@ def test_an_app_stops_and_another_builds_on_the_same_transport(
     first.stop()
     first.stop()  # stopping twice is not an error
     assert not store.exists()
+    # the call loop's thread is joined, not left running
+    assert {thread.name for thread in threading.enumerate()} == running
     second = testing.build([spec(transport=fork)], account=account)
     try:
         assert second.call("safe_transaction", send())["status"] == "success"
@@ -1420,3 +1426,27 @@ def test_the_parity_floor_is_one_build_with_no_further_argument(
     published = {each["name"]: each["description"] for each in app.tool_specs()}
     assert published == PUBLISHED
     assert app.signer.switches == TEST_INTERFACE
+
+
+class StuckThread:
+    """A thread that never ends, so a stop has something to time out on."""
+
+    name = "connect-testing-stuck"
+
+    def join(self, timeout: float | None = None) -> None:
+        """Return without the thread having ended."""
+
+    def is_alive(self) -> bool:
+        """Report the thread still running."""
+        return True
+
+
+def test_a_call_loop_that_will_not_stop_is_loud() -> None:
+    """T23: a release that did not happen is not reported as one."""
+    loop = testing._Loop()  # pylint: disable=protected-access
+    running = loop._thread  # pylint: disable=protected-access
+    loop._thread = t.cast(t.Any, StuckThread())  # pylint: disable=protected-access
+    with pytest.raises(TimeoutError, match="call loop"):
+        loop.close()
+    loop._thread = running  # pylint: disable=protected-access
+    loop.close()

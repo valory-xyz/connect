@@ -223,9 +223,11 @@ class _Loop:
         return asyncio.run_coroutine_threadsafe(work, self._loop).result()
 
     def close(self) -> None:
-        """Stop the loop and join its thread."""
+        """Stop the loop and join its thread, :raises TimeoutError: if it hangs."""
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=_LOOP_STOP_SECONDS)
+        if self._thread.is_alive():
+            raise TimeoutError("the test interface's call loop did not stop")
         self._loop.close()
 
 
