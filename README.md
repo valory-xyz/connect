@@ -646,7 +646,8 @@ them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
 The signer holds both, and the marketplace rule below, even with no guardrail
 attached (`guard.floor`), on a send and a dry run alike, so no build of Connect
 lifts them either.
-A third holds in every mode too: the mech marketplace takes only the calls the
+A third holds in every mode too, in Pearl (`guardrail_extra_rules`, see
+[Bench parity](#bench-parity)): the mech marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
@@ -678,7 +679,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
 `settings` MCP tool).
 
 - **unrestricted** (default) — any other well-formed request is signed;
-- **restricted** (operator opt-in) — raw digest signing is off, with one
+- **restricted** (operator opt-in) — raw digest signing is off in Pearl
+  (`guardrail_extra_rules`, as is the payment-token approve rule), with one
   carve-out: in mech-client's pre-sign hook, the mech flow wraps the
   off-chain request id mech-client hands it into the safe's ERC-1271
   SafeMessage hash (the safe is the off-chain requester of record) and
@@ -1362,8 +1364,12 @@ Connect. Two public modules carry that contract:
   signer, so one build cannot mix two sets: no env var,
   setting or route can set one, `__main__` passes none, and the release binary
   excludes `connect.testing`. The switches that differ: `rest_signing_routes`
-  (`POST /sign-and-send`; on in Pearl) and `agent_topup_at_boot` (the
-  [Agent top-up](#agent-top-up); on in Pearl). One setting both positions
+  (`POST /sign-and-send`; on in Pearl), `agent_topup_at_boot` (the
+  [Agent top-up](#agent-top-up); on in Pearl) and `guardrail_extra_rules`
+  (on in Pearl: the `marketplace` floor, the payment-token approve rule and
+  the restricted-mode raw-digest refusal; off, as in the reference, an agent
+  may call a marketplace, a payment token's approve is held to the whitelist
+  like any call, and `sign_message` signs any digest in restricted mode). One setting both positions
   hold the same way: `no_intent_policy`, `simulate-only` in each (`strict` is
   a policy neither uses; see [Intent gate](#intent-gate)).
 

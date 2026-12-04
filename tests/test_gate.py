@@ -26,6 +26,7 @@ import typing as t
 from pathlib import Path
 
 import pytest
+from eth_abi import encode as abi_encode
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
@@ -39,6 +40,8 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
 from connect.input_errors import InputError
+from connect.safe import APPROVE_SELECTOR
+from connect.settings import MODE_RESTRICTED, Protected, Settings, SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
     ReplayRefused,
@@ -53,8 +56,10 @@ from connect.texts import (
     EXEC_UNDECODABLE,
     GUARD_NO_DELEGATECALL,
     GUARD_NO_SELF_CALL,
+    GUARD_RAW_DIGEST,
     GUARD_UNDECODABLE,
     guard_marketplace,
+    guard_not_allowed,
 )
 
 from tests.conftest import (
@@ -1495,3 +1500,74 @@ def test_http_routes_take_an_intent(
     assert refused.status_code == 400
     assert "undeclared-recipient" in refused.json()["detail"]
     assert sent.status_code == 200
+
+
+def _restricted(signer: Signer, store: SettingsStore, config: AppConfig) -> Guard:
+    """Attach a restricted guard, with an empty whitelist, to `signer`."""
+    store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
+    guard = Guard(store, config, agent_signer=signer.address)
+    signer.set_guard(guard)
+    return guard
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+def test_the_marketplace_floor_holds_only_with_the_extra_rules(
+    signer_with: t.Callable[[Switches], Signer],
+    monkeypatch: pytest.MonkeyPatch,
+    switches: Switches,
+) -> None:
+    """Pearl refuses an agent's marketplace call; the test interface lets it through."""
+    from connect import guard as guard_module  # pylint: disable=import-outside-toplevel
+
+    market = "0x" + "5b" * 20
+    monkeypatch.setattr(
+        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
+    )
+    signer = signer_with(switches)
+    reason, _ = signer.check("testchain", market, via_safe=False, run_intent_gate=False)
+    expected = guard_marketplace(market, "testchain")
+    assert reason == (expected if switches.guardrail_extra_rules else None)
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+def test_restricted_mode_signs_a_raw_digest_only_without_the_extra_rules(
+    signer_with: t.Callable[[Switches], Signer],
+    settings_store: SettingsStore,
+    app_config: AppConfig,
+    switches: Switches,
+) -> None:
+    """B23 holds in the test interface; Pearl keeps the raw-digest refusal."""
+    signer = signer_with(switches)
+    _restricted(signer, settings_store, app_config)
+    if switches.guardrail_extra_rules:
+        with pytest.raises(SignerError, match=re.escape(GUARD_RAW_DIGEST)):
+            signer.sign_digest(b"\x11" * 32)
+    else:
+        assert signer.sign_digest(b"\x11" * 32).startswith("0x")
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(  # pylint: disable=too-many-arguments
+    signer_with: t.Callable[[Switches], Signer],
+    settings_store: SettingsStore,
+    app_config: AppConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    switches: Switches,
+) -> None:
+    """Pearl admits a payment token's approve to its tracker; off, the whitelist decides."""
+    from connect import guard as guard_module  # pylint: disable=import-outside-toplevel
+
+    tracker = "0x" + "ee" * 20
+    monkeypatch.setattr(
+        guard_module, "token_approve_targets", lambda chain: {TOKEN: tracker}
+    )
+    signer = signer_with(switches)
+    _restricted(signer, settings_store, app_config)
+    approve = (
+        "0x" + APPROVE_SELECTOR + abi_encode(["address", "uint256"], [tracker, 5]).hex()
+    )
+    reason, _ = signer.check("testchain", TOKEN, data=approve, run_intent_gate=False)
+    if switches.guardrail_extra_rules:
+        assert reason is None
+    else:
+        assert reason == guard_not_allowed(TOKEN, "testchain")

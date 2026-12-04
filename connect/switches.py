@@ -37,6 +37,9 @@ class Switches:
     rest_signing_routes: bool = True
     # the native top-up from the safe to the agent EOA at startup
     agent_topup_at_boot: bool = True
+    # the guardrail rules the reference lacks: the marketplace floor, the
+    # payment-token approve rule and the restricted-mode raw-digest refusal
+    guardrail_extra_rules: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -54,4 +57,5 @@ PRODUCTION = Switches()
 TEST_INTERFACE = Switches(
     rest_signing_routes=False,
     agent_topup_at_boot=False,
+    guardrail_extra_rules=False,
 )

@@ -31,10 +31,13 @@ restricted mode, which is the one thing an operator flipping that switch is
 relying on. For the safe's own configuration, unrestricted is meant to be a
 wider gate, not a one-way door.
 
-A third holds in every mode: a marketplace takes only the requests the
-server's mech flow composes (`check_transaction(server_built=True)`). The
+A third holds in every mode in Pearl: a marketplace takes only the requests
+the server's mech flow composes (`check_transaction(server_built=True)`). The
 marketplaces are Connect's own table (`chains.MECH_MARKETPLACES`), so the
-rule holds whether or not mech-client's configuration can be read.
+rule holds whether or not mech-client's configuration can be read. It, the
+payment-token approve rule and the restricted-mode raw-digest refusal below
+are the signer's `guardrail_extra_rules` switch (`extra_rules=`): on in
+`PRODUCTION`, off in `TEST_INTERFACE`, which answers as the reference does.
 
 That guarantee is scoped to the safe itself. State granted on *other*
 contracts while unrestricted — an ERC-20 allowance above all — persists until
@@ -165,11 +168,17 @@ def checked_exec(chain: str, to: str, data: str) -> SafeExec:
     return exec_call
 
 
-def floor(chain: str, to: str, data: str, *, server_built: bool) -> SafeExec | None:
-    """Enforce every rule no mode and no build lifts; return the call decoded."""
+def floor(
+    chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool = True
+) -> SafeExec | None:
+    """Enforce every rule no mode lifts; return the call decoded.
+
+    `extra_rules` is the signer's `guardrail_extra_rules`: without it, the
+    marketplace rule is lifted, as the reference has none.
+    """
     chain = chain.lower()
     exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
-    if not server_built:
+    if extra_rules and not server_built:
         called = {to.lower()} | ({exec_call.to.lower()} if exec_call else set())
         marketplaces = sorted(called & MECH_MARKETPLACES.get(chain, frozenset()))
         if marketplaces:
@@ -324,15 +333,16 @@ class Guard:
                 )
                 del self._checkpoint_allowances[(chain, contract)]
 
-    def check_sign_digest(self, digest: bytes) -> None:
+    def check_sign_digest(self, digest: bytes, *, extra_rules: bool = True) -> None:
         """Raise unless this digest may be signed; consumes its allowance.
 
-        Unrestricted mode signs anything. Restricted mode signs only a digest
-        previously registered via allow_digest_once, exactly once — the pop
-        makes a replayed request for the same signature a refusal, not a
-        second signature.
+        Unrestricted mode signs anything, and so does restricted mode without
+        `extra_rules` (the reference leaves this to its caller, B23). With
+        them, restricted mode signs only a digest previously registered via
+        allow_digest_once, exactly once — the pop makes a replayed request for
+        the same signature a refusal, not a second signature.
         """
-        if self._store.load().protected.mode != MODE_RESTRICTED:
+        if not extra_rules or self._store.load().protected.mode != MODE_RESTRICTED:
             return
         with self._allowance_lock:
             self._purge_expired()
@@ -349,6 +359,7 @@ class Guard:
         *,
         consume: bool = True,
         server_built: bool = False,
+        extra_rules: bool = True,
     ) -> None:
         """Raise unless the EOA transaction is allowed.
 
@@ -358,11 +369,15 @@ class Guard:
         asking whether a call would pass cannot break the call that follows.
         `server_built` marks a transaction the server composed itself (the
         signer's SERVER_BUILT), the only kind that may call the marketplace.
+        `extra_rules` is the signer's `guardrail_extra_rules`: the marketplace
+        floor and the payment-token approve rule, both lifted without it.
         """
         chain = chain.lower()
         safe = self._config.chain(chain).safe_address
         calldata = calldata_hex(data)
-        exec_call = floor(chain, to, calldata, server_built=server_built)
+        exec_call = floor(
+            chain, to, calldata, server_built=server_built, extra_rules=extra_rules
+        )
         if self._store.load().protected.mode == MODE_RESTRICTED:
             self._check_restricted(
                 chain,
@@ -373,6 +388,7 @@ class Guard:
                 exec_call=exec_call,
                 consume=consume,
                 server_built=server_built,
+                extra_rules=extra_rules,
             )
 
     def _check_restricted(  # pylint: disable=too-many-arguments
@@ -386,6 +402,7 @@ class Guard:
         exec_call: "SafeExec | None",
         consume: bool,
         server_built: bool,
+        extra_rules: bool,
     ) -> None:
         """Restricted mode: the safe CALLs a whitelisted address, or nothing.
 
@@ -414,7 +431,11 @@ class Guard:
         # whitelist. The standard flow always zeroes all three fields.
         if exec_call.pays_refund:
             raise GuardError(GUARD_REFUND)
-        tracker = token_approve_targets(chain).get(exec_call.to.lower())
+        tracker = (
+            token_approve_targets(chain).get(exec_call.to.lower())
+            if extra_rules
+            else None
+        )
         if tracker is not None:
             # a mech payment token: the safe may only approve it for the tracker,
             # never transfer or anything else (an address-level whitelist entry

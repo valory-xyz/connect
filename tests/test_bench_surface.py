@@ -503,11 +503,13 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         no_intent_policy="simulate-only",
         rest_signing_routes=False,
         agent_topup_at_boot=False,
+        guardrail_extra_rules=False,
     )
     assert PRODUCTION == Switches(
         no_intent_policy="simulate-only",
         rest_signing_routes=True,
         agent_topup_at_boot=True,
+        guardrail_extra_rules=True,
     )
 
 

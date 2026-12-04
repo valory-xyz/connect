@@ -723,14 +723,26 @@ class Signer:
         """Ask the guardrail, or, with none attached, the floor no build lifts."""
         if self._guard is not None:
             self._guard.check_transaction(
-                chain, to, value, data, consume=consume, server_built=server_built
+                chain,
+                to,
+                value,
+                data,
+                consume=consume,
+                server_built=server_built,
+                extra_rules=self._switches.guardrail_extra_rules,
             )
             return
         logger.error(
             "the signing choke point has no guardrail attached; only the floor's "
             "rules apply"
         )
-        floor(chain, to, data, server_built=server_built)
+        floor(
+            chain,
+            to,
+            data,
+            server_built=server_built,
+            extra_rules=self._switches.guardrail_extra_rules,
+        )
 
     def _send(  # pylint: disable=too-many-arguments
         self,
@@ -895,7 +907,9 @@ class Signer:
         """
         if self._guard is not None:
             try:
-                self._guard.check_sign_digest(digest)
+                self._guard.check_sign_digest(
+                    digest, extra_rules=self._switches.guardrail_extra_rules
+                )
             except GuardError as e:
                 self._activity.record("blocked", action="sign_digest", reason=str(e))
                 raise SignerError(str(e)) from e
