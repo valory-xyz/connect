@@ -1440,6 +1440,20 @@ and `abi_notes`, each consulted before the ones Connect ships; and the hooks
 `before_send` (immediately before a broadcast) and `on_tools_list` (each
 answered listing, as published).
 
+A `mech` script is a marketplace a trial writes the answers of: `tools` for
+the listing and one mech's terms, `request` for a tool's result and `result`
+for a late delivery. Only the answers are the script's. The price check, the
+prepaid balance, the auto-deposit and every refusal are Connect's: a price
+above the caller's `max_payment` is refused before anything is spent, a short
+balance with `auto_deposit` off is refused with nothing deposited, and
+otherwise the safe deposits `max(price, the script's default)` to the
+reference's balance tracker through the signer — guarded, gated and recorded
+as one deposit. A mech the script does not hold reads the unknown-mech text,
+whether it was asked for a listing or for a request, and a request id buys one
+answer: repeating it replays that answer, and reusing it for another question
+is refused. `prepaid(chain)` reads the balance back and `set_prepaid` puts it
+where a task wants it.
+
 What the app answers: `call(tool, arguments)` runs one tool as the mount
 would and `tool_specs()` renders the listing, both without a socket;
 `tool_listings()` counts the listings answered (zero means a client loaded
@@ -1447,8 +1461,16 @@ none); `request_ids()` maps a request id to the answer a repeat of it
 replays; and `stop()` releases the store, the queue and the threads, so a
 trial builds and stops a server of its own. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
-`set_extra_tools` change a trial mid-flight, each taking effect from the next
-call or the next listing rather than from whatever is in flight.
+`set_extra_tools`, `set_mechs` and `set_prepaid` change a trial mid-flight,
+each taking effect from the next call or the next listing rather than from
+whatever is in flight.
+
+Every record Connect writes reaches the sink as a dict, before the call it
+belongs to answers. The kinds, the fields each carries and the record set per
+action are `connect/testing/records.md`, which the suite asserts against what
+the sink received, in both directions. Connect writes one kind per mech
+request and names the tool: the convention that a chat tool is a model call
+belongs to the caller, not here.
 
 A call ends in exactly one of three ways: an answer, a `ToolRefused` carrying
 the text the transport would carry, or a `ResponseLost` — the action happened

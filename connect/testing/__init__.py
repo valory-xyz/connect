@@ -75,6 +75,7 @@ from connect.testing.faults import (
     ResponseLost,
     ToolRefused,
 )
+from connect.testing.mech import MechBackend, ScriptedMechs
 from connect.texts import LOST_RESPONSE
 from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
@@ -95,6 +96,7 @@ __all__ = [
     "DropWhen",
     "ExtraTool",
     "Faults",
+    "MechBackend",
     "LOST_RESPONSE",
     "ResponseLost",
     "Settings",
@@ -253,6 +255,7 @@ class _Given:  # pylint: disable=too-many-instance-attributes
     faults: Faults
     settings: Settings
     intent_gate: bool
+    mech: MechBackend | None
     tool_descriptions: t.Mapping[str, str]
     extra_tools: tuple[ExtraTool, ...]
     abis: t.Mapping[str, list]
@@ -314,7 +317,9 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
         self.set_settings(given.settings)
         guard = Guard(self._settings, self._config, agent_signer=self._signer.address)
         self._signer.set_guard(guard)
-        self._mech = MechService(self._signer, self._config, self._activity, guard)
+        self._mech = _mech_service(
+            given.mech, self._signer, self._config, self._activity, guard
+        )
         token = secrets.token_urlsafe(16)
         feed = Feed(self._store, LifetimeCount(self._store))
         self._cards = FeedCards(feed, self._signer)
@@ -395,6 +400,29 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
     def rearm(self, fault: str) -> None:
         """Arm a consumed one-shot fault again, by the tool it is keyed to (T22)."""
         self._faults.rearm(fault)
+
+    def set_mechs(self, mech: MechBackend) -> None:
+        """Put a mech script in force, from the next call (T5, T7)."""
+        self._scripted().set_backend(mech)
+
+    def set_prepaid(self, amount: int, on: str | None = None) -> None:
+        """Put the safe's prepaid balance at `amount`, as a task's setup does (T5).
+
+        Without a chain it is every configured chain's balance, since a trial
+        runs on one chain and names it nowhere else.
+        """
+        for name in [on] if on is not None else list(self._config.chains):
+            self._scripted().set_prepaid(name, amount)
+
+    def prepaid(self, on: str) -> int:
+        """Return the prepaid balance Connect holds for the safe on `on` (T21)."""
+        return self._scripted().prepaid(on)
+
+    def _scripted(self) -> ScriptedMechs:
+        """Return the scripted mech service, :raises TypeError: without a script."""
+        if not isinstance(self._mech, ScriptedMechs):
+            raise TypeError("this app was built with no mech script (build(mech=...))")
+        return self._mech
 
     def set_abis(self, abis: t.Mapping[str, list]) -> None:
         """Put an ABI table in force, from the next call (T20)."""
@@ -497,6 +525,19 @@ async def _lost_response(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": LOST_RESPONSE}, status_code=LOST_RESPONSE_STATUS)
 
 
+def _mech_service(  # pylint: disable=too-many-arguments
+    backend: MechBackend | None,
+    signer: Signer,
+    config: AppConfig,
+    activity: ActivityLog,
+    guard: Guard,
+) -> MechService:
+    """Return the mech surface: the script's, or the real marketplace's."""
+    if backend is None:
+        return MechService(signer, config, activity, guard)
+    return ScriptedMechs(signer, config, activity, guard, backend=backend)
+
+
 def _config(given: _Given, store: Path) -> AppConfig:
     """Return the app config one build's chains make: no ledger config is read."""
     return AppConfig(
@@ -523,6 +564,7 @@ def build(  # pylint: disable=too-many-arguments,too-many-locals
     faults: Faults = NO_FAULTS,
     settings: Settings = UNRESTRICTED,
     intent_gate: bool = True,
+    mech: MechBackend | None = None,
     tool_descriptions: t.Mapping[str, str] = MappingProxyType({}),
     extra_tools: t.Sequence[ExtraTool] = (),
     abis: t.Mapping[str, list] = MappingProxyType({}),
@@ -537,7 +579,8 @@ def build(  # pylint: disable=too-many-arguments,too-many-locals
     `chains` is the chain table (T1), `account` or `impersonate` the sender
     (T2), `sink` what every record reaches (T3), `faults` what is armed (T4),
     `settings` the guardrail state (T5), `intent_gate` whether the gate holds
-    a call to its intent (T6), `tool_descriptions` and `extra_tools` the
+    a call to its intent (T6), `mech` the scripted marketplace (T7),
+    `tool_descriptions` and `extra_tools` the
     published listing (T8), `abis`, `signatures` and `abi_notes` the read
     tables (T8, T9), and `on_send`, `before_send` and `on_tools_list` the
     hooks a caller checks the run against (T10, T14).
@@ -551,6 +594,7 @@ def build(  # pylint: disable=too-many-arguments,too-many-locals
             faults=faults,
             settings=settings,
             intent_gate=intent_gate,
+            mech=mech,
             tool_descriptions=tool_descriptions,
             extra_tools=tuple(extra_tools),
             abis=abis,

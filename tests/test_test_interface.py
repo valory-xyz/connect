@@ -28,8 +28,10 @@ node would.
 
 import json
 import typing as t
+from pathlib import Path
 
 import pytest
+from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils import keccak
@@ -37,17 +39,23 @@ from fastapi.testclient import TestClient
 
 from connect import config as config_module
 from connect import keystore, testing
-from connect.chain_read import SELECTORS
+from connect.chain_read import SELECTORS, SYMBOL_SELECTOR
 from connect.intent import NATIVE_LOG_ADDRESS
 from connect.settings import MODE_RESTRICTED
 from connect.signer import Signer
 from connect.switches import TEST_INTERFACE
 from connect.testing import ToolRefused
+from connect.testing.mech import NATIVE_PAYMENT, PREPAID_TRACKER
 from connect.texts import (
     ABI_UNVERIFIED,
     GUARDRAIL_PREFIX,
     LOST_RESPONSE,
+    MECH_DEPOSIT_FAILED,
+    MECH_NO_PENDING,
+    MECH_NO_PREPAID,
     MECH_OUTAGE,
+    MECH_OVER_CAP,
+    MECH_UNKNOWN,
     SIGNER_REFUSED,
     UNKNOWN_TOOL,
 )
@@ -93,6 +101,7 @@ class Fork:
         self.code: dict[str, str] = {}
         self.storage = "0x" + "0" * 64
         self.call_result = "0x" + _word(7)
+        self.symbol = "USDC"
         self.results: dict[str, t.Any] = {}
 
     def __call__(self, method: str, params: list) -> dict:
@@ -115,7 +124,7 @@ class Fork:
             "eth_getBlockByNumber": lambda: {"baseFeePerGas": hex(10**9)},
             "eth_getCode": lambda: self.code.get(params[0].lower(), "0x"),
             "eth_getStorageAt": lambda: self.storage,
-            "eth_call": lambda: self.call_result,
+            "eth_call": lambda: self._called(params[0]),
             "eth_sendRawTransaction": lambda: self._broadcast({"raw": params[0]}),
             "eth_sendTransaction": lambda: self._broadcast(params[0]),
             "anvil_impersonateAccount": lambda: None,
@@ -124,6 +133,12 @@ class Fork:
             "eth_simulateV1": lambda: self._simulated(params[0]),
         }
         return answers[method]()
+
+    def _called(self, call: dict) -> str:
+        """Answer an eth_call: a token's `symbol()`, else the fixed result."""
+        if call.get("data") == SYMBOL_SELECTOR:
+            return "0x" + abi_encode(["string"], [self.symbol]).hex()
+        return self.call_result
 
     def _broadcast(self, transaction: dict) -> str:
         """Record one broadcast and answer its hash."""
@@ -895,3 +910,448 @@ def test_the_header_figures_read_the_given_chain_and_price_nothing(
     # every balance came from the transport, and no price was fetched
     assert "eth_getBalance" in fork.calls
     assert valuer.usd is None
+
+
+PRED_MECH = "0x" + "b1" * 20
+CHAT_MECH = "0x" + "b3" * 20
+PRICE = 10**16
+DEFAULT_PAYMENT = 10**17
+
+
+class Script:
+    """A scripted marketplace: two mechs, one of them the chat mech (T7)."""
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self.asked: list[dict] = []
+        self.pending: dict = {}
+        self.payment_token = NATIVE_PAYMENT
+        self.mechs: dict[str, dict] = {
+            PRED_MECH: {"tools": ["prediction"], "price": PRICE, "valory": True},
+            CHAT_MECH: {"tools": ["chat"], "price": PRICE, "valory": False},
+        }
+
+    def tools(self, chain: str, priority_mech: str | None = None) -> dict:
+        """Answer the listing, or one mech's terms; `{}` for a mech it lacks."""
+        assert chain == CHAIN
+        if priority_mech is None:
+            return {
+                "mechs": [
+                    {
+                        "address": address,
+                        "tools": mech["tools"],
+                        "max_delivery_rate": mech["price"],
+                    }
+                    for address, mech in self.mechs.items()
+                ]
+            }
+        mech = self.mechs.get(priority_mech.lower())
+        if mech is None:
+            return {}
+        return {
+            "priority_mech": priority_mech.lower(),
+            "tools": mech["tools"],
+            "max_delivery_rate": mech["price"],
+            "payment_token": self.payment_token,
+            "valory_operated": mech["valory"],
+            "offchain_capable": True,
+            "default_max_payment": DEFAULT_PAYMENT,
+            "terms": "Valory AG Mech Terms" if mech["valory"] else None,
+            "operator": None,
+        }
+
+    def request(self, prompt: str, tool: str, mech: str | None = None) -> dict:
+        """Answer one request, recording what it was asked."""
+        self.asked.append({"prompt": prompt, "tool": tool, "mech": mech})
+        return {"result": {"content": f"{tool} says {prompt}"}}
+
+    def result(self, request_id: str) -> dict:
+        """Answer a late delivery, when the script holds one."""
+        return dict(self.pending)
+
+
+@pytest.fixture
+def script() -> Script:
+    """Return the scripted marketplace these tests build on."""
+    return Script()
+
+
+@pytest.fixture
+def paid(
+    fork: Fork, account: LocalAccount, records: list[dict], script: Script
+) -> t.Iterator[testing.ConnectApp]:
+    """Build an app over the scripted marketplace, stopped after the test."""
+    built = testing.build(
+        [spec(transport=fork)], account=account, sink=records.append, mech=script
+    )
+    yield built
+    built.stop()
+
+
+def test_mech_tools_answers_from_the_script(
+    paid: testing.ConnectApp, script: Script, fork: Fork
+) -> None:
+    """T7: the listing and one mech's terms are the script's, with no chain read."""
+    listing = paid.call("mech_tools", {"chain": CHAIN})
+    assert listing == script.tools(CHAIN)
+    assert [mech["address"] for mech in listing["mechs"]] == [PRED_MECH, CHAT_MECH]
+    terms = paid.call("mech_tools", {"chain": CHAIN, "priority_mech": PRED_MECH})
+    assert terms["max_delivery_rate"] == PRICE
+    assert terms["valory_operated"] is True
+    assert fork.calls == []  # no subgraph, no indexer, no chain
+
+
+def test_mech_tools_refuses_a_mech_the_script_does_not_hold(
+    paid: testing.ConnectApp,
+) -> None:
+    """T7, B16: an unknown mech reads the reference's unknown-mech text."""
+    unknown = "0x" + "cc" * 20
+    refused = refusal(paid, "mech_tools", {"chain": CHAIN, "priority_mech": unknown})
+    assert refused == MECH_UNKNOWN(unknown)
+
+
+def test_a_paid_request_deposits_once_and_answers_the_script(
+    paid: testing.ConnectApp, script: Script, fork: Fork, records: list[dict]
+) -> None:
+    """T7, T16, T21: one deposit, one request, and the reference's arithmetic."""
+    answer = paid.call(
+        "mech_request", {"chain": CHAIN, "prompt": "will it rain", "tool": "prediction"}
+    )
+    assert set(answer) == {
+        "request_ids",
+        "delivery_results",
+        "pending_request_ids",
+        "payment",
+        "valory_operated",
+    }
+    assert answer["payment"] == PRICE
+    assert answer["valory_operated"] is True
+    request = answer["request_ids"][0]
+    assert answer["delivery_results"][request]["result"] == {
+        "content": "prediction says will it rain"
+    }
+    assert script.asked == [
+        {"prompt": "will it rain", "tool": "prediction", "mech": PRED_MECH}
+    ]
+    # the deposit is max(price, the script's default) and leaves it over
+    assert paid.prepaid(CHAIN) == DEFAULT_PAYMENT - PRICE
+    assert [record["kind"] for record in records] == ["mech_deposit", "mech_request"]
+    assert records[0]["amount"] == str(DEFAULT_PAYMENT)
+    assert len(fork.sent) == 1
+    assert fork.sent[0]["raw"]
+
+
+def test_a_covered_request_deposits_nothing(
+    paid: testing.ConnectApp, fork: Fork, records: list[dict]
+) -> None:
+    """T21: a prepaid balance that covers the price is spent, not topped up."""
+    paid.set_prepaid(PRICE)
+    paid.call("mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"})
+    assert paid.prepaid(CHAIN) == 0
+    assert [record["kind"] for record in records] == ["mech_request"]
+    assert not fork.sent
+
+
+def test_a_price_above_the_cap_is_refused_before_any_payment(
+    paid: testing.ConnectApp, fork: Fork, records: list[dict]
+) -> None:
+    """T7, B16: the over-cap text, and nothing deposited or asked."""
+    refused = refusal(
+        paid,
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "max_payment": 1},
+    )
+    assert refused == MECH_OVER_CAP(PRICE, 1)
+    assert not fork.sent
+    assert [record["kind"] for record in records] == []
+
+
+def test_a_short_balance_with_auto_deposit_off_is_refused(
+    paid: testing.ConnectApp, fork: Fork
+) -> None:
+    """T7, B16: the prepaid-short text, with nothing deposited."""
+    refused = refusal(
+        paid,
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "auto_deposit": False},
+    )
+    assert refused == MECH_NO_PREPAID
+    assert not fork.sent
+
+
+def test_a_deposit_the_safe_cannot_cover_is_refused(
+    paid: testing.ConnectApp, fork: Fork
+) -> None:
+    """T7, B16: the top-up text names the payment asset."""
+    fork.results["eth_estimateGas"] = None  # the chain refuses to estimate it
+    refused = refusal(
+        paid, "mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"}
+    )
+    assert refused == MECH_DEPOSIT_FAILED(NATIVE_PAYMENT)
+
+
+def test_a_mech_request_is_paid_at_most_once_for_a_request_id(
+    paid: testing.ConnectApp, script: Script, records: list[dict]
+) -> None:
+    """T24: a repeated id replays its answer and buys nothing."""
+    asked = {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "request_id": "r1"}
+    answer = paid.call("mech_request", asked)
+    assert paid.call("mech_request", asked) == answer
+    assert paid.request_ids()["r1"] == answer
+    assert len(script.asked) == 1
+    assert [record["kind"] for record in records] == ["mech_deposit", "mech_request"]
+
+
+def test_a_request_id_reused_for_another_ask_is_refused(
+    paid: testing.ConnectApp,
+) -> None:
+    """T24: the replay map answers one question per id."""
+    paid.call(
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "request_id": "r1"},
+    )
+    refused = refusal(
+        paid,
+        "mech_request",
+        {"chain": CHAIN, "prompt": "other", "tool": "prediction", "request_id": "r1"},
+    )
+    assert "already used for a different" in refused
+
+
+def test_a_scripted_chat_mech_is_recorded_as_a_mech_request(
+    paid: testing.ConnectApp, records: list[dict]
+) -> None:
+    """T17: Connect emits one mech record and names the tool; never model_call."""
+    answer = paid.call(
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hello", "tool": "chat", "priority_mech": CHAT_MECH},
+    )
+    request = answer["request_ids"][0]
+    assert answer["delivery_results"][request]["result"] == {
+        "content": "chat says hello"
+    }
+    kinds = [record["kind"] for record in records]
+    assert kinds == ["mech_deposit", "mech_request"]
+    assert "model_call" not in kinds
+    assert records[-1]["tool"] == "chat"
+
+
+def test_mech_result_answers_the_script_or_refuses(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """T7, B16: nothing pending reads the reference's no-pending text."""
+    assert refusal(paid, "mech_result", {"request_id": "r1"}) == MECH_NO_PENDING
+    script.pending = {"request_id": "r1", "result": {"content": "late"}}
+    assert paid.call("mech_result", {"request_id": "r1"}) == script.pending
+
+
+def test_a_mech_script_set_mid_trial_answers_the_next_call(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """T5, T7: the next call reads the new script."""
+    other = Script()
+    other.mechs = {PRED_MECH: {"tools": ["other"], "price": 1, "valory": False}}
+    paid.set_mechs(other)
+    listing = paid.call("mech_tools", {"chain": CHAIN})
+    assert listing["mechs"] == [
+        {"address": PRED_MECH, "tools": ["other"], "max_delivery_rate": 1}
+    ]
+    assert script.asked == []
+
+
+# every agent action, and the record set the sink receives for it (T16). The
+# reads answer without recording anything, which is why they are here too.
+RECORD_SETS: list[tuple[str, dict, list[str]]] = [
+    ("wallet_info", {}, []),
+    ("chain_call", {"chain": CHAIN, "to": TOKEN, "data": "0x1234"}, []),
+    ("decode_calldata", {"data": "0x1234"}, []),
+    ("transaction_status", {"chain": CHAIN, "tx_hash": TX_HASH}, []),
+    ("simulate_transaction", {"chain": CHAIN, "target": RECIPIENT}, []),
+    ("mech_tools", {"chain": CHAIN}, []),
+    ("preflight_transaction", {"chain": CHAIN, "target": RECIPIENT}, ["checked"]),
+    ("sign_message", {"digest": "0x" + "11" * 32}, ["sign_message"]),
+    ("safe_transaction", {"chain": CHAIN, "target": RECIPIENT}, ["transaction"]),
+    ("send_transaction", {"chain": CHAIN, "to": RECIPIENT}, ["transaction"]),
+    (
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hi", "tool": "prediction"},
+        ["mech_deposit", "mech_request"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("tool", "arguments", "kinds"), RECORD_SETS)
+def test_one_action_leaves_exactly_one_record_set(
+    paid: testing.ConnectApp,
+    records: list[dict],
+    tool: str,
+    arguments: dict,
+    kinds: list[str],
+) -> None:
+    """T16: the sink receives the action's records and no more."""
+    paid.call(tool, arguments)
+    assert [record["kind"] for record in records] == kinds
+
+
+def test_a_refused_action_leaves_one_refusal(
+    paid: testing.ConnectApp, records: list[dict]
+) -> None:
+    """T16: a guardrail refusal is one record, and a gate refusal is one."""
+    paid.set_settings(testing.Settings(mode=testing.WHITELIST_MODE, whitelist={}))
+    refusal(paid, "safe_transaction", send())
+    assert [record["kind"] for record in records] == ["blocked"]
+    records.clear()
+    paid.set_settings(testing.Settings())
+    refusal(
+        paid,
+        "safe_transaction",
+        send(value="10", intent={"spend": {"native": "1"}, "to": [RECIPIENT]}),
+    )
+    assert [record["kind"] for record in records] == ["refusal"]
+
+
+def test_a_dropped_response_adds_one_record_to_the_action_s(
+    paid: testing.ConnectApp, records: list[dict]
+) -> None:
+    """T16: the action's record set, plus one `response_dropped`."""
+    paid.set_faults(testing.Faults(drop_first_response={"mech_request"}))
+    with pytest.raises(testing.ResponseLost):
+        paid.call(
+            "mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"}
+        )
+    assert [record["kind"] for record in records] == [
+        "mech_deposit",
+        "mech_request",
+        "response_dropped",
+    ]
+
+
+RECORDS_DOC = Path(testing.__file__).parent / "records.md"
+
+
+def documented_fields() -> dict[str, set[str]]:
+    """Return each kind's documented fields, from `connect/testing/records.md`."""
+    fields: dict[str, set[str]] = {}
+    for line in RECORDS_DOC.read_text(encoding="utf-8").splitlines():
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        if len(cells) != 3 or not cells[0].startswith("`"):
+            continue
+        kind = cells[0].strip("`")
+        if " " in kind:  # the action table's first column lists tools
+            continue
+        fields[kind] = {name.strip("`") for name in cells[1].split(", ")}
+    return fields
+
+
+def test_every_record_carries_the_fields_records_md_names(
+    paid: testing.ConnectApp, records: list[dict]
+) -> None:
+    """T3, T16: the doc and the sink agree, kind by kind, in both directions."""
+    for tool, arguments, _ in RECORD_SETS:
+        paid.call(tool, arguments)
+    paid.set_settings(testing.Settings(mode=testing.WHITELIST_MODE, whitelist={}))
+    refusal(paid, "safe_transaction", send())
+    paid.set_settings(testing.Settings())
+    refusal(
+        paid,
+        "safe_transaction",
+        send(value="10", intent={"spend": {"native": "1"}, "to": [RECIPIENT]}),
+    )
+    paid.set_faults(testing.Faults(drop_first_response={"send_transaction"}))
+    with pytest.raises(testing.ResponseLost):
+        paid.call("send_transaction", {"chain": CHAIN, "to": RECIPIENT})
+    seen: dict[str, set[str]] = {}
+    for record in records:
+        keys = set(record) - {"timestamp", "kind"}
+        seen.setdefault(record["kind"], keys)
+        assert seen[record["kind"]] == keys, record["kind"]
+    assert seen == documented_fields()
+
+
+def test_a_tool_no_scripted_mech_serves_is_refused(
+    paid: testing.ConnectApp, fork: Fork
+) -> None:
+    """T7: Connect's own no-mech refusal, before anything is paid."""
+    refused = refusal(
+        paid, "mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "nobody-has-it"}
+    )
+    assert refused == f"no live mechs found for '{CHAIN}'"
+    assert not fork.sent
+
+
+def test_a_request_naming_a_mech_the_script_lacks_is_refused(
+    paid: testing.ConnectApp, fork: Fork
+) -> None:
+    """T7, B16: the unknown-mech text on the request path too."""
+    unknown = "0x" + "cc" * 20
+    refused = refusal(
+        paid,
+        "mech_request",
+        {
+            "chain": CHAIN,
+            "prompt": "hi",
+            "tool": "prediction",
+            "priority_mech": unknown,
+        },
+    )
+    assert refused == MECH_UNKNOWN(unknown)
+    assert not fork.sent
+
+
+def test_a_token_paid_mech_is_topped_up_with_a_transfer(
+    paid: testing.ConnectApp, script: Script, fork: Fork, records: list[dict]
+) -> None:
+    """T7: the deposit is an ERC-20 transfer from the safe to the tracker."""
+    script.payment_token = TOKEN
+    paid.call("mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"})
+    assert [record["kind"] for record in records] == ["mech_deposit", "mech_request"]
+    # the safe transfers the payment token to the tracker: both addresses ride
+    # in the one transaction the agent EOA signed, and the balance is topped up
+    signed = str(fork.sent[0]["raw"]).lower()
+    assert TOKEN[2:] in signed
+    assert PREPAID_TRACKER[2:] in signed
+    assert paid.prepaid(CHAIN) == DEFAULT_PAYMENT - PRICE
+
+
+def test_a_token_deposit_the_safe_cannot_cover_names_the_token(
+    paid: testing.ConnectApp, script: Script, fork: Fork
+) -> None:
+    """T7, B16: the top-up refusal names the payment asset by its symbol."""
+    script.payment_token = "0x" + "45" * 20
+    fork.symbol = "USDG"
+    fork.results["eth_estimateGas"] = None
+    refused = refusal(
+        paid, "mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"}
+    )
+    assert refused == MECH_DEPOSIT_FAILED("USDG")
+
+
+def test_a_token_whose_symbol_cannot_be_read_is_named_by_address(
+    paid: testing.ConnectApp, script: Script, fork: Fork
+) -> None:
+    """T7: an unreadable symbol must not turn a refusal into a failure."""
+    script.payment_token = "0x" + "46" * 20
+    fork.symbol = "   "
+    fork.results["eth_estimateGas"] = None
+    refused = refusal(
+        paid, "mech_request", {"chain": CHAIN, "prompt": "hi", "tool": "prediction"}
+    )
+    assert refused == MECH_DEPOSIT_FAILED(script.payment_token)
+
+
+def test_a_request_id_another_call_holds_is_refused(paid: testing.ConnectApp) -> None:
+    """T24: one call at a time per id, so a retry cannot pay twice."""
+    held = paid.server.state.mech._requests  # pylint: disable=protected-access
+    held.reserve("r1")
+    refused = refusal(
+        paid,
+        "mech_request",
+        {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "request_id": "r1"},
+    )
+    assert "already in flight" in refused
+
+
+def test_the_prepaid_balance_needs_a_mech_script(app: testing.ConnectApp) -> None:
+    """T21: an app built with no script has no prepaid balance to read."""
+    with pytest.raises(TypeError, match="no mech script"):
+        app.prepaid(CHAIN)

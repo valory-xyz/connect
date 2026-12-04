@@ -122,6 +122,11 @@ DEFAULT_MECH_PAGE_SIZE = 20
 MAX_MECH_PAGE_SIZE = 100
 
 
+def no_live_mechs(chain: str) -> str:
+    """Return the refusal for a chain whose marketplace lists no mech."""
+    return f"no live mechs found for '{chain}'"
+
+
 class MechService:  # pylint: disable=too-many-instance-attributes
     """Per-chain mech-client marketplace services over the guarded signer."""
 
@@ -983,6 +988,6 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         if priority_mech is None:
             listing = self._list_mechs(chain, limit=1, offset=0)
             if not listing["mechs"]:
-                raise MechError(f"no live mechs found for '{chain}'")
+                raise MechError(no_live_mechs(chain))
             priority_mech = str(listing["mechs"][0]["address"])
         return price_mech(service, chain, priority_mech)
