@@ -171,7 +171,7 @@ def checked_exec(chain: str, to: str, data: str) -> SafeExec:
 def floor(
     chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool
 ) -> SafeExec | None:
-    """Enforce the floor; `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py)."""
+    """Enforce the floor; `extra_rules`: the signer's `guardrail_extra_rules`."""
     chain = chain.lower()
     exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
     if extra_rules and not server_built:
@@ -364,7 +364,8 @@ class Guard:
         `consume=False` answers without spending a single-use allowance, so
         asking whether a call would pass cannot break the call that follows.
         `server_built` marks a transaction the server composed itself (the
-        signer's SERVER_BUILT), the only kind that may call the marketplace.
+        signer's SERVER_BUILT), the only kind that may call the marketplace
+        while `extra_rules` is on.
         `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py).
         """
         chain = chain.lower()
