@@ -33,6 +33,7 @@ from tests.conftest import (
     approval_log,
     canary_result,
     log_topic,
+    position_out_log,
     transfer_log,
 )
 
@@ -493,7 +494,7 @@ IMPLIED = intent.implied_intent(0, EOA, positions_locked=False)
     [
         (_diff(native="-1"), "overspend"),
         (_diff(tokens={TOKEN: {"symbol": "T", "delta": "-1"}}), "overspend"),
-        (_diff(positions=[{"token": TOKEN, "id": "1", "delta": "-1"}]), "overspend"),
+        (_diff(positions=[{"token": TOKEN, "id": "0x1", "delta": "-1"}]), "overspend"),
         (
             _diff(approvals=[{"token": TOKEN, "spender": SPENDER, "amount": "1"}]),
             "undeclared-approval",
@@ -518,13 +519,13 @@ def test_the_implied_intent_allows_the_call_s_own_value_and_target() -> None:
     diff = _diff(native="-5", recipients=[{"address": EOA, "contract": False}])
     assert intent.check_intent(diff, implied) == []
     assert implied["positions_locked"] is True
-    moved = _diff(positions=[{"token": TOKEN, "id": "7", "delta": "-1"}])
+    moved = _diff(positions=[{"token": TOKEN, "id": "0x7", "delta": "-1"}])
     # one report per position: a capped token's lock names it, not overspend
     assert rules(intent.check_intent(moved, implied)) == ["token-cap-positions"]
     (problem,) = intent.check_intent(moved, IMPLIED)
     assert problem == {
         "rule": "overspend",
-        "detail": f"{TOKEN} #7: spends 1, intent allows 0",
+        "detail": f"{TOKEN} #0x7: spends 1, intent allows 0",
     }
 
 
@@ -1123,18 +1124,7 @@ def test_each_problem_reads_as_the_reference_words_it(
 
 def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
     """The reference writes position 31 as "0x1f"; 0x2 still sorts before 0x10."""
-
-    def moved_in(token_id: int) -> dict:
-        return {
-            "address": TOKEN,
-            "topics": [
-                intent.TRANSFER_SINGLE,
-                log_topic(EOA),
-                log_topic(EOA),
-                log_topic(SAFE),
-            ],
-            "data": "0x" + abi_word(token_id) + abi_word(1),
-        }
-
-    diff = simulate([moved_in(31), moved_in(16), moved_in(2)])
+    diff = simulate(
+        [position_out_log(EOA, TOKEN, SAFE, token_id=n) for n in (31, 16, 2)]
+    )
     assert [p["id"] for p in diff["positions"]] == ["0x2", "0x10", "0x1f"]

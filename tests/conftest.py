@@ -521,8 +521,10 @@ def transfer_log(
     }
 
 
-def position_out_log(holder: str, contract: str, to: str, amount: int = 1) -> dict:
-    """Return an ERC-1155 TransferSingle moving `amount` of id 7 from `holder` to `to`."""
+def position_out_log(
+    holder: str, contract: str, to: str, amount: int = 1, token_id: int = 7
+) -> dict:
+    """Return an ERC-1155 TransferSingle moving `amount` of `token_id` from `holder` to `to`."""
     return {
         "address": contract,
         "topics": [
@@ -531,7 +533,7 @@ def position_out_log(holder: str, contract: str, to: str, amount: int = 1) -> di
             log_topic(holder),
             log_topic(to),
         ],
-        "data": "0x" + abi_word(7) + abi_word(amount),
+        "data": "0x" + abi_word(token_id) + abi_word(amount),
     }
 
 
