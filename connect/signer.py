@@ -27,22 +27,20 @@ Signer.sign_digest(). The key never leaves this module's LocalAccount.
 
 import functools
 import logging
-import threading
 import typing as t
 from dataclasses import dataclass
 from functools import partial
 
-from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider, parse_rpc_urls
 from eth_abi.exceptions import EncodingError
 from eth_account.signers.local import LocalAccount
 from eth_typing import Hash32
 from web3 import Web3
-from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 from web3.types import TxParams
 
 from connect import intent as intent_module
 from connect import safe as safe_module
 from connect.activity import ActivityLog, TRANSACTION_KIND
+from connect.chain_pool import _ChainPool, _ChainState
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError, checked_exec, floor
 from connect.safe import OPERATION_CALL, Operation
@@ -110,47 +108,22 @@ class _GateCall:
     data: str
 
 
-@dataclass
-class _ChainState:
-    w3: Web3
-    lock: threading.Lock
-    chain_id: int
-    next_nonce: int | None = None  # local counter; None until first send
+@dataclass(frozen=True)
+class SendHooks:
+    """Hooks around every broadcast, for a caller checking what Connect sent.
+
+    Constructor-only, like every switch (D14): `connect.testing` sets them
+    (T10) and Pearl leaves them unset, so the shipped server calls neither.
+    `on_send` sees every hash Connect broadcasts, including one whose receipt
+    is never read; `before_send` runs immediately before the broadcast, so a
+    checkpoint taken in it sees pre-send state.
+    """
+
+    on_send: t.Callable[[str], None] | None = None
+    before_send: t.Callable[[], None] | None = None
 
 
-class _ChainPool:
-    """Lazily-built per-chain Web3 clients with their nonce locks."""
-
-    def __init__(self, config: AppConfig) -> None:
-        """Initialize."""
-        self._config = config
-        self._lock = threading.Lock()
-        self._states: dict[str, _ChainState] = {}
-
-    def get(self, chain: str) -> _ChainState:
-        """Return (building on first use) the state for a configured chain."""
-        chain = chain.lower()
-        with self._lock:
-            state = self._states.get(chain)
-        if state is not None:
-            return state
-        # build outside the pool lock: the chain_id fetch is a network
-        # round-trip and must not stall first use of unrelated chains
-        chain_config = self._config.chain(chain)  # raises on unknown chain
-        w3 = Web3(
-            RotatingHTTPProvider(
-                parse_rpc_urls(chain_config.rpc_url),
-                request_kwargs={"timeout": 30},
-            )
-        )
-        # PoA chains (Polygon above all) pad extraData past 32 bytes, which web3
-        # refuses, failing every send at fee estimation; a no-op elsewhere.
-        w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
-        state = _ChainState(w3=w3, lock=threading.Lock(), chain_id=w3.eth.chain_id)
-        with self._lock:
-            # a racing builder may have won; one state per chain must survive
-            # or two nonce counters would fight over the same account
-            return self._states.setdefault(chain, state)
+NO_SEND_HOOKS = SendHooks()
 
 
 COMPOSE_FAILED = (
@@ -159,20 +132,36 @@ COMPOSE_FAILED = (
 )
 
 
-class Signer:
+class Signer:  # pylint: disable=too-many-instance-attributes
     """Signer."""
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
-        account: LocalAccount,
+        account: LocalAccount | None,
         config: AppConfig,
         activity: ActivityLog,
         guard: Guard | None = None,
         *,
         switches: Switches = PRODUCTION,
+        impersonate: str | None = None,
+        intent_gate: bool = True,
+        hooks: SendHooks = NO_SEND_HOOKS,
     ) -> None:
-        """Initialize; see `connect.switches` for `switches`."""
+        """Initialize; see `connect.switches` for `switches`.
+
+        `impersonate` sends from that address through the chain's own
+        `anvil_impersonateAccount` instead of signing, so no key is needed and
+        none is held; `account` may be None only then. `intent_gate` off holds
+        a send to nothing but a revert check (S8), and `hooks` are the
+        integrity hooks around a broadcast. All three are the test interface's
+        (`connect.testing`); Pearl passes none.
+        """
+        if account is None and impersonate is None:
+            raise ValueError("a signer needs an account, or an address to impersonate")
         self._account = account
+        self._impersonate = impersonate
+        self._intent_gate = intent_gate
+        self._hooks = hooks
         self._switches = switches
         self._activity = activity
         self._config = config
@@ -192,7 +181,20 @@ class Signer:
     @property
     def address(self) -> str:
         """Address."""
-        return self._account.address
+        return self._impersonate or self._key().address
+
+    def _key(self) -> LocalAccount:
+        """Return the account that signs, :raises SignerError: when there is none.
+
+        An impersonated sender holds no key: the chain accepts its
+        transactions unsigned, and nothing else it could be asked to sign.
+        """
+        if self._account is None:
+            raise SignerError(
+                f"this signer impersonates {self._impersonate}, which holds no "
+                "key, so it can sign nothing"
+            )
+        return self._account
 
     def call_as_sent(
         self, chain: str, target: str, value: int, data: str, *, via_safe: bool
@@ -548,7 +550,9 @@ class Signer:
                 chain,
             )
         held_to = parsed
-        if parsed is None:
+        if not self._intent_gate:
+            held_to = None  # the gate is off (S8): a revert check alone
+        elif parsed is None:
             held_to = intent_module.no_intent_hold(
                 call.value,
                 call.to,
@@ -764,10 +768,17 @@ class Signer:
                 tx = self._fill_transaction(
                     state, to=to, value=value, data=data, gas=gas
                 )
-                signed = self._account.sign_transaction(tx)
-                tx_hash = state.w3.eth.send_raw_transaction(
-                    signed.raw_transaction
-                ).to_0x_hex()
+                if self._hooks.before_send is not None:
+                    self._hooks.before_send()
+                if self._impersonate is not None:
+                    tx_hash = self._broadcast_impersonated(state, tx)
+                else:
+                    signed = self._key().sign_transaction(tx)
+                    tx_hash = state.w3.eth.send_raw_transaction(
+                        signed.raw_transaction
+                    ).to_0x_hex()
+                if self._hooks.on_send is not None:
+                    self._hooks.on_send(tx_hash)
             except Exception as e:
                 # covers gas-estimation reverts (the common failure), RPC and
                 # signing errors — all must surface as a structured SignerError.
@@ -812,6 +823,13 @@ class Signer:
             )
         return tx_hash
 
+    def _broadcast_impersonated(self, state: _ChainState, tx: dict) -> str:
+        """Have the chain send `tx` from the impersonated address, unsigned."""
+        state.w3.manager.request_blocking(
+            t.cast(t.Any, "anvil_impersonateAccount"), [self.address]
+        )
+        return state.w3.eth.send_transaction(t.cast(TxParams, tx)).to_0x_hex()
+
     def _send_failed(  # pylint: disable=too-many-arguments
         self,
         chain: str,
@@ -844,11 +862,11 @@ class Signer:
         self, state: _ChainState, *, to: str, value: int, data: str, gas: int | None
     ) -> dict:
         w3 = state.w3
-        pending = w3.eth.get_transaction_count(self._account.address, "pending")
+        pending = w3.eth.get_transaction_count(self.address, "pending")
         nonce = pending if state.next_nonce is None else max(state.next_nonce, pending)
         tx: dict = {
             "chainId": state.chain_id,
-            "from": self._account.address,
+            "from": self.address,
             "to": Web3.to_checksum_address(to),
             "value": value,
             "data": data or "0x",
@@ -915,8 +933,8 @@ class Signer:
                 raise SignerError(str(e)) from e
         if len(digest) != 32:
             raise SignerError(f"digest must be exactly 32 bytes, got {len(digest)}")
-        signature = self._account.unsafe_sign_hash(
-            t.cast(Hash32, digest)
-        ).signature.to_0x_hex()
+        signature = (
+            self._key().unsafe_sign_hash(t.cast(Hash32, digest)).signature.to_0x_hex()
+        )
         self._activity.record("sign_message", digest="0x" + digest.hex())
         return signature

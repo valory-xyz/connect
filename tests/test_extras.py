@@ -44,9 +44,8 @@ from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
 from connect import activity as activity_module
-from connect import ocb
+from connect import chain_pool, ocb
 from connect import settings as settings_module
-from connect import signer as signer_module
 from connect import texts, wallet
 from connect import workspace
 from connect import workspace as workspace_module
@@ -416,6 +415,26 @@ class TestMain:
         """The PyInstaller build leaves connect.testing out of Pearl's binary."""
         spec = Path(__file__).parent.parent / "packaging" / "pyinstaller.spec"
         assert 'excludes=["connect.testing"]' in spec.read_text(encoding="utf-8")
+
+    def test_the_server_imports_nothing_from_the_test_interface(self) -> None:
+        """Excluding it is enough: no module the binary ships reaches for it.
+
+        The exclude only drops a module PyInstaller would otherwise follow an
+        import to, so an import of `connect.testing` from the server would
+        break the binary rather than slim it.
+        """
+        served = Path(__file__).parent.parent / "connect"
+        importers = []
+        for path in served.rglob("*.py"):
+            if "testing" in path.parts:
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if any(
+                line.startswith(("import ", "from ")) and "connect.testing" in line
+                for line in lines
+            ):
+                importers.append(path.relative_to(served.parent).as_posix())
+        assert importers == []
 
     @pytest.mark.usefixtures("tty_stdin")
     def test_main_password_tty_happy_path(
@@ -1669,7 +1688,7 @@ class TestSignerExtras:
                 """Return the fake w3."""
                 return fake_w3
 
-        monkeypatch.setattr(signer_module, "Web3", FakeWeb3Factory)
+        monkeypatch.setattr(chain_pool, "Web3", FakeWeb3Factory)
         assert test_signer.w3("otherchain") is fake_w3
         assert test_signer.w3("otherchain") is fake_w3  # cached
 
@@ -1713,7 +1732,7 @@ class TestSignerExtras:
             return fake_w3
 
         monkeypatch.setattr(rpc_rotation, "enrich_rpc_urls", fake_enrich)
-        monkeypatch.setattr(signer_module, "Web3", fake_web3)
+        monkeypatch.setattr(chain_pool, "Web3", fake_web3)
         test_signer.w3("enriched")
 
         assert seen_chain_ids == [None]
@@ -1721,6 +1740,27 @@ class TestSignerExtras:
         assert isinstance(provider, RotatingHTTPProvider)
         assert provider.rpc_count == 1
         assert provider.current_rpc_url == "https://rpc.example.test"
+
+    def test_a_given_transport_answers_a_batch_call_by_call(self) -> None:
+        """A chain given a transport is reached through it for a batch too."""
+        asked: list[str] = []
+
+        def transport(method: str, params: list) -> dict:
+            """Record the method and answer it."""
+            asked.append(method)
+            return {"result": params[0]}
+
+        provider = chain_pool._GivenTransport(  # pylint: disable=protected-access
+            transport
+        )
+        answers = provider.make_batch_request(
+            [
+                (t.cast(t.Any, "eth_getBalance"), ["0x1"]),
+                (t.cast(t.Any, "eth_call"), ["0x2"]),
+            ]
+        )
+        assert asked == ["eth_getBalance", "eth_call"]
+        assert [answer["result"] for answer in answers] == ["0x1", "0x2"]
 
     def test_broadcast_failure(
         self,

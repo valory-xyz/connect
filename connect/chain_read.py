@@ -26,6 +26,8 @@ It follows the EIP-1967 implementation slot and makes no block-explorer call.
 """
 
 import typing as t
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from eth_abi import decode as abi_decode
 from eth_abi.exceptions import DecodingError
@@ -221,6 +223,27 @@ for _signature in dict.fromkeys(COMMON_SIGNATURES):
     SELECTORS.setdefault(selector_of(_signature), []).append(_signature)
 
 
+@dataclass(frozen=True)
+class Tables:
+    """Read tables a caller gives, consulted before the ones Connect ships.
+
+    Constructor-only, like every switch (D14): only `connect.testing` gives
+    one (T8, T9, T20), so Pearl answers from the shipped tables alone.
+    `abis` is address -> the JSON ABI to answer verbatim, `signatures` is
+    selector -> the signature it decodes as, and `notes` is address -> the
+    note the answer carries beside the ABI.
+    """
+
+    abis: t.Mapping[str, list] = field(default_factory=lambda: MappingProxyType({}))
+    signatures: t.Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    notes: t.Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+NO_TABLES = Tables()
+
+
 def _abi_entry(signature: str) -> dict:
     """Return a minimal JSON ABI entry for a function signature."""
     name, _, rest = signature.partition("(")
@@ -315,23 +338,31 @@ def _interfaces(w3: Web3, address: str, chain_id: int) -> list[str]:
     return signatures
 
 
-def get_abi(w3: Web3, address: str, chain: str) -> dict:
+def get_abi(w3: Web3, address: str, chain: str, tables: Tables = NO_TABLES) -> dict:
     """Return the ABI Connect ships for a contract, and for its EIP-1967 implementation."""
     checksummed = to_checksum_address(checked_address("address", address))
     address = str(checksummed).lower()
     chain_id = int(w3.eth.chain_id)
     known = known_contract(address, chain_id)
+    given = tables.abis.get(address)
     slot = int.from_bytes(
         bytes(w3.eth.get_storage_at(checksummed, IMPLEMENTATION_SLOT)), "big"
     )
-    if known is None and not slot:
+    if known is None and given is None and not slot:
         raise InputError(ABI_UNVERIFIED(address, chain))
     signatures = list(known.signatures) if known is not None else []
     report: dict = {
         "address": address,
-        "verified": known is not None,
-        "abi": [_abi_entry(s) for s in dict.fromkeys(signatures)],
+        "verified": known is not None or given is not None,
+        "abi": (
+            list(given)
+            if given is not None
+            else [_abi_entry(s) for s in dict.fromkeys(signatures)]
+        ),
     }
+    note = tables.notes.get(address)
+    if note is not None:
+        report["notes"] = note
     if slot:
         implementation = to_checksum_address("0x" + hex(slot)[2:].rjust(40, "0")[-40:])
         impl_signatures = _interfaces(w3, implementation, chain_id)
@@ -342,8 +373,8 @@ def get_abi(w3: Web3, address: str, chain: str) -> dict:
     return report
 
 
-def decode_calldata(data: str) -> dict:
-    """Decode calldata against the signatures Connect ships."""
+def decode_calldata(data: str, tables: Tables = NO_TABLES) -> dict:
+    """Decode calldata against the signatures Connect ships, and the caller's."""
     raw = calldata_hex(data)  # the signer reads 0X... as these same bytes
     selector = "0x" + raw[:8]
     if len(raw) < 8:
@@ -353,7 +384,8 @@ def decode_calldata(data: str) -> dict:
             "selector": selector,
             "error": f"calldata longer than {MAX_CALLDATA_BYTES} bytes",
         }
-    candidates = SELECTORS.get(selector)
+    signature = tables.signatures.get(selector)
+    candidates = [signature] if signature is not None else SELECTORS.get(selector)
     if not candidates:
         raise InputError(UNKNOWN_SELECTOR(selector))
     try:

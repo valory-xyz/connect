@@ -342,14 +342,18 @@ def wallet_overview(config: AppConfig, signer: Signer) -> dict:
             balances = {"error": BALANCE_READ_FAILED}
         reason = _not_actionable_because(safe, balances)
         entry: dict = {
-            "rpc": chain_config.rpc_url,
+            # the url the agent is given, which is the one Connect dials
+            # unless the caller published another (`connect.testing`, T13)
+            "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
             "safe": safe,
             "balances": balances,
             "actionable": reason is None,
         }
         if reason is not None:
             entry["not_actionable_because"] = reason
-        info = chain_info(chain)
+        # the caller's own table first, so a chain the shipped one does not
+        # hold is still reported in full (`connect.testing`, T1)
+        info = chain_config.info or chain_info(chain)
         if info is not None:
             # chain id, native symbol, and whether a mech marketplace (or the
             # facilitator) is there, so "none here" is known before a request

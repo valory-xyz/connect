@@ -34,6 +34,7 @@ from typing import Literal, TypedDict, cast
 
 from web3 import Web3
 
+from connect.chains import ChainInfo, Transport
 from connect.input_errors import InputError
 from connect.run_goal import check_target
 from connect.safe import ZERO_ADDRESS
@@ -122,10 +123,23 @@ class StakingConfig:
 
 @dataclass
 class ChainConfig:
-    """Per-chain settings; the chain's name is the AppConfig.chains key."""
+    """Per-chain settings; the chain's name is the AppConfig.chains key.
+
+    Pearl configures `rpc_url` and `safe_address` and nothing else: the rest
+    is the test interface's, given directly rather than read from the
+    environment (`connect.testing`, T1, T12, T13).
+    """
 
     rpc_url: str
     safe_address: str | None = None
+    # what this chain is, when the caller gives it rather than Connect's
+    # shipped table (`chains.SUPPORTED_CHAINS`): a fork's chain id and a name
+    # that table does not hold are both addressable this way
+    info: ChainInfo | None = None
+    # the url reported to the agent, when it is not the one Connect dials
+    published_rpc_url: str | None = None
+    # the caller's own transport; with one, Connect opens no connection here
+    transport: Transport | None = None
 
 
 @dataclass

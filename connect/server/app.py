@@ -60,7 +60,7 @@ from connect.server.auth import (
 )
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
-from connect.server.mcp_tools import build_mcp
+from connect.server.mcp_tools import NO_OVERRIDES, Overrides, build_mcp
 from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
@@ -282,8 +282,13 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     feed: Feed,
     valuer: WalletValuer,
     chat: ChatAgent,
+    overrides: Overrides = NO_OVERRIDES,
 ) -> FastAPI:
-    """Create app, at the signer's switch positions (`connect.switches`)."""
+    """Create app, at the signer's switch positions (`connect.switches`).
+
+    `overrides` is the test interface's tool surface (`Overrides`); Pearl
+    passes none, so the shipped server publishes and answers its own.
+    """
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
@@ -298,6 +303,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         settings_store=settings_store,
         grants=grants,
         cards=cards,
+        overrides=overrides,
     )
 
     @asynccontextmanager
@@ -346,6 +352,9 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
     limiter = AuthFailureLimiter()
     app.state.grants = grants
+    # the one MCP server this app serves: `/mcp` mounts it and an in-process
+    # caller runs it, so a listing is counted once however it was asked for
+    app.state.mcp = mcp
     app.state.signer = signer
     app.state.config = config
     app.state.activity = activity
@@ -358,6 +367,9 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.cards = cards
     app.state.valuer = valuer
     app.state.chat = chat
+    # read by the signing routes after an action, so a dropped answer reads
+    # the same on the HTTP surface as on the MCP one
+    app.state.after_action = overrides.after_call
     # stale from the start: the monotonic clock can begin near 0 after a boot
     app.state.funds_cache = {
         "at": float("-inf"),

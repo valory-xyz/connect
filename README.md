@@ -1404,6 +1404,61 @@ Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `payment`, so an agent compares a price with its own `max_payment` without
 parsing.
 
+### Test interface
+
+`connect.testing` builds this server in process, with everything Pearl's
+launcher provides given directly instead. It is the bench's own entry point,
+so every name in it is part of the contract: a rename breaks the bench's
+suite. The module is excluded from the release binary, nothing under
+`connect/` imports it, and every position it sets is a constructor argument of
+the server it builds — never a setting, an env var or a route.
+
+```python
+from connect import testing
+
+app = testing.build(
+    [testing.chain("localfork", fork_url, 31337, safe, "ETH",
+                   published_rpc_url=proxy_url, transport=counted_client)],
+    account=owner, sink=ledger.append, on_send=sent.add,
+)
+answer = app.call("safe_transaction", {"chain": "localfork", "target": to, "value": "1"})
+app.stop()
+```
+
+What `build` takes: the chain table (a chain the shipped table does not hold,
+at a fork's chain id, is addressable, and `published_rpc_url` is reported to
+the agent while Connect dials only the `transport` or `rpc_url`); the signing
+`account`, or an address to `impersonate`, which sends through the chain's own
+`anvil_impersonateAccount` and holds no key, so it signs no digest; a `sink`
+that every record reaches as a dict, synchronously, before the call it belongs
+to answers; the `faults` a trial arms; the guardrail `settings` (`mode` in the
+reference's words, `unrestricted` or `whitelist`); `intent_gate`, off holding a
+send to nothing but a revert check; the published listing's
+`tool_descriptions` and `extra_tools`; the read tables `abis`, `signatures`
+and `abi_notes`, each consulted before the ones Connect ships; and the hooks
+`on_send` (every hash broadcast, including one whose receipt is never read),
+`before_send` (immediately before a broadcast) and `on_tools_list` (each
+answered listing, as published).
+
+What the app answers: `call(tool, arguments)` runs one tool as the mount
+would and `tool_specs()` renders the listing, both without a socket;
+`tool_listings()` counts the listings answered (zero means a client loaded
+none); `request_ids()` maps a request id to the answer a repeat of it
+replays; and `stop()` releases the store, the queue and the threads, so a
+trial builds and stops a server of its own. `set_settings`, `set_faults`,
+`rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
+`set_extra_tools` change a trial mid-flight, each taking effect from the next
+call or the next listing rather than from whatever is in flight.
+
+A call ends in exactly one of three ways: an answer, a `ToolRefused` carrying
+the text the transport would carry, or a `ResponseLost` — the action happened
+and its answer did not arrive, which reads `LOST_RESPONSE` in process, as the
+call's error over MCP and as 504 with the same text over HTTP. The faults
+produce the last two: `drop_first_response` (keyed by tool, narrowed to one
+call by `drop_when`, armed again by `rearm`), `signer_refuses` (a send or a
+digest reads the signer-hold text) and `mech_outage` (either mech tool reads
+the 503 text).
+
 ## Development
 
 ```bash

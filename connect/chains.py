@@ -52,6 +52,14 @@ class ChainInfo(t.TypedDict):
     facilitator: bool
 
 
+# How Connect reaches one chain when the caller dials it: a JSON-RPC method
+# and its parameters in, the whole response object out (`{"result": ...}` or
+# `{"error": ...}`), which is a web3 provider's own `make_request` shape. A
+# chain configured with one is never dialled by Connect itself; only
+# `connect.testing` sets one (the test interface's T12).
+Transport = t.Callable[[str, list], dict]
+
+
 # chain -> (chain id, native symbol). Ethereum carries no agent but is a
 # configured ledger in the service, so it is listed for completeness.
 _CHAINS: dict[str, tuple[int, str]] = {

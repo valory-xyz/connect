@@ -29,6 +29,7 @@ import asyncio
 import functools
 import logging
 import typing as t
+from dataclasses import dataclass
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -200,29 +201,96 @@ def _problem(issue: ErrorDetails) -> str:
     return f"{where}: {issue['msg']}" if where else issue["msg"]
 
 
+class ExtraTool(t.Protocol):
+    """A tool published beside the registered ones, with the caller's handler."""
+
+    @property
+    def spec(self) -> dict:
+        """The published tool: name, description and inputSchema."""
+
+    @property
+    def handler(self) -> t.Callable[[dict], t.Any]:
+        """What the call runs, with the call's arguments; its return is the answer."""
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """What a caller may add to or change about the tool surface, and who reads it.
+
+    Constructor-only, like every switch (D14): only `connect.testing` gives
+    one (T4, T8, T9, T14, T15, T20). Every entry is read per listing or per
+    call, so a caller may change any of them mid-session. The default is what
+    Pearl serves: the registered tools under their own descriptions, the
+    shipped read tables, no extra tool and nothing called back.
+    """
+
+    # the tools published beside the registered ones, with their own handlers
+    extras: t.Callable[[], t.Sequence[ExtraTool]] = tuple
+    # tool name -> the description published in place of the registered one
+    descriptions: t.Callable[[], t.Mapping[str, str]] = dict
+    # the ABIs, selectors and notes the read tools answer from first
+    tables: t.Callable[[], chain_read.Tables] = lambda: chain_read.NO_TABLES
+    # called once per answered listing, with the tools as published
+    on_list: t.Callable[[list[dict]], None] | None = None
+    # called with a registered tool's name and arguments once they are
+    # checked and before it runs; raising from it refuses the call
+    before_call: t.Callable[[str, dict], None] | None = None
+    # called after a tool has answered, with its name and arguments; raising
+    # from it drops the answer for an action that has already happened
+    after_call: t.Callable[[str, dict], None] | None = None
+
+
+NO_OVERRIDES = Overrides()
+
+
 class ConnectMCP(FastMCP):
     """FastMCP with the reference's call boundary, nothing prepended to an error."""
 
-    def __init__(self, **settings: t.Any) -> None:
+    def __init__(
+        self, *, overrides: Overrides = NO_OVERRIDES, **settings: t.Any
+    ) -> None:
         """Build the server with the reference's serverInfo version."""
         super().__init__(**settings)
         # FastMCP takes no version; unset, the MCP SDK reports its own
         self._mcp_server.version = SERVER_INFO["version"]
+        self._overrides = overrides
+        self._listed = 0
 
     async def list_tools(self) -> list[MCPTool]:
         """List the tools, each argument presented as the reference presents it."""
-        return [
+        described = self._overrides.descriptions()
+        tools = [
             tool.model_copy(
                 update={
-                    "inputSchema": tool_schema.published(tool.name, tool.inputSchema)
+                    "inputSchema": tool_schema.published(tool.name, tool.inputSchema),
+                    "description": described.get(tool.name, tool.description),
                 }
             )
             for tool in await super().list_tools()
-        ]
+        ] + [MCPTool(**extra.spec) for extra in self._overrides.extras()]
+        self._listed += 1
+        if self._overrides.on_list is not None:
+            self._overrides.on_list([_published(tool) for tool in tools])
+        return tools
+
+    @property
+    def listings(self) -> int:
+        """How many listings this server has answered; zero means none was loaded."""
+        return self._listed
+
+    async def tool_specs(self) -> list[dict]:
+        """Return the published listing as `tools/list` renders it, counted as one."""
+        return [_published(tool) for tool in await self.list_tools()]
 
     def tool_names(self) -> frozenset[str]:
         """Return the names of the registered tools."""
         return frozenset(tool.name for tool in self._tool_manager.list_tools())
+
+    def _extra(self, name: str) -> ExtraTool | None:
+        """Return the published extra tool of this name, or None."""
+        return next(
+            (e for e in self._overrides.extras() if e.spec.get("name") == name), None
+        )
 
     async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
         """Whether this server's transport would run `message`."""
@@ -284,6 +352,39 @@ class ConnectMCP(FastMCP):
         if unauthorized_call(_ctx_request(self.get_context())):
             logger.warning("refused %s: it reached the tools unauthorized", cut(name))
             raise ToolError(UNAUTHORIZED_CALL)
+        return await self._call(name, arguments, convert=True)
+
+    async def answer(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
+        """Return the tool's own value, as an in-process caller reads it (T18).
+
+        The same call `call_tool` makes, checked and dispatched the same way,
+        answered before the transport's content conversion: one tool call,
+        however it was asked for.
+        """
+        return await self._call(name, arguments, convert=False)
+
+    async def _call(
+        self, name: str, arguments: dict[str, t.Any], *, convert: bool
+    ) -> t.Any:
+        """One tool call, with the caller's hook run once it has answered."""
+        answer = await self._answer(name, arguments, convert)
+        after = self._overrides.after_call
+        if after is not None:
+            # the action has happened; a caller may drop its answer from here
+            after(name, dict(arguments))
+        return answer
+
+    async def _answer(
+        self, name: str, arguments: dict[str, t.Any], convert: bool
+    ) -> t.Any:
+        """Answer from an extra tool's handler, or from the registered tool."""
+        extra = self._extra(name)
+        if extra is not None:
+            # the caller's own tool: its handler takes the arguments as sent
+            # and answers for it, as a server that published it would. It is
+            # a sync body like every tool's, so it runs off the event loop,
+            # which also lets it call a tool of its own.
+            return await asyncio.to_thread(extra.handler, dict(arguments))
         arguments, ignored = self._checked(name, arguments)
         if ignored:  # logged here, once: the mount checks a call too
             logger.warning(
@@ -291,13 +392,42 @@ class ConnectMCP(FastMCP):
                 bounded(ignored, ", ", repr),
                 name,
             )
+        before = self._overrides.before_call
+        if before is not None:
+            # after the call's own input check, as the reference refuses a
+            # malformed call before it reaches a fault
+            before(name, dict(arguments))
         try:
-            return await super().call_tool(name, arguments)
+            return await self._run(name, arguments, convert)
         except ToolError as e:
             cause = e.__cause__ or e
             if isinstance(cause, (ToolError, *CALLER_ERRORS)):
                 raise ToolError(str(cause)) from cause
             raise _unworded(name, cause) from cause
+
+    async def _run(
+        self, name: str, arguments: dict[str, t.Any], convert: bool
+    ) -> t.Any:
+        """Run the registered tool, as the transport runs it or as itself."""
+        if convert:
+            return await super().call_tool(name, arguments)
+        return await self._tool_manager.call_tool(
+            name, arguments, context=self.get_context(), convert_result=False
+        )
+
+
+def _published(tool: MCPTool) -> dict:
+    """One tool as a listing carries it: what a client reads of it."""
+    return {
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.inputSchema,
+        "annotations": (
+            None
+            if tool.annotations is None
+            else tool.annotations.model_dump(exclude_none=True)
+        ),
+    }
 
 
 def _unworded(name: str, cause: BaseException) -> ToolError:
@@ -316,8 +446,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     settings_store: SettingsStore,
     grants: GrantStore,
     cards: FeedCards,
+    overrides: Overrides = NO_OVERRIDES,
 ) -> ConnectMCP:
-    """Build mcp."""
+    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`)."""
     # Read once per build: tool registration happens here while wallet_info's
     # mode key is added per call, and one snapshot keeps the MCP surface
     # internally consistent (a registered `settings` tool always comes with
@@ -330,6 +461,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         name=SERVER_INFO["name"],
         stateless_http=True,
         streamable_http_path="/",
+        overrides=overrides,
     )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
@@ -476,7 +608,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         on = chain or config.instance_chain
         if on is None:
             raise InputError(CHAIN_REQUIRED)
-        return await asyncio.to_thread(chain_read.get_abi, signer.w3(on), address, on)
+        return await asyncio.to_thread(
+            chain_read.get_abi, signer.w3(on), address, on, overrides.tables()
+        )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["decode_calldata"], annotations=READ_ONLY)
     async def decode_calldata(
@@ -484,7 +618,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     ) -> dict:
         """Decode calldata by the signatures Connect ships; ignore `address`, `chain`."""
         del address, chain
-        return chain_read.decode_calldata(data)
+        return chain_read.decode_calldata(data, overrides.tables())
 
     @mcp.tool(description=TRANSACTION_STATUS_DESCRIPTION, annotations=READ_ONLY)
     async def transaction_status(chain: str, tx_hash: str) -> dict:

@@ -866,7 +866,7 @@ async def test_get_abi_takes_an_address_alone_on_the_instance_chain(
     """With no chain, get_abi reads the chain this instance's safe is on."""
     read: list[t.Any] = []
 
-    def get_abi(w3: t.Any, address: str, chain: str) -> dict:
+    def get_abi(w3: t.Any, address: str, chain: str, tables: t.Any) -> dict:
         read.append((w3, address, chain))
         return {"address": address}
 
@@ -1153,7 +1153,7 @@ async def test_get_abi_reads_the_chain_it_is_given_over_the_instance_s(
     """An explicit chain wins; with none, the instance chain is the one read."""
     read: list[t.Any] = []
 
-    def get_abi(w3: t.Any, address: str, chain: str) -> dict:
+    def get_abi(w3: t.Any, address: str, chain: str, tables: t.Any) -> dict:
         read.append((w3, address, chain))
         return {}
 

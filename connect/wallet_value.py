@@ -215,7 +215,9 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
         return holdings
 
     def _chain_holdings(self, chain: str, holders: tuple[str, str]) -> list[Holding]:
-        info = chain_info(chain)
+        # the caller's own table first, as `wallet_info` reads it, so a chain
+        # the shipped one does not hold is still valued (`connect.testing`, T1)
+        info = self._config.chains[chain].info or chain_info(chain)
         if info is None:
             raise Unreadable(f"{chain}: not a supported chain")
         self._reading = f"the RPC of {chain}"

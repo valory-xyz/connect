@@ -98,12 +98,24 @@ class SignMessageRequest(StrictBody):
     digest: str = Field(description="0x-hex 32-byte digest, signed unprefixed")
 
 
+def _after_action(request: Request, action: str, body: StrictBody) -> None:
+    """Let a caller drop this action's answer, as it may on the MCP surface.
+
+    The hook is the test interface's (`connect.testing`, T4, T19) and Pearl
+    installs none, so the shipped routes always answer.
+    """
+    after = request.app.state.after_action
+    if after is not None:
+        after(action, body.model_dump())
+
+
 def _dispatch(  # pylint: disable=too-many-arguments
     request: Request,
     method: t.Callable[..., str],
     body: _SendBody,
     address: str,
     *,
+    action: str,
     replay_only: bool,
     carding: Carding | None = None,
 ) -> dict:
@@ -134,7 +146,7 @@ def _dispatch(  # pylint: disable=too-many-arguments
         )
 
     try:
-        return dict(
+        answer = dict(
             run_send(
                 carding,
                 send,
@@ -146,6 +158,8 @@ def _dispatch(  # pylint: disable=too-many-arguments
         )
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _after_action(request, action, body)
+    return answer
 
 
 def _authorize(request: Request, action: str, body: _SendBody | None = None) -> bool:
@@ -163,6 +177,7 @@ def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
         request.app.state.signer.send,
         body,
         body.to,
+        action="send_transaction",
         replay_only=replay_only,
     )
 
@@ -180,6 +195,7 @@ def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
         request.app.state.signer.send_via_safe,
         body,
         body.target,
+        action="safe_transaction",
         replay_only=replay_only,
         carding=Carding(request.app.state.cards, body.action_id),
     )
@@ -194,6 +210,7 @@ def sign_message(body: SignMessageRequest, request: Request) -> dict:
         signature = request.app.state.signer.sign_digest(digest)
     except (SignerError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _after_action(request, "sign_message", body)
     return {"signature": signature}
 
 
