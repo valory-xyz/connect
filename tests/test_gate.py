@@ -194,7 +194,7 @@ class TestSignerGate:
                 "testchain", TOKEN, data=TOKEN_CALL, intent=intent_module.Capped(None)
             )
         assert str(refused.value) == (
-            f"intent gate: rule 'token-cap-positions' (moves {TOKEN} #7 out, and a "
+            f"intent gate: rule 'token-cap-positions' (moves {TOKEN} #0x7 out, and a "
             "value-capped token may not move positions). Nothing was sent."
         )
         assert not fake_w3.eth.sent

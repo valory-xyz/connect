@@ -198,7 +198,7 @@ def test_an_nft_approval_is_checked() -> None:
             "spender": SPENDER,
             "amount": "1",
             "infinite": False,
-            "id": "9",
+            "id": "0x9",
         }
     ]
     assert intent.check_intent(diff, None) == []
@@ -330,10 +330,10 @@ def test_weth_and_nft_moves_and_approvals() -> None:
     diff = simulate(logs)
     assert diff["tokens"] == {TOKEN: {"symbol": "USDC", "delta": "5"}}
     assert diff["positions"] == [
-        {"token": TOKEN, "id": "1", "delta": "2"},
-        {"token": TOKEN, "id": "2", "delta": "6"},
-        {"token": CONTRACT, "id": "42", "delta": "-1"},
-        {"token": CONTRACT, "id": "43", "delta": "1"},
+        {"token": TOKEN, "id": "0x1", "delta": "2"},
+        {"token": TOKEN, "id": "0x2", "delta": "6"},
+        {"token": CONTRACT, "id": "0x2a", "delta": "-1"},
+        {"token": CONTRACT, "id": "0x2b", "delta": "1"},
     ]
     assert diff["approvals"] == [
         {"token": TOKEN, "spender": SPENDER, "amount": "0", "infinite": False},
@@ -1119,3 +1119,22 @@ def test_each_problem_reads_as_the_reference_words_it(
     """The detail names a token by its symbol, else its address, unclamped."""
     (problem,) = intent.check_intent(diff, parsed)
     assert intent.problem_text(problem) == expected
+
+
+def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
+    """The reference writes position 31 as "0x1f"; 0x2 still sorts before 0x10."""
+
+    def moved_in(token_id: int) -> dict:
+        return {
+            "address": TOKEN,
+            "topics": [
+                intent.TRANSFER_SINGLE,
+                log_topic(EOA),
+                log_topic(EOA),
+                log_topic(SAFE),
+            ],
+            "data": "0x" + abi_word(token_id) + abi_word(1),
+        }
+
+    diff = simulate([moved_in(31), moved_in(16), moved_in(2)])
+    assert [p["id"] for p in diff["positions"]] == ["0x2", "0x10", "0x1f"]

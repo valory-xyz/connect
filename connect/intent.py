@@ -484,7 +484,7 @@ def _diff(  # pylint: disable=too-many-locals,too-many-branches,too-many-stateme
         kind = topics[0]
         if kind == TRANSFER and len(topics) == 4:  # ERC-721
             src, dst = _topic_address(topics[1]), _topic_address(topics[2])
-            key = (address, str(int(topics[3], 16)))
+            key = (address, position_id(int(topics[3], 16)))
             if src == holder:
                 positions[key] = positions.get(key, 0) - 1
                 _sent_to(dst)
@@ -493,7 +493,7 @@ def _diff(  # pylint: disable=too-many-locals,too-many-branches,too-many-stateme
         elif kind in (TRANSFER_SINGLE, TRANSFER_BATCH) and len(topics) == 4:
             src, dst = _topic_address(topics[2]), _topic_address(topics[3])
             for token_id, amount in _erc1155_items(kind, data):
-                key = (address, str(token_id))
+                key = (address, position_id(token_id))
                 if src == holder:
                     positions[key] = positions.get(key, 0) - amount
                     _sent_to(dst)
@@ -533,7 +533,7 @@ def _diff(  # pylint: disable=too-many-locals,too-many-branches,too-many-stateme
                         # approving the zero address clears it: a revoke
                         "amount": "0" if spender == ZERO_ADDRESS else "1",
                         "infinite": False,
-                        "id": str(int(topics[3], 16)),
+                        "id": position_id(int(topics[3], 16)),
                     }
                 )
         elif kind == APPROVAL and len(topics) == 3:
@@ -569,7 +569,9 @@ def _diff(  # pylint: disable=too-many-locals,too-many-branches,too-many-stateme
         "recipients": recipients,
         "positions": [
             {"token": token, "id": token_id, "delta": str(delta)}
-            for (token, token_id), delta in sorted(positions.items())
+            for (token, token_id), delta in sorted(
+                positions.items(), key=lambda item: (item[0][0], int(item[0][1], 16))
+            )
             if delta
         ],
     }
@@ -601,6 +603,11 @@ def _wrapped_by_transfer(holder: str, logs: list[dict]) -> tuple[set, set]:
         if src == holder and dst == ZERO_ADDRESS:
             burned.add(address)
     return minted, burned
+
+
+def position_id(token_id: int) -> str:
+    """Return an NFT or ERC-1155 id as the reference writes it: lower-case hex."""
+    return hex(token_id)
 
 
 def _erc1155_items(kind: str, data: str) -> list[tuple[int, int]]:

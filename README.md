@@ -471,7 +471,9 @@ before simulation, answers `fits_intent: false` with its problem. Only the CELO 
 its `Approval` is an approval like any other, and an intent naming the face in
 `spend` or `receive_min` means `"native"` (naming both is `bad-intent`). Under a
 value-capped token the gate also refuses any ERC-721/1155 position leaving the
-sender (`token-cap-positions`; README, "Scoped tokens"). A `send_transaction`
+sender (`token-cap-positions`; README, "Scoped tokens"). An ERC-721 or
+ERC-1155 id, in the diff's `positions` and `approvals` and in a refusal, is
+written as the reference writes it, lower-case hex (`0x1f`). A `send_transaction`
 to the configured safe whose calldata is `execTransaction` is gated as the
 safe's inner call (to any other address the EOA's own call is what runs, and
 what is simulated), and refused before simulating as `bad-exec-transaction` if
