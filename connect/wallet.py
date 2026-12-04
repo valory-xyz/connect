@@ -168,13 +168,16 @@ def _held(
     A token the balance read did not answer for is left out of both, so a
     known token always carries a balance and the two key sets agree. With no
     safe on the chain there is no holder, so neither has an entry, and a chain
-    with no Multicall3 reports no known token rather than failing the call:
-    only the native balances, which every chain answers, are an error when
-    they cannot be read.
+    with no known token is not read for one. A chain with no Multicall3
+    reports no known token rather than failing the call: only the native
+    balances, which every chain answers, are an error when they cannot be
+    read.
     """
     if not safe:
         return {}, {}
     tokens = known_tokens(w3, config, chain)
+    if not tokens:  # no Multicall3 read for a chain with no known token
+        return {}, {}
     try:
         held = token_balances(w3, [e["address"] for e in tokens.values()], safe)
     except Exception:  # pylint: disable=broad-exception-caught

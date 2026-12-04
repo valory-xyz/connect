@@ -1463,3 +1463,18 @@ def test_symbols_differing_only_in_case_resolve_to_neither(
     assert set(entry["tokens"]) == {"usdc", "USDC"}
     assert resolved is None
     assert "UsDc names 2 known tokens on polygon" in caplog.text
+
+
+def test_a_chain_with_no_known_token_is_not_read_for_one(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """No Multicall3 call at all: `wallet_info` on such a chain costs two reads."""
+    multicall = Multicall({})
+    gnosis = ChainW3({wallet.MULTICALL3.lower(): multicall}, balance=7)
+    signer, config = make_signer(account, store_path, {"gnosis": gnosis})
+
+    entry = wallet.tool_overview(config, signer)["chains"]["gnosis"]
+
+    assert entry["tokens"] == {}
+    assert entry["balances"] == {"native": "7", "eoa_native": "7"}
+    assert multicall.calls == []
