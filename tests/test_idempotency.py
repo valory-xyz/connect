@@ -51,7 +51,9 @@ def test_a_repeat_waits_for_the_attempt_running_its_id_rather_than_refusing() ->
 
     def slow() -> dict:
         inside.set()
-        assert release.wait(timeout=5)
+        # not inside an assert: `python -O` would strip the wait itself
+        released = release.wait(timeout=5)
+        assert released
         return {"ran": "once"}
 
     def first() -> None:
@@ -62,7 +64,8 @@ def test_a_repeat_waits_for_the_attempt_running_its_id_rather_than_refusing() ->
 
     one = threading.Thread(target=first)
     one.start()
-    assert inside.wait(timeout=5)  # the id is claimed and the action is running
+    running = inside.wait(timeout=5)  # the id is claimed and the action is running
+    assert running
     two = threading.Thread(target=repeat)
     two.start()
     release.set()
