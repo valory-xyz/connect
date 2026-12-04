@@ -49,6 +49,8 @@ logger = logging.getLogger("agent")
 router = APIRouter()
 # the EOA's own signing route, served only with the rest_signing_routes switch
 eoa_router = APIRouter()
+# POST /tokens, served only with the scoped_tokens switch
+tokens_router = APIRouter()
 
 
 class _SendBody(StrictBody):
@@ -226,7 +228,7 @@ def wallet_info(request: Request) -> dict:
     return overview
 
 
-@router.post("/tokens")
+@tokens_router.post("/tokens")
 def mint_token(grant: TokenGrant, request: Request) -> dict:
     """Mint a token no wider than the one presented, for a harness's scripts.
 

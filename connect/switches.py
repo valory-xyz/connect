@@ -40,6 +40,11 @@ class Switches:
     # the guardrail rules the reference lacks: the marketplace floor, the
     # payment-token approve rule and the restricted-mode raw-digest refusal
     guardrail_extra_rules: bool = True
+    # scoped bearer tokens: per-token scopes and caps, a call with no known
+    # grant read as capped, and POST /tokens
+    scoped_tokens: bool = True
+    # the auth-failure lockout (429) and the cross-origin refusal (403)
+    auth_hardening: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -58,4 +63,6 @@ TEST_INTERFACE = Switches(
     rest_signing_routes=False,
     agent_topup_at_boot=False,
     guardrail_extra_rules=False,
+    scoped_tokens=False,
+    auth_hardening=False,
 )

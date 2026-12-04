@@ -38,7 +38,7 @@ from connect.server.auth import (
     REPLAYS,
     origin_is_local,
 )
-from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP, cut
+from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP, UNAUTHORIZED_BODY, cut
 
 logger = logging.getLogger("agent")
 
@@ -78,12 +78,17 @@ class AuthMiddleware:
         limiter: AuthFailureLimiter,
         *,
         boundary: ToolBoundary,
+        hardening: bool = True,
     ) -> None:
-        """Initialize over the MCP app's `boundary`: its tools and input check."""
+        """Initialize over the MCP app's `boundary`: its tools and input check.
+
+        `hardening` is the signer's `auth_hardening` switch (connect/switches.py).
+        """
         self._app = app
         self._grants = grants
         self._activity = activity
         self._limiter = limiter
+        self._hardening = hardening
         self._tools = boundary.tool_names()
         self._check = boundary.check_call
         self._will_dispatch = boundary.will_dispatch
@@ -99,7 +104,7 @@ class AuthMiddleware:
             return  # nothing serves non-http scopes
         headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
         path = scope.get("path", "")
-        if not origin_is_local(headers.get("origin")):
+        if self._hardening and not origin_is_local(headers.get("origin")):
             # audited, never brake-counted — see RequireAuth for the rationale
             self._activity.record("auth_failed", path=path, reason="cross-origin")
             await _send_json(
@@ -112,7 +117,7 @@ class AuthMiddleware:
         token = self._grants.lookup(headers.get("authorization"))
         if token is None:
             self._fail(path, "bad token")
-            await _send_json(send, 401, {"error": "invalid or missing bearer token"})
+            await _send_json(send, 401, dict(UNAUTHORIZED_BODY))
             return
         body = await _read_body(receive)
         call = _parsed(body)

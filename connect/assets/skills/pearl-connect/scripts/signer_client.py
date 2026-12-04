@@ -145,7 +145,7 @@ SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
         "intent gate: rule ",
     ),
     # a scoped token's refusal names its rule: an expired token is a 401
-    401: ("invalid or missing bearer token", "rule 'token-expired': "),
+    401: ("unauthorized", "rule 'token-expired': "),
     403: ("cross-origin requests are not allowed", "rule '"),
     429: ("too many failed authentication attempts",),
 }

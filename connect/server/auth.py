@@ -52,6 +52,7 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
+from connect.texts import UNAUTHORIZED_BODY
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -272,9 +273,17 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         workspace_token: str,
         *,
         held: t.Callable[[str, bool], bool],
+        scoped: bool = True,
     ) -> None:
-        """Hold the workspace token; `held`: whether the signer holds a request id."""
+        """Hold the workspace token; `held`: whether the signer holds a request id.
+
+        `scoped` is the signer's `scoped_tokens` (connect/switches.py). Off,
+        no scope, cap or expiry is enforced and no call is read as capped: the
+        reference has no scoped tokens, so there is nothing for it to answer.
+        The token itself is still required, as the reference requires one.
+        """
         self._held = held
+        self._scoped = scoped
         # what each (token, action, request_id) has drawn, so a retry of a
         # request this token already paid for is not drawn again; forgotten
         # past the bound, which only draws again
@@ -403,6 +412,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         draw: bool = True,
     ) -> str | None:
         """Refuse what `token` may not do; return the request id a retry's draw spared."""
+        if not self._scoped:  # no scopes, no caps, nothing to draw on
+            return None
         grant = self._live(token)
         scope = ACTION_SCOPES.get(action)
         if scope is None or scope not in grant.scopes:
@@ -433,7 +444,10 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         A value-capped token's intent is `intent.Capped`, so the gate refuses
         any position the call moves out. The one rule for both surfaces, and
         it fails closed: a call with no known token is treated as capped.
+        With `scoped_tokens` off no token carries a cap, so none is read as one.
         """
+        if not self._scoped:
+            return intent
         with self._lock:
             grant = self._grants.get(_key(token)) if token else None
         if grant is None or grant.value_capped():
@@ -485,6 +499,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
 
         :raises GrantRefused: `token-mech-session-cap`, before it is sent.
         """
+        if not self._scoped:  # no session cap to draw on
+            return
         with self._lock:
             self._draw_mech(_key(token), amount, "top-up deposits", draw=True)
 
@@ -685,10 +701,17 @@ class AuthFailureLimiter:
         self,
         max_failures: int = MAX_AUTH_FAILURES,
         window_seconds: float = AUTH_FAILURE_WINDOW_SECONDS,
+        *,
+        hardening: bool = True,
     ) -> None:
-        """Initialize."""
+        """Initialize; `hardening` is the signer's `auth_hardening` switch.
+
+        Off, failures are still audited and counted but nothing is ever
+        blocked: the reference answers each failed authentication 401.
+        """
         self._max_failures = max_failures
         self._window = window_seconds
+        self._hardening = hardening
         self._lock = threading.Lock()
         self._failures: deque[float] = deque()
 
@@ -698,7 +721,9 @@ class AuthFailureLimiter:
             self._failures.popleft()
 
     def blocked(self) -> bool:
-        """Whether the brake is currently engaged."""
+        """Whether the brake is currently engaged; never, without `hardening`."""
+        if not self._hardening:
+            return False
         with self._lock:
             self._prune()
             return len(self._failures) >= self._max_failures
@@ -730,15 +755,18 @@ class RequireAuth:
         grants: GrantStore,
         activity: ActivityLog,
         limiter: AuthFailureLimiter,
+        *,
+        hardening: bool = True,
     ) -> None:
-        """Initialize."""
+        """Initialize; `hardening` is the signer's `auth_hardening` switch."""
         self._grants = grants
         self._activity = activity
         self._limiter = limiter
+        self._hardening = hardening
 
     def __call__(self, request: Request) -> None:
         """Call."""
-        if not origin_is_local(request.headers.get("origin")):
+        if self._hardening and not origin_is_local(request.headers.get("origin")):
             # audited, never brake-counted: a webpage's simple request needs
             # no secret to arrive with a foreign Origin, while a bad token
             # cannot be sent cross-origin at all (the Authorization header
@@ -754,9 +782,7 @@ class RequireAuth:
         token = self._grants.lookup(request.headers.get("authorization"))
         if token is None:
             self._fail(request.url.path, "bad token")
-            raise HTTPException(
-                status_code=401, detail="invalid or missing bearer token"
-            )
+            raise HTTPException(status_code=401, detail=UNAUTHORIZED_BODY["detail"])
         setattr(request.state, AUTH_TOKEN, token)
 
     def _fail(self, path: str, reason: str) -> None:
@@ -770,6 +796,16 @@ def require_local_origin(request: Request) -> None:
         raise HTTPException(
             status_code=403, detail="cross-origin requests are not allowed"
         )
+
+
+def _serve_any_origin(request: Request) -> None:
+    """Router dependency with `auth_hardening` off: the reference serves any."""
+    del request
+
+
+def local_origin_gate(hardening: bool) -> t.Callable[[Request], None]:
+    """Return the cross-origin dependency for the signer's `auth_hardening`."""
+    return require_local_origin if hardening else _serve_any_origin
 
 
 def authorize_route(

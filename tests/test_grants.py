@@ -89,6 +89,36 @@ def grant(**kwargs: t.Any) -> TokenGrant:
     )
 
 
+def test_with_scoped_tokens_off_no_grant_rule_can_be_reached() -> None:
+    """S9's off position: the reference has no scopes, caps or capped intents.
+
+    The store still issues and recognises tokens, since the mount needs one,
+    but nothing a grant says is enforced — including the cap that would read
+    a tokenless call as capped.
+    """
+    store = grant_store(WORKSPACE, scoped=False)
+    narrow = store.mint(
+        WORKSPACE, grant(scopes=["read"], max_value_per_tx={"native": 1})
+    )
+    for token in (WORKSPACE, narrow):
+        for action, arguments in (
+            ("safe_transaction", {"value": 10**18}),
+            ("sign_message", {}),
+            ("mech_request", {"max_payment": 10**30}),
+        ):
+            assert store.authorize(token, action, arguments) is None
+    store.draw_mech_top_up(narrow, 10**30)
+    assert store.intent_for(narrow, None) is None
+    assert store.intent_for(None, None) is None
+    # and with it on, each of those is refused or read as capped
+    on = grant_store(WORKSPACE)
+    capped = on.mint(WORKSPACE, grant(scopes=["read"], max_value_per_tx={"native": 1}))
+    with pytest.raises(GrantRefused) as refused:
+        on.authorize(capped, "safe_transaction", {"value": 1})
+    assert refused.value.rule == "token-scope"
+    assert isinstance(on.intent_for(None, None), intent_module.Capped)
+
+
 def test_the_workspace_token_can_do_what_a_session_always_could() -> None:
     """Check read + mech + tx with no caps: the workspace token loses nothing."""
     store = grant_store(WORKSPACE)

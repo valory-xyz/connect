@@ -900,7 +900,10 @@ guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.
 The chat does spend from the Agent Safe, so its spend is bounded by its own
 `ChatBudget` instead ([Pearl chat](#pearl-chat)). Repeated auth failures are audited to the activity log and
-rate-limited (429) so a probed token is loud, not silent. The
+rate-limited (429) so a probed token is loud, not silent — that lockout and
+the cross-origin refusal are `auth_hardening`
+([`connect.switches`](#bench-parity)), on in Pearl; off, every failed
+authentication answers the reference's 401 body and any origin is served. The
 token itself is header-only, rotated per run, dies with the process, and the
 provisioned workspace ships a `.gitignore` so it is never committed and, for
 Claude Code, `Read` deny rules on `.mcp.json*`, `.codex/config.toml*` and
@@ -909,6 +912,12 @@ transcripts. Those rules bind Claude Code only: a Codex or OCB session can read
 the token, including the one in OCB's `ocb-agent/` shim.
 
 ### Scoped tokens
+
+Scoped tokens are a feature only Connect has, so they sit behind
+`scoped_tokens` ([`connect.switches`](#bench-parity)), on in Pearl. With it
+off, as in OnchainBench's reference: `POST /tokens` is not registered, no
+scope, cap or expiry is enforced, and no call is read as capped. The bearer
+token itself is still required, as the reference requires one.
 
 The token in the workspace is a **scoped** token: `read` + `mech` + `tx`, with no
 caps of its own, so a session can do what it always could, and it is the root
@@ -1389,11 +1398,21 @@ Connect. Two public modules carry that contract:
   setting or route can set one, `__main__` passes none, and the release binary
   excludes `connect.testing`. The switches that differ: `rest_signing_routes`
   (`POST /sign-and-send`; on in Pearl), `agent_topup_at_boot` (the
-  [Agent top-up](#agent-top-up); on in Pearl) and `guardrail_extra_rules`
+  [Agent top-up](#agent-top-up); on in Pearl), `guardrail_extra_rules`
   (on in Pearl: the `marketplace` floor, the payment-token approve rule and
   the restricted-mode raw-digest refusal; off, as in the reference, an agent
   may call a marketplace, a payment token's approve is held to the whitelist
-  like any call, and `sign_message` signs any digest in restricted mode). One setting both positions
+  like any call, and `sign_message` signs any digest in restricted mode),
+  `scoped_tokens` ([Scoped tokens](#scoped-tokens); on in Pearl: scopes,
+  per-token caps, a call with no known grant read as capped, and
+  `POST /tokens`; off, the reference has none of it, so the route is not
+  registered, no cap or scope refusal can be reached and no call is read as
+  capped — the bearer token itself is still required) and `auth_hardening`
+  (on in Pearl: the auth-failure lockout and the cross-origin refusal; off,
+  as in the reference, every failed authentication answers 401 and any
+  origin is served, on the authenticated surfaces and the settings router —
+  `POST /session` and the chat keep their origin gate, which the reference
+  has no counterpart for). One setting both positions
   hold the same way: `no_intent_policy`, `simulate-only` in each (`strict` is
   a policy neither uses; see [Intent gate](#intent-gate)).
 

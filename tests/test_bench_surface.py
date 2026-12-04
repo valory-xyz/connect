@@ -20,6 +20,7 @@
 
 """The MCP surface the agent sees is OnchainBench's reference surface."""
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -45,7 +46,12 @@ from connect.idempotency import InFlightError
 from connect.input_errors import InputError
 from connect.mech import MechError
 from connect.safe import TRANSFER_SELECTOR
-from connect.server.auth import ACTION_SCOPES, GrantRefused
+from connect.server.auth import (
+    ACTION_SCOPES,
+    GrantRefused,
+    MAX_AUTH_FAILURES,
+    RATE_LIMIT_MESSAGE,
+)
 from connect.server.mcp_tools import with_aliases
 from connect.settings import MODE_RESTRICTED, Protected, Settings, SettingsStore
 from connect.signer import Signer, SignerError
@@ -53,6 +59,7 @@ from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
     FakeW3,
+    TOKEN_EXPIRES_AT,
     approval_log,
     mcp_call,
     record_calls,
@@ -111,6 +118,41 @@ def _tool_error(client: TestClient, name: str, arguments: dict) -> str:
     return tool_error(
         _rpc(client, "tools/call", {"name": name, "arguments": arguments})
     )
+
+
+async def test_both_transports_answer_alike_in_both_positions(
+    any_client: TestClient, mcp: FastMCP, fake_w3: FakeW3
+) -> None:
+    """S16: streamable HTTP stays on in both positions, and answers as in process.
+
+    The reference's client handles both, so this is the one Connect-only
+    surface that is not switched off: the same call over the mount and in
+    process reads the same, a refusal's text included.
+    """
+    call = {"chain": "testchain", "target": SAFE}
+    params = {"name": "safe_transaction", "arguments": call}
+    over_sse = mcp_call(any_client, TOKEN, "tools/call", params)
+    assert over_sse.headers["content-type"].startswith("text/event-stream")
+    assert tool_error(rpc_message(over_sse)) == texts.GUARD_NO_SELF_CALL
+    plain = any_client.post(
+        "/mcp/",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": params,
+        },
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {TOKEN}",
+        },
+    )
+    assert rpc_message(plain) == rpc_message(over_sse)
+    with pytest.raises(ToolError) as in_process:
+        await mcp.call_tool("safe_transaction", call)
+    assert str(in_process.value) == texts.GUARD_NO_SELF_CALL
+    assert fake_w3.eth.sent == []
 
 
 def test_a_guardrail_refusal_reads_as_its_constant_through_the_transport(
@@ -496,12 +538,16 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         rest_signing_routes=False,
         agent_topup_at_boot=False,
         guardrail_extra_rules=False,
+        scoped_tokens=False,
+        auth_hardening=False,
     )
     assert PRODUCTION == Switches(
         no_intent_policy="simulate-only",
         rest_signing_routes=True,
         agent_topup_at_boot=True,
         guardrail_extra_rules=True,
+        scoped_tokens=True,
+        auth_hardening=True,
     )
 
 
@@ -573,6 +619,99 @@ def test_the_whitelist_is_one_list_and_one_rule_in_both_positions(
     refused = signer.refusal_reason("testchain", RECIPIENT, via_safe=False)
     assert refused == texts.guard_not_allowed(RECIPIENT, "testchain")
     assert fake_w3.eth.sent == []
+
+
+@pytest.fixture(name="app_at")
+def app_at_fixture(
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+) -> t.Callable[[Switches], t.ContextManager[TestClient]]:
+    """Return a client factory over an app built at one switch set."""
+
+    @contextlib.contextmanager
+    def _at(switches: Switches) -> t.Iterator[TestClient]:
+        app = make_app(
+            test_signer, app_config, activity, token=TOKEN, switches=switches
+        )
+        with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+            yield client
+
+    return _at
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_scoped_tokens_route_and_cap_only_in_pearl(
+    app_at: t.Callable[[Switches], t.ContextManager[TestClient]],
+    fake_w3: FakeW3,
+    switches: Switches,
+) -> None:
+    """S9: on, a token may be narrowed and its cap binds; off, neither exists."""
+    minted = {
+        "scopes": ["read", "tx"],
+        "max_value_per_tx": {"native": 5},
+        "expires_at": TOKEN_EXPIRES_AT,
+    }
+    send = {
+        "chain": "testchain",
+        "target": RECIPIENT,
+        "value": 6,
+        "intent": {"spend": {"native": 6}, "recipients": [RECIPIENT]},
+    }
+    with app_at(switches) as client:
+        answer = client.post("/tokens", json=minted, headers=_bearer(TOKEN))
+        app = client.app
+        if not switches.scoped_tokens:
+            # answered as any path no POST route serves, and unrouted
+            unrouted = client.post("/no-such-route", json={}, headers=_bearer(TOKEN))
+            assert answer.status_code == unrouted.status_code != 200
+            assert "/tokens" not in app.openapi()["paths"]  # type: ignore[attr-defined]
+            # and the workspace token's own send is held to no cap
+            sent = client.post("/safe-transaction", json=send, headers=_bearer(TOKEN))
+            assert sent.status_code == 200, sent.text
+            assert len(fake_w3.eth.sent) == 1
+            return
+        assert "/tokens" in app.openapi()["paths"]  # type: ignore[attr-defined]
+        assert answer.status_code == 200
+        capped = answer.json()["token"]
+        refused = client.post("/safe-transaction", json=send, headers=_bearer(capped))
+        assert refused.status_code == 403
+        assert "token-cap-per-tx" in refused.json()["detail"]
+        assert fake_w3.eth.sent == []
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_the_auth_lockout_and_the_origin_refusal_only_in_pearl(
+    app_at: t.Callable[[Switches], t.ContextManager[TestClient]], switches: Switches
+) -> None:
+    """S10: on, a foreign Origin is 403 and the brake engages; off, neither."""
+    hardened = switches.auth_hardening
+    evil = {"Origin": "https://evil.example"}
+    with app_at(switches) as client:
+        foreign = client.get("/wallet", headers=evil)
+        assert foreign.status_code == (403 if hardened else 401)
+        # the settings router is origin-gated with no token at all
+        settings = client.get("/settings", headers=evil)
+        assert settings.status_code == (403 if hardened else 200)
+        for _ in range(MAX_AUTH_FAILURES + 1):
+            answer = client.get("/wallet", headers=_bearer("nope"))
+        if hardened:
+            assert answer.status_code == 429
+            assert answer.json()["detail"] == RATE_LIMIT_MESSAGE
+            return
+        # every failure answers the reference's 401 body, and the token still works
+        assert answer.status_code == 401
+        assert answer.json() == dict(texts.UNAUTHORIZED_BODY)
+        assert client.get("/wallet", headers=_bearer(TOKEN)).status_code == 200
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.mark.parametrize(

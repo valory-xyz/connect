@@ -56,7 +56,7 @@ from connect.server.auth import (
     AuthFailureLimiter,
     GrantStore,
     RequireAuth,
-    require_local_origin,
+    local_origin_gate,
 )
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
@@ -260,12 +260,15 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
     app.include_router(pearl_routes.router)
     app.include_router(chat_routes.chat_router)
     app.include_router(
-        settings_routes.router, dependencies=[Depends(require_local_origin)]
+        settings_routes.router,
+        dependencies=[Depends(local_origin_gate(switches.auth_hardening))],
     )
     signing_auth = [Depends(auth)]
     app.include_router(signer_routes.router, dependencies=signing_auth)
     if switches.rest_signing_routes:
         app.include_router(signer_routes.eoa_router, dependencies=signing_auth)
+    if switches.scoped_tokens:
+        app.include_router(signer_routes.tokens_router, dependencies=signing_auth)
     app.include_router(chat_routes.feed_router, dependencies=signing_auth)
 
 
@@ -292,7 +295,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
-    grants = GrantStore(token, held=signer.holds_request)
+    grants = GrantStore(token, held=signer.holds_request, scoped=switches.scoped_tokens)
     cards = FeedCards(feed, signer)
     mcp = build_mcp(
         signer,
@@ -350,7 +353,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     # DNS-rebinding defense: a rebound hostname reaches the socket with the
     # attacker's Host header — refuse anything that isn't a loopback name
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
-    limiter = AuthFailureLimiter()
+    limiter = AuthFailureLimiter(hardening=switches.auth_hardening)
     app.state.grants = grants
     # the one MCP server this app serves: `/mcp` mounts it and an in-process
     # caller runs it, so a listing is counted once however it was asked for
@@ -385,7 +388,11 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         strict.audit_unknown_parameters(activity, request.url.path, exc.errors())
         return await request_validation_exception_handler(request, exc)
 
-    _include_routers(app, RequireAuth(grants, activity, limiter), switches)
+    _include_routers(
+        app,
+        RequireAuth(grants, activity, limiter, hardening=switches.auth_hardening),
+        switches,
+    )
     app.mount(
         "/mcp",
         AuthMiddleware(
@@ -394,6 +401,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
             activity,
             limiter,
             boundary=mcp,
+            hardening=switches.auth_hardening,
         ),
     )
 

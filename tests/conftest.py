@@ -1059,9 +1059,9 @@ def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
         yield
 
 
-def grant_store(token: str) -> GrantStore:
+def grant_store(token: str, *, scoped: bool = True) -> GrantStore:
     """Return a GrantStore over a signer that holds no request id."""
-    return GrantStore(token, held=lambda request_id, via_safe: False)
+    return GrantStore(token, held=lambda request_id, via_safe: False, scoped=scoped)
 
 
 # a minted token's expiry, far enough out never to pass during a test
