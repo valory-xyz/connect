@@ -259,10 +259,10 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
     """Route the HTTP surface; the signing routes behind `auth`, at `switches`."""
     app.include_router(pearl_routes.router)
     app.include_router(chat_routes.chat_router)
-    app.include_router(
-        settings_routes.router,
-        dependencies=[Depends(local_origin_gate(switches.auth_hardening))],
-    )
+    origin_gate = [Depends(local_origin_gate(switches.auth_hardening))]
+    app.include_router(settings_routes.router, dependencies=origin_gate)
+    if switches.mech_queue_reports:
+        app.include_router(settings_routes.queue_router, dependencies=origin_gate)
     signing_auth = [Depends(auth)]
     app.include_router(signer_routes.router, dependencies=signing_auth)
     if switches.rest_signing_routes:

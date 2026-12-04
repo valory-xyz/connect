@@ -148,7 +148,9 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         self._requests = RequestLedger()
         self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
-        self.queue = MechQueue(config, activity)
+        self.queue = MechQueue(
+            config, activity, reports=signer.switches.mech_queue_reports
+        )
         self._nonces = self.queue.allocator
 
     def hard_cancel(self, chain: str) -> dict:

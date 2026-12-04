@@ -90,14 +90,21 @@ class MechQueue:
         config: AppConfig,
         activity: ActivityLog,
         clock: t.Callable[[], float] = time.time,
+        reports: bool = True,
     ) -> None:
         """Load the allocator's persisted queues from STORE_PATH.
+
+        `reports` is the signer's `mech_queue_reports` (connect/switches.py).
+        Off, `report` and `note` say nothing: the reference has no queue of
+        its own, so a stall is not something it can report. The queue still
+        orders every request, in both positions.
 
         :raises NonceRefused: mech-queue-locked, if another allocator holds it.
         """
         self._config = config
         self._activity = activity
         self._clock = clock
+        self._reports = reports
         self.allocator = NonceAllocator(
             config.store_path,
             settle_timeout=config.mech_settle_timeout,
@@ -113,6 +120,8 @@ class MechQueue:
 
     def report(self, chain: str) -> dict:
         """Report whether the safe's queue on `chain` is stalled, and if cancellable."""
+        if not self._reports:
+            return {}
         safe = self._config.chain(chain).safe_address
         since = None if safe is None else self.allocator.stalled_since(chain, safe)
         if since is None:

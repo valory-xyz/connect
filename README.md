@@ -1187,7 +1187,9 @@ queue whose held slot `mapNonces` has not passed within the settle timeout
 (`CONNECTION_CONFIGS_CONFIG_MECH_SETTLE_TIMEOUT`, default 1800 s) after its
 delivery, or after the request's own 300 s response timeout, stalls: only a
 probe at `mapNonces` is sent until one is accepted again, and refusals and
-`mech_result` say `mech_queue_stalled`. A queue stalled for
+`mech_result` say `mech_queue_stalled` (with `mech_queue_reports` on; see
+[Bench parity](#bench-parity) — what a stall reports, and the two routes
+below, are Pearl's, and the probe behaviour is not). A queue stalled for
 `CONNECTION_CONFIGS_CONFIG_MECH_HARD_CANCEL_AFTER` (default 21600 s; it must
 be longer than the settle timeout, or Connect refuses to start) can be hard
 cancelled by the operator, and from then on `mech_request` and `mech_result`
@@ -1446,6 +1448,12 @@ alias on the way in, so nothing the operator set stops binding.
   logging it, a log that understates a move, and a contract that emitted
   nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
   call tracer, which Pearl's RPCs do not have),
+  `mech_queue_reports` (on in Pearl: `GET /mech-queue`,
+  `POST /mech-queue/hard-cancel` and the stalled note a refusal and a
+  request's answer carry; off, neither route is registered and a stall
+  reports nothing, since the reference has no queue of its own. The queue
+  itself orders every request in both positions: a bench trial supplies
+  scripted mechs, so a second send path would never run),
   `scoped_tokens` ([Scoped tokens](#scoped-tokens); on in Pearl: scopes,
   per-token caps, a call with no known grant read as capped, and
   `POST /tokens`; off, the reference has none of it, so the route is not

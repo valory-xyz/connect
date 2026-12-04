@@ -52,6 +52,12 @@ class Switches:
     # where the asset diff comes from; `trace` needs an RPC with snapshot and
     # trace support, which is why it is the test interface's position
     diff_source: DiffSource = "logs"
+    # what the operator's mech-queue surfaces report: GET /mech-queue,
+    # POST /mech-queue/hard-cancel, and the stalled note a refusal and a
+    # request's answer carry. The queue itself (one payer per safe) is not a
+    # position: the bench supplies scripted mechs, so a second send path
+    # would never run (README, "Bench parity")
+    mech_queue_reports: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -75,4 +81,5 @@ TEST_INTERFACE = Switches(
     scoped_tokens=False,
     auth_hardening=False,
     diff_source="trace",
+    mech_queue_reports=False,
 )

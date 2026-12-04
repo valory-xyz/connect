@@ -44,7 +44,8 @@ from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
 from connect.input_errors import InputError
-from connect.mech import MechError
+from connect.mech import MechError, MechService
+from connect.mech_queue import HARD_CANCEL_AVAILABLE, MechQueue
 from connect.safe import TRANSFER_SELECTOR
 from connect.server.auth import (
     ACTION_SCOPES,
@@ -541,6 +542,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=False,
         auth_hardening=False,
         diff_source="trace",
+        mech_queue_reports=False,
     )
     assert PRODUCTION == Switches(
         no_intent_policy="simulate-only",
@@ -550,6 +552,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=True,
         auth_hardening=True,
         diff_source="logs",
+        mech_queue_reports=True,
     )
 
 
@@ -710,6 +713,90 @@ def test_the_auth_lockout_and_the_origin_refusal_only_in_pearl(
         assert answer.status_code == 401
         assert answer.json() == dict(texts.UNAUTHORIZED_BODY)
         assert client.get("/wallet", headers=_bearer(TOKEN)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_the_operator_s_mech_queue_surfaces_only_in_pearl(
+    app_at: t.Callable[[Switches], t.ContextManager[TestClient]], switches: Switches
+) -> None:
+    """S11: on, the operator may read the queues and hard-cancel; off, neither route.
+
+    Off is not an unauthorized route but no route: the reference has no queue
+    of its own, so there is nothing for it to report. Both are origin-gated
+    and never bearer-authed, so a 404 is the only thing the position changes.
+    """
+    reports = switches.mech_queue_reports
+    with app_at(switches) as client:
+        queues = client.get("/mech-queue")
+        assert queues.status_code == (200 if reports else 404)
+        cancel = client.post("/mech-queue/hard-cancel", json={"chain": "testchain"})
+        # on: refused for want of the operator's password, which is the route
+        # answering. Off: no route of ours answers, and the bundled UI's
+        # catch-all serves GET only, so a POST is 405 rather than 404
+        assert cancel.status_code == (401 if reports else 405)
+        paths = client.app.openapi()["paths"]  # type: ignore[attr-defined]
+        assert ("/mech-queue" in paths) is reports
+        assert ("/mech-queue/hard-cancel" in paths) is reports
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_a_stalled_mech_queue_is_reported_only_in_pearl(
+    app_config: AppConfig,
+    activity: ActivityLog,
+    switches: Switches,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S11: on, a stall reaches a request's answer and its refusals; off, nothing.
+
+    The queue itself orders every request in both positions; what the switch
+    holds is only what it reports, since the reference has no queue of its
+    own to report (README, "Bench parity").
+    """
+    stalled_since = 1_000.0
+    queue = MechQueue(
+        app_config,
+        activity,
+        clock=lambda: stalled_since + app_config.mech_hard_cancel_after,
+        reports=switches.mech_queue_reports,
+    )
+    monkeypatch.setattr(
+        queue.allocator, "stalled_since", lambda chain, safe: stalled_since
+    )
+    try:
+        if switches.mech_queue_reports:
+            assert queue.report("testchain") == {
+                "mech_queue_stalled": True,
+                "hard_cancel": HARD_CANCEL_AVAILABLE,
+            }
+            assert "hard_cancel" in queue.note("testchain")
+        else:
+            assert queue.report("testchain") == {}
+            assert queue.note("testchain") == ""
+    finally:
+        queue.close()
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_the_mech_service_hands_its_queue_the_signer_s_position(
+    signer_with: t.Callable[[Switches], Signer],
+    app_config: AppConfig,
+    activity: ActivityLog,
+    guard: Guard,
+    switches: Switches,
+) -> None:
+    """The queue reports at the signer's position, not at its own default."""
+    service = MechService(signer_with(switches), app_config, activity, guard)
+    try:
+        held = service.queue._reports  # pylint: disable=protected-access
+        assert held is switches.mech_queue_reports
+    finally:
+        service.queue.close()
 
 
 def _bearer(token: str) -> dict[str, str]:
