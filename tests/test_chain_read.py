@@ -110,38 +110,33 @@ def test_chain_call_reports_result_or_revert() -> None:
 
 
 @pytest.mark.parametrize(
-    ("to", "data", "block", "match"),
+    ("to", "data", "match"),
     [
         (
             "0x1234",
             "0x",
-            "latest",
             r"^to must be a 0x address \(40 hex digits\), got '0x1234'$",
         ),
         (
             "7070707070707070707070707070707070707070",
             "0x",
-            "latest",
             "^to must be a 0x address",
         ),
         (
             TOKEN,
             "0xzz",
-            "latest",
             r"^data must be hex \(0x and whole bytes\), got '0xzz'$",
         ),
-        (TOKEN, "0x31 3c", "latest", "^data must be hex"),
-        (TOKEN, "0x", "yesterday", "block must be"),
-        (TOKEN, "0x", "-1", "block must be >= 0"),
+        (TOKEN, "0x31 3c", "^data must be hex"),
     ],
 )
 def test_chain_call_refuses_a_malformed_argument_rather_than_reverting(
-    to: str, data: str, block: str, match: str
+    to: str, data: str, match: str
 ) -> None:
     """A typo is the caller's mistake: it raises, it never reads as a revert."""
     w3 = _w3()
     with pytest.raises(InputError, match=match):
-        chain_read.chain_call(t.cast(Web3, w3), to, data, block)
+        chain_read.chain_call(t.cast(Web3, w3), to, data)
 
 
 def test_chain_call_takes_data_with_or_without_0x() -> None:
@@ -159,14 +154,6 @@ def test_get_abi_refuses_a_malformed_address_by_name() -> None:
     assert (
         str(refused.value) == "address must be a 0x address (40 hex digits), got '0x12'"
     )
-
-
-def test_chain_call_takes_a_block_tag_or_number() -> None:
-    """Named tags pass through; a number in decimal or hex is read at that block."""
-    w3 = _w3()
-    for block in ("finalized", "123", "0x7b"):
-        assert "result" in chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x", block)
-    assert w3.eth.blocks == ["finalized", 123, 123]
 
 
 def test_an_erc721_is_not_read_as_an_erc1155() -> None:

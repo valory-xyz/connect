@@ -38,6 +38,7 @@ from pydantic import BeforeValidator, ConfigDict, Field, ValidationError, with_c
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
+from web3.types import TxParams
 
 from connect import chain_read
 from connect import settings as settings_config
@@ -53,7 +54,7 @@ from connect.input_errors import (
     checked_hex,
 )
 from connect.intent import AgentIntent, parse_amount
-from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
+from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import tool_schema
@@ -64,22 +65,25 @@ from connect.server.auth import (
     request_token,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
-from connect.server.receipts import Settled, settled, settlement
+from connect.server.receipts import (
+    SEND_WAIT_SECONDS,
+    Settled,
+    send_answer,
+    settled,
+    settlement,
+)
 from connect.server.strict import (
-    ActionId,
     argument_names,
 )
 from connect.settings import SettingsStore
 from connect.signer import Signer, SignerError
 from connect.signer_errors import logged_cause
-from connect.switches import Switches
 from connect.texts import (
     AMOUNT_REFUSED,
     CAP_REFUSED,
     CHAIN_REQUIRED,
     GET_ABI_DESCRIPTION,
     INVALID_REQUEST,
-    REQUEST_CONTEXT_NOTE,
     SERVER_INFO,
     TOOL_DESCRIPTIONS,
     TRANSACTION_STATUS_DESCRIPTION,
@@ -145,9 +149,6 @@ class ToolIntent(TypedDict, total=False):
     approvals: list[ToolApproval] | None
 
 
-RequestContext = t.Annotated[dict | None, Field(description=REQUEST_CONTEXT_NOTE)]
-
-
 # the tools whose `target` may be passed as `to`, as the reference accepts it
 TOOLS_TAKING_TO_FOR_TARGET = frozenset(
     {"safe_transaction", "preflight_transaction", "simulate_transaction"}
@@ -203,10 +204,9 @@ def _problem(issue: ErrorDetails) -> str:
 class ConnectMCP(FastMCP):
     """FastMCP with the reference's call boundary, nothing prepended to an error."""
 
-    def __init__(self, *, switches: Switches, **settings: t.Any) -> None:
-        """Build the server at `switches`, with the reference's serverInfo version."""
+    def __init__(self, **settings: t.Any) -> None:
+        """Build the server with the reference's serverInfo version."""
         super().__init__(**settings)
-        self._switches = switches
         # FastMCP takes no version; unset, the MCP SDK reports its own
         self._mcp_server.version = SERVER_INFO["version"]
 
@@ -215,9 +215,7 @@ class ConnectMCP(FastMCP):
         return [
             tool.model_copy(
                 update={
-                    "inputSchema": tool_schema.published(
-                        tool.name, tool.inputSchema, self._switches
-                    )
+                    "inputSchema": tool_schema.published(tool.name, tool.inputSchema)
                 }
             )
             for tool in await super().list_tools()
@@ -238,8 +236,7 @@ class ConnectMCP(FastMCP):
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             raise ToolError(UNKNOWN_TOOL(name))
-        unread = tool_schema.unread(name, self._switches)
-        taken = argument_names(tool.fn_metadata.arg_model).keys() - unread
+        taken = set(argument_names(tool.fn_metadata.arg_model))
         if name in TOOLS_TAKING_TO_FOR_TARGET:
             taken |= {"to"}
         ignored = sorted(arguments.keys() - taken)
@@ -247,8 +244,10 @@ class ConnectMCP(FastMCP):
             ignored.append("to")
         try:  # the arguments' check is Connect's; one inside a tool body is not
             check_arguments(arguments)
-            arguments = {k: v for k, v in arguments.items() if k not in unread}
-            arguments = with_aliases(name, arguments)
+            # only what the tool reads goes on: the mount authorizes on these
+            arguments = {
+                k: v for k, v in with_aliases(name, arguments).items() if k in taken
+            }
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
             check_exact_amounts({k: v for k, v in parsed.items() if k in taken})
@@ -256,7 +255,7 @@ class ConnectMCP(FastMCP):
             # the model refuses a missing required field; an empty one is none too
             empty = [
                 f"{field}: Field required"
-                for field in tool_schema.required(name, tool.parameters, self._switches)
+                for field in tool_schema.required(tool.parameters)
                 if arguments.get(field) == ""
             ]
             if empty:
@@ -276,7 +275,7 @@ class ConnectMCP(FastMCP):
         """Call a tool, raising its own error text with no transport prefix."""
         arguments, ignored = self._checked(name, arguments)
         if ignored:  # logged here, once: the mount checks a call too
-            logger.warning("ignored %s on %s: not read in this position", ignored, name)
+            logger.warning("ignored %s on %s: not an argument it reads", ignored, name)
         try:
             return await super().call_tool(name, arguments)
         except ToolError as e:
@@ -308,7 +307,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     expose_mode = settings_config.EXPOSE_MODE_TO_AGENT
     # no instructions at initialize: the reference sends none
     mcp = ConnectMCP(
-        switches=signer.switches,
         name=SERVER_INFO["name"],
         stateless_http=True,
         streamable_http_path="/",
@@ -337,9 +335,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        action_id: ActionId | None = None,
-        wait_for_receipt: bool = False,
-        timeout: int = 60,
         operation: SkipJsonSchema[Operation] = OPERATION_CALL,
     ) -> dict:
         """Have the service safe make one call."""
@@ -353,9 +348,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             intent=_for_token(grants, ctx, intent),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
-            carding=Carding(cards, action_id),
+            sender=lambda on: t.cast(str, config.chain(on).safe_address),
+            carding=Carding(cards, None),
         )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["send_transaction"])
@@ -365,11 +359,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         value: Amount = "0",
         data: str = "0x",
         *,
-        intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        wait_for_receipt: bool = False,
-        timeout: int = 60,
     ) -> dict:
         """Send one transaction from the agent EOA."""
         return await _dispatch(
@@ -379,11 +370,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             address=to,
             value=value,
             data=data,
-            intent=_for_token(grants, ctx, intent),
+            intent=_for_token(grants, ctx, None),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
+            sender=lambda _on: signer.address,
         )
 
     @mcp.tool(
@@ -443,26 +433,25 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         value: Amount = "0",
         data: str = "0x",
         *,
-        via_safe: bool = True,
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
     ) -> dict:
-        """Simulate a call and report its asset diff."""
+        """Simulate a safe call and report its asset diff."""
         return await asyncio.to_thread(
             signer.simulate,
             chain,
             target,
             value=parse_amount(value),
             data=data,
-            via_safe=via_safe,
+            via_safe=True,
             intent=_for_token(grants, ctx, intent),
         )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["chain_call"], annotations=READ_ONLY)
-    async def chain_call(chain: str, to: str, data: str, block: str = "latest") -> dict:
-        """Read a contract with eth_call."""
+    async def chain_call(chain: str, to: str, data: str) -> dict:
+        """Read a contract with eth_call at the latest block."""
         return await asyncio.to_thread(
-            chain_read.chain_call, signer.w3(chain), to, data, block
+            chain_read.chain_call, signer.w3(chain), to, data
         )
 
     @mcp.tool(description=GET_ABI_DESCRIPTION, annotations=READ_ONLY)
@@ -498,13 +487,11 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         tool: str,
         chain: str | None = None,
         *,
-        legacy_on_chain: bool = False,
         priority_mech: str | None = None,
         auto_deposit: bool = True,
         timeout: float = 300,
         max_payment: Cap | None = None,
         request_id: str | None = None,
-        request_context: RequestContext = None,
         ctx: Context | None = None,
     ) -> dict:
         """Send a mech request and wait for its delivery."""
@@ -520,7 +507,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 prompt,
                 tool,
                 chain=chain,
-                legacy_on_chain=legacy_on_chain,
                 priority_mech=priority_mech,
                 auto_deposit=auto_deposit,
                 timeout=timeout,
@@ -528,34 +514,24 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                     None if max_payment is None else parse_amount(max_payment)
                 ),
                 request_id=request_id,
-                request_context=request_context,
                 top_up_budget=_top_up_budget(grants, ctx),
             ),
         )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
-    async def mech_result(
-        request_id: str, timeout: float = DEFAULT_RESULT_TIMEOUT
-    ) -> dict:
+    async def mech_result(request_id: str) -> dict:
         """Resume the watch on a request whose wait timed out."""
-        return await asyncio.to_thread(mech.result, request_id, timeout=timeout)
+        return await asyncio.to_thread(mech.result, request_id)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_tools"], annotations=READ_ONLY)
     async def mech_tools(
-        chain: str | None = None,
-        priority_mech: str | None = None,
-        limit: int = 20,
-        offset: int = 0,
+        chain: str | None = None, priority_mech: str | None = None
     ) -> dict:
         """List mechs, or one mech's tools and terms."""
         # same as mech_request: the sync gql subgraph client refuses to run
         # on an already-running loop
         return await asyncio.to_thread(
-            mech.tools,
-            chain=chain,
-            priority_mech=priority_mech,
-            limit=limit,
-            offset=offset,
+            mech.tools, chain=chain, priority_mech=priority_mech
         )
 
     if expose_mode:
@@ -646,11 +622,14 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     intent: AgentIntent,
     request_id: str | None,
     replay_only: bool,
-    wait_for_receipt: bool,
-    timeout: int,
+    sender: t.Callable[[str], str],
     carding: Carding | None = None,
 ) -> dict:
-    """Validate, run one signer method off the event loop, and settle it."""
+    """Validate, run one signer method off the event loop, and settle it (B8).
+
+    `sender` names who makes the call on a chain, so a mined revert's call can
+    be replayed for its reason.
+    """
     try:
         amount = parse_amount(value)
     except (TypeError, ValueError) as e:
@@ -666,7 +645,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
             intent=intent,
             replay_only=replay_only,
         )
-        return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
+        return settled(signer, chain, tx_hash, True, SEND_WAIT_SECONDS)
 
     sent = await asyncio.to_thread(
         run_send,
@@ -677,4 +656,12 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         value=amount,
         data=data,
     )
-    return dict(sent)
+    call: TxParams = {
+        "from": sender(chain),
+        "to": address,
+        "value": amount,
+        "data": t.cast(t.Any, data),
+    }
+    return dict(
+        await asyncio.to_thread(send_answer, signer.w3(chain), sent, request_id, call)
+    )

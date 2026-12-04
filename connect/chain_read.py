@@ -35,9 +35,8 @@ from eth_utils import keccak, to_checksum_address
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
-from connect.input_errors import InputError, checked_address, checked_hex
+from connect.input_errors import checked_address, checked_hex
 from connect.safe import calldata_hex
-from connect.texts import block_invalid, block_negative
 
 # EIP-1967: bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)
 IMPLEMENTATION_SLOT = int(
@@ -249,8 +248,8 @@ def _split_types(text: str) -> list[str]:
     return types
 
 
-def chain_call(w3: Web3, to: str, data: str, block: str = "latest") -> dict:
-    """Run an eth_call; return {result} or {reverted, reason}.
+def chain_call(w3: Web3, to: str, data: str) -> dict:
+    """Run an eth_call at the latest block; return {result} or {reverted, reason}.
 
     Only a revert is reported as one: an RPC that is down or times out raises,
     so an unreachable chain never reads as a contract that said no, and a
@@ -261,32 +260,18 @@ def chain_call(w3: Web3, to: str, data: str, block: str = "latest") -> dict:
     try:
         raw = w3.eth.call(
             {"to": address, "data": t.cast(t.Any, data)},
-            block_identifier=_block(block),
+            block_identifier="latest",
         )
     except ContractLogicError as e:
         return {"reverted": True, "reason": e.message or str(e)}
     return {"result": "0x" + bytes(raw).hex()}
 
 
-BLOCK_TAGS = ("latest", "pending", "earliest", "safe", "finalized")
 # decode_calldata's bounds. ABI offsets may all point at one blob, so a small
 # input can decode to N copies of it: the input is capped before decoding, and
 # the decoded tree is measured before it is hex-encoded a second time.
 MAX_CALLDATA_BYTES = 64 * 1024
 MAX_DECODED_BYTES = 2 * MAX_CALLDATA_BYTES
-
-
-def _block(block: str) -> t.Any:
-    """Return a block tag or number for eth_call; ValueError for anything else."""
-    if block in BLOCK_TAGS:
-        return block
-    try:
-        number = int(block, 0)
-    except (TypeError, ValueError) as e:
-        raise InputError(block_invalid(BLOCK_TAGS, block)) from e
-    if number < 0:
-        raise InputError(block_negative(number))
-    return number
 
 
 def _answers(w3: Web3, address: str, signature: str, args: bytes = b"") -> bool:

@@ -266,13 +266,6 @@ TRANSACTION_STATUS_DESCRIPTION = (
     "after a send, may mean the node has not seen it yet: do not resend)."
 )
 
-# Pearl keeps this warning on the field, beside the reference's tool text
-REQUEST_CONTEXT_NOTE = (
-    "optional dict handed to the tool alongside the prompt; it reaches the mech, "
-    "and legacy_on_chain=true also publishes it to IPFS for good: put nothing "
-    "private in it"
-)
-
 
 def GATE_PROBLEM(rule: GateRule, detail: str) -> str:
     """Return one intent-gate problem, as the gate's refusal joins them."""
@@ -307,6 +300,11 @@ def INTENT_UNKNOWN_TOKEN(key: str) -> str:
 def MINED_REVERT(tx_hash: str, reason: object) -> str:
     """Return the error a mined, reverted send raises."""
     return f"transaction {tx_hash} reverted: {reason}"
+
+
+# a revert with no reason of its own: a mined revert whose replay gave none, or
+# a simulation the RPC refused with no message
+REVERT_REASON_UNKNOWN = "execution reverted"
 
 
 LOST_RESPONSE = "the response was lost; the request may or may not have taken effect"
@@ -384,16 +382,6 @@ BODY_TOO_DEEP = "parse error: the request nests too deeply"
 def tool_failed(tool: str) -> str:
     """Return what the caller reads for an error Connect did not word for it."""
     return f"{tool} failed (the cause is in Connect's log)"
-
-
-def block_invalid(tags: t.Iterable[str], block: str) -> str:
-    """Return the refusal of a `chain_call` block that is no tag and no number."""
-    return f"block must be one of {', '.join(tags)} or a number, got {_echo(block)}"
-
-
-def block_negative(number: int) -> str:
-    """Return the refusal of a negative block number on `chain_call`."""
-    return f"block must be >= 0, got {number}"
 
 
 def AMOUNT_INEXACT(value: object) -> str:

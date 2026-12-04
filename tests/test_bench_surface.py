@@ -39,7 +39,6 @@ from connect.guard import GuardError
 from connect.idempotency import InFlightError
 from connect.input_errors import InputError
 from connect.mech import MechError
-from connect.server import tool_schema
 from connect.server.auth import ACTION_SCOPES, GrantRefused
 from connect.server.mcp_tools import with_aliases
 from connect.signer import Signer, SignerError
@@ -393,9 +392,7 @@ async def test_a_to_that_target_overrides_is_logged_as_ignored(
         await mcp.call_tool("safe_transaction", {**arguments, "to": ""})
         assert "ignored" not in caplog.text
         await mcp.call_tool("safe_transaction", {**arguments, "to": "0x" + "bb" * 20})
-    assert (
-        "ignored ['to'] on safe_transaction: not read in this position" in caplog.text
-    )
+    assert "ignored ['to'] on safe_transaction: not an argument it reads" in caplog.text
     assert all(bytes.fromhex(RECIPIENT[2:]) in raw for raw in fake_w3.eth.sent)
     assert len(fake_w3.eth.sent) == 4
 
@@ -470,29 +467,14 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
     """The bench's positions: the reference's behaviour, switch by switch."""
     assert TEST_INTERFACE == Switches(
         no_intent_policy="simulate-only",
-        extra_tool_parameters=False,
-        rich_intent_schema=False,
         rest_signing_routes=False,
         agent_topup_at_boot=False,
     )
-    assert PRODUCTION.no_intent_policy == "simulate-only"
-    assert PRODUCTION.extra_tool_parameters
-    assert PRODUCTION.rich_intent_schema
-    assert PRODUCTION.rest_signing_routes
-    assert PRODUCTION.agent_topup_at_boot
-
-
-async def test_rich_intent_schema_alone_decides_how_intent_is_listed(
-    make_mcp: t.Callable[..., FastMCP],
-) -> None:
-    """Off on an otherwise Pearl set: intent is a bare object, the extras still listed."""
-    tools = {
-        tool.name: tool.inputSchema
-        for tool in await make_mcp(Switches(rich_intent_schema=False)).list_tools()
-    }
-    assert tools["safe_transaction"]["properties"]["intent"] == {"type": "object"}
-    assert "$defs" not in tools["safe_transaction"]
-    assert "wait_for_receipt" in tools["safe_transaction"]["properties"]
+    assert PRODUCTION == Switches(
+        no_intent_policy="simulate-only",
+        rest_signing_routes=True,
+        agent_topup_at_boot=True,
+    )
 
 
 def test_no_intent_policy_alone_decides_a_no_intent_send(
@@ -503,13 +485,6 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
     signer = signer_with(Switches(no_intent_policy="simulate-only"))
     signer.send_via_safe("testchain", ERC20, data="0x12345678")
     assert len(fake_w3.eth.sent) == 1
-
-
-async def test_request_context_warns_that_it_may_be_published(mcp: FastMCP) -> None:
-    """The IPFS warning rides on the field, since the tool text is the reference's."""
-    (tool,) = [each for each in await mcp.list_tools() if each.name == "mech_request"]
-    field = tool.inputSchema["properties"]["request_context"]
-    assert field["description"] == texts.REQUEST_CONTEXT_NOTE
 
 
 @pytest.mark.parametrize(
@@ -1235,8 +1210,9 @@ def _reference_listing() -> dict[str, dict]:
     }
 
 
-async def test_the_test_interface_lists_the_reference_s_tools(
-    make_mcp: t.Callable[..., FastMCP],
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_every_position_lists_the_reference_s_tools(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches
 ) -> None:
     """The listing equals the reference's, field for field, for every tool."""
     listing = {
@@ -1249,50 +1225,14 @@ async def test_the_test_interface_lists_the_reference_s_tools(
             },
             "readOnlyHint": bool(tool.annotations and tool.annotations.readOnlyHint),
         }
-        for tool in await make_mcp(TEST_INTERFACE).list_tools()
+        for tool in await make_mcp(switches).list_tools()
     }
     assert listing == _reference_listing()
 
 
-@pytest.mark.parametrize(
-    ("switches", "tool"),
-    [
-        (PRODUCTION, "wallet_info"),
-        (Switches(extra_tool_parameters=False), "send_transaction"),
-    ],
-)
-async def test_a_tool_listing_no_intent_carries_no_definitions(
-    make_mcp: t.Callable[..., FastMCP], switches: Switches, tool: str
-) -> None:
-    """The intent's typed definitions go only where `intent` is listed."""
-    tools = {each.name: each for each in await make_mcp(switches).list_tools()}
-    assert "$defs" not in tools[tool].inputSchema
-
-
-async def test_pearl_publishes_connect_s_extra_arguments_and_the_typed_intent(
-    make_mcp: t.Callable[..., FastMCP],
-) -> None:
-    """Extras and the rich intent on: the extras are listed, bare, and intent typed."""
-    tools = {tool.name: tool for tool in await make_mcp(PRODUCTION).list_tools()}
-    safe = tools["safe_transaction"].inputSchema
-    assert safe["properties"]["wait_for_receipt"] == {"type": "boolean"}
-    assert safe["properties"]["intent"] == {"$ref": "#/$defs/ToolIntent"}
-    assert safe["$defs"]["ToolIntent"]["additionalProperties"] is True
-    assert "intent" in tools["send_transaction"].inputSchema["properties"]
-    assert (
-        tools["mech_request"].inputSchema["properties"]["request_context"][
-            "description"
-        ]
-        == texts.REQUEST_CONTEXT_NOTE
-    )
-    for tool in tools.values():
-        for argument in tool.inputSchema["properties"].values():
-            assert "title" not in argument
-            assert "default" not in argument
-
-
-# the arguments each tool needs, and a value for each extra unlike its default
-EXTRA_CALLS: dict[str, dict[str, t.Any]] = {
+IGNORED = "not an argument it reads"
+# the arguments each tool needs, and the arguments only Connect once took
+FORMER_EXTRA_CALLS: dict[str, dict[str, t.Any]] = {
     "safe_transaction": {"chain": "testchain", "target": RECIPIENT},
     "send_transaction": {"chain": "testchain", "to": RECIPIENT},
     "simulate_transaction": {"chain": "testchain", "target": RECIPIENT},
@@ -1301,40 +1241,42 @@ EXTRA_CALLS: dict[str, dict[str, t.Any]] = {
     "mech_result": {"request_id": "r1"},
     "mech_request": {"prompt": "q", "tool": "t"},
 }
-EXTRA_VALUES: dict[str, t.Any] = {
-    "wait_for_receipt": True,
-    "timeout": 7,
-    "intent": {"recipients": [RECIPIENT]},
-    "via_safe": False,
-    "block": "0x1",
-    "limit": 3,
-    "offset": 2,
-    "legacy_on_chain": True,
-    "request_context": {"market": "m"},
-    "action_id": "trade-1",
+FORMER_EXTRAS: dict[str, dict[str, t.Any]] = {
+    "safe_transaction": {"wait_for_receipt": True, "timeout": 7, "action_id": "a"},
+    "send_transaction": {
+        "wait_for_receipt": True,
+        "timeout": 7,
+        "intent": {"recipients": [RECIPIENT]},
+    },
+    "simulate_transaction": {"via_safe": False},
+    "chain_call": {"block": "0x1"},
+    "mech_tools": {"limit": 3, "offset": 2},
+    "mech_result": {"timeout": 7},
+    "mech_request": {"legacy_on_chain": True, "request_context": {"market": "m"}},
 }
 
 
-@pytest.mark.parametrize("extras", [True, False])
-@pytest.mark.parametrize(
-    ("tool", "extra"),
-    sorted(
-        (tool, extra)
-        for tool, names in tool_schema.EXTRA_PARAMETERS.items()
-        for extra in names
-    ),
-)
-async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable=too-many-arguments
+async def test_no_tool_lists_an_argument_the_reference_s_does_not(
+    mcp: FastMCP,
+) -> None:
+    """Pearl publishes the reference's argument set: no extra and no intent schema."""
+    tools = {tool.name: tool.inputSchema for tool in await mcp.list_tools()}
+    for tool, extras in FORMER_EXTRAS.items():
+        assert not set(extras) & set(tools[tool]["properties"]), tool
+    for schema in tools.values():
+        assert "$defs" not in schema
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+@pytest.mark.parametrize("tool", sorted(FORMER_EXTRAS))
+async def test_a_former_extra_is_ignored_and_logged_in_every_position(
     make_mcp: t.Callable[..., FastMCP],
     caplog: pytest.LogCaptureFixture,
     tool: str,
-    extra: str,
-    extras: bool,
+    switches: Switches,
 ) -> None:
-    """Every extra is listed and read when on; off, neither, and logged."""
-    mcp = make_mcp(Switches(extra_tool_parameters=extras))
-    (listed,) = [each for each in await mcp.list_tools() if each.name == tool]
-    assert (extra in listed.inputSchema["properties"]) is extras
+    """An argument only Connect once took reaches no tool, and its name is logged."""
+    mcp = make_mcp(switches)
     reached: list[dict] = []
 
     async def record(**kwargs: t.Any) -> dict:
@@ -1343,12 +1285,12 @@ async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable
 
     registered = mcp._tool_manager.get_tool(tool)  # pylint: disable=protected-access
     registered.fn = record
+    extras = FORMER_EXTRAS[tool]
     with caplog.at_level("WARNING", logger="agent"):
-        await mcp.call_tool(tool, {**EXTRA_CALLS[tool], extra: EXTRA_VALUES[extra]})
+        await mcp.call_tool(tool, {**FORMER_EXTRA_CALLS[tool], **extras})
     (kwargs,) = reached
-    assert (kwargs[extra] == EXTRA_VALUES[extra]) is extras
-    ignored = f"ignored ['{extra}'] on {tool}: not read in this position"
-    assert (ignored in caplog.text) is not extras
+    assert not set(extras) & set(kwargs)
+    assert f"ignored {sorted(extras)} on {tool}: {IGNORED}" in caplog.text
 
 
 def test_an_ignored_argument_is_logged_once_per_call_over_the_transport(
@@ -1378,7 +1320,7 @@ def test_an_ignored_argument_is_logged_once_per_call_over_the_transport(
             )
     lines = [r.message for r in caplog.records if r.message.startswith("ignored")]
     assert lines == [
-        "ignored ['via_safe'] on simulate_transaction: not read in this position"
+        "ignored ['via_safe'] on simulate_transaction: not an argument it reads"
     ]
 
 
@@ -1407,7 +1349,7 @@ async def test_an_unknown_argument_is_logged_by_name_when_ignored(
         await make_mcp(switches).call_tool(
             "wallet_info", {"chain": "testchain", "requestId": "r1"}
         )
-    assert "ignored ['requestId'] on wallet_info: not read in this position" in (
+    assert "ignored ['requestId'] on wallet_info: not an argument it reads" in (
         caplog.text
     )
 

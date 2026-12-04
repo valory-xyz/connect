@@ -42,10 +42,16 @@ cannot tell you is which to reach for:
   address.
 - `send_transaction` — the same call made by the **EOA**, whose funds are for
   gas. Rarely what you want.
+- Either waits for its receipt and answers `{tx_hash, status, request_id}`:
+  `status` is `success` once it is mined, or `pending` if it is not mined in
+  time (check it later with `transaction_status`; do not resend). A call that
+  is mined and reverts is an error, `transaction <hash> reverted: <reason>`:
+  it was sent, so do not resend it blindly.
 - Amounts in base units — `value`, every amount in an `intent`, and
-  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string** (`"1000000000000000001"`): a JSON
-  integer of 2^53 or more in `value` or an intent may already have been
-  rounded, and is refused as not exact (`max_payment` takes any JSON integer).
+  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string**
+  (`"1000000000000000001"`): your JSON library may already have rounded a
+  large number before Connect sees it. A float that is not a whole number, or
+  is past 2^53, is refused as not exact.
 - For either — and for `mech_request` — **choose a `request_id` before you
   send**: it is what lets you retry safely if you never learn whether the call
   landed, and it cannot be added afterwards. Invent it; it is not one of the
@@ -71,9 +77,10 @@ take `to`.
 
 ## Intents
 
-A `safe_transaction` or `send_transaction` that does more than send its own
-`value` to its own target — spends a token or an NFT position, pays anyone
-else, or grants an approval — needs an `intent`, saying what it may do:
+A `safe_transaction` that does more than send its own `value` to its own
+target — spends a token or an NFT position, pays anyone else, or grants an
+approval — should carry an `intent`, saying what it may do
+(`send_transaction` takes none):
 
 ```json
 {"spend": {"native": "10000", "0xtoken...": "500"},
@@ -162,7 +169,8 @@ password. Never ask for the password in chat — point them at the UI.
 `mech_request` drives the whole flow through the signer: metadata to IPFS,
 payment via the service safe, request, and delivery watching. Start with
 `mech_tools()` to pick a mech, then call it again with that `priority_mech`
-to see the tools it serves and whether it can be reached off-chain.
+to see the tools it serves and whether it can be reached off-chain, the only
+flow `mech_request` uses.
 
 - **One safe, one payer.** Do not use the mech facilitator's `/mech/chat`
   route and `mech_request` from the same safe at once: both sign marketplace
@@ -194,17 +202,16 @@ composing a prompt:
   unless `valory_operated`, so do not guess.
 - **`offchain_capable`.** The off-chain flow needs an endpoint published in
   the mech's service metadata, and few mechs publish one; the rest serve
-  on-chain requests only. When it is `false`, `offchain_note` says why — a
-  mech with no endpoint must go on-chain, an unreadable fetch is worth
-  retrying first. Such a request is refused up front, not part-way through.
+  on-chain requests only, which `mech_request` does not make. When it is
+  `false`, `offchain_note` says why — a mech with no endpoint cannot be asked
+  here, an unreadable fetch is worth retrying first. Such a request is
+  refused up front, not part-way through.
 
-- `legacy_on_chain=false` (default): no transaction; it signs a request
-  digest and draws on prepaid balance held by the mech BalanceTracker. With
-  `auto_deposit=true` (the default) an insufficient balance is topped up from
-  the safe once, by at most `max_payment`, and the request retried; the
-  top-up counts against your token's mech session budget like the price.
-- `legacy_on_chain=true`: classic on-chain request through the MechMarketplace
-  via the service safe.
+- A request makes no transaction: it signs a request digest and draws on the
+  prepaid balance held by the mech BalanceTracker. With `auto_deposit=true`
+  (the default) an insufficient balance is topped up from the safe once, by
+  at most `max_payment`, and the request retried; the top-up counts against
+  your token's mech session budget like the price.
 - `timeout` (seconds, default 300, max 900) bounds each phase of the wait —
   the marketplace naming a delivering mech, then reading that mech's logs —
   so the call itself can take up to twice it. A timeout does not lose the
@@ -212,12 +219,6 @@ composing a prompt:
   (`"expires": null`), and the ids come back as `pending_request_ids`.
   Poll them with `mech_result(request_id)`, which resumes the watch and never
   resends.
-- `request_context` (the keys `mech_request` documents) is worth choosing
-  deliberately rather than filling in. A tool that gets none of it answers
-  without market context — usually worse; but sending `description` and
-  `market_close_at` without `market_prob` is a useful shape in its own right:
-  the tool sees the resolution rules while its estimate stays free of the
-  market's own price, which is what you want when you mean to compare the two.
 - `max_payment` (base units of the mech's payment asset; defaults to 0.1 of
   that asset, reported as `default_max_payment` — `null` when there is no
   default, and the request then needs an explicit one) caps what one

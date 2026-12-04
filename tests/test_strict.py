@@ -209,16 +209,10 @@ async def test_send_transaction_with_target_and_no_to_is_refused_by_name(
 
 
 @pytest.mark.parametrize("action_id", ["", "a" * (MAX_ACTION_ID_CHARS + 1)])
-async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
-    mcp: FastMCP, fake_w3: FakeW3, action_id: str
+def test_an_action_id_past_its_limit_is_refused_on_every_surface(
+    action_id: str,
 ) -> None:
-    """One limit, so no surface takes an id /feed-event would then refuse."""
-    with pytest.raises(ToolError):
-        await mcp.call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
-        )
-    assert not fake_w3.eth.sent
+    """One limit, so no HTTP body takes an id /feed-event would then refuse."""
     bodies: list[tuple[type[t.Any], dict[str, t.Any]]] = [
         (SafeTransactionRequest, {"chain": "c", "target": RECIPIENT}),
         (FeedEventReport, {"title": "Sent funds", "fields": []}),
@@ -229,15 +223,10 @@ async def test_an_action_id_past_its_limit_is_refused_on_every_surface(
 
 
 @pytest.mark.parametrize("action_id", ["a", "a" * MAX_ACTION_ID_CHARS])
-async def test_an_action_id_at_either_limit_is_taken_on_every_surface(
-    mcp: FastMCP, fake_w3: FakeW3, action_id: str
+def test_an_action_id_at_either_limit_is_taken_on_every_surface(
+    action_id: str,
 ) -> None:
     """The shortest and the longest id both pass, wherever an id is given."""
-    await mcp.call_tool(
-        "safe_transaction",
-        {"chain": "testchain", "target": RECIPIENT, "action_id": action_id},
-    )
-    assert len(fake_w3.eth.sent) == 1
     report = {"title": "Bought a Stock Token", "fields": [], "action_id": action_id}
     assert FeedEventReport.model_validate(report).action_id == action_id
     send = {"chain": "c", "target": RECIPIENT, "action_id": action_id}
@@ -441,48 +430,17 @@ async def test_a_decimal_string_amount_reaches_the_signer_exactly(
     assert seen == [exact, exact, exact, exact, 5]
 
 
-def _schema_types(schema: dict, defs: dict) -> set[t.Any]:
-    """Return the JSON types a property schema allows, following $ref and anyOf."""
-    if "$ref" in schema:
-        schema = defs[schema["$ref"].rsplit("/", 1)[-1]]
-    kinds = {schema.get("type")} - {None}
-    for option in schema.get("anyOf", []):
-        kinds |= _schema_types(option, defs)
-    return kinds
-
-
-def _resolved(schema: dict, defs: dict) -> dict:
-    """Return the object schema behind a nullable or referenced property."""
-    for option in [schema, *schema.get("anyOf", [])]:
-        if "$ref" in option:
-            return defs[option["$ref"].rsplit("/", 1)[-1]]
-        if option.get("type") in ("object", "array"):
-            return option
-    raise AssertionError(schema)
-
-
-async def test_the_tool_schema_declares_every_intent_amount_as_a_string(
-    mcp: FastMCP,
-) -> None:
-    """spend, receive_min and each approval's amount are strings, on every tool."""
-    with_intent = []
+async def test_the_tool_schema_declares_intent_a_bare_object(mcp: FastMCP) -> None:
+    """The two safe-call tools that read an intent publish it as the reference does."""
+    with_intent = sorted(
+        tool.name
+        for tool in await mcp.list_tools()
+        if "intent" in tool.inputSchema.get("properties", {})
+    )
+    assert with_intent == ["safe_transaction", "simulate_transaction"]
     for tool in await mcp.list_tools():
-        schema = tool.inputSchema
-        if "intent" not in schema.get("properties", {}):
-            continue
-        with_intent.append(tool.name)
-        defs = schema.get("$defs", {})
-        intent = _resolved(schema["properties"]["intent"], defs)
-        for where in ("spend", "receive_min"):
-            per_token = _resolved(intent["properties"][where], defs)
-            kinds = _schema_types(per_token["additionalProperties"], defs)
-            assert kinds == {"string"}, (tool.name, where, per_token)
-        approvals = _resolved(intent["properties"]["approvals"], defs)
-        approval = _resolved(approvals["items"], defs)
-        kinds = _schema_types(approval["properties"]["amount"], defs)
-        assert kinds == {"string"}, (tool.name, approval)
-    # preflight answers the guardrail's verdict alone, so it takes no intent
-    assert sorted(with_intent) == sorted(set(VALUE_TOOLS) - {"preflight_transaction"})
+        if tool.name in with_intent:
+            assert tool.inputSchema["properties"]["intent"] == {"type": "object"}
 
 
 def _intent_with(where: str, amount: t.Any) -> dict:

@@ -33,10 +33,6 @@ class Switches:
 
     # `strict` is kept as a candidate for both sides after run 1; off in both
     no_intent_policy: NoIntentPolicy = "simulate-only"
-    # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`)
-    extra_tool_parameters: bool = True
-    # `intent` published as its typed definitions, not a bare object
-    rich_intent_schema: bool = True
     # POST /sign-and-send, a signing route the reference does not serve
     rest_signing_routes: bool = True
     # the native top-up from the safe to the agent EOA at startup
@@ -56,8 +52,6 @@ class Switches:
 PRODUCTION = Switches()
 
 TEST_INTERFACE = Switches(
-    extra_tool_parameters=False,
-    rich_intent_schema=False,
     rest_signing_routes=False,
     agent_topup_at_boot=False,
 )

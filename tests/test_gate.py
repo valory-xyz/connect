@@ -1409,12 +1409,10 @@ class TestTools:
     ) -> None:
         """chain_call, get_abi and decode_calldata reach the read helpers."""
         monkeypatch.setattr(
-            chain_read, "chain_call", lambda w3, to, data, block: {"result": block}
+            chain_read, "chain_call", lambda w3, to, data: {"result": data}
         )
         monkeypatch.setattr(chain_read, "get_abi", lambda w3, address: {"a": address})
-        assert await tools["chain_call"]("testchain", EOA, "0x", "pending") == {
-            "result": "pending"
-        }
+        assert await tools["chain_call"]("testchain", EOA, "0x12") == {"result": "0x12"}
         assert await tools["get_abi"](EOA, chain="testchain") == {"a": EOA}
         decoded = await tools["decode_calldata"]("0x095ea7b3", chain="testchain")
         assert decoded["signature"] == "approve(address,uint256)"

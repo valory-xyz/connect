@@ -10743,12 +10743,10 @@ class TestMcpGuardrailTools:
             return {"mechs": []}
 
         monkeypatch.setattr(mech_service, "tools", fake_tools)
-        assert await tools["mech_tools"](
-            "testchain", priority_mech=OTHER, limit=5, offset=10
-        ) == {"mechs": []}
-        assert calls == [
-            {"chain": "testchain", "priority_mech": OTHER, "limit": 5, "offset": 10}
-        ]
+        assert await tools["mech_tools"]("testchain", priority_mech=OTHER) == {
+            "mechs": []
+        }
+        assert calls == [{"chain": "testchain", "priority_mech": OTHER}]
 
     async def test_mech_request_tool_delegates(
         self,
@@ -10765,41 +10763,40 @@ class TestMcpGuardrailTools:
 
         monkeypatch.setattr(mech_service, "request", fake_request)
         result = await tools["mech_request"](
-            "p",
-            "t",
-            chain="testchain",
-            legacy_on_chain=True,
-            timeout=7,
-            request_id="job-1",
-            request_context={"market_prob": 0.4},
+            "p", "t", chain="testchain", timeout=7, request_id="job-1"
         )
         assert result == {"ok": True}
-        assert calls[0]["legacy_on_chain"] is True
         assert calls[0]["chain"] == "testchain"
         assert calls[0]["timeout"] == 7
         # MCP is the only caller: unforwarded, request_id would be accepted,
         # documented, and silently ignored, and every retry would pay again
         assert calls[0]["request_id"] == "job-1"
-        assert calls[0]["request_context"] == {"market_prob": 0.4}
+        # the reference's argument set: the off-chain flow, with no context
+        assert "legacy_on_chain" not in calls[0]
+        assert "request_context" not in calls[0]
 
     async def test_mech_request_tool_runs_off_the_event_loop(
-        self, tools: dict[str, t.Callable], monkeypatch: pytest.MonkeyPatch
+        self,
+        tools: dict[str, t.Callable],
+        mech_service: MechService,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """MechService.request calls asyncio.run, which raises on a running loop.
 
         The MCP SDK executes tools on the server's event loop, so the tool must
-        push the whole mech flow to a worker thread. Awaiting the tool under
-        pytest's loop reproduces the server condition end to end.
+        push the whole mech flow to a worker thread.
         """
-        fake = FakeMarketplaceService()
-        monkeypatch.setattr(mech_module, "MarketplaceService", lambda **kwargs: fake)
-        monkeypatch.setattr(se, "EthereumClient", lambda uri: object())
+
+        def fake_request(*_args: object, **_kwargs: object) -> dict:
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()  # must run in a worker thread
+            return {"request_ids": ["ab"]}
+
+        monkeypatch.setattr(mech_service, "request", fake_request)
         result = await tools["mech_request"](
-            "q", "t", chain="testchain", legacy_on_chain=True, priority_mech=OTHER
+            "q", "t", chain="testchain", priority_mech=OTHER
         )
-        assert result["chain"] == "testchain"
-        assert result["tx_hash"] == fake.result["tx_hash"]
-        assert result["delivery_results"] == {"ab": {"answer": "42"}}
+        assert result == {"request_ids": ["ab"]}
 
     async def test_mech_result_tool_polls_off_the_event_loop(
         self,
@@ -10815,8 +10812,8 @@ class TestMcpGuardrailTools:
             return {"delivered": True}
 
         monkeypatch.setattr(mech_service, "result", fake_result)
-        assert await tools["mech_result"]("ab", timeout=5) == {"delivered": True}
-        assert calls[0] == {"request_id": "ab", "timeout": 5}
+        assert await tools["mech_result"]("ab") == {"delivered": True}
+        assert calls[0] == {"request_id": "ab"}
 
 
 MARKETPLACE = "0x" + "4d" * 20

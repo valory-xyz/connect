@@ -31,14 +31,18 @@ import typing as t
 from hexbytes import HexBytes
 from typing_extensions import NotRequired, TypedDict
 from web3 import Web3
-from web3.exceptions import TimeExhausted, TransactionNotFound
+from web3.exceptions import ContractLogicError, TimeExhausted, TransactionNotFound
+from web3.types import TxParams
 
 from connect.input_errors import is_tx_hash
-from connect.signer import Signer
+from connect.signer import Signer, SignerError
 from connect.signer_errors import cause_of, logged_cause
+from connect.texts import MINED_REVERT, REVERT_REASON_UNKNOWN
 
 RECEIPT_POLL_SECONDS = 2
 MAX_RECEIPT_TIMEOUT = 300
+# how long an MCP send waits for its receipt before answering `pending`
+SEND_WAIT_SECONDS = 60
 RECEIPT_ERROR = (
     "the transaction was sent, but its receipt could not be read (the cause is "
     "in Connect's log); check it with transaction_status: not_found does not "
@@ -91,6 +95,16 @@ class NotFound(TypedDict):
 Settled = Unwaited | Pending | Receipted
 
 
+@t.final
+class SendAnswer(TypedDict):
+    """What an MCP send answers (B8): mined, or still pending past the wait."""
+
+    tx_hash: str
+    status: t.Literal["success", "pending"]
+    request_id: str | None
+    receipt_error: NotRequired[str]
+
+
 class Unread(str):
     """The wait's last receipt read failed: its failure, as cause_of words it."""
 
@@ -138,6 +152,52 @@ def settled(
         # it goes to the log, and the caller gets Connect's own words.
         logger.warning("could not read the receipt of %s", tx_hash, exc_info=True)
         return {**pending(tx_hash), "receipt_error": RECEIPT_ERROR}
+
+
+def send_answer(
+    w3: Web3, sent: Settled, request_id: str | None, call: TxParams
+) -> SendAnswer:
+    """Answer a waited send as the reference does; raise on a mined revert.
+
+    `call` is the call the sender made, replayed at the block before the
+    revert's to read its reason. A send still pending past the wait answers
+    `pending`, Connect's own third status, so its hash is never lost.
+
+    :raises SignerError: `texts.MINED_REVERT`, for a mined revert.
+    """
+    if "receipt" in sent:
+        if sent["status"] == "reverted":
+            reason = revert_reason(w3, call, sent["block"])
+            raise SignerError(MINED_REVERT(sent["tx_hash"], reason))
+        return {
+            "tx_hash": sent["tx_hash"],
+            "status": "success",
+            "request_id": request_id,
+        }
+    answer: SendAnswer = {
+        "tx_hash": sent["tx_hash"],
+        "status": "pending",
+        "request_id": request_id,
+    }
+    if "receipt_error" in sent:
+        answer["receipt_error"] = sent["receipt_error"]
+    return answer
+
+
+def revert_reason(w3: Web3, call: TxParams, block: int) -> str:
+    """Replay `call` on the state it met in `block`; its revert reason, else a fixed one.
+
+    One replay per revert, on the parent block's state: the transactions mined
+    before it in its own block are not replayed, so the reason is not always
+    exact, and a replay that does not revert, or fails, gives the fixed text.
+    """
+    try:
+        w3.eth.call(call, block_identifier=max(block - 1, 0))
+    except ContractLogicError as e:
+        return e.message or REVERT_REASON_UNKNOWN
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        logger.warning("could not replay a reverted call: %s", logged_cause(e))
+    return REVERT_REASON_UNKNOWN
 
 
 def poll_settled(

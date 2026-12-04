@@ -280,12 +280,6 @@ CONNECT_OWN = [
         "standard interfaces a contract answers to; no explorer lookup.",
     ),
     (
-        texts.REQUEST_CONTEXT_NOTE,
-        "optional dict handed to the tool alongside the prompt; it reaches the "
-        "mech, and legacy_on_chain=true also publishes it to IPFS for good: put "
-        "nothing private in it",
-    ),
-    (
         texts.TRANSACTION_STATUS_DESCRIPTION,
         "Settlement of a transaction hash you already hold: success (mined, with "
         "its block), reverted, pending (sent but not yet mined) or not_found "
@@ -302,11 +296,7 @@ CONNECT_OWN = [
         texts.tool_failed("safe_transaction"),
         "safe_transaction failed (the cause is in Connect's log)",
     ),
-    (texts.block_negative(-1), "block must be >= 0, got -1"),
-    (
-        texts.block_invalid(("latest", "pending"), "soon"),
-        "block must be one of latest, pending or a number, got 'soon'",
-    ),
+    (texts.REVERT_REASON_UNKNOWN, "execution reverted"),
     (
         texts.gate_token_cap_positions(f"{ADDR} #7"),
         f"moves {ADDR} #7 out, and a value-capped token may not move positions",
@@ -338,7 +328,6 @@ def test_a_malformed_value_is_quoted_truncated_to_sixty_characters() -> None:
     assert texts.ADDRESS_INVALID("to", long).endswith(repr(long[:60]))
     assert texts.HEX_INVALID("data", long).endswith(repr(long[:60]))
     assert texts.AMOUNT_INEXACT(10**70).startswith(f"amount {str(10**70)[:60]!r} ")
-    assert texts.block_invalid(("latest",), "b" * 61).endswith(repr("b" * 60))
 
 
 @pytest.mark.parametrize(

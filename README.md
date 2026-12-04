@@ -65,8 +65,8 @@ other non-aea agent. It:
      `target`, `value`, `data`), `POST /sign-and-send` (the EOA's, routed only
      with the `rest_signing_routes` switch, on in Pearl: `to`,
      `value`, `data`; both also take `request_id`, `intent`, and
-     `wait_for_receipt`/`timeout`, answering `status` and the receipt as the
-     MCP send tools do), `POST /sign-message`, `GET /wallet`. A send failure
+     `wait_for_receipt`/`timeout`, answering `status` and the receipt when the
+     caller waits), `POST /sign-message`, `GET /wallet`. A send failure
      reaches the caller, on these routes and the MCP tools alike, as Connect's
      own words: a refusal names its rule; a revert in gas estimation keeps the
      contract's reason; an RPC that cannot take the transaction or simulate it
@@ -129,8 +129,19 @@ other non-aea agent. It:
      `reverted`, `pending` (a transaction the node holds but has not mined) or
      `not_found` (a hash the node does not know, or a malformed one; right
      after a send it may only not have seen it yet, so it never proves a send
-     failed); a send that
-     waited reports `success` / `reverted` / `pending`. The tools are `wallet_info`,
+     failed). `safe_transaction` and `send_transaction` take the reference's
+     arguments and no more (no `wait_for_receipt`, `timeout` or `action_id`;
+     `send_transaction` takes no `intent`): each waits up to
+     `receipts.SEND_WAIT_SECONDS` (60) for its receipt and answers
+     `{tx_hash, status, request_id}`, `request_id` echoed as passed (`null`
+     when absent), `status` `success` once mined, or `pending`, Connect's own
+     third status, when it is not mined in time or its receipt cannot be read
+     (then with `receipt_error`), so the hash is never lost. A mined revert is
+     an error, `transaction <hash> reverted: <reason>`: the reason is the call
+     replayed once, from its sender, on the state of the block before the
+     one it was mined in (`receipts.revert_reason`), or
+     `texts.REVERT_REASON_UNKNOWN` (`execution reverted`) when the replay
+     does not revert or fails. The tools are `wallet_info`,
      `safe_transaction`, `send_transaction`, `preflight_transaction`,
      `simulate_transaction`, `transaction_status`, `chain_call`, `get_abi`,
      `decode_calldata`,
@@ -262,13 +273,14 @@ risk a second one.
 | Card | Written by | Fields |
 |---|---|---|
 | Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order, the fill the CLOB reports at placement, its on-chain settlement not awaited, or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, and no two fields with one label, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market, and the shares when they can be read, for a redeem (a V1 redemption that pays nothing out, a losing side, writes none; one whose payout is unknown, because the positions could not be listed or do not list the condition, writes none when it goes through, and a failed card when it is refused or reverts); Token and USDG spent, or the USDG a sell added to the Agent Safe (`~` and the quote when that balance can't be read, or for a failed sell), for a Stock Token |
-| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
+| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, or `POST /safe-transaction` with no `action_id`) | To, Amount, Transaction (explorer link) |
 | Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`), never for a refused reuse of a request id, `MechAnswerUnknown`, `MechDepositUnknown` or a signer error, which `MechService.request` keeps as spend-uncertain | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
-A safe send carrying an `action_id` (`safe_transaction` and
-`POST /safe-transaction` take one; the EOA's send paths do not, and a
+A safe send carrying an `action_id` (`POST /safe-transaction` takes one; the
+MCP tools, which take the reference's arguments, and the EOA's send paths do
+not, and a
 skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
@@ -1248,7 +1260,9 @@ routed into `log.txt`. Every check and label comes from mech-client, so the
 rules live in one place; this server recomputes none of the domain check, the
 id resolution or the labels.
 
-An optional `request_context` dict is passed through unmodified as a
+`MechService.request`'s optional `request_context` dict (the `mech_request`
+tool takes none: its arguments are the reference's) is passed through
+unmodified as a
 top-level key of the request metadata, for the tool to read; the bundled skill
 documents the keys the predict tools look for. Off-chain it is part of the
 document the request-id digest commits to, so that digest is derived over the
@@ -1320,38 +1334,38 @@ Connect. Two public modules carry that contract:
   `whitelist`), the `marketplace` floor among them, its gate and decode details
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
-  `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, the block texts and the
-  descriptions it keeps: `get_abi`'s, since its answers are Connect's own;
-  `transaction_status`'s, which names `pending` too; and the note on
-  `mech_request`'s `request_context` field that `legacy_on_chain=true`
-  publishes it to IPFS for good. The bench imports
+  `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`,
+  `REVERT_REASON_UNKNOWN` and the descriptions it keeps: `get_abi`'s, since
+  its answers are Connect's own; and `transaction_status`'s, which names
+  `pending` too. The bench imports
   the module, so a rename fails its suite.
-- `connect.switches` — `Switches`, one position per feature only Connect has
-  and per protection Pearl keeps. `PRODUCTION` is what Pearl runs;
-  `TEST_INTERFACE` is the reference's behaviour. The set is given once, to
+- `connect.switches` — `Switches`, one position per feature only Connect has.
+  Where Connect and the reference both have a behaviour and they differ,
+  Connect does what the reference does in every position, Pearl included,
+  until a difference is agreed for both sides; only a feature the reference
+  lacks keeps a switch, on in `PRODUCTION` (what Pearl runs) and off in
+  `TEST_INTERFACE` (the reference's behaviour). The set is given once, to
   `Signer(..., switches=)`, and `create_app` / `build_mcp` read it from the
   signer, so one build cannot mix two sets: no env var,
   setting or route can set one, `__main__` passes none, and the release binary
   excludes `connect.testing`. So far: `no_intent_policy` (`simulate-only` in
-  both positions; `strict` is a setting neither uses; see
-  [Intent gate](#intent-gate)),
-  `extra_tool_parameters` (on in Pearl: the arguments only
-  Connect has, `wait_for_receipt` and `timeout` on the send tools, `intent` on
-  `send_transaction`, `via_safe` on `simulate_transaction`, `block` on
-  `chain_call`, `limit` and `offset` on `mech_tools`, `timeout` on
-  `mech_result`, `legacy_on_chain` and `request_context` on `mech_request`;
-  off, they are neither listed nor read, and one sent anyway is logged), `rich_intent_schema` (on in Pearl:
-  `intent` listed as its typed definitions; off, a bare object),
-  `rest_signing_routes` (`POST /sign-and-send`; on in Pearl),
-  and `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl).
+  both positions; `strict` is a setting neither uses, kept as a candidate for
+  both sides; see [Intent gate](#intent-gate)), `rest_signing_routes`
+  (`POST /sign-and-send`; on in Pearl) and `agent_topup_at_boot` (the
+  [Agent top-up](#agent-top-up); on in Pearl).
 
-The tool listing presents every argument as the reference does, in both
-positions: a bare type, with no title, default or nullable union; `value` and
+The tool listing is the reference's, field for field, in both positions: the
+reference's arguments and no others, each as the reference presents it — a
+bare type, with no title, default or nullable union; `value` and
 `max_payment` as strings carrying the reference's base-units description;
-`mech_request`'s `timeout` as an integer; each tool's `required` set the
-reference's, and `readOnlyHint` on exactly the tools the reference marks
-read-only (and on `settings`, when `EXPOSE_MODE_TO_AGENT` registers it). With Pearl's extras off, the listing equals the reference's field for
-field.
+`intent` a bare object; `mech_request`'s `timeout` an integer; each tool's
+`required` set the reference's, and `readOnlyHint` on exactly the tools the
+reference marks read-only (and on `settings`, when `EXPOSE_MODE_TO_AGENT`
+registers it). An argument a tool does not take is ignored and its name
+logged. `simulate_transaction` always simulates the safe's call, `chain_call`
+reads the latest block, `mech_tools` answers its first page, `mech_request`
+uses the off-chain flow with no `request_context`, and `mech_result` waits
+its default.
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s

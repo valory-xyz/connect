@@ -49,7 +49,6 @@ from connect.server.auth import (
 )
 from connect.server.mcp_auth import AuthMiddleware
 from connect.signer import Signer
-from connect.switches import TEST_INTERFACE
 from connect.texts import AMOUNT_REFUSED, CAP_REFUSED
 
 from tests.conftest import (
@@ -1233,10 +1232,8 @@ def test_mcp_the_cap_reads_only_what_the_tool_reads(
     make_app: t.Callable,
     fake_w3: FakeW3,
 ) -> None:
-    """With extras off, send_transaction's intent is unread, so no cap counts it."""
-    app = make_app(
-        test_signer, app_config, activity, token=WORKSPACE, switches=TEST_INTERFACE
-    )
+    """send_transaction takes no intent, so no cap counts one sent anyway."""
+    app = make_app(test_signer, app_config, activity, token=WORKSPACE)
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
         capped = _mint_capped(client)
         answer = _mcp_call(

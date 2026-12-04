@@ -23,71 +23,34 @@
 import copy
 import typing as t
 
-from connect.switches import Switches
-
-# the arguments a tool takes that the reference's does not
-EXTRA_PARAMETERS: t.Mapping[str, frozenset[str]] = {
-    "safe_transaction": frozenset({"wait_for_receipt", "timeout", "action_id"}),
-    "send_transaction": frozenset({"wait_for_receipt", "timeout", "intent"}),
-    "simulate_transaction": frozenset({"via_safe"}),
-    "chain_call": frozenset({"block"}),
-    "mech_tools": frozenset({"limit", "offset"}),
-    "mech_result": frozenset({"timeout"}),
-    "mech_request": frozenset({"legacy_on_chain", "request_context"}),
-}
 # published as integers, as the reference types them
 INTEGER_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "mech_request": frozenset({"timeout"}),
 }
 
 
-def unread(tool: str, switches: Switches) -> frozenset[str]:
-    """Return the arguments of `tool` this position neither publishes nor reads."""
-    if switches.extra_tool_parameters:
-        return frozenset()
-    return EXTRA_PARAMETERS.get(tool, frozenset())
+def required(parameters: t.Mapping[str, t.Any]) -> list[str]:
+    """Return the arguments a tool publishes as required, from FastMCP's rendering."""
+    return list(parameters.get("required", []))
 
 
-def listed(
-    tool: str, parameters: t.Mapping[str, t.Any], switches: Switches
-) -> frozenset[str]:
-    """Return the arguments of `tool` this position publishes, from FastMCP's rendering."""
-    return frozenset(parameters.get("properties", {})) - unread(tool, switches)
-
-
-def required(
-    tool: str, parameters: t.Mapping[str, t.Any], switches: Switches
-) -> list[str]:
-    """Return the arguments of `tool` this position publishes as required."""
-    names = listed(tool, parameters, switches)
-    return [n for n in parameters.get("required", []) if n in names]
-
-
-def published(tool: str, parameters: t.Mapping[str, t.Any], switches: Switches) -> dict:
-    """Return the input schema `tool` publishes here, `parameters` unchanged."""
-    names = listed(tool, parameters, switches)
-    properties = {
-        name: _argument(tool, name, schema, switches)
-        for name, schema in parameters.get("properties", {}).items()
-        if name in names
-    }
-    schema: dict[str, t.Any] = {
+def published(tool: str, parameters: t.Mapping[str, t.Any]) -> dict:
+    """Return the input schema `tool` publishes, `parameters` unchanged."""
+    return {
         "type": "object",
-        "properties": properties,
-        "required": required(tool, parameters, switches),
+        "properties": {
+            name: _argument(tool, name, schema)
+            for name, schema in parameters.get("properties", {}).items()
+        },
+        "required": required(parameters),
     }
-    if switches.rich_intent_schema and "intent" in properties:
-        schema["$defs"] = copy.deepcopy(parameters.get("$defs", {}))
-    return schema
 
 
-def _argument(
-    tool: str, name: str, schema: t.Mapping[str, t.Any], switches: Switches
-) -> dict:
+def _argument(tool: str, name: str, schema: t.Mapping[str, t.Any]) -> dict:
     """Return one argument as published: its bare type, with no title or default."""
     if name in INTEGER_PARAMETERS.get(tool, frozenset()):
         return {"type": "integer"}
-    if name == "intent" and not switches.rich_intent_schema:
+    if name == "intent":  # the reference publishes a bare object
         return {"type": "object"}
     present = _non_null(schema)
     out = {
