@@ -470,7 +470,6 @@ def _diff(**overrides: t.Any) -> intent.AssetDiff:
         revert=None,
         native="0",
         tokens={},
-        prepaid=[],
         recipients=[],
         approvals=[],
         positions=[],
@@ -1005,9 +1004,6 @@ def test_a_fall_of_the_prepaid_mech_balance_is_spent_of_its_asset() -> None:
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert diff["native"] == "-60"
     assert TOKEN not in diff["tokens"]
-    assert diff["prepaid"] == [
-        {"tracker": TRACKER, "token": intent.NATIVE, "delta": "-60"}
-    ]
     assert intent.check_intent(diff, None) == []
     assert rules(intent.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
     assert intent.check_intent(diff, {"spend": {"native": 60}}) == []
@@ -1128,3 +1124,26 @@ def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
         [position_out_log(EOA, TOKEN, SAFE, token_id=n) for n in (31, 16, 2)]
     )
     assert [p["id"] for p in diff["positions"]] == ["0x2", "0x10", "0x1f"]
+
+
+# the reference's `simulate` keys (onchainbench interim/intent_gate.py, 21026ac)
+REFERENCE_DIFF_KEYS = {
+    "ok",
+    "revert",
+    "native",
+    "tokens",
+    "recipients",
+    "approvals",
+    "positions",
+    "called",
+    "gas_used",
+}
+
+
+def test_the_diff_has_the_reference_s_keys_exactly() -> None:
+    """B10: the diff's key set equals the reference's, a prepaid fall included."""
+    diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
+    assert set(diff) == REFERENCE_DIFF_KEYS
+    held = intent.simulation_answer(diff, {"spend": {"native": 60}}, [])
+    assert set(held) == REFERENCE_DIFF_KEYS | {"fits_intent", "problems"}
+    assert set(intent.simulation_answer(diff, None, [])) == set(held)

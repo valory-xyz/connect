@@ -149,17 +149,16 @@ def calldata_problem(data: str) -> Problem | None:
 
 
 class AssetDiff(t.TypedDict):
-    """What a simulated transaction does to the sender's assets.
+    """What a simulated transaction does to the sender's assets: the reference's keys.
 
-    `native` and `tokens` include what `prepaid` lists: each fall of the
-    sender's prepaid balance at a mech balance tracker, in that tracker's asset.
+    `native` and `tokens` include each fall of the sender's prepaid balance at a
+    mech balance tracker, in that tracker's asset.
     """
 
     ok: bool
     revert: str | None
     native: str
     tokens: dict[str, dict[str, str]]
-    prepaid: list[dict[str, str]]
     recipients: list[dict[str, t.Any]]
     approvals: list[dict[str, t.Any]]
     positions: list[dict[str, str]]
@@ -318,10 +317,6 @@ def simulate(  # pylint: disable=too-many-arguments,too-many-locals
             for token, delta in sorted(diff["tokens"].items())
             if delta
         },
-        prepaid=[
-            {"tracker": tracker, "token": assets[tracker], "delta": str(-fall)}
-            for tracker, fall in falls.items()
-        ],
         recipients=diff["recipients"],
         approvals=[
             entry
