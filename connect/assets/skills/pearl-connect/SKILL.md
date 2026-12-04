@@ -176,9 +176,12 @@ password. Never ask for the password in chat — point them at the UI.
 [Mechs](https://olas.network/services/ai-mechs) are on-chain-paid AI services.
 `mech_request` drives the whole flow through the signer: metadata to IPFS,
 payment via the service safe, request, and delivery watching. Start with
-`mech_tools()` to pick a mech, then call it again with that `priority_mech`
-to see the tools it serves and whether it can be reached off-chain, the only
-flow `mech_request` uses.
+`mech_tools()`: every live mech on the chain with its `tools` and its price
+(`max_delivery_rate`), most active first. Then call it again with that
+`priority_mech` for the rest — whose terms apply, the payment asset, and
+whether it can be reached off-chain, the only flow `mech_request` uses.
+A mech whose price or tool list could not be read is not listed at all, so
+the list is what you can actually pay.
 
 - **One safe, one payer.** Do not use the mech facilitator's `/mech/chat`
   route and `mech_request` from the same safe at once: both sign marketplace

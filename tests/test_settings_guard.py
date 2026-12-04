@@ -84,6 +84,7 @@ from connect import guard as guard_module
 from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
 from connect import mech_budget
+from connect import mech_listing as listing_module
 from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
@@ -3082,7 +3083,7 @@ class TestMech:
             listed.append(chain)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", query)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", query)
         mech_service._list_mechs(  # pylint: disable=protected-access
             "arbitrum", limit=1, offset=0
         )
@@ -6747,7 +6748,7 @@ class TestMech:
             asked.append(chain)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", record)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", record)
         # pylint: disable=protected-access
         chains = mech_service._config.chains
         chains["testchain"].safe_address = None
@@ -6915,9 +6916,13 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The listing maps subgraph entries and appends the follow-up note."""
+        """B26: every entry is the address, its tools and its price, and nothing else.
+
+        Asserted as equality at both levels: a paging field or a note only
+        Connect has would fail here, which is what the bench compares.
+        """
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: [
                 {
@@ -6928,18 +6933,21 @@ class TestMech:
                 }
             ],
         )
-        listing = mech_service.tools(chain="testchain")
-        assert listing["mechs"] == [
-            {
-                "address": OTHER,
-                "service_id": "42",
-                "total_deliveries": 7,
-                "mech_type": "Fixed price",
-            }
-        ]
-        assert listing["total"] == 1
-        assert listing["offset"] == 0
-        assert "priority_mech" in listing["note"]
+
+        answer = mech_service.tools(chain="testchain")
+
+        assert answer == {
+            "mechs": [
+                {
+                    "address": OTHER,
+                    "tools": ["prediction-online"],
+                    "max_delivery_rate": 10**16,
+                }
+            ]
+        }
+        # the reference's integer amounts: a JSON number, never a string
+        rate = answer["mechs"][0]["max_delivery_rate"]
+        assert type(rate) is int  # pylint: disable=unidiomatic-typecheck
 
     def test_tools_listing_paginates(
         self,
@@ -6947,7 +6955,12 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """limit/offset slice the listing; out-of-range values are clamped."""
+        """A caller's limit/offset still slice; out-of-range values are clamped.
+
+        No MCP tool passes either any more and the answer carries no paging
+        field (B26), so the default is the whole list: a cap the answer could
+        not mention would silently truncate it.
+        """
         entries = [
             {
                 "address": f"0x{i:040x}",
@@ -6957,19 +6970,94 @@ class TestMech:
             }
             for i in range(5)
         ]
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: entries)
+        monkeypatch.setattr(
+            listing_module, "query_mm_mechs_info", lambda chain: entries
+        )
 
         page = mech_service.tools(chain="testchain", limit=2, offset=2)
-        assert [m["service_id"] for m in page["mechs"]] == ["2", "3"]
-        assert page["total"] == 5
-        assert (page["offset"], page["limit"]) == (2, 2)
+        assert [m["address"] for m in page["mechs"]] == [f"0x{i:040x}" for i in (2, 3)]
 
-        # past the end -> empty page, total still tells the caller to stop
+        # no limit asked for: the whole list, in the order the indexer gave it
+        whole = mech_service.tools(chain="testchain")
+        assert [m["address"] for m in whole["mechs"]] == [
+            f"0x{i:040x}" for i in range(5)
+        ]
+
+        # past the end -> no mechs
         assert mech_service.tools(chain="testchain", offset=99)["mechs"] == []
         # nonsense values are clamped instead of erroring
         clamped = mech_service.tools(chain="testchain", limit=-3, offset=-1)
-        assert (clamped["offset"], clamped["limit"]) == (0, 1)
         assert len(clamped["mechs"]) == 1
+
+    def test_a_second_listing_in_the_window_reads_no_mech_again(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The per-mech price and tool reads are the listing's cost, paid once.
+
+        One contract read and one metadata fetch per mech per
+        `MECH_DETAIL_TTL_SECONDS`; the entry expires, so a live price cannot
+        go stale for the life of the process (`tests/test_mech_listing.py`).
+        """
+        monkeypatch.setattr(
+            listing_module,
+            "query_mm_mechs_info",
+            lambda chain: [{"address": OTHER}],
+        )
+        priced: list[str] = []
+        read_tools: list[int] = []
+        priced_mech, read_metadata = patched_mech.mech_info, (
+            patched_mech.tool_manager.read_tools_metadata
+        )
+
+        def price(mech: str) -> MechInfo:
+            priced.append(mech)
+            return priced_mech(mech)
+
+        def metadata(service_id: int) -> t.Any:
+            read_tools.append(service_id)
+            return read_metadata(service_id)
+
+        monkeypatch.setattr(patched_mech, "mech_info", price)
+        monkeypatch.setattr(patched_mech.tool_manager, "read_tools_metadata", metadata)
+
+        first = mech_service.tools(chain="testchain")
+        second = mech_service.tools(chain="testchain")
+
+        assert first == second
+        assert priced == [OTHER]
+        assert read_tools == [42]
+
+    def test_a_mech_s_price_and_tools_are_listed_with_no_safe_configured(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Discovery reads a price and a tool list, neither of which needs a safe.
+
+        Only paying does. Reading them through the signing service would
+        leave a deployment with no safe unable to see mechs it can browse.
+        """
+        monkeypatch.setattr(
+            listing_module, "query_mm_mechs_info", lambda chain: [{"address": OTHER}]
+        )
+        # pylint: disable=protected-access
+        mech_service._config.chains["testchain"].safe_address = None
+
+        answer = mech_service.tools(chain="testchain")
+
+        assert answer["mechs"] == [
+            {
+                "address": OTHER,
+                "tools": ["prediction-online"],
+                "max_delivery_rate": 10**16,
+            }
+        ]
+        assert not mech_service._services  # no signing service was built
+        assert patched_mech.safe_address is None  # nor asked for by the reader
 
     def test_tools_listing_failure_wraps(
         self,
@@ -6980,7 +7068,7 @@ class TestMech:
     ) -> None:
         """A subgraph failure surfaces as a structured MechError."""
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: (_ for _ in ()).throw(RuntimeError("subgraph down")),
         )
@@ -7349,7 +7437,7 @@ class TestMech:
         self, mech_service: MechService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Discovery is a pure subgraph query — no safe, no service build."""
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: [])
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", lambda chain: [])
         # pylint: disable=protected-access
         mech_service._config.chains["testchain"].safe_address = None
         assert mech_service.tools(chain="testchain")["mechs"] == []
@@ -7580,7 +7668,7 @@ class TestMech:
             release.wait(120)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", _stalled)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", _stalled)
         listing = threading.Thread(
             target=mech_service.tools, kwargs={"chain": "testchain"}
         )
@@ -7667,7 +7755,7 @@ class TestMech:
     ) -> None:
         """Without priority_mech the top listed mech is priced and used."""
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: [
                 {
@@ -7683,7 +7771,7 @@ class TestMech:
         )
         assert patched_mech.calls[0]["priority_mech"] == OTHER
         # an empty listing is a structured error, not an opaque one
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: [])
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", lambda chain: [])
         with pytest.raises(MechError, match="no live mechs"):
             mech_service.request(
                 "q", "t", chain="testchain", legacy_on_chain=True, top_up_budget=None
@@ -7695,9 +7783,9 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A subgraph entry missing fields surfaces as MechError, not KeyError."""
+        """An indexer entry missing fields surfaces as MechError, not KeyError."""
         monkeypatch.setattr(
-            mech_module, "query_mm_mechs_info", lambda chain: [{"address": OTHER}]
+            listing_module, "query_mm_mechs_info", lambda chain: [{"mech": OTHER}]
         )
         with pytest.raises(MechError, match="could not list mechs"):
             mech_service.tools(chain="testchain")

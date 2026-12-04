@@ -38,6 +38,7 @@ import threading
 import time
 import typing as t
 from collections.abc import Mapping
+from functools import partial
 
 from eth_typing import URI
 from mech_client import (
@@ -51,7 +52,6 @@ from mech_client import (
     send_with_nonce,
 )
 from mech_client.infrastructure.config.payment_config import PaymentType
-from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
@@ -72,6 +72,7 @@ from connect.mech_budget import (
     result_charge,
     settle_payment,
 )
+from connect.mech_listing import DetailCache, detail_of, listing, live_mechs
 from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
@@ -118,8 +119,6 @@ DEFAULT_MECH_CHAIN = "gnosis"
 # how long an off-chain send waits for a delivery under the nonce lock;
 # positive, since mech-client reads 0 as its 300 s default
 ACK_WAIT_SECONDS = 1.0
-DEFAULT_MECH_PAGE_SIZE = 20
-MAX_MECH_PAGE_SIZE = 100
 
 
 def no_live_mechs(chain: str) -> str:
@@ -141,10 +140,13 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         self._lock = threading.Lock()
         self._services_lock = threading.Lock()
         self._services: dict[str, MarketplaceService] = {}
+        # read-only services, which need no safe: the listing's price and tool reads
+        self._readers: dict[str, MarketplaceService] = {}
         # requests that returned without a delivery, keyed by request id, so
         # mech_result can resume the watch a paid-for request deserves
         self._pending: dict[str, PendingDelivery] = {}
         self._requests = RequestLedger()
+        self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
         self.queue = MechQueue(config, activity)
         self._nonces = self.queue.allocator
@@ -227,7 +229,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         *,
         chain: str | None = None,
         priority_mech: str | None = None,
-        limit: int = DEFAULT_MECH_PAGE_SIZE,
+        limit: int | None = None,
         offset: int = 0,
     ) -> dict:
         """Discover live mechs (paginated), or one mech's tools and reachability.
@@ -275,43 +277,44 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         info |= payment_labelled(report)
         return info
 
-    def _list_mechs(self, chain: str, *, limit: int, offset: int) -> dict:
-        """Return a page of live marketplace mechs, most active first.
+    def _list_mechs(self, chain: str, *, limit: int | None, offset: int) -> dict:
+        """Return the live marketplace mechs with their tools and price (B26).
 
-        The subgraph query is not paginated upstream (it returns the filtered
-        list in one response), so pages are sliced here; `total` lets the
-        caller know whether another page exists.
+        Every entry costs one contract read for the price and one metadata
+        fetch for the tools, which `mech_listing.DetailCache` holds for its
+        TTL, so a second listing inside the window reads nothing. A mech
+        neither could be read for is left off and logged: a price an agent
+        cannot see is one it cannot pay.
         """
-        limit = max(1, min(limit, MAX_MECH_PAGE_SIZE))
-        offset = max(0, offset)
-        try:
-            mechs = query_mm_mechs_info(mech_client_chain(chain)) or []
-            # inside the try: a malformed subgraph entry must surface as the
-            # structured MechError this method promises, not a raw KeyError
-            page = [
-                {
-                    "address": m["address"],
-                    "service_id": m.get("service", {}).get("id"),
-                    "total_deliveries": int(m["totalDeliveriesTransactions"]),
-                    "mech_type": m.get("mech_type"),
-                }
-                for m in mechs[offset : offset + limit]
-            ]
-        except Exception as e:
-            what = f"could not list mechs for '{chain}'"
-            raise MechError(f"{what}: {said(e, what)}") from e
-        return {
-            "chain": chain,
-            "mechs": page,
-            "total": len(mechs),
-            "offset": offset,
-            "limit": limit,
-            "note": (
-                "call mech_tools with priority_mech=<address> for a mech's "
-                "payment type, tool list and whether it can be reached "
-                "off-chain; page with limit/offset"
-            ),
-        }
+        addresses = live_mechs(chain, limit=limit, offset=offset)
+        if not addresses:
+            return {"mechs": []}
+        service = self._read_service(chain)
+        return listing(chain, addresses, partial(detail_of, service), self._details)
+
+    def _read_service(self, chain: str) -> MarketplaceService:
+        """Lazily build the service the listing reads a mech's price and tools through.
+
+        Both are contract and metadata reads, so discovery must not need a
+        safe — only paying does, which is `_service`. Client mode takes none;
+        the signer is Connect's own, so a read path that ever asked for a
+        signature would still reach the choke point rather than a stub.
+        """
+        chain = chain.lower()
+        chain_config = self._config.chain(chain)  # raises ValueError on unknown
+        with self._services_lock:
+            service = self._readers.get(chain)
+            if service is None:
+                service = MarketplaceService(
+                    chain_config=mech_client_chain(chain),
+                    agent_mode=False,
+                    signer=MechSigner(
+                        self._signer, chain, self._allowances.check_top_up
+                    ),
+                    rpc_url=chain_config.rpc_url,
+                )
+                self._readers[chain] = service
+            return service
 
     def request(  # pylint: disable=too-many-arguments,too-many-locals
         self,
@@ -986,8 +989,10 @@ class MechService:  # pylint: disable=too-many-instance-attributes
     ) -> PricedMech:
         """Resolve the mech to pay and its price here, so the cap binds the mech paid."""
         if priority_mech is None:
-            listing = self._list_mechs(chain, limit=1, offset=0)
-            if not listing["mechs"]:
+            # the addresses alone: pricing this one mech is the next line, and
+            # reading every mech's tools to choose it would pay for nothing
+            addresses = live_mechs(chain, limit=1, offset=0)
+            if not addresses:
                 raise MechError(no_live_mechs(chain))
-            priority_mech = str(listing["mechs"][0]["address"])
+            priority_mech = addresses[0]
         return price_mech(service, chain, priority_mech)

@@ -1468,9 +1468,26 @@ bare type, with no title, default or nullable union; `value` and
 reference marks read-only (and on `settings`, when `EXPOSE_MODE_TO_AGENT`
 registers it). An argument a tool does not take is ignored and its name
 logged. `simulate_transaction` always simulates the safe's call, `chain_call`
-reads the latest block, `mech_tools` answers its first page, `mech_request`
-uses the off-chain flow with no `request_context`, and `mech_result` waits
-its default.
+reads the latest block, `mech_tools` answers every live mech,
+`mech_request` uses the off-chain flow with no `request_context`, and
+`mech_result` waits its default.
+
+`mech_tools` with no `priority_mech` answers `{"mechs": [...]}`, one entry
+per live mech on the chain and nothing else: `{address, tools,
+max_delivery_rate}`, the address as the indexer gave it, most active first.
+Each entry costs one contract read for the price and one metadata fetch for
+the tool list, which `mech_listing.DetailCache` keeps for
+`MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
+nothing, and the entry expires rather than lasting the process, since mech
+pricing is live and a price cached until restart would be one a request is
+then refused against. A failed read is not cached, and a mech neither could
+be read for is left off the listing and logged — a price an agent cannot see
+is one it cannot pay. The reads go through a service built for reading only
+(`MechService._read_service`: no safe, mech-client's client mode), so
+discovery still needs no safe, which only paying does. A caller may still
+pass `limit`/`offset` to slice it; no MCP tool does, and the answer carries
+no paging field, so the default is the whole list rather than a cap it could
+not mention.
 
 `wallet_info` answers the reference's keys and no others:
 `{eoa, chains, actionable_chains}`, each chain
