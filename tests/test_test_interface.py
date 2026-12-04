@@ -1355,3 +1355,28 @@ def test_the_prepaid_balance_needs_a_mech_script(app: testing.ConnectApp) -> Non
     """T21: an app built with no script has no prepaid balance to read."""
     with pytest.raises(TypeError, match="no mech script"):
         app.prepaid(CHAIN)
+
+
+def test_a_chain_table_of_two_is_addressable_chain_by_chain(
+    fork: Fork, account: LocalAccount, script: Script
+) -> None:
+    """T1, T21: each given chain answers for itself, and both take a balance."""
+    other = Fork()
+    app = testing.build(
+        [
+            spec(transport=fork),
+            spec(name="otherfork", chain_id=1337, transport=other, native_symbol="POL"),
+        ],
+        account=account,
+        mech=script,
+    )
+    try:
+        chains = app.call("wallet_info", {})["chains"]
+        assert [entry["chain_id"] for entry in chains.values()] == [CHAIN_ID, 1337]
+        assert chains["otherfork"]["native_symbol"] == "POL"
+        app.set_prepaid(PRICE)
+        assert app.prepaid(CHAIN) == app.prepaid("otherfork") == PRICE
+        app.set_prepaid(0, on="otherfork")
+        assert (app.prepaid(CHAIN), app.prepaid("otherfork")) == (PRICE, 0)
+    finally:
+        app.stop()
