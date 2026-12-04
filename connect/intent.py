@@ -28,10 +28,9 @@ import typing as t
 
 from connect.chain_read import SYMBOL_SELECTOR, decode_symbol
 from connect.chains import NATIVE_ERC20_FACES as _FACES
-from connect.input_errors import InputError, MAX_EXACT_JSON_INT, is_exact_float
+from connect.input_errors import is_exact_float
 from connect.safe import ZERO_ADDRESS, calldata_hex
 from connect.texts import (
-    AMOUNT_INEXACT,
     GATE_PROBLEM,
     GateRule,
     NOT_SENT_SUFFIX,
@@ -739,37 +738,6 @@ def parse_amount(value: t.Any) -> int:
     if parsed > MAX_UINT256:
         raise ValueError("an amount must be at most 2^256 - 1")
     return parsed
-
-
-def check_exact_amounts(
-    arguments: t.Mapping[str, t.Any], *, exact_json_ints: bool
-) -> None:
-    """Refuse an inexact float amount, and with `exact_json_ints` an int past 2^53 - 1."""
-    for amount in _call_amounts(arguments):
-        if isinstance(amount, float) and not is_exact_float(amount):
-            raise InputError(AMOUNT_INEXACT(amount))
-        if (
-            exact_json_ints
-            and isinstance(amount, int)
-            and not isinstance(amount, bool)
-            and amount > MAX_EXACT_JSON_INT
-        ):
-            raise InputError(AMOUNT_INEXACT(amount))
-
-
-def _call_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
-    """Yield `value` and every amount the intent names, whatever shape it was sent in."""
-    yield arguments.get("value")
-    raw = arguments.get("intent")
-    if not isinstance(raw, dict):
-        return
-    for key in ("spend", "receive_min"):
-        if isinstance(raw.get(key), dict):
-            yield from raw[key].values()
-    approvals = raw.get("approvals")
-    for approval in approvals if isinstance(approvals, list) else []:
-        if isinstance(approval, dict):
-            yield approval.get("amount")
 
 
 def balance_key(key: t.Any) -> TokenKey:

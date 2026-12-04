@@ -46,8 +46,13 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
-from connect.input_errors import InputError, check_arguments, checked_hex
-from connect.intent import AgentIntent, check_exact_amounts, parse_amount
+from connect.input_errors import (
+    InputError,
+    check_arguments,
+    check_exact_amounts,
+    checked_hex,
+)
+from connect.intent import AgentIntent, parse_amount
 from connect.mech import DEFAULT_RESULT_TIMEOUT, MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
@@ -114,7 +119,7 @@ Amount = t.Annotated[
     Field(description=WEI_DESCRIPTION),
 ]
 
-# a base-unit cap on the tool surface: never spent, so exact_json_ints never refuses one
+# a base-unit cap on the tool surface: refused in its own words, never as a spend
 Cap = t.Annotated[
     str,
     BeforeValidator(_read_as_amount(CAP_REFUSED)),
@@ -250,10 +255,7 @@ class ConnectMCP(FastMCP):
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
-            check_exact_amounts(
-                {k: v for k, v in parsed.items() if k in taken},
-                exact_json_ints=self._switches.exact_json_ints,
-            )
+            check_exact_amounts({k: v for k, v in parsed.items() if k in taken})
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             empty = [
@@ -412,12 +414,16 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         via_safe: bool = True,
         ctx: Context | None = None,
     ) -> dict:
-        """Answer whether the token and the guardrail permit a call; nothing is simulated."""
-        via_safe = via_safe or not signer.switches.eoa_preflight
+        """Answer whether the token and the guardrail permit a safe call.
+
+        Nothing is simulated, and `via_safe` is accepted and ignored: the
+        answer is about the safe's call, as the reference's is.
+        """
+        del via_safe
         refused = _token_refusal(
             grants,
             ctx,
-            "safe_transaction" if via_safe else "send_transaction",
+            "safe_transaction",
             {"chain": chain, "value": value, "intent": None},
         )
         if refused is not None:  # audited as the gate's own dry runs are
@@ -428,7 +434,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 reason=refused,
                 probed_target=target,
                 probed_value=str(value),
-                via_safe=via_safe,
+                via_safe=True,
             )
             return {"permitted": False, "rule": refused}
         reason, _ = await asyncio.to_thread(
@@ -437,7 +443,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             target,
             value=parse_amount(value),
             data=data,
-            via_safe=via_safe,
+            via_safe=True,
             run_intent_gate=False,
         )
         if reason is None:

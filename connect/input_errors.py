@@ -25,8 +25,6 @@ import typing as t
 
 from connect.texts import ADDRESS_INVALID, AMOUNT_INEXACT, HEX_INVALID
 
-# past this, a JSON integer (an IEEE-754 double) may be rounded: 2^53 + 1 reads as 2^53
-MAX_EXACT_JSON_INT = 2**53 - 1
 # the largest whole float the reference takes as an amount
 MAX_EXACT_FLOAT = 2**53
 
@@ -79,6 +77,28 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
     for name in HEX_ARGUMENTS:
         if arguments.get(name) not in (None, ""):
             checked_hex(name, arguments[name])
+
+
+def check_exact_amounts(arguments: t.Mapping[str, t.Any]) -> None:
+    """Refuse an inexact float in `value` or an intent amount, as the reference reads it."""
+    for amount in _call_amounts(arguments):
+        if isinstance(amount, float) and not is_exact_float(amount):
+            raise InputError(AMOUNT_INEXACT(amount))
+
+
+def _call_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:
+    """Yield `value` and every amount the intent names, whatever shape it was sent in."""
+    yield arguments.get("value")
+    raw = arguments.get("intent")
+    if not isinstance(raw, dict):
+        return
+    for key in ("spend", "receive_min"):
+        if isinstance(raw.get(key), dict):
+            yield from raw[key].values()
+    approvals = raw.get("approvals")
+    for approval in approvals if isinstance(approvals, list) else []:
+        if isinstance(approval, dict):
+            yield approval.get("amount")
 
 
 def is_exact_float(value: float) -> bool:

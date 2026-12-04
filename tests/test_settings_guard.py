@@ -10678,7 +10678,7 @@ class TestMcpGuardrailTools:
         test_signer: Signer,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """via_safe decides which call is being asked about, so it must arrive."""
+        """The call reaches the guardrail as the safe's: `via_safe` is ignored."""
         calls: list[dict] = []
 
         def fake_check(chain: str, target: str, **kwargs: object) -> tuple:
@@ -10694,7 +10694,7 @@ class TestMcpGuardrailTools:
             "target": OTHER,
             "value": 5,
             "data": "0xab",
-            "via_safe": False,
+            "via_safe": True,
             "run_intent_gate": False,
         }
 

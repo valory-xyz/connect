@@ -1148,14 +1148,14 @@ def test_mcp_value_that_is_not_finite_is_a_bad_value_refusal(
         "simulate_transaction",
     ],
 )
-def test_mcp_an_amount_from_2_53_on_is_refused_at_the_mount_before_any_draw(
+def test_mcp_an_inexact_amount_is_refused_at_the_mount_before_any_draw(
     client: TestClient, fake_w3: FakeW3, store_path: t.Any, tool: str
 ) -> None:
-    """A JSON number from 2^53 on may be rounded: the tool's own refusal, no draw."""
+    """A float past 2^53 may be rounded: the tool's own refusal, no draw."""
     key = "to" if tool == "send_transaction" else "target"
-    arguments = {"chain": "testchain", key: RECIPIENT, "value": 2**53}
+    arguments = {"chain": "testchain", key: RECIPIENT, "value": 9e18}
     refused = _mcp_call(client, WORKSPACE, tool, arguments)
-    assert tool_error(refused.json()) == texts.AMOUNT_INEXACT(2**53)
+    assert tool_error(refused.json()) == texts.AMOUNT_INEXACT(9e18)
     (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert entry["rule"] == "invalid-request"
     assert entry["tool"] == tool
@@ -1308,15 +1308,11 @@ def test_mcp_a_mech_cap_from_2_53_on_reaches_the_flow_exactly(
 @pytest.mark.parametrize(
     ("intent", "refusal"),
     [
-        ({"spend": {"native": 2**53}}, texts.AMOUNT_INEXACT(2**53)),
+        ({"spend": {"native": 9e18}}, texts.AMOUNT_INEXACT(9e18)),
         ({"receive_min": {"native": 1.5}}, texts.AMOUNT_INEXACT(1.5)),
         (
-            {
-                "approvals": [
-                    {"token": RECIPIENT, "spender": RECIPIENT, "amount": 2**53}
-                ]
-            },
-            texts.AMOUNT_INEXACT(2**53),
+            {"approvals": [{"token": RECIPIENT, "spender": RECIPIENT, "amount": 9e18}]},
+            texts.AMOUNT_INEXACT(9e18),
         ),
     ],
 )
@@ -1331,7 +1327,7 @@ def test_mcp_an_intent_amount_a_json_number_may_have_rounded_is_refused_at_the_m
     refusal: str,
     as_string: bool,
 ) -> None:
-    """Every amount inside an intent follows the value rule, in Pearl's position.
+    """Every amount inside an intent follows the value rule, in Pearl's position too.
 
     A JSON-string intent is decoded first, as the tool decodes it.
     """

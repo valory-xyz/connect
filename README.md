@@ -152,14 +152,8 @@ other non-aea agent. It:
      by name, as sent), and in an intent on a tool that takes one; an amount
      argument a tool does not take (an `intent` on `preflight_transaction`)
      is otherwise ignored, or named an unknown parameter under
-     `strict_parameters`, like any other. With the `exact_json_ints` switch
-     (on in Pearl) a JSON integer past 2^53 - 1, which a client may have
-     rounded, in `value` or the intent of a tool that takes them is refused
-     with that same text, which tells the agent to send a decimal
-     string; off, as in the reference, it is taken as sent. `max_payment` is
-     never refused so: it is a cap on a price that is checked exactly, never
-     an amount that is spent, so it takes a whole JSON integer of any size (OCB
-     sends its model budget that way).
+     `strict_parameters`, like any other. A JSON integer of any size is taken
+     as sent, in every position, as the reference takes it.
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
 `POST /session`. A launch failure (harness not installed, deep link unhandled)
@@ -491,7 +485,7 @@ keys to `log.txt` once per call, by name with the call's chain and target,
 never a value. An amount in an intent is a whole number
 of base units, never truncated. On the HTTP routes one the `value` rule does
 not take (a fractional float, a bool) is `bad-intent`. The MCP tools hold it to
-the `value` rule, `exact_json_ints` included, and refuse anything else as
+the `value` rule and refuse anything else as
 `bad-value`, before the intent is parsed. An ERC-20
 `Approval` whose amount is no higher than the spender's allowance before the
 call (read at head; OpenZeppelin 4.x tokens emit one from `transferFrom` as
@@ -702,10 +696,9 @@ on these bytes and nothing more: nothing is simulated and the intent rules are
 not checked; only calldata that is not strictly hex is refused first, as the
 gate's `bad-calldata`. So `permitted` does not mean the call will succeed
 on-chain or pass the gate (`simulate_transaction` answers that). The token
-check runs in every switch position. `via_safe: false` asks about the
-agent EOA's send instead, with the `eoa_preflight` switch on (Pearl); with it
-off, as in the reference, `via_safe` is ignored and the answer is about the
-safe's call. Nothing is signed or
+check runs in every switch position. `via_safe` is accepted and ignored, as
+in the reference: the answer is always about the safe's call. Nothing is
+signed or
 broadcast, and no single-use allowance is spent — the reasoning for that is at
 the top of `connect/guard.py`.
 
@@ -714,8 +707,8 @@ because the gate runs before signing. What asking avoids is the audit entry, so
 a dry run is recorded as `checked` rather than `blocked` — an operator can
 still see a session probing for what it can get away with, without a request
 that was never sent being logged as one the guardrail stopped. The entry
-carries the call as it was *asked about* (`probed_target`, `probed_value`,
-`via_safe`) beside the composed transaction it would have become, since on the
+carries the call as it was *asked about* (`probed_target`, `probed_value`)
+beside the composed transaction it would have become, since on the
 safe path the composed target is the safe itself and an allowed probe would
 otherwise record nothing about what was probed.
 
@@ -1357,12 +1350,7 @@ Connect. Two public modules carry that contract:
   off, they are neither listed nor read, and one sent anyway is logged), `rich_intent_schema` (on in Pearl:
   `intent` listed as its typed definitions; off, a bare object),
   `rest_signing_routes` (`POST /sign-and-send`; on in Pearl),
-  `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl) and
-  `eoa_preflight` (on in Pearl: `preflight_transaction`'s `via_safe: false`
-  asks about the agent EOA's send; off, it is ignored and the answer is about
-  the safe's call) and `exact_json_ints` (on in Pearl: a JSON integer past
-  2^53 - 1 in a spent amount is refused as inexact; off, it is taken as
-  sent).
+  and `agent_topup_at_boot` (the [Agent top-up](#agent-top-up); on in Pearl).
 
 The tool listing presents every argument as the reference does, in both
 positions: a bare type, with no title, default or nullable union; `value` and

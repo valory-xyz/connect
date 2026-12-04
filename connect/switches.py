@@ -43,10 +43,6 @@ class Switches:
     rest_signing_routes: bool = True
     # the native top-up from the safe to the agent EOA at startup
     agent_topup_at_boot: bool = True
-    # preflight_transaction's `via_safe: false` asks about the EOA's send
-    eoa_preflight: bool = True
-    # refuse a JSON integer past 2^53 - 1 in `value` or the intent, as inexact
-    exact_json_ints: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -67,6 +63,4 @@ TEST_INTERFACE = Switches(
     rich_intent_schema=False,
     rest_signing_routes=False,
     agent_topup_at_boot=False,
-    eoa_preflight=False,
-    exact_json_ints=False,
 )

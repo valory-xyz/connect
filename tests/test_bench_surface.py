@@ -352,33 +352,15 @@ async def _preflight(mcp: FastMCP, **arguments: t.Any) -> dict:
     return json.loads(content[0].text)  # type: ignore[index]
 
 
-async def test_in_the_test_interface_via_safe_false_answers_about_the_safe(
-    make_mcp: t.Callable[..., FastMCP],
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_via_safe_false_answers_about_the_safe_in_every_position(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches
 ) -> None:
-    """With `eoa_preflight` off, `via_safe: false` answers as with no `via_safe`."""
-    mcp = make_mcp(TEST_INTERFACE)
+    """`via_safe` is accepted and ignored: `false` answers as with no `via_safe`."""
+    mcp = make_mcp(switches)
     answer = await _preflight(mcp)
     assert answer == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
     assert await _preflight(mcp, via_safe=False) == answer
-
-
-async def test_in_pearl_via_safe_false_answers_about_the_eoa_s_send(
-    mcp: FastMCP,
-) -> None:
-    """With `eoa_preflight` on, the EOA may send to the safe its own call may not."""
-    assert await _preflight(mcp) == {
-        "permitted": False,
-        "rule": texts.GUARD_NO_SELF_CALL,
-    }
-    assert await _preflight(mcp, via_safe=False) == {"permitted": True}
-
-
-async def test_eoa_preflight_alone_decides_what_via_safe_asks(
-    make_mcp: t.Callable[..., FastMCP],
-) -> None:
-    """Off on an otherwise Pearl set, `via_safe: false` still answers about the safe."""
-    mcp = make_mcp(Switches(eoa_preflight=False))
-    assert await _preflight(mcp, via_safe=False) == await _preflight(mcp)
 
 
 def test_target_wins_over_to_and_other_tools_are_left_alone() -> None:
@@ -491,8 +473,6 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         rich_intent_schema=False,
         rest_signing_routes=False,
         agent_topup_at_boot=False,
-        eoa_preflight=False,
-        exact_json_ints=False,
     )
     assert PRODUCTION.no_intent_policy == "simulate-only"
     assert PRODUCTION.strict_parameters
@@ -500,8 +480,6 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
     assert PRODUCTION.rich_intent_schema
     assert PRODUCTION.rest_signing_routes
     assert PRODUCTION.agent_topup_at_boot
-    assert PRODUCTION.eoa_preflight
-    assert PRODUCTION.exact_json_ints
 
 
 async def test_rich_intent_schema_alone_decides_how_intent_is_listed(
@@ -1093,10 +1071,13 @@ async def test_the_test_interface_takes_an_amount_as_the_reference_does(
     assert seen == [taken]
 
 
-async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
-    make_mcp: t.Callable[..., FastMCP], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_a_large_json_integer_in_an_intent_is_taken_in_every_position(
+    make_mcp: t.Callable[..., FastMCP],
+    monkeypatch: pytest.MonkeyPatch,
+    switches: Switches,
 ) -> None:
-    """With exact_json_ints off, an intent's spend past 2^53 reaches the gate exactly."""
+    """B4: an intent's spend past 2^53 reaches the gate exactly."""
     seen: list[t.Any] = []
 
     def simulate(*_args: t.Any, **kwargs: t.Any) -> dict:
@@ -1104,7 +1085,7 @@ async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
         return {}
 
     monkeypatch.setattr(Signer, "simulate", simulate)
-    await make_mcp(TEST_INTERFACE).call_tool(
+    await make_mcp(switches).call_tool(
         "simulate_transaction",
         {
             "chain": "testchain",
@@ -1120,7 +1101,7 @@ async def test_the_test_interface_takes_a_large_json_integer_in_an_intent(
 async def test_a_malformed_approvals_list_is_an_invalid_request_in_pearl(
     mcp: FastMCP, approvals: t.Any
 ) -> None:
-    """exact_json_ints reads the intent before the model; a bad shape is still the model's."""
+    """The exactness check reads the intent before the model; a bad shape is the model's."""
     with pytest.raises(ToolError) as refused:
         await mcp.call_tool(
             "simulate_transaction",
@@ -1181,29 +1162,19 @@ async def test_pearl_takes_a_whole_float_as_the_reference_does(
     assert seen == [1]
 
 
-async def test_pearl_refuses_a_large_json_integer_as_inexact(
-    mcp: FastMCP, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_a_large_json_integer_is_taken_as_sent_in_every_position(
+    make_mcp: t.Callable[..., FastMCP],
+    monkeypatch: pytest.MonkeyPatch,
+    switches: Switches,
 ) -> None:
-    """With exact_json_ints on, 10^18 + 1 is refused; its decimal string is taken."""
+    """B4: 10^18 + 1 reaches the signer exactly, as an integer and as its string."""
     seen = _record_safe_sends(monkeypatch)
+    mcp = make_mcp(switches)
     arguments = {"chain": "testchain", "target": RECIPIENT}
-    with pytest.raises(ToolError) as refused:
-        await mcp.call_tool("safe_transaction", {**arguments, "value": 10**18 + 1})
-    assert str(refused.value) == texts.AMOUNT_INEXACT(10**18 + 1)
+    await mcp.call_tool("safe_transaction", {**arguments, "value": 10**18 + 1})
     await mcp.call_tool("safe_transaction", {**arguments, "value": str(10**18 + 1)})
-    assert seen == [10**18 + 1]
-
-
-async def test_exact_json_ints_alone_decides_a_large_json_integer(
-    make_mcp: t.Callable[..., FastMCP], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Off on an otherwise Pearl set, 10^18 + 1 reaches the signer as sent."""
-    seen = _record_safe_sends(monkeypatch)
-    await make_mcp(Switches(exact_json_ints=False)).call_tool(
-        "safe_transaction",
-        {"chain": "testchain", "target": RECIPIENT, "value": 10**18 + 1},
-    )
-    assert seen == [10**18 + 1]
+    assert seen == [10**18 + 1, 10**18 + 1]
 
 
 async def test_get_abi_reads_the_chain_it_is_given_over_the_instance_s(

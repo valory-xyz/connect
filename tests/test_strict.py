@@ -404,8 +404,6 @@ async def test_the_tool_schema_declares_base_unit_amounts_as_strings(
     [
         (1.5, True),
         (9e18, True),
-        (2**53, True),
-        (2**53 + 1, True),
         ("1e18", False),
         ("1_000", False),
         ("+5", False),
@@ -428,11 +426,10 @@ async def test_a_tool_refuses_an_amount_a_json_number_may_have_rounded(
     ):
         with pytest.raises(ToolError, match=expected):
             await mcp.call_tool(tool, {**arguments, "value": amount})
-    if amount not in (2**53, 2**53 + 1):
-        with pytest.raises(ToolError, match=expected):
-            await mcp.call_tool(
-                "mech_request", {"prompt": "q", "tool": "t", "max_payment": amount}
-            )
+    with pytest.raises(ToolError, match=expected):
+        await mcp.call_tool(
+            "mech_request", {"prompt": "q", "tool": "t", "max_payment": amount}
+        )
     assert not fake_w3.eth.sent
 
 
@@ -558,13 +555,13 @@ def _intent_with(where: str, amount: t.Any) -> dict:
     [
         (1.5, f"^{re.escape(texts.AMOUNT_INEXACT(1.5))}$"),
         (-1, "rule 'bad-value'"),
-        (2**53, f"^{re.escape(texts.AMOUNT_INEXACT(2**53))}$"),
+        (9e18, f"^{re.escape(texts.AMOUNT_INEXACT(9e18))}$"),
     ],
 )
 async def test_a_tool_refuses_an_intent_amount_a_json_number_may_have_rounded(
     mcp: FastMCP, fake_w3: FakeW3, where: str, amount: t.Any, expected: str
 ) -> None:
-    """An intent's amount follows the value rule: 1.5 and 2^53 are inexact."""
+    """An intent's amount follows the value rule: 1.5 and 9e18 are inexact."""
     for tool in ("safe_transaction", "simulate_transaction"):
         with pytest.raises(ToolError, match=expected):
             await mcp.call_tool(
