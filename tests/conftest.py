@@ -43,6 +43,7 @@ from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
 from connect.chat import ChatAgent
@@ -1002,6 +1003,17 @@ class FakeBoundary:
         if self._check is not None:
             self._check(name, arguments)
         return arguments
+
+
+@pytest.fixture(autouse=True)
+def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
+    """Build no real EthereumClient outside integration: its constructor dials the RPC."""
+    if request.node.get_closest_marker("integration"):
+        yield
+        return
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mech_module, "EthereumClient", lambda uri: object())
+        yield
 
 
 def grant_store(token: str) -> GrantStore:
