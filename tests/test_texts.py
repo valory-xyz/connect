@@ -216,11 +216,6 @@ CONNECT_GUARD = [
         "agent UI if it is required",
     ),
     (
-        texts.GUARD_OUTER_VALUE,
-        "guardrail: rule 'outer-value': the guardrail forbids native value on the "
-        "outer transaction of an execTransaction call",
-    ),
-    (
         texts.GUARD_UNDECODABLE,
         "guardrail: rule 'undecodable-exec-transaction': could not decode "
         "execTransaction calldata",
@@ -230,27 +225,6 @@ CONNECT_GUARD = [
         f"guardrail: rule 'marketplace': the mech marketplace {ADDR} on gnosis "
         "takes only the requests Connect composes; send a mech request with "
         "mech_request",
-    ),
-    (
-        texts.guard_no_safe("base"),
-        "guardrail: rule 'no-safe': the operator's guardrail settings allow no "
-        "transactions on chain 'base' (no service safe is configured there)",
-    ),
-    (
-        texts.GUARD_REFUND,
-        "guardrail: rule 'refund': the guardrail requires execTransaction refund "
-        "fields to be zero (gasPrice=0, gasToken=0x0, refundReceiver=0x0): a gas "
-        "refund would pay out of the safe past the allowed targets",
-    ),
-    (
-        texts.guard_safe_only(SAFE_ADDR, OTHER_ADDR),
-        "guardrail: rule 'safe-only': the operator's guardrail settings only allow "
-        f"transactions targeting the service safe {SAFE_ADDR}, not {OTHER_ADDR}",
-    ),
-    (
-        texts.guard_exec_transaction_only("6a761202", "12345678"),
-        "guardrail: rule 'exec-transaction-only': the guardrail requires calls to "
-        "the safe to be execTransaction (selector 0x6a761202), got 0x12345678",
     ),
     (
         texts.guard_payment_token_approve(SAFE_ADDR, OTHER_ADDR),

@@ -22,7 +22,8 @@
 Every on-chain action of the Claude agent reduces to one EOA transaction that
 Signer._send_guarded() checks (guard, then intent gate) and broadcasts — send()
 and send_via_safe() are its two callers; off-chain mech requests use
-Signer.sign_digest(). The key never leaves this module's LocalAccount.
+Signer.sign_digest(). The gate holds the safe's calls alone, as the reference
+does, so send() passes none. The key never leaves this module's LocalAccount.
 """
 
 import functools
@@ -244,7 +245,9 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         is what the transaction may do; without one, the `no_intent_policy`
         switch decides (`SERVER_BUILT` is for the server's own transactions).
         `replay_only` answers only from the request id's completed send (see
-        `_send_guarded`).
+        `_send_guarded`). The intent gate holds the safe's calls, so it does
+        not run here — except for a value-capped token, whose cap is Connect's
+        own and binds every surface it reaches (README, "Scoped tokens").
         """
         return self._send_guarded(
             chain,
@@ -254,9 +257,10 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             request_id=request_id,
             gas=gas,
             audit=audit,
-            gate=lambda: self._eoa_gate(chain, to, value, data),
+            gate=self._eoa_gate_factory(chain, to, value, data, intent=intent),
             intent=intent,
             replay_only=replay_only,
+            via_safe=False,
         )
 
     def _send_guarded(  # pylint: disable=too-many-arguments,too-many-locals
@@ -269,21 +273,27 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         request_id: str | None,
         gas: int | None,
         audit: bool,
-        gate: GateFactory,
+        gate: GateFactory | None,
         intent: t.Any,
         replay_only: bool = False,
+        via_safe: bool,
     ) -> str:
         """Replay, guard, intent gate, then broadcast: the one path to signing.
 
         `gate` builds the call the intent gate simulates, after the guard has
-        answered, so a gate refusal and a guard refusal are audited alike.
-        Only `SERVER_BUILT`, a private object no request body can produce,
-        skips the gate. `replay_only` is a retry whose token draw was spared
-        because the id was held: it is answered from the id's completed send
-        or refused, never sent fresh, since the hold may have ended since.
+        answered, so a gate refusal and a guard refusal are audited alike. It
+        is None for an EOA send, the one kind the gate never holds (`send`),
+        and `SERVER_BUILT`, a private object no request body can produce, skips
+        it for the server's own calls. `replay_only` is a retry whose token
+        draw was spared because the id was held: it is answered from the id's
+        completed send or refused, never sent fresh, since the hold may have
+        ended since.
         """
         if replay_only and request_id is None:
             raise SignerError("a replay-only send needs the request id it replays")
+        problem = intent_module.calldata_problem(data)
+        if problem is not None:  # before any RPC: a typo is the caller's, not its
+            self._refuse(chain, to, value, [problem], audit=audit)
         stamp = call_stamp(chain, to, value, data)
         if request_id is not None:
             # a completed send stays answerable even if the guardrail has
@@ -301,8 +311,9 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             data=data,
             audit=audit,
             server_built=intent is SERVER_BUILT,
+            via_safe=via_safe,
         )
-        if intent is not SERVER_BUILT:
+        if gate is not None and intent is not SERVER_BUILT:
             # after the guard, so the cheap static rules answer first and the
             # simulation only ever runs on a call the guard already permits
             gated_to, gated_value = to, value
@@ -432,19 +443,38 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             gate=lambda: _GateCall(sender=safe, to=target, value=value, data=data),
             intent=intent,
             replay_only=replay_only,
+            via_safe=True,
         )
+
+    def _eoa_gate_factory(
+        self, chain: str, to: str, value: int, data: str, *, intent: t.Any
+    ) -> GateFactory | None:
+        """Return the gate an EOA send runs, or None for the ungated kind.
+
+        The intent gate holds the safe's calls, whose assets an intent
+        describes; an EOA send reaches it only under a value-capped token,
+        whose cap is Connect's own and binds every surface it reaches
+        (`intent.Capped`, README "Scoped tokens"). Uncapped, nothing is
+        simulated for it, as the reference simulates nothing for one.
+        """
+        if not isinstance(intent, intent_module.Capped):
+            return None
+        return partial(self._eoa_gate, chain, to, value, data)
 
     def _eoa_gate(self, chain: str, to: str, value: int, data: str) -> _GateCall:
         """Return the call to gate for an EOA send: the safe's, for its execTransaction.
 
-        An EOA transaction to the configured safe carrying execTransaction
-        moves the safe's assets, so the gate simulates the call inside it, as
-        the safe; to anything else, the EOA's own call is what runs.
+        Reached only for a value-capped token (`_eoa_gate_factory`): the gate
+        holds the safe's calls alone, as the reference does, so an uncapped
+        EOA send is simulated for nothing. An EOA transaction to the
+        configured safe carrying execTransaction moves the safe's assets, so
+        the gate simulates the call inside it, as the safe; to anything else,
+        the EOA's own call is what runs.
 
         :raises _GateRefused: what the gate cannot hold to an intent — the
             safe's approveHash (it pre-approves a transaction by hash, which
             anyone may then execute), and an execTransaction that also carries
-            EOA value or pays a gas refund, and what `guard.checked_exec` refuses.
+            EOA value or pays a gas refund.
         """
         calldata = safe_module.calldata_hex(data)
         if calldata.startswith(safe_module.APPROVE_HASH_SELECTOR):
@@ -462,10 +492,10 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             or not safe_module.is_exec_transaction(data)
         ):
             return own
-        try:  # the floor's rules, worded as the send's guardrail words them
-            exec_call = checked_exec(chain, to, data)
-        except GuardError as e:
-            raise _GateRefused("bad-exec-transaction", str(e)) from e
+        # the floor refuses an undecodable, delegatecall or self-call
+        # execTransaction before the gate is reached, on a send and a dry run
+        # alike, so this decode cannot be the one that refuses it
+        exec_call = checked_exec(chain, to, data)
         if value:
             raise _GateRefused(
                 "bad-exec-transaction",
@@ -590,25 +620,22 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         """Every intent-gate rule this call breaks, simulating it at head."""
         return self._evaluate(chain, call, raw_intent)[2]
 
-    def simulate(  # pylint: disable=too-many-arguments
+    def simulate(
         self,
         chain: str,
         target: str,
         *,
         value: int = 0,
         data: str = "0x",
-        via_safe: bool = True,
         intent: t.Any = None,
     ) -> dict:
-        """Simulate a call at head and report its asset diff and intent verdict."""
-        sender = self._sender(chain, via_safe)  # no safe / unknown chain refused
-        if via_safe:
-            call = _GateCall(sender=sender, to=target, value=value, data=data)
-        else:
-            try:
-                call = self._eoa_gate(chain, target, value, data)
-            except _GateRefused as e:
-                return intent_module.simulation_answer(None, None, [e.problem])
+        """Simulate the safe's call at head; report its asset diff and intent verdict.
+
+        The safe's, as the send that would follow it is: an EOA send is not
+        gated at all, so there is nothing of it to answer.
+        """
+        safe = self._sender(chain, via_safe=True)  # no safe / unknown chain refused
+        call = _GateCall(sender=safe, to=target, value=value, data=data)
         return intent_module.simulation_answer(*self._evaluate(chain, call, intent))
 
     def _sender(self, chain: str, via_safe: bool) -> str:
@@ -667,10 +694,12 @@ class Signer:  # pylint: disable=too-many-instance-attributes
                 self._sender(chain, via_safe)  # no safe / unknown chain refused
                 safe = t.cast(str, self._config.chain(chain).safe_address)
                 # built after the guard has answered, as the send builds it
-                gate: GateFactory = (
+                gate: GateFactory | None = (
                     partial(_GateCall, sender=safe, to=target, value=value, data=data)
                     if via_safe
-                    else partial(self._eoa_gate, chain, target, value, data)
+                    else self._eoa_gate_factory(
+                        chain, target, value, data, intent=intent
+                    )
                 )
                 problem = intent_module.calldata_problem(data)
                 if problem is not None:  # as the send refuses it, before the RPC
@@ -681,8 +710,10 @@ class Signer:  # pylint: disable=too-many-instance-attributes
                     value = 0
                 elif value < 0:
                     raise SignerError(VALUE_REFUSED)
-                reason = self._refused_by_guard(chain, target, value, data)
-                if reason is None and run_intent_gate:
+                reason = self._refused_by_guard(
+                    chain, target, value, data, via_safe=via_safe
+                )
+                if reason is None and run_intent_gate and gate is not None:
                     try:
                         problems = self._gate_problems(chain, gate(), intent)
                     except _GateRefused as e:
@@ -705,11 +736,13 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         return reason, problems
 
     def _refused_by_guard(
-        self, chain: str, to: str, value: int, data: str
+        self, chain: str, to: str, value: int, data: str, *, via_safe: bool
     ) -> str | None:
         """Ask the guardrail, or the floor, about a composed transaction, consuming nothing."""
         try:
-            self._guard_or_floor(chain, to, value, data, consume=False)
+            self._guard_or_floor(
+                chain, to, value, data, consume=False, via_safe=via_safe
+            )
         except GuardError as e:
             return str(e)
         return None
@@ -723,6 +756,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         *,
         consume: bool = True,
         server_built: bool = False,
+        via_safe: bool,
     ) -> None:
         """Ask the guardrail, or, with none attached, the floor no mode lifts."""
         if self._guard is not None:
@@ -734,6 +768,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
                 consume=consume,
                 server_built=server_built,
                 extra_rules=self._switches.guardrail_extra_rules,
+                via_safe=via_safe,
             )
             return
         logger.error(
@@ -898,10 +933,13 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         data: str,
         audit: bool,
         server_built: bool,
+        via_safe: bool,
     ) -> None:
         """Consult the guardrail; a denial is audited and surfaced as SignerError."""
         try:
-            self._guard_or_floor(chain, to, value, data, server_built=server_built)
+            self._guard_or_floor(
+                chain, to, value, data, server_built=server_built, via_safe=via_safe
+            )
         except GuardError as e:
             if audit:
                 self._activity.record(

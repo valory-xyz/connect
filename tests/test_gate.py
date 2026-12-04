@@ -255,28 +255,6 @@ class TestSignerGate:
         )
         assert len(fake_w3.eth.sent) == 1
 
-    def test_a_no_intent_eoa_exec_transaction_is_held_to_its_inner_call(
-        self, test_signer: Signer, fake_w3: FakeW3
-    ) -> None:
-        """Strict reads the safe's call inside it: 7 to EOA, and nothing more."""
-        from connect import (
-            safe as safe_module,  # pylint: disable=import-outside-toplevel
-        )
-
-        calldata = safe_module.exec_transaction(
-            target=EOA, value=7, data="0x", owner=test_signer.address
-        )
-        test_signer.send("testchain", SAFE, data=calldata)
-        assert len(fake_w3.eth.sent) == 1
-        fake_w3.provider.logs = [transfer_log(SAFE, SPENDER, 2)]
-        with pytest.raises(SignerError) as refused:
-            test_signer.send("testchain", SAFE, data=calldata)
-        assert "rule 'overspend' (native: spends 9, intent allows 7)" in str(
-            refused.value
-        )
-        assert f"rule 'undeclared-recipient' ({SPENDER})" in str(refused.value)
-        assert len(fake_w3.eth.sent) == 1
-
     def test_the_simulate_only_policy_refuses_only_a_revert(
         self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
     ) -> None:
@@ -302,28 +280,18 @@ class TestSignerGate:
         assert call["value"] == "0x5"
         assert len(fake_w3.eth.sent) == 1
 
-    def test_the_eoa_path_simulates_from_the_eoa(
-        self, test_signer: Signer, fake_w3: FakeW3
-    ) -> None:
-        """send() checks the EOA's own call."""
-        test_signer.send("testchain", EOA, value=3, intent=pay(EOA, 3))
-        assert fake_w3.provider.simulated[0]["from"] == test_signer.address
-
-    @pytest.mark.parametrize("via_safe", [True, False])
     def test_one_call_gets_the_same_verdict_whatever_its_hex_prefix_case(
-        self, test_signer: Signer, fake_w3: FakeW3, via_safe: bool
+        self, test_signer: Signer, fake_w3: FakeW3
     ) -> None:
         """The simulation carries the bytes the guard read, whatever the prefix."""
         spellings = (TOKEN_CALL, "0X" + TOKEN_CALL[2:])
         verdicts = [
-            test_signer.simulate("testchain", TOKEN, data=data, via_safe=via_safe)
-            for data in spellings
+            test_signer.simulate("testchain", TOKEN, data=data) for data in spellings
         ]
         assert verdicts[0] == verdicts[1]
         assert verdicts[0]["problems"] == []
-        send = test_signer.send_via_safe if via_safe else test_signer.send
         for data in spellings:
-            send("testchain", TOKEN, data=data)
+            test_signer.send_via_safe("testchain", TOKEN, data=data)
         assert len(fake_w3.eth.sent) == 2
         assert {call["data"] for call in fake_w3.provider.simulated} == {TOKEN_CALL}
 
@@ -406,9 +374,7 @@ class TestSignerGate:
         )
         assert "'bad-calldata'" in str(reason)
         assert problems[0]["rule"] == "bad-calldata"
-        simulated = test_signer.simulate(
-            "testchain", TOKEN, data=data, via_safe=via_safe
-        )
+        simulated = test_signer.simulate("testchain", TOKEN, data=data)
         assert _rules(simulated["problems"])[0] == "bad-calldata"
         assert fake_w3.provider.simulated == []
 
@@ -556,35 +522,37 @@ class TestSignerGate:
         assert test_signer.check(
             "testchain", EOA, value=5, intent=pay(EOA, 5), via_safe=False
         ) == (None, [])
+        # the EOA's call reaches no gate, so an intent it would break is moot
+        fake_w3.provider.logs = [_approval_log(10)]
+        assert test_signer.check(
+            "testchain", TOKEN, data=TOKEN_CALL, via_safe=False
+        ) == (None, [])
 
-    def test_an_eoa_exec_transaction_is_gated_as_the_safe(
-        self, test_signer: Signer, fake_w3: FakeW3
+    def test_an_eoa_send_is_not_gated(
+        self, test_signer: Signer, fake_w3: FakeW3, store_path: t.Any
     ) -> None:
-        """send_transaction to the safe with execTransaction moves the safe's assets.
+        """The gate holds the safe's calls; an EOA send never reaches it.
 
-        Simulated as the EOA it would look like it moves nothing; the gate
-        simulates the call inside it, as the safe, so the safe's grant counts.
+        Nothing is simulated for one, so an execTransaction it carries to the
+        safe, an approveHash and a value-moving call alike are signed as sent,
+        gas refund and all. The guardrail answers first either way, and in the
+        whitelist mode it holds the EOA to the same list as the safe.
         """
         from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
         )
 
-        calldata = safe_module.exec_transaction(
+        wrapped = safe_module.exec_transaction(
             target=EOA, value=7, data="0xabcdef", owner=test_signer.address
         )
-        fake_w3.provider.logs = [_approval_log(10)]  # granted by the safe
-        with pytest.raises(SignerError, match="'undeclared-approval'"):
-            test_signer.send("testchain", SAFE, data=calldata)
-        assert fake_w3.provider.simulated[-1]["from"] == SAFE
-        assert fake_w3.provider.simulated[-1]["to"] == EOA
-        assert fake_w3.provider.simulated[-1]["data"] == "0xabcdef"
-        fake_w3.provider.logs = []
-        test_signer.send("testchain", SAFE, data=calldata, intent=pay(EOA, 7))
-        assert len(fake_w3.eth.sent) == 1
-        with pytest.raises(SignerError, match="may not also carry value"):
-            test_signer.send(
-                "testchain", SAFE, value=1, data=calldata, intent=pay(EOA, 7)
-            )
+        fake_w3.provider.logs = [_approval_log(10)]  # an undeclared approval
+        for data in (wrapped, "0xd4d9bdcd" + "ab" * 32):
+            test_signer.send("testchain", SAFE, data=data)
+        test_signer.send("testchain", SAFE, value=1, data=wrapped)
+        test_signer.send("testchain", EOA, value=7)
+        assert len(fake_w3.eth.sent) == 4
+        assert fake_w3.provider.simulated == []
+        assert not [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
         with pytest.raises(
             InputError, match="^could not decode execTransaction calldata$"
         ):
@@ -728,73 +696,23 @@ class TestSignerGate:
         with pytest.raises(TypeError):
             safe_module.SafeExec.decode("0x6a761202" + "00" * 4)
 
-    @pytest.mark.parametrize("field", [6, 7, 8])
-    def test_an_eoa_exec_transaction_may_not_pay_a_gas_refund(
-        self, test_signer: Signer, fake_w3: FakeW3, field: int
-    ) -> None:
-        """A refund in gasToken to refundReceiver is paid outside the inner call.
-
-        The gate simulates only the inner call, so a refund would move the
-        safe's assets unseen: gasPrice, gasToken and refundReceiver must be 0.
-        """
-        from eth_abi import encode  # pylint: disable=import-outside-toplevel
-
-        from connect import (
-            safe as safe_module,  # pylint: disable=import-outside-toplevel
-        )
-
-        args: list = [EOA, 0, b"", 0, 0, 0, 0, safe_module.ZERO_ADDRESS]
-        args += [safe_module.ZERO_ADDRESS, b""]
-        args[field] = 10**18 if field == 6 else EOA
-        calldata = "0x" + safe_module.EXEC_TRANSACTION_SELECTOR
-        calldata += encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
-        with pytest.raises(SignerError, match="may not pay a gas refund"):
-            test_signer.send("testchain", SAFE, data=calldata, intent={})
-        assert fake_w3.provider.simulated == []
-        assert fake_w3.eth.sent == []
-
-    def test_an_approve_hash_is_refused_and_audited(
-        self, test_signer: Signer, fake_w3: FakeW3, store_path: t.Any
-    ) -> None:
-        """A pre-approved safe tx hash could later be executed by anyone, unseen."""
-        calldata = "0xd4d9bdcd" + "ab" * 32
-        with pytest.raises(SignerError, match="'approve-hash'"):
-            test_signer.send("testchain", SAFE, data=calldata)
-        assert fake_w3.provider.simulated == []
-        assert fake_w3.eth.sent == []
-        (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
-        assert entry["rule"] == "approve-hash"
-        reason, problems = test_signer.check(
-            "testchain", SAFE, data=calldata, via_safe=False
-        )
-        assert "'approve-hash'" in str(reason)
-        assert problems[0]["rule"] == "approve-hash"
-
     def test_an_uppercase_hex_prefix_is_read_as_the_same_bytes(
         self, test_signer: Signer, fake_w3: FakeW3, store_path: t.Any
     ) -> None:
         """`0X...` signs the same bytes as `0x...`, so it meets the same checks.
 
-        A selector check that stripped only `0x` would simulate the EOA's own
-        call, which moves nothing, and the safe's execTransaction inside would
-        be signed unchecked; approveHash would slip past its refusal.
+        A selector check that stripped only `0x` would read other bytes than
+        the ones signed, and the call the gate simulated would not be the call
+        the safe makes.
         """
-        from connect import (
-            safe as safe_module,  # pylint: disable=import-outside-toplevel
-        )
-
-        calldata = safe_module.exec_transaction(
-            target=EOA, value=7, data="0xabcdef", owner=test_signer.address
-        )
         fake_w3.provider.logs = [_approval_log(10)]
         with pytest.raises(SignerError, match="'undeclared-approval'"):
-            test_signer.send("testchain", SAFE, data="0X" + calldata[2:])
+            test_signer.send_via_safe("testchain", TOKEN, data="0X" + TOKEN_CALL[2:])
         assert fake_w3.provider.simulated[-1]["from"] == SAFE
-        with pytest.raises(SignerError, match="'approve-hash'"):
-            test_signer.send("testchain", SAFE, data="0Xd4d9bdcd" + "ab" * 32)
+        assert fake_w3.provider.simulated[-1]["data"] == TOKEN_CALL
         assert fake_w3.eth.sent == []
         rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
-        assert rules == ["undeclared-approval", "approve-hash"]
+        assert rules == ["undeclared-approval"]
 
     def test_the_floor_reads_an_uppercase_hex_prefix(
         self, test_signer: Signer, guard: Guard, fake_w3: FakeW3
@@ -815,47 +733,91 @@ class TestSignerGate:
             test_signer.send("testchain", TOKEN, data=calldata, intent={})
         assert fake_w3.eth.sent == []
 
-    def test_a_checksummed_safe_address_still_unwraps(
-        self, test_signer: Signer, app_config: AppConfig, fake_w3: FakeW3
+    @pytest.mark.parametrize(
+        ("field", "rule"),
+        [
+            ("approve_hash", "approve-hash"),
+            ("value", "bad-exec-transaction"),
+            ("refund", "bad-exec-transaction"),
+        ],
+    )
+    def test_a_capped_token_s_eoa_send_is_still_gated(
+        self,
+        test_signer: Signer,
+        fake_w3: FakeW3,
+        store_path: t.Any,
+        field: str,
+        rule: str,
     ) -> None:
-        """The safe is matched case-insensitively, whichever side is checksummed."""
+        """A cap is Connect's own and binds the EOA path too (README, "Scoped tokens").
+
+        The gate reads the safe's call inside an execTransaction the EOA
+        carries, and refuses before simulating what it could not hold to a
+        cap: the safe's approveHash, and EOA value or a gas refund beside it.
+        The floor refuses a DELEGATECALL or undecodable calldata before the
+        gate is reached.
+        """
         from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
         )
 
-        lower = "0x" + "ab" * 20
-        app_config.chain("testchain").safe_address = (
-            "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB"
+        args: list = [EOA, 0, b"", 0, 0, 0, 0, safe_module.ZERO_ADDRESS]
+        args += [safe_module.ZERO_ADDRESS, b""]
+        if field == "refund":
+            args[6] = 10**18
+        calldata = "0x" + safe_module.EXEC_TRANSACTION_SELECTOR
+        calldata += abi_encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
+        if field == "approve_hash":
+            calldata = "0xd4d9bdcd" + "ab" * 32
+        capped = intent_module.Capped(None)
+        value = 1 if field == "value" else 0
+        with pytest.raises(SignerError, match=f"rule '{rule}'"):
+            test_signer.send(
+                "testchain", SAFE, value=value, data=calldata, intent=capped
+            )
+        assert fake_w3.provider.simulated == []
+        assert fake_w3.eth.sent == []
+        (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert entry["rule"] == rule
+        reason, problems = test_signer.check(
+            "testchain", SAFE, value=value, data=calldata, via_safe=False, intent=capped
         )
-        calldata = safe_module.exec_transaction(
-            target=EOA, value=7, data="0x", owner=test_signer.address
-        )
-        fake_w3.provider.logs = [_approval_log(10, owner=lower)]
-        with pytest.raises(SignerError, match="'undeclared-approval'"):
-            test_signer.send("testchain", lower, data=calldata)
-        assert fake_w3.provider.simulated[-1]["from"].lower() == lower
+        assert f"rule '{rule}'" in str(reason)
+        assert problems[0]["rule"] == rule
 
-    def test_exec_transaction_bytes_to_another_contract_run_as_the_eoa(
+    def test_a_capped_token_s_eoa_exec_transaction_is_gated_as_the_safe(
         self, test_signer: Signer, fake_w3: FakeW3
     ) -> None:
-        """Only the configured safe unwraps them: elsewhere the EOA's call runs."""
+        """Simulated as the EOA it would look like it moves nothing.
+
+        The gate simulates the call inside it, as the safe, so the safe's
+        grant counts against the cap. To any other address the EOA's own call
+        is what runs, and what is simulated.
+        """
         from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
         )
 
         calldata = safe_module.exec_transaction(
-            target=EOA, value=7, data="0x", owner=test_signer.address
+            target=EOA, value=7, data="0xabcdef", owner=test_signer.address
         )
-        test_signer.send("testchain", TOKEN, data=calldata)
+        capped = intent_module.Capped(None)
+        fake_w3.provider.logs = [_approval_log(10)]  # granted by the safe
+        with pytest.raises(SignerError, match="'undeclared-approval'"):
+            test_signer.send("testchain", SAFE, data=calldata, intent=capped)
+        assert fake_w3.provider.simulated[-1]["from"] == SAFE
+        assert fake_w3.provider.simulated[-1]["to"] == EOA
+        assert fake_w3.provider.simulated[-1]["data"] == "0xabcdef"
+        fake_w3.provider.logs = []
+        test_signer.send("testchain", TOKEN, data=calldata, intent=capped)
         assert fake_w3.provider.simulated[-1]["from"] == test_signer.address
         assert fake_w3.provider.simulated[-1]["to"] == TOKEN
+        assert len(fake_w3.eth.sent) == 1
 
     def test_the_dry_runs_answer_as_the_send_does(
         self, test_signer: Signer, fake_w3: FakeW3
     ) -> None:
-        """check() and simulate() unwrap, and refuse, an EOA execTransaction too."""
-        from eth_abi import encode  # pylint: disable=import-outside-toplevel
-
+        """check() refuses the safe's call and admits the EOA's, as the sends do."""
         from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
         )
@@ -864,37 +826,14 @@ class TestSignerGate:
             target=EOA, value=7, data="0x", owner=test_signer.address
         )
         fake_w3.provider.logs = [_approval_log(10)]
-        reason, problems = test_signer.check(
-            "testchain", SAFE, data=moving, via_safe=False
+        assert test_signer.check("testchain", SAFE, data=moving, via_safe=False) == (
+            None,
+            [],
         )
+        assert fake_w3.provider.simulated == []
+        reason, _ = test_signer.check("testchain", TOKEN, data=TOKEN_CALL)
         assert "'undeclared-approval'" in str(reason)
         assert fake_w3.provider.simulated[-1]["from"] == SAFE
-        args: list = [EOA, 0, b"", 1, 0, 0, 0, safe_module.ZERO_ADDRESS]
-        args += [safe_module.ZERO_ADDRESS, b""]
-        delegate = "0x" + safe_module.EXEC_TRANSACTION_SELECTOR
-        delegate += encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
-        result = test_signer.simulate("testchain", SAFE, data=delegate, via_safe=False)
-        assert result["fits_intent"] is False
-        assert _rules(result["problems"])[0] == "bad-exec-transaction"
-        assert GUARD_NO_DELEGATECALL in result["problems"][0]
-        args[3], args[6] = 0, 1
-        refund = "0x" + safe_module.EXEC_TRANSACTION_SELECTOR
-        refund += encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
-        reason, _ = test_signer.check(
-            "testchain", SAFE, data=refund, via_safe=False, intent={}
-        )
-        assert "may not pay a gas refund" in str(reason)
-        bad = test_signer.simulate(
-            "testchain", SAFE, data="0x6a761202zz", via_safe=False
-        )
-        assert bad["problems"] == [
-            f"intent gate: rule 'bad-exec-transaction' ({GUARD_UNDECODABLE})"
-        ]
-        self_call = safe_module.exec_transaction(SAFE, 0, "0x", test_signer.address)
-        own = test_signer.simulate("testchain", SAFE, data=self_call, via_safe=False)
-        assert own["problems"] == [
-            f"intent gate: rule 'bad-exec-transaction' ({GUARD_NO_SELF_CALL})"
-        ]
 
     def test_a_replay_answers_before_the_gate(
         self, test_signer: Signer, fake_w3: FakeW3
@@ -953,7 +892,7 @@ class TestSignerGate:
         assert "'simulation-unavailable'" in str(reason)
         assert problems[0]["rule"] == "simulation-unavailable"
         with pytest.raises(ValueError, match="mystery"):  # an unknown chain is
-            test_signer.simulate("mystery", EOA, via_safe=False)
+            test_signer.simulate("mystery", EOA)
 
 
 @pytest.mark.parametrize(
@@ -1380,7 +1319,7 @@ class TestSimulate:
         assert bad["fits_intent"] is False
         assert _rules(bad["problems"])[0] == "bad-intent"
         fake_w3.provider.unavailable = True
-        down = test_signer.simulate("testchain", EOA, via_safe=False)
+        down = test_signer.simulate("testchain", EOA)
         assert _rules(down["problems"])[0] == "simulation-unavailable"
 
     def test_needs_a_safe_on_the_safe_path(
@@ -1561,4 +1500,6 @@ def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(
     if switches.guardrail_extra_rules:
         assert reason is None
     else:
-        assert reason == guard_not_allowed(TOKEN, "testchain")
+        # the whitelist is tried against the approve's spender first (B21), so
+        # the refusal names the tracker rather than the token
+        assert reason == guard_not_allowed(tracker, "testchain")

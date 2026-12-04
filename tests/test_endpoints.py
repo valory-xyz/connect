@@ -770,14 +770,17 @@ class TestAuth:
         assert set(quick.json()) == {"tx_hash"}
 
     @pytest.mark.parametrize(
-        ("tool", "path", "to_key"),
+        ("tool", "path", "to_key", "fails"),
         [
-            ("safe_transaction", "/safe-transaction", "target"),
-            ("send_transaction", "/sign-and-send", "to"),
+            ("safe_transaction", "/safe-transaction", "target", "broadcast"),
+            ("safe_transaction", "/safe-transaction", "target", "receipt"),
+            # only the safe's call is simulated: an EOA send reaches no gate
+            ("safe_transaction", "/safe-transaction", "target", "simulation"),
+            ("send_transaction", "/sign-and-send", "to", "broadcast"),
+            ("send_transaction", "/sign-and-send", "to", "receipt"),
         ],
     )
     @pytest.mark.parametrize("surface", ["http", "mcp"])
-    @pytest.mark.parametrize("fails", ["broadcast", "receipt", "simulation"])
     @pytest.mark.parametrize(
         "leak",
         [

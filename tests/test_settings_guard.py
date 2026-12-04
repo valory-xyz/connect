@@ -130,6 +130,7 @@ from connect.safe import (
     DEPOSIT_SELECTOR,
     EXEC_TRANSACTION_SELECTOR,
     EXEC_TRANSACTION_TYPES,
+    TRANSFER_SELECTOR,
     ZERO_ADDRESS,
     decode_approve,
     decode_deposit,
@@ -188,6 +189,7 @@ SAFE = "0x" + "22" * 20
 WHITELISTED = "0x" + "aa" * 20
 OTHER = "0x" + "bb" * 20
 AGENT = "0x" + "Ab" * 20  # the agent EOA; mixed case, as a checksum address is
+UNLISTED_TOKEN = "0x" + "d0" * 20  # an ERC-20 the whitelist does not name
 # A mech's on-chain record as the marketplace indexer counts it. A fixed
 # creation time keeps everything but the age independent of the clock.
 SAMPLE_CREATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -252,11 +254,6 @@ GUARD_RULE_CASES = [
     ),
     ("no-self-call", "testchain", SAFE, 0, exec_transaction_calldata(SAFE)),
     ("whitelist", "testchain", SAFE, 0, exec_transaction_calldata(WHITELISTED)),
-    ("no-safe", "nosafe", WHITELISTED, 0, "0x"),
-    ("safe-only", "testchain", WHITELISTED, 0, "0x"),
-    ("exec-transaction-only", "testchain", SAFE, 0, "0x12345678"),
-    ("outer-value", "testchain", SAFE, 1, exec_transaction_calldata(OTHER)),
-    ("refund", "testchain", SAFE, 0, exec_transaction_calldata(OTHER, gas_price=1)),
     (
         "payment-token-approve",
         "testchain",
@@ -284,13 +281,6 @@ GUARD_REFUSALS = {
     "no-delegatecall": texts.GUARD_NO_DELEGATECALL,
     "no-self-call": texts.GUARD_NO_SELF_CALL,
     "whitelist": texts.guard_not_allowed(WHITELISTED, "testchain"),
-    "no-safe": texts.guard_no_safe("nosafe"),
-    "safe-only": texts.guard_safe_only(SAFE, WHITELISTED),
-    "exec-transaction-only": texts.guard_exec_transaction_only(
-        EXEC_TRANSACTION_SELECTOR, "12345678"
-    ),
-    "outer-value": texts.GUARD_OUTER_VALUE,
-    "refund": texts.GUARD_REFUND,
     "payment-token-approve": texts.guard_payment_token_approve(TRACKER, PAYMENT_TOKEN),
     "marketplace": texts.guard_marketplace(FLOOR_MARKETPLACE, "testchain"),
     "undecodable-exec-transaction": texts.GUARD_UNDECODABLE,
@@ -994,7 +984,12 @@ class TestGuard:
         """Unrestricted mode is today's behavior."""
         guard = make_guard(store, MODE_UNRESTRICTED)
         guard.check_transaction(
-            "testchain", OTHER, 10**18, "0xdeadbeef", extra_rules=True
+            "testchain",
+            OTHER,
+            10**18,
+            "0xdeadbeef",
+            extra_rules=True,
+            via_safe=True,
         )
         guard.check_sign_digest(
             b"\x11" * 32, extra_rules=True
@@ -1070,11 +1065,19 @@ class TestGuard:
         grant = guard.allow_safe_deposit_once(**shape)
         deposit = exec_transaction_calldata(TRACKER, value=10)
         guard.check_transaction(
-            "testchain", SAFE, 0, deposit, consume=False, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
         )
         guard.revoke_safe_deposit(grant)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_a_request_withdraws_only_its_own_deposit_allowance(
         self, store: SettingsStore
@@ -1089,10 +1092,17 @@ class TestGuard:
             grants = [guard.allow_safe_deposit_once(**shape) for _ in range(2)]
             guard.revoke_safe_deposit(grants[withdrawn])  # refused before its POST
             guard.check_transaction(
-                "testchain", SAFE, 0, deposit, extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
             )  # the other's 402
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+                )
 
     def test_an_agent_top_up_allowance_replaces_a_stale_one(
         self, store: SettingsStore
@@ -1102,9 +1112,13 @@ class TestGuard:
         guard.allow_agent_topup_once(chain="testchain", amount_cap=10)
         guard.allow_agent_topup_once(chain="testchain", amount_cap=10)
         topup = exec_transaction_calldata(AGENT, value=10)
-        guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_native(self, store: SettingsStore) -> None:
         """A pre-authorized bare transfer to the tracker passes — once, capped.
@@ -1118,21 +1132,34 @@ class TestGuard:
         with pytest.raises(
             GuardError, match="do not allow the safe to call"
         ):  # no allowance yet
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
         guard.allow_safe_deposit_once(
             chain="testchain", tracker=TRACKER, amount_cap=100, is_token=False
         )
         over_cap = exec_transaction_calldata(TRACKER, value=101)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, over_cap, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, over_cap, extra_rules=True, via_safe=True
+            )
         with_data = exec_transaction_calldata(TRACKER, value=50, data=b"\x01\x02")
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, with_data, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, with_data, extra_rules=True, via_safe=True
+            )
         guard.check_transaction(
-            "testchain", SAFE, 0, deposit, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            extra_rules=True,
+            via_safe=True,
         )  # consumes
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_token(self, store: SettingsStore) -> None:
         """A pre-authorized deposit(amount) passes once; wrong shapes refused."""
@@ -1156,13 +1183,25 @@ class TestGuard:
             undecodable,
         ):
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, bad, extra_rules=True)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, bad, extra_rules=True, via_safe=True
+                )
         guard.check_transaction(
-            "testchain", SAFE, 0, deposit_calldata(100), extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            deposit_calldata(100),
+            extra_rules=True,
+            via_safe=True,
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
-                "testchain", SAFE, 0, deposit_calldata(100), extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                deposit_calldata(100),
+                extra_rules=True,
+                via_safe=True,
             )
 
     def test_deposit_allowance_binds_chain_and_tracker(
@@ -1175,12 +1214,16 @@ class TestGuard:
             chain="nosafe", tracker=TRACKER, amount_cap=100, is_token=False
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, transfer, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, transfer, extra_rules=True, via_safe=True
+            )
         guard.allow_safe_deposit_once(
             chain="testchain", tracker=OTHER, amount_cap=100, is_token=False
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, transfer, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, transfer, extra_rules=True, via_safe=True
+            )
 
     def test_every_armed_deposit_allowance_is_withdrawn_by_its_own_handle(
         self, store: SettingsStore
@@ -1201,7 +1244,9 @@ class TestGuard:
         for grant in grants:
             guard.revoke_safe_deposit(grant)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_expires(
         self,
@@ -1226,6 +1271,7 @@ class TestGuard:
                 0,
                 exec_transaction_calldata(TRACKER, value=1),
                 extra_rules=True,
+                via_safe=True,
             )
         assert "expired unconsumed" in caplog.text
 
@@ -1239,7 +1285,12 @@ class TestGuard:
         topup = exec_transaction_calldata(AGENT.lower(), value=50)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
-                "testchain", SAFE, 0, topup, extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                topup,
+                extra_rules=True,
+                via_safe=True,
             )  # not armed
         guard.allow_agent_topup_once(chain="TestChain", amount_cap=100)
         for bad in (
@@ -1248,15 +1299,30 @@ class TestGuard:
             exec_transaction_calldata(OTHER, value=50),  # not the agent EOA
         ):
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, bad, extra_rules=True)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, bad, extra_rules=True, via_safe=True
+                )
         guard.check_transaction(
-            "testchain", SAFE, 0, topup, consume=False, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            topup,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
         )
         guard.check_transaction(
-            "testchain", SAFE, 0, topup, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            topup,
+            extra_rules=True,
+            via_safe=True,
         )  # consumes
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_agent_topup_allowance_binds_chain(self, store: SettingsStore) -> None:
         """An allowance armed for another chain matches nothing here."""
@@ -1269,6 +1335,7 @@ class TestGuard:
                 0,
                 exec_transaction_calldata(AGENT, value=1),
                 extra_rules=True,
+                via_safe=True,
             )
 
     def test_rearming_replaces_the_agent_topup_allowance(
@@ -1279,9 +1346,13 @@ class TestGuard:
         for _ in range(3):
             guard.allow_agent_topup_once(chain="testchain", amount_cap=100)
         topup = exec_transaction_calldata(AGENT, value=100)
-        guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_rearming_keeps_the_other_allowances(self, store: SettingsStore) -> None:
         """Re-arming one chain's top-up leaves other chains and the deposit alone."""
@@ -1298,6 +1369,7 @@ class TestGuard:
             0,
             exec_transaction_calldata(AGENT, value=100),
             extra_rules=True,
+            via_safe=True,
         )
         guard.check_transaction(
             "testchain",
@@ -1305,6 +1377,7 @@ class TestGuard:
             0,
             exec_transaction_calldata(OTHER, value=100),
             extra_rules=True,
+            via_safe=True,
         )
 
     def test_agent_topup_allowance_expires(
@@ -1328,6 +1401,7 @@ class TestGuard:
                 0,
                 exec_transaction_calldata(AGENT, value=1),
                 extra_rules=True,
+                via_safe=True,
             )
         assert (
             f"safe payment allowance to {AGENT.lower()} on testchain expired unconsumed"
@@ -1341,29 +1415,103 @@ class TestGuard:
         guard = make_guard(store, MODE_UNRESTRICTED)
         guard.allow_agent_topup_once(chain="testchain", amount_cap=100)
         topup = exec_transaction_calldata(AGENT, value=100)
-        guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
-        guard.check_transaction("testchain", SAFE, 0, topup, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
 
-    def test_restricted_requires_safe_target(self, store: SettingsStore) -> None:
-        """Everything must go to (or through) the service safe."""
-        guard = make_guard(store, MODE_RESTRICTED)
-        with pytest.raises(GuardError, match="targeting the service safe"):
-            guard.check_transaction("testchain", OTHER, 1, "0x", extra_rules=True)
-        with pytest.raises(GuardError, match="no service safe"):
-            guard.check_transaction("nosafe", SAFE, 1, "0x", extra_rules=True)
-
-    def test_restricted_refuses_a_bare_transfer_to_the_safe(
+    def test_the_whitelist_holds_the_eoa_to_the_same_list(
         self, store: SettingsStore
     ) -> None:
-        """Even an EOA -> safe transfer is not a shape restricted mode allows.
+        """B22: one list, one rule, whoever sends.
 
-        Funding the safe is the operator's job, through Pearl. A permission the
-        agent never needed is one the gate should not carry.
+        An EOA send is not held to the service safe, nor to a selector, an
+        outer value or zero refund fields: the address it is aimed at decides,
+        as it does for the safe's own call.
         """
-        guard = make_guard(store, MODE_RESTRICTED)
-        with pytest.raises(GuardError, match="to be execTransaction"):
-            guard.check_transaction("testchain", SAFE, 10**18, "0x", extra_rules=True)
+        guard = make_guard(
+            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
+        )
+        for value, data in ((1, "0x"), (0, "0xdeadbeef"), (0, "0x" * 1)):
+            guard.check_transaction(
+                "testchain", WHITELISTED, value, data, extra_rules=True, via_safe=False
+            )
+        # non-execTransaction calldata to a listed address, and a wrap of one
+        guard.check_transaction(
+            "testchain",
+            WHITELISTED,
+            0,
+            exec_transaction_calldata(OTHER),
+            extra_rules=True,
+            via_safe=False,
+        )
+        with pytest.raises(GuardError, match="do not allow the safe to call"):
+            guard.check_transaction(
+                "testchain", OTHER, 1, "0x", extra_rules=True, via_safe=False
+            )
+        # the safe itself is listed by nothing, so an agent-composed wrap of a
+        # listed call is refused on the safe's own address
+        with pytest.raises(GuardError, match=SAFE.lower()):
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(WHITELISTED),
+                extra_rules=True,
+                via_safe=False,
+            )
+        # a chain with no safe at all needs none: the list is what decides
+        with_nosafe = make_guard(
+            store, MODE_RESTRICTED, {"nosafe": (WHITELISTED.lower(),)}
+        )
+        with_nosafe.check_transaction(
+            "nosafe", WHITELISTED, 1, "0x", extra_rules=True, via_safe=False
+        )
+
+    @pytest.mark.parametrize("selector", [TRANSFER_SELECTOR, APPROVE_SELECTOR])
+    @pytest.mark.parametrize("via_safe", [True, False])
+    def test_the_whitelist_admits_a_listed_erc20_counterparty(
+        self, store: SettingsStore, selector: str, via_safe: bool
+    ) -> None:
+        """B21: the recipient of a transfer or the spender of an approve counts.
+
+        The token itself need not be listed, and the refusal names the party
+        the match was tried against, not the token.
+        """
+        guard = make_guard(
+            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
+        )
+
+        def call(party: str) -> bytes:
+            word = abi_encode(["address", "uint256"], [party, 1])
+            return bytes.fromhex(selector) + word
+
+        def check(data: bytes) -> None:
+            if via_safe:
+                guard.check_transaction(
+                    "testchain",
+                    SAFE,
+                    0,
+                    exec_transaction_calldata(UNLISTED_TOKEN, data=data),
+                    extra_rules=True,
+                    via_safe=True,
+                )
+                return
+            guard.check_transaction(
+                "testchain",
+                UNLISTED_TOKEN,
+                0,
+                "0x" + data.hex(),
+                extra_rules=True,
+                via_safe=False,
+            )
+
+        check(call(Web3.to_checksum_address(WHITELISTED)))
+        with pytest.raises(GuardError, match=OTHER.lower()):
+            check(call(Web3.to_checksum_address(OTHER)))
 
     def test_refusals_never_name_the_mode_system(self, store: SettingsStore) -> None:
         """Every agent-facing refusal names the rule, never that modes exist.
@@ -1379,29 +1527,24 @@ class TestGuard:
             lambda: guard.check_sign_digest(
                 b"\xab" * 32, extra_rules=True
             ),  # unregistered digest
-            lambda: guard.check_transaction("nosafe", SAFE, 1, "0x", extra_rules=True),
-            lambda: guard.check_transaction(
-                "testchain", OTHER, 1, "0x", extra_rules=True
+            lambda: guard.check_transaction(  # an EOA call to an unlisted address
+                "nosafe", SAFE, 1, "0x", extra_rules=True, via_safe=False
             ),
             lambda: guard.check_transaction(
-                "testchain", SAFE, 1, "0x", extra_rules=True
-            ),
-            lambda: guard.check_transaction(  # outer native value
                 "testchain",
-                SAFE,
+                OTHER,
                 1,
-                exec_transaction_calldata(WHITELISTED),
+                "0x",
                 extra_rules=True,
+                via_safe=True,
             ),
-            lambda: guard.check_transaction(  # non-zero refund fields
+            lambda: guard.check_transaction(  # whitelist miss
                 "testchain",
                 SAFE,
                 0,
-                exec_transaction_calldata(WHITELISTED, gas_price=1),
+                exec_transaction_calldata(OTHER),
                 extra_rules=True,
-            ),
-            lambda: guard.check_transaction(  # whitelist miss
-                "testchain", SAFE, 0, exec_transaction_calldata(OTHER), extra_rules=True
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # floor: delegatecall
                 "testchain",
@@ -1409,9 +1552,15 @@ class TestGuard:
                 0,
                 exec_transaction_calldata(WHITELISTED, operation=1),
                 extra_rules=True,
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # floor: safe self-call
-                "testchain", SAFE, 0, exec_transaction_calldata(SAFE), extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(SAFE),
+                extra_rules=True,
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # undecodable execTransaction
                 "testchain",
@@ -1419,6 +1568,7 @@ class TestGuard:
                 0,
                 "0x" + EXEC_TRANSACTION_SELECTOR + "ff",
                 extra_rules=True,
+                via_safe=True,
             ),
         ]
         for denial in denials:
@@ -1441,7 +1591,12 @@ class TestGuard:
             delegatecall = exec_transaction_calldata(WHITELISTED, operation=1)
             with pytest.raises(GuardError) as refused:
                 guard.check_transaction(
-                    "testchain", SAFE, 0, delegatecall, extra_rules=True
+                    "testchain",
+                    SAFE,
+                    0,
+                    delegatecall,
+                    extra_rules=True,
+                    via_safe=True,
                 )
             # the reference's text, which carries no operation value
             assert str(refused.value) == texts.GUARD_NO_DELEGATECALL
@@ -1449,7 +1604,12 @@ class TestGuard:
             self_call = exec_transaction_calldata(SAFE, data=b"\x61\x0b\x59\x25")
             with pytest.raises(GuardError) as refused:
                 guard.check_transaction(
-                    "testchain", SAFE, 0, self_call, extra_rules=True
+                    "testchain",
+                    SAFE,
+                    0,
+                    self_call,
+                    extra_rules=True,
+                    via_safe=True,
                 )
             assert str(refused.value) == texts.GUARD_NO_SELF_CALL
 
@@ -1477,7 +1637,9 @@ class TestGuard:
         )
         guard = make_guard(store, MODE_RESTRICTED, {"testchain": ()})
         with pytest.raises(GuardError) as refused:
-            guard.check_transaction(chain, to, value, data, extra_rules=True)
+            guard.check_transaction(
+                chain, to, value, data, extra_rules=True, via_safe=True
+            )
         assert str(refused.value) == GUARD_REFUSALS[rule]
 
     def test_a_refused_raw_digest_names_its_rule(self, store: SettingsStore) -> None:
@@ -1502,12 +1664,22 @@ class TestGuard:
         delegatecall = exec_transaction_calldata(WHITELISTED, operation=1)
         with pytest.raises(GuardError, match="may not delegatecall"):
             guard.check_transaction(
-                "nosafe", other_safe, 0, delegatecall, extra_rules=True
+                "nosafe",
+                other_safe,
+                0,
+                delegatecall,
+                extra_rules=True,
+                via_safe=True,
             )
         self_call = exec_transaction_calldata(other_safe)  # inner to == outer to
         with pytest.raises(GuardError, match="may not call itself"):
             guard.check_transaction(
-                "nosafe", other_safe, 0, self_call, extra_rules=True
+                "nosafe",
+                other_safe,
+                0,
+                self_call,
+                extra_rules=True,
+                via_safe=True,
             )
 
     def test_unrestricted_still_signs_everything_else(
@@ -1517,7 +1689,12 @@ class TestGuard:
         guard = make_guard(store, MODE_UNRESTRICTED)
         # an arbitrary EOA call to an address no whitelist ever saw
         guard.check_transaction(
-            "testchain", WHITELISTED, 10**18, "0xdeadbeef", extra_rules=True
+            "testchain",
+            WHITELISTED,
+            10**18,
+            "0xdeadbeef",
+            extra_rules=True,
+            via_safe=True,
         )
         # and the safe calling a non-whitelisted address
         guard.check_transaction(
@@ -1526,6 +1703,7 @@ class TestGuard:
             0,
             exec_transaction_calldata(OTHER, value=10**18),
             extra_rules=True,
+            via_safe=True,
         )
 
     def test_the_floor_passes_a_plain_exec_transaction_to_any_target(
@@ -1541,7 +1719,9 @@ class TestGuard:
         guard = make_guard(store, MODE_UNRESTRICTED)
         third_party = "0x" + "99" * 20
         legit = exec_transaction_calldata(WHITELISTED, value=10**18)  # inner != outer
-        guard.check_transaction("testchain", third_party, 0, legit, extra_rules=True)
+        guard.check_transaction(
+            "testchain", third_party, 0, legit, extra_rules=True, via_safe=True
+        )
 
     def test_restricted_allows_whitelisted_call(self, store: SettingsStore) -> None:
         """Allow an execTransaction CALL to a whitelisted address."""
@@ -1549,7 +1729,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         calldata = exec_transaction_calldata(WHITELISTED, value=10**18, data=b"\x01")
-        guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+        )
 
     @pytest.mark.parametrize(
         ("calldata", "message"),
@@ -1560,7 +1742,6 @@ class TestGuard:
                 exec_transaction_calldata(WHITELISTED, operation=1),
                 "may not delegatecall",
             ),
-            ("0xdeadbeef", "to be execTransaction"),
             ("0x" + EXEC_TRANSACTION_SELECTOR + "ff", "could not decode"),
         ],
     )
@@ -1572,35 +1753,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         with pytest.raises(GuardError, match=message):
-            guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
-
-    def test_restricted_denies_outer_value(self, store: SettingsStore) -> None:
-        """Deny execTransaction with native value on the outer tx."""
-        guard = make_guard(
-            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
-        )
-        calldata = exec_transaction_calldata(WHITELISTED)
-        with pytest.raises(GuardError, match="forbids native value"):
-            guard.check_transaction("testchain", SAFE, 1, calldata, extra_rules=True)
-
-    @pytest.mark.parametrize(
-        "refund_kwargs",
-        [
-            {"gas_price": 1},
-            {"gas_token": OTHER},
-            {"refund_receiver": OTHER},
-        ],
-    )
-    def test_restricted_denies_gas_refund_fields(
-        self, store: SettingsStore, refund_kwargs: dict
-    ) -> None:
-        """A non-zero refund field would pay out of the safe past the whitelist."""
-        guard = make_guard(
-            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
-        )
-        calldata = exec_transaction_calldata(WHITELISTED, **refund_kwargs)
-        with pytest.raises(GuardError, match="refund fields to be zero"):
-            guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_restricted_accepts_uppercase_calldata(self, store: SettingsStore) -> None:
         """Hex case must not matter to the gate."""
@@ -1614,6 +1769,7 @@ class TestGuard:
             0,
             "0x" + calldata.removeprefix("0x").upper(),
             extra_rules=True,
+            via_safe=True,
         )
 
     def test_restricted_allows_token_approve_to_tracker(
@@ -1628,7 +1784,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         calldata = exec_transaction_calldata(PAYMENT_TOKEN, data=approve_data(TRACKER))
-        guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+        )
 
     @pytest.mark.parametrize(
         "data",
@@ -1650,7 +1808,9 @@ class TestGuard:
         )
         calldata = exec_transaction_calldata(PAYMENT_TOKEN, data=data)
         with pytest.raises(GuardError, match="payment token"):
-            guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_restricted_token_rule_does_not_leak_to_other_targets(
         self, store: SettingsStore, monkeypatch: pytest.MonkeyPatch
@@ -1667,7 +1827,9 @@ class TestGuard:
         # whitelist (which does not contain OTHER), not the token rule
         calldata = exec_transaction_calldata(OTHER, data=approve_data(TRACKER))
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, calldata, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_asking_never_spends_a_single_use_allowance(
         self, store: SettingsStore
@@ -1683,15 +1845,31 @@ class TestGuard:
             chain="testchain", tracker=TRACKER, amount_cap=100, is_token=False
         )
         guard.check_transaction(
-            "testchain", SAFE, 0, deposit, consume=False, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
         )
         guard.check_transaction(
-            "testchain", SAFE, 0, deposit, consume=False, extra_rules=True
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
         )
         # still there for the send that armed it, and still single-use
-        guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+        guard.check_transaction(
+            "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
 
 class TestSignerGuardIntegration:
@@ -1942,7 +2120,7 @@ class TestSignerGuardIntegration:
         fake_w3: FakeW3,
     ) -> None:
         """A denied send raises SignerError, records 'blocked', broadcasts nothing."""
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             restricted_signer.send("testchain", OTHER, value=1, intent=pay(OTHER, 1))
         assert "blocked" in audit_kinds(store_path)
         assert not fake_w3.eth.sent
@@ -2145,7 +2323,7 @@ class TestSignerGuardIntegration:
             == tx_hash
         )
         assert len(fake_w3.eth.sent) == 1  # no second broadcast
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             restricted_signer.send(
                 "testchain", OTHER, value=1, intent=pay(OTHER, 1), request_id="r2"
             )
@@ -4855,10 +5033,17 @@ class TestMech:
         async def topped_up(**kwargs: t.Any) -> dict:
             # the 402 top-up mech-client sends inside the request
             guard.check_transaction(
-                "testchain", SAFE, 0, deposit, extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
             )  # the one top-up
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+                )
             return await send_request(**kwargs)
 
         monkeypatch.setattr(patched_mech, "send_request", topped_up)
@@ -4903,7 +5088,12 @@ class TestMech:
 
         async def topped_up(**kwargs: t.Any) -> dict:
             guard.check_transaction(
-                "testchain", SAFE, 0, deposit, extra_rules=True
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
             )  # its 402 top-up
             return await send_request(**kwargs)
 
@@ -4994,7 +5184,9 @@ class TestMech:
                 )
         deposit = exec_transaction_calldata(TRACKER, value=10**16)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_a_refused_top_up_after_the_402_keeps_the_posted_nonce_held(  # pylint: disable=too-many-arguments
@@ -5037,7 +5229,9 @@ class TestMech:
         assert not service._pending  # pylint: disable=protected-access
         deposit = exec_transaction_calldata(TRACKER, value=10**16)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit, extra_rules=True)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
         nonces = service._nonces  # pylint: disable=protected-access
         with nonces.reserve(
             "testchain", SAFE, OTHER, lambda: patched_mech.contract.nonce, timeout=1
@@ -10026,7 +10220,7 @@ class TestSettingsEndpoints:
         )
         assert blocked.status_code == 400
         # the refusal names the rule, never the mode system
-        assert "only allow transactions targeting" in blocked.json()["detail"]
+        assert "do not allow the safe to call" in blocked.json()["detail"]
         assert "restricted" not in blocked.json()["detail"]
 
     def test_harness_updates_and_validates(self, client: TestClient) -> None:

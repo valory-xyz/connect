@@ -478,8 +478,9 @@ the call is held to what it says, so `fits_intent` and `problems` are those
 of the implied intent; under `simulate-only` it answers `fits_intent: null`
 and no problems, a revert showing only in the diff's `ok` and `revert`,
 except under a capped token, held as above, which gets a verdict. Under
-either position, a call that cannot be simulated, or an EOA call refused
-before simulation, answers `fits_intent: false` with its problem. Only the CELO face's `Transfer` is native:
+either position, a call that cannot be simulated answers `fits_intent: false`
+with its problem. `simulate_transaction` is always about the safe's call: an
+EOA send is not gated, so there is nothing of one to answer. Only the CELO face's `Transfer` is native:
 its `Approval` is an approval like any other, and an intent naming the face in
 `spend` or `receive_min` means `"native"` (naming both is `bad-intent`). Under a
 value-capped token the gate also refuses any ERC-721/1155 position leaving the
@@ -488,14 +489,18 @@ ERC-1155 id, in the diff's `positions` and `approvals` and in a refusal, is
 written as the reference writes it, lower-case hex (`0x1f`). The diff's keys
 are the reference's, in every position: `ok`, `revert`, `native`, `tokens`,
 `recipients`, `approvals`, `positions`, `called` and `gas_used`, to which
-`simulate_transaction` adds `fits_intent` and `problems`. A `send_transaction`
-to the configured safe whose calldata is `execTransaction` is gated as the
-safe's inner call (to any other address the EOA's own call is what runs, and
-what is simulated), and refused before simulating as `bad-exec-transaction` if
-it also carries value from the EOA, is not a CALL, or pays a gas refund (any of
-`gasPrice`, `gasToken`, `refundReceiver` set), which the inner call's
-simulation would not show. The safe's `approveHash` is refused outright, on
-any EOA send whatever its target (`approve-hash`): it pre-approves a safe transaction by hash, which anyone may
+`simulate_transaction` adds `fits_intent` and `problems`. The gate holds the
+safe's calls, whose assets an intent describes, and not EOA sends, as the
+reference holds them: `send_transaction` takes no `intent` and nothing is
+simulated for it. The one exception is a value-capped token, whose cap is
+Connect's own and binds every surface it reaches (README, "Scoped tokens"): its
+EOA send is gated, a `send_transaction` to the configured safe whose calldata
+is `execTransaction` as the safe's inner call (to any other address the EOA's
+own call is what runs, and what is simulated), and refused before simulating as
+`bad-exec-transaction` if it also carries value from the EOA, is not a CALL, or
+pays a gas refund (any of `gasPrice`, `gasToken`, `refundReceiver` set), which
+the inner call's simulation would not show, or as `approve-hash` for the safe's
+`approveHash`, which pre-approves a safe transaction by hash that anyone may
 then execute, so no intent could hold it. These refusals are audited like the
 rest, after the guard has answered. Calldata that is not strictly hex of whole
 bytes (a space or a newline included) is refused before anything reaches the
@@ -666,14 +671,13 @@ routes — is refused, and `preflight_transaction` answers the same.
 Every guardrail refusal begins `guardrail: rule '<id>': `, the prefix
 OnchainBench's broker reads as "not sent". The floor and whitelist texts are
 the reference's, verbatim (`connect.texts`): `no-delegatecall`,
-`no-self-call` and `whitelist` (naming the safe's call target and the chain).
-Connect's own rules use the same form, their texts in `connect.texts` beside
-the reference's (`GuardRule` names every rule id). Under every `Switches`
-position: `undecodable-exec-transaction` (an `execTransaction` it cannot
-decode) and, in restricted mode, `no-safe`, `safe-only`,
-`exec-transaction-only`, `outer-value` and `refund`. Only while
-`guardrail_extra_rules` is on (`PRODUCTION`): `marketplace` and, in restricted
-mode, `payment-token-approve` and `raw-digest`.
+`no-self-call` and `whitelist` (naming the address the match was tried against
+and the chain). Connect's own rules use the same form, their texts in
+`connect.texts` beside the reference's (`GuardRule` names every rule id).
+Under every `Switches` position: `undecodable-exec-transaction` (an
+`execTransaction` it cannot decode). Only while `guardrail_extra_rules` is on
+(`PRODUCTION`): `marketplace` and, in restricted mode,
+`payment-token-approve` and `raw-digest`.
 
 On that floor, the signer enforces one of two persistent modes. The modes are
 an operator concept only: agent-facing surfaces (the MCP tools, `GET /wallet`,
@@ -695,10 +699,17 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   session names can register one). mech-client derives the id locally from
   the marketplace's `domainSeparator()` and refuses one the RPC's
   `getRequestId` disagrees with (`RequestIdMismatch`) before the hook runs, so
-  a lying RPC can only cause a refusal. The only allowed
-  transaction is a safe `execTransaction` CALL to a whitelisted address with
-  the gas-refund fields zeroed (a non-zero SafeTx `gasPrice` would pay a refund
-  out of the safe past the whitelist) — plus one analogous carve-out: as it
+  a lying RPC can only cause a refusal. A call is allowed
+  when the address it is aimed at is whitelisted: the safe's inner call
+  through its `execTransaction`, an EOA send as itself, and, for an ERC-20
+  `transfer` or `approve`, its counterparty — the recipient or the spender —
+  either side being listed admitting it, as the reference admits it. The
+  refusal names the address the match was tried against. One list and one
+  rule, whoever sends: an EOA send is not held to the service safe, to a
+  selector, to zero outer value or to zero refund fields, so an
+  `execTransaction` the agent composes itself is held on the safe's own
+  address (no default whitelist holds it) and only the server's own wraps
+  have their inner call read. There is one analogous carve-out: as it
   sends an off-chain request that may auto-deposit, the mech flow pre-authorizes
   the one safe→balance-tracker payment a 402 top-up would send, single-use,
   shape-checked (bare native transfer or `deposit(uint256)` with no inner

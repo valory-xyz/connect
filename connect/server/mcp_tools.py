@@ -591,7 +591,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             target,
             value=parse_amount(value),
             data=data,
-            via_safe=True,
             intent=_for_token(grants, ctx, intent),
         )
 

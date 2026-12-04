@@ -27,10 +27,12 @@ import re
 import typing as t
 
 import pytest
+from eth_abi import encode as abi_encode
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from connect import chain_read
@@ -38,12 +40,14 @@ from connect import settings as settings_module
 from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.guard import GuardError
+from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
 from connect.input_errors import InputError
 from connect.mech import MechError
+from connect.safe import TRANSFER_SELECTOR
 from connect.server.auth import ACTION_SCOPES, GrantRefused
 from connect.server.mcp_tools import with_aliases
+from connect.settings import MODE_RESTRICTED, Protected, Settings, SettingsStore
 from connect.signer import Signer, SignerError
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
@@ -512,6 +516,63 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
     assert fake_w3.eth.sent == []
     signer_with(TEST_INTERFACE).send_via_safe("testchain", ERC20, data="0x12345678")
     assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_an_eoa_send_is_gated_in_neither_position(
+    signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3, switches: Switches
+) -> None:
+    """B17: the gate holds the safe's calls, so an EOA send is simulated for nothing.
+
+    The same intent and the same diff refuse the safe's call, so neither the
+    switch set nor the intent is what decides it: the sender is.
+    """
+    signer = signer_with(switches)
+    fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
+    signer.send("testchain", ERC20, value=3, data="0x12345678", intent={})
+    assert len(fake_w3.eth.sent) == 1
+    assert fake_w3.provider.simulated == []
+    with pytest.raises(SignerError, match="intent gate: rule 'undeclared-approval'"):
+        signer.send_via_safe("testchain", ERC20, data="0x12345678", intent={})
+    assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_the_whitelist_is_one_list_and_one_rule_in_both_positions(
+    signer_with: t.Callable[[Switches], Signer],
+    settings_store: SettingsStore,
+    app_config: AppConfig,
+    fake_w3: FakeW3,
+    switches: Switches,
+) -> None:
+    """B21 and B22 hold in Pearl too: no switch lifts either."""
+    settings_store.save(
+        Settings(
+            protected=Protected(
+                mode=MODE_RESTRICTED, whitelist={"testchain": (SPENDER,)}
+            )
+        )
+    )
+    signer = signer_with(switches)
+    signer.set_guard(Guard(settings_store, app_config, agent_signer=signer.address))
+    transfer = "0x" + TRANSFER_SELECTOR
+    transfer += abi_encode(
+        ["address", "uint256"], [Web3.to_checksum_address(SPENDER), 1]
+    ).hex()
+    # the token is listed by nothing; the transfer's recipient is (B21)
+    assert signer.refusal_reason("testchain", ERC20, data=transfer) is None
+    # an EOA send to the same listed address, with calldata of its own (B22)
+    assert (
+        signer.refusal_reason("testchain", SPENDER, data="0xdeadbeef", via_safe=False)
+        is None
+    )
+    refused = signer.refusal_reason("testchain", RECIPIENT, via_safe=False)
+    assert refused == texts.guard_not_allowed(RECIPIENT, "testchain")
+    assert fake_w3.eth.sent == []
 
 
 @pytest.mark.parametrize(

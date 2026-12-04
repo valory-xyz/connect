@@ -123,13 +123,8 @@ GuardRule = t.Literal[
     "no-self-call",
     "whitelist",
     "raw-digest",
-    "outer-value",
-    "refund",
     "undecodable-exec-transaction",
     "marketplace",
-    "no-safe",
-    "safe-only",
-    "exec-transaction-only",
     "payment-token-approve",
 ]
 GUARD_RULES: tuple[GuardRule, ...] = t.get_args(GuardRule)
@@ -187,17 +182,6 @@ GUARD_RAW_DIGEST = guard_refusal(
     "raw digest signing is disabled by the operator's guardrail settings; "
     f"{ASK_OPERATOR}",
 )
-GUARD_OUTER_VALUE = guard_refusal(
-    "outer-value",
-    "the guardrail forbids native value on the outer transaction of an "
-    "execTransaction call",
-)
-GUARD_REFUND = guard_refusal(
-    "refund",
-    "the guardrail requires execTransaction refund fields to be zero "
-    "(gasPrice=0, gasToken=0x0, refundReceiver=0x0): a gas refund would pay "
-    "out of the safe past the allowed targets",
-)
 
 
 EXEC_UNDECODABLE = "could not decode execTransaction calldata"
@@ -211,33 +195,6 @@ def guard_marketplace(marketplace: str, chain: str) -> GuardText:
         "marketplace",
         f"the mech marketplace {marketplace} on {chain} takes only the requests "
         "Connect composes; send a mech request with mech_request",
-    )
-
-
-def guard_no_safe(chain: str) -> GuardText:
-    """Return the refusal of a transaction on a chain with no service safe."""
-    return guard_refusal(
-        "no-safe",
-        "the operator's guardrail settings allow no transactions on chain "
-        f"'{chain}' (no service safe is configured there)",
-    )
-
-
-def guard_safe_only(safe: str, to: str) -> GuardText:
-    """Return the refusal of a transaction that does not target the service safe."""
-    return guard_refusal(
-        "safe-only",
-        "the operator's guardrail settings only allow transactions targeting the "
-        f"service safe {safe}, not {to}",
-    )
-
-
-def guard_exec_transaction_only(selector: str, got: str) -> GuardText:
-    """Return the refusal of a call to the safe that is not execTransaction."""
-    return guard_refusal(
-        "exec-transaction-only",
-        "the guardrail requires calls to the safe to be execTransaction "
-        f"(selector 0x{selector}), got 0x{got}",
     )
 
 

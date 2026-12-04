@@ -44,8 +44,13 @@ explicitly revoked, and an unlimited approve lets its spender drain the safe
 with no further signing. The floor cannot see allowances; revoking them is
 part of flipping the switch back, not a consequence of it.
 
-Everything else is the mode. In restricted mode the agent EOA may only have the
-safe CALL a whitelisted address via execTransaction, and, while the signer's
+Everything else is the mode. In restricted mode a call is admitted when the
+address it is aimed at is whitelisted, or, for an ERC-20 `transfer` or
+`approve`, when its counterparty is — the recipient or the spender
+(`safe.erc20_counterparty`). The address the match was tried against is the one
+the refusal names. The safe's call is held to that list through its
+execTransaction, and an EOA send to the same list as itself: it is one list and
+one rule, whoever sends, as the reference holds it. While the signer's
 `guardrail_extra_rules` is on, raw digest signing is disabled: a digest is an
 opaque hash this gate cannot inspect, and the EOA owns the safe at threshold 1,
 so an attacker-chosen digest could be the hash of a safe transaction — one
@@ -87,30 +92,25 @@ from connect.chains import MECH_MARKETPLACES
 from connect.config import AppConfig
 from connect.safe import (
     CHECKPOINT_SELECTOR,
-    EXEC_TRANSACTION_SELECTOR,
     OPERATION_CALL,
     SafeExec,
     calldata_hex,
     decode_approve,
     decode_deposit,
     decode_exec,
+    erc20_counterparty,
     is_exec_transaction,
 )
 from connect.settings import MODE_RESTRICTED, SettingsStore, token_approve_targets
 from connect.texts import (
     GUARD_NO_DELEGATECALL,
     GUARD_NO_SELF_CALL,
-    GUARD_OUTER_VALUE,
     GUARD_RAW_DIGEST,
-    GUARD_REFUND,
     GUARD_UNDECODABLE,
     GuardText,
-    guard_exec_transaction_only,
     guard_marketplace,
-    guard_no_safe,
     guard_not_allowed,
     guard_payment_token_approve,
-    guard_safe_only,
 )
 
 logger = logging.getLogger("agent")
@@ -356,6 +356,7 @@ class Guard:
         consume: bool = True,
         server_built: bool = False,
         extra_rules: bool,
+        via_safe: bool,
     ) -> None:
         """Raise unless the EOA transaction is allowed.
 
@@ -366,10 +367,14 @@ class Guard:
         `server_built` marks a transaction the server composed itself (the
         signer's SERVER_BUILT), the only kind that may call the marketplace
         while `extra_rules` is on.
+        `via_safe` marks the signer's own `send_via_safe` wrap. It and
+        `server_built` are the two the server composed itself, and the
+        whitelist is then about the safe's inner call; for any other EOA send
+        it is about this transaction itself, whose execTransaction, if any,
+        the agent composed and whose inner call therefore proves nothing.
         `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py).
         """
         chain = chain.lower()
-        safe = self._config.chain(chain).safe_address
         calldata = calldata_hex(data)
         exec_call = floor(
             chain, to, calldata, server_built=server_built, extra_rules=extra_rules
@@ -377,21 +382,19 @@ class Guard:
         if self._store.load().protected.mode == MODE_RESTRICTED:
             self._check_restricted(
                 chain,
-                safe=safe,
                 to=to,
-                value=value,
                 calldata=calldata,
-                exec_call=exec_call,
+                exec_call=exec_call if via_safe or server_built else None,
                 consume=consume,
                 server_built=server_built,
                 extra_rules=extra_rules,
+                value=value,
             )
 
     def _check_restricted(  # pylint: disable=too-many-arguments
         self,
         chain: str,
         *,
-        safe: str | None,
         to: str,
         value: int,
         calldata: str,
@@ -400,9 +403,11 @@ class Guard:
         server_built: bool,
         extra_rules: bool,
     ) -> None:
-        """Restricted mode: the safe CALLs a whitelisted address, or nothing.
+        """Restricted mode: one whitelist, for the safe's call and the EOA's alike.
 
-        The exceptions are the server's own allowances, each its exact call.
+        `exec_call` is the safe's own call when the signer wrapped it, and
+        None for an EOA send, which is held to the list as itself. The
+        exceptions are the server's own allowances, each its exact call.
         """
         if (
             server_built
@@ -412,39 +417,31 @@ class Guard:
             )
         ):
             return
-        if safe is None:
-            raise GuardError(guard_no_safe(chain))
-        if to.lower() != safe.lower():
-            raise GuardError(guard_safe_only(safe, to))
-        if exec_call is None:
-            raise GuardError(
-                guard_exec_transaction_only(EXEC_TRANSACTION_SELECTOR, calldata[:8])
-            )
-        if value != 0:
-            raise GuardError(GUARD_OUTER_VALUE)
-        # A non-zero gasPrice makes the safe pay a refund (in gasToken, to
-        # refundReceiver or tx.origin) — funds leaving the safe past the
-        # whitelist. The standard flow always zeroes all three fields.
-        if exec_call.pays_refund:
-            raise GuardError(GUARD_REFUND)
+        target = exec_call.to if exec_call is not None else to
+        data = exec_call.data if exec_call is not None else calldata
         tracker = (
-            token_approve_targets(chain).get(exec_call.to.lower())
-            if extra_rules
-            else None
+            token_approve_targets(chain).get(target.lower()) if extra_rules else None
         )
         if tracker is not None:
             # a mech payment token: the safe may only approve it for the tracker,
             # never transfer or anything else (an address-level whitelist entry
             # would allow those; a token-paid mech needs just this approve)
-            spender = decode_approve(exec_call.data)
+            spender = decode_approve(data)
             if spender is None or spender.lower() != tracker:
-                raise GuardError(guard_payment_token_approve(tracker, exec_call.to))
+                raise GuardError(guard_payment_token_approve(tracker, target))
             return
-        whitelist = self._store.load().protected.whitelist
-        if exec_call.to.lower() not in whitelist.get(chain, ()):
-            if self._consume_deposit_allowance(chain, exec_call, consume=consume):
-                return
-            raise GuardError(guard_not_allowed(exec_call.to, chain))
+        # the party the call is aimed at: an ERC-20 transfer's recipient or an
+        # approve's spender, else the target itself. Either side being listed
+        # admits the call, and the refusal names the one it was tried against.
+        matched = erc20_counterparty(data) or target
+        listed = self._store.load().protected.whitelist.get(chain, ())
+        if matched.lower() in listed or target.lower() in listed:
+            return
+        if exec_call is not None and self._consume_deposit_allowance(
+            chain, exec_call, consume=consume
+        ):
+            return
+        raise GuardError(guard_not_allowed(matched, chain))
 
     def _consume_checkpoint_allowance(  # pylint: disable=too-many-arguments
         self, chain: str, *, to: str, value: int, calldata: str, consume: bool

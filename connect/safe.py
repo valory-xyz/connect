@@ -216,6 +216,20 @@ def decode_transfer(data: str) -> tuple[str, int] | None:
     return str(to), int(amount)
 
 
+def erc20_counterparty(data: str) -> str | None:
+    """Return the party an ERC-20 `transfer` pays or an `approve` allows, else None.
+
+    The address the whitelist is matched against beside the call's own target
+    (README, "Guardrail"): the recipient of a transfer, the spender of an
+    approve. None for anything else, whose only party is the target itself.
+    """
+    transfer = decode_transfer(data)
+    if transfer is not None:
+        return transfer[0].lower()
+    spender = decode_approve(data)
+    return None if spender is None else spender.lower()
+
+
 def decode_deposit(data: str) -> int | None:
     """Return the amount of a BalanceTracker `deposit(uint256)`, else None.
 

@@ -630,7 +630,7 @@ class TestCheckpoint:
         w3.ts_checkpoint = NOW - DAY - 1
         assert restricted_checkpoint()
         assert len(w3.eth.sent) == 1
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             test_signer.send(
                 "testchain", STAKING_CONTRACT, data=staking.CHECKPOINT_DATA
             )
@@ -675,7 +675,7 @@ class TestCheckpoint:
 
         monkeypatch.setattr(test_signer, "send", failing)
         assert restricted_checkpoint() is None
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             send(
                 "testchain",
                 STAKING_CONTRACT,
@@ -773,6 +773,7 @@ class TestGuardAllowance:
             server_built=True,
             **kwargs,
             extra_rules=True,
+            via_safe=False,
         )
 
     @pytest.mark.parametrize(
@@ -790,7 +791,7 @@ class TestGuardAllowance:
         self, armed: Guard, to: str, value: int, data: str, server_built: bool
     ) -> None:
         """Value, other calldata, another contract or an agent's copy: refused, kept."""
-        with pytest.raises(Exception, match="only allow transactions targeting"):
+        with pytest.raises(Exception, match="do not allow the safe to call"):
             armed.check_transaction(
                 "testchain",
                 to,
@@ -798,6 +799,7 @@ class TestGuardAllowance:
                 data,
                 server_built=server_built,
                 extra_rules=True,
+                via_safe=False,
             )
         # the allowance is still there for the exact call
         self._check(armed)
@@ -807,7 +809,7 @@ class TestGuardAllowance:
         armed.revoke_checkpoint(
             chain="TESTCHAIN", staking_contract=STAKING_CONTRACT.lower()
         )
-        with pytest.raises(Exception, match="only allow transactions targeting"):
+        with pytest.raises(Exception, match="do not allow the safe to call"):
             self._check(armed)
         # and revoking none is a no-op
         armed.revoke_checkpoint(chain="testchain", staking_contract=STAKING_CONTRACT)
@@ -819,7 +821,7 @@ class TestGuardAllowance:
         app_config.chains["otherchain"] = ChainConfig(
             rpc_url="http://127.0.0.1:9", safe_address=SAFE
         )
-        with pytest.raises(Exception, match="only allow transactions targeting"):
+        with pytest.raises(Exception, match="do not allow the safe to call"):
             self._check(armed, "otherchain")
         self._check(armed)
 
@@ -827,7 +829,7 @@ class TestGuardAllowance:
         """consume=False answers without spending the allowance."""
         self._check(armed, consume=False)
         self._check(armed)
-        with pytest.raises(Exception, match="only allow transactions targeting"):
+        with pytest.raises(Exception, match="do not allow the safe to call"):
             self._check(armed)
 
     def test_an_allowance_expires(
@@ -844,7 +846,7 @@ class TestGuardAllowance:
         )
         clock[0] += 3600
         with caplog.at_level(logging.WARNING, logger="agent"):
-            with pytest.raises(Exception, match="only allow transactions targeting"):
+            with pytest.raises(Exception, match="do not allow the safe to call"):
                 self._check(restricted_guard)
         assert "checkpoint allowance" in caplog.text
 
