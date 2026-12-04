@@ -114,10 +114,12 @@ def listing(
     """Return the mech listing: every mech whose tools and price could be read.
 
     `addresses` is the marketplace's live mechs in the order the indexer gave
-    them, most active first, which the answer keeps. `chain`, `total` and
-    `note` are Connect's own, which `extra_response_fields` off holds back
-    (`connect/answers.py`); `reader` is asked only for a mech there is, so a
-    listing of none opens no connection.
+    them, most active first, which the answer keeps. `chain`, `total` (how
+    many live mechs the answer covers, including any left off for want of a
+    readable price) and `note` are Connect's own, which
+    `extra_response_fields` off holds back (`connect/answers.py`); `reader`
+    is asked only for a mech there is, so a listing of none opens no
+    connection.
     """
     mechs = []
     for address in addresses:

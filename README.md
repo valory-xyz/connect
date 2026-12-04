@@ -1245,7 +1245,8 @@ under the lock does, also while its file cannot be read yet.
 
 **Validity.** An off-chain request carries no deadline (mech-client sends
 none), so it can settle whenever the mech delivers it, also after the
-requester stopped waiting: `mech_request` reports `"expires": null`.
+requester stopped waiting: `mech_request` reports `"expires": null` while
+`extra_response_fields` is on ([Bench parity](#bench-parity)).
 
 **Chat tools.** A prompt that is an OpenAI-style `messages` list as JSON gets
 the shared chat contract: the report adds `completion` (text) and `usage`
@@ -1363,7 +1364,11 @@ be read leaves the cause in `chat_error` instead of losing the report. A run
 the mech could not answer is named in `failed_runs` with its error and fault,
 and `reported_charges` carries what the mech reported charging for each
 request; both come back from `mech_result` too, and each failed run is
-audited as `mech_run_failed` with its error, fault and charge. A chat prompt
+audited as `mech_run_failed` with its error, fault and charge. These, and
+the other fields in this section the reference has no equivalent of, reach a
+`mech_request` answer only while `extra_response_fields` is on
+([Bench parity](#bench-parity)); they reach `mech_result` and the activity
+log in both positions. A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is
 not a string, a list of text parts or `null` is refused, and audited as a
 `refusal`, before anything is deposited or signed (`chat-content-not-text`):
@@ -1542,11 +1547,13 @@ error, `wallet.BalanceUnreadable` with Connect's fixed
 `BALANCE_READ_FAILED`, rather than a reported one, so no caller reads an
 unreachable chain as an empty one; a token balance that cannot be read costs
 only that token, logged. The guardrail mode is not among the keys, and
-`actionable_chains` is. `GET /wallet` and `/funds-status` keep Connect's own
-answer, with the per-chain `actionable`, `not_actionable_because`,
-`marketplace` and `facilitator` beside these and a `balances.error` object
-for a chain it could not read: the bundled skills read that route, and the
-bench compares the MCP surface.
+`actionable_chains` is. The per-chain `actionable`,
+`not_actionable_because`, `marketplace` and `facilitator` sit beside these
+while `extra_response_fields` is on, which is how a Pearl session knows
+which chain it can act on at all. `GET /wallet` and `/funds-status` keep
+Connect's own answer throughout, with those four in every position and a
+`balances.error` object for a chain they could not read: the bundled skills
+read that route, and the bench compares the MCP surface.
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
