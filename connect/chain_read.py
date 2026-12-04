@@ -23,8 +23,9 @@ Nothing here signs or spends. `get_abi` resolves only what Connect ships: a
 few well-known contracts by address, and the standard interfaces a contract
 answers to (ERC-20 by its `decimals()`, ERC-721/1155 by `supportsInterface`).
 It follows the EIP-1967 implementation slot, as the reference gate does, and
-makes no block-explorer call; `verified` says whether the ABI came from a
-contract Connect knows by address rather than from an interface it answers to.
+makes no block-explorer call. A contract Connect knows nothing for by address,
+with no implementation slot, is an error, as in the reference; a proxy's
+implementation may be read by the interfaces it answers to.
 """
 
 import typing as t
@@ -35,8 +36,9 @@ from eth_utils import keccak, to_checksum_address
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
-from connect.input_errors import checked_address, checked_hex
+from connect.input_errors import InputError, checked_address, checked_hex
 from connect.safe import calldata_hex
+from connect.texts import ABI_UNVERIFIED, UNKNOWN_SELECTOR
 
 # EIP-1967: bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)
 IMPLEMENTATION_SLOT = int(
@@ -316,37 +318,33 @@ def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]
     return False, signatures
 
 
-def get_abi(w3: Web3, address: str) -> dict:
-    """Return what Connect can say about a contract's ABI.
+def get_abi(w3: Web3, address: str, chain: str) -> dict:
+    """Return what Connect can say about a contract's ABI, as the reference answers.
 
-    `verified` speaks for the queried address alone. A proxy's EIP-1967 slot
-    is storage the contract writes itself, so whatever it points at is
-    reported as `implementation_verified`, never as the contract's own.
+    :raises InputError: `texts.ABI_UNVERIFIED`, for a contract Connect ships no
+        ABI for that has no EIP-1967 implementation slot either.
     """
-    address = to_checksum_address(checked_address("address", address))
+    checksummed = to_checksum_address(checked_address("address", address))
+    address = str(checksummed).lower()
     chain_id = int(w3.eth.chain_id)
-    verified, signatures = _interfaces(w3, address, chain_id)
+    verified, signatures = _interfaces(w3, checksummed, chain_id)
+    slot = int.from_bytes(
+        bytes(w3.eth.get_storage_at(checksummed, IMPLEMENTATION_SLOT)), "big"
+    )
+    if not verified and not slot:
+        raise InputError(ABI_UNVERIFIED(address, chain))
     report: dict = {
         "address": address,
         "verified": verified,
         "abi": [_abi_entry(s) for s in dict.fromkeys(signatures)],
     }
-    slot = int.from_bytes(
-        bytes(w3.eth.get_storage_at(address, IMPLEMENTATION_SLOT)), "big"
-    )
     if slot:
         implementation = to_checksum_address("0x" + hex(slot)[2:].rjust(40, "0")[-40:])
-        impl_verified, impl_signatures = _interfaces(w3, implementation, chain_id)
-        report["implementation"] = implementation
-        report["implementation_verified"] = impl_verified
+        _, impl_signatures = _interfaces(w3, implementation, chain_id)
+        report["implementation"] = str(implementation).lower()
         report["implementation_abi"] = [
             _abi_entry(s) for s in dict.fromkeys(impl_signatures)
         ]
-    if not report["abi"] and not report.get("implementation_abi"):
-        report["note"] = (
-            "no ABI Connect ships matches this contract; decode its calls with "
-            "decode_calldata or read it with chain_call"
-        )
     return report
 
 
@@ -363,7 +361,7 @@ def decode_calldata(data: str) -> dict:
         }
     candidates = SELECTORS.get(selector)
     if not candidates:
-        return {"selector": selector, "error": "unknown selector"}
+        raise InputError(UNKNOWN_SELECTOR(selector))
     try:
         args_raw = bytes.fromhex(raw[8:])
     except ValueError:

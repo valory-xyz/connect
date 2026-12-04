@@ -250,15 +250,6 @@ def guard_payment_token_approve(tracker: str, token: str) -> GuardText:
     )
 
 
-# Connect's own: get_abi treats an unverified source as no error, unlike the reference
-GET_ABI_DESCRIPTION = (
-    "Report what Connect can say about a contract's ABI, following EIP-1967. "
-    "Only ABIs Connect ships: well-known contracts by address on the chains they "
-    "are deployed to (`verified`, for the queried address alone; a proxy's "
-    "implementation has its own `implementation_verified`) and the standard "
-    "interfaces a contract answers to; no explorer lookup."
-)
-
 # Connect's own: the reference's description does not name `pending`
 TRANSACTION_STATUS_DESCRIPTION = (
     "Settlement of a transaction hash you already hold: success (mined, with its "

@@ -81,7 +81,6 @@ from connect.texts import (
     AMOUNT_REFUSED,
     CAP_REFUSED,
     CHAIN_REQUIRED,
-    GET_ABI_DESCRIPTION,
     INVALID_REQUEST,
     SERVER_INFO,
     TOOL_DESCRIPTIONS,
@@ -453,13 +452,13 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             chain_read.chain_call, signer.w3(chain), to, data
         )
 
-    @mcp.tool(description=GET_ABI_DESCRIPTION, annotations=READ_ONLY)
+    @mcp.tool(description=TOOL_DESCRIPTIONS["get_abi"], annotations=READ_ONLY)
     async def get_abi(address: str, chain: str | None = None) -> dict:
         """Report the ABI Connect ships for a contract, on `chain` or the instance's."""
         on = chain or config.instance_chain
         if on is None:
             raise InputError(CHAIN_REQUIRED)
-        return await asyncio.to_thread(chain_read.get_abi, signer.w3(on), address)
+        return await asyncio.to_thread(chain_read.get_abi, signer.w3(on), address, on)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["decode_calldata"], annotations=READ_ONLY)
     async def decode_calldata(

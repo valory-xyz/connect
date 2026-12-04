@@ -1452,7 +1452,9 @@ class TestTools:
         monkeypatch.setattr(
             chain_read, "chain_call", lambda w3, to, data: {"result": data}
         )
-        monkeypatch.setattr(chain_read, "get_abi", lambda w3, address: {"a": address})
+        monkeypatch.setattr(
+            chain_read, "get_abi", lambda w3, address, chain: {"a": address}
+        )
         assert await tools["chain_call"]("testchain", EOA, "0x12") == {"result": "0x12"}
         assert await tools["get_abi"](EOA, chain="testchain") == {"a": EOA}
         decoded = await tools["decode_calldata"]("0x095ea7b3", chain="testchain")

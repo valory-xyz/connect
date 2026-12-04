@@ -272,14 +272,6 @@ CONNECT_OWN = [
     ),
     (texts.VALUE_REFUSED, "value must be a non-negative amount in wei"),
     (
-        texts.GET_ABI_DESCRIPTION,
-        "Report what Connect can say about a contract's ABI, following EIP-1967. "
-        "Only ABIs Connect ships: well-known contracts by address on the chains "
-        "they are deployed to (`verified`, for the queried address alone; a "
-        "proxy's implementation has its own `implementation_verified`) and the "
-        "standard interfaces a contract answers to; no explorer lookup.",
-    ),
-    (
         texts.TRANSACTION_STATUS_DESCRIPTION,
         "Settlement of a transaction hash you already hold: success (mined, with "
         "its block), reverted, pending (sent but not yet mined) or not_found "

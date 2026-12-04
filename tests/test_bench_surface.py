@@ -55,7 +55,6 @@ SPENDER = "0x" + "5e" * 20
 # what each tool publishes: the reference's, with the ones Connect keeps
 PUBLISHED_DESCRIPTIONS = {
     **texts.TOOL_DESCRIPTIONS,
-    "get_abi": texts.GET_ABI_DESCRIPTION,
     "transaction_status": texts.TRANSACTION_STATUS_DESCRIPTION,
 }
 SAFE = "0x" + "22" * 20  # the test chain's service safe
@@ -142,6 +141,21 @@ def test_a_gate_refusal_ends_not_sent_through_the_transport(
         f"intent gate: rule 'undeclared-recipient' ({RECIPIENT}){texts.NOT_SENT_SUFFIX}"
     )
     assert not fake_w3.eth.sent
+
+
+def test_the_read_tools_raise_the_reference_s_errors_through_the_transport(
+    client: TestClient, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unverified contract and an unknown selector are errors, not answers."""
+    monkeypatch.setattr(fake_w3.eth, "chain_id", 31337, raising=False)
+    monkeypatch.setattr(
+        fake_w3.eth, "get_storage_at", lambda *_a: b"\0" * 32, raising=False
+    )
+    monkeypatch.setattr(chain_read, "_interfaces", lambda *_a: (False, []))
+    text = _tool_error(client, "get_abi", {"address": RECIPIENT, "chain": "testchain"})
+    assert text == texts.ABI_UNVERIFIED(RECIPIENT, "testchain")
+    text = _tool_error(client, "decode_calldata", {"data": "0x12345678"})
+    assert text == texts.UNKNOWN_SELECTOR("0x12345678")
 
 
 def test_a_mined_revert_reads_as_its_text_through_the_transport(
@@ -859,7 +873,7 @@ async def test_get_abi_takes_an_address_alone_on_the_instance_chain(
     """With no chain, get_abi reads the chain this instance's safe is on."""
     read: list[t.Any] = []
 
-    def get_abi(w3: t.Any, address: str) -> dict:
+    def get_abi(w3: t.Any, address: str, chain: str) -> dict:
         read.append((w3, address))
         return {"address": address}
 
@@ -1138,7 +1152,7 @@ async def test_get_abi_reads_the_chain_it_is_given_over_the_instance_s(
     """An explicit chain wins; with none, the instance chain is the one read."""
     read: list[t.Any] = []
 
-    def get_abi(w3: t.Any, address: str) -> dict:
+    def get_abi(w3: t.Any, address: str, chain: str) -> dict:
         read.append((w3, address))
         return {}
 

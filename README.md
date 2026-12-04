@@ -119,6 +119,14 @@ other non-aea agent. It:
      the one its safe is on, when `chain` is omitted, and `decode_calldata`
      only `data`), and a required field that is missing or empty is refused
      by name: `invalid request: ValidationError: <field>: Field required`.
+     The read tools answer or raise where the reference does: `get_abi` on a
+     contract Connect ships no ABI for by address, with no EIP-1967
+     implementation slot, raises `no verified source for <address> on
+     <chain>; read its bytecode or decode selectors`, and otherwise answers
+     `address`, `verified`, `abi` and, for a proxy, `implementation` and
+     `implementation_abi` (addresses in lower case); `decode_calldata` on a
+     selector it does not know raises `unknown selector <selector>`; and
+     `chain_call` answers `{result}` or `{reverted, reason}`.
      Every argument the reference takes is taken: `wallet_info`'s
      `chain` and `decode_calldata`'s `address` and `chain` are accepted and
      ignored (its `address` is still checked for shape), and `safe_transaction` (on MCP only) reads an
@@ -1340,9 +1348,8 @@ Connect. Two public modules carry that contract:
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`,
-  `EXECUTION_REVERTED` and the descriptions it keeps: `get_abi`'s, since
-  its answers are Connect's own; and `transaction_status`'s, which names
-  `pending` too. The bench imports
+  `EXECUTION_REVERTED` and the one description it keeps,
+  `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.
 - `connect.switches` — `Switches`, the settings that may differ between
   `PRODUCTION` (what Pearl runs) and `TEST_INTERFACE` (the reference's
