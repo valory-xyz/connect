@@ -104,21 +104,15 @@ class StrictBody(BaseModel):
         return data
 
 
-def unknown_parameter_errors(
-    errors: t.Iterable[t.Mapping[str, t.Any]],
-) -> list[t.Mapping[str, t.Any]]:
-    """Return the validation errors that are unknown-parameter refusals."""
-    return [e for e in errors if e.get("type") == UNKNOWN_PARAMETER_RULE]
-
-
 def audit_unknown_parameters(
     activity: ActivityLog, path: str, errors: t.Iterable[t.Mapping[str, t.Any]]
 ) -> None:
     """Record an HTTP body's unknown-parameter refusal in the activity log."""
-    for error in unknown_parameter_errors(errors):
-        activity.record(
-            "refusal",
-            rule=UNKNOWN_PARAMETER_RULE,
-            path=path,
-            reason=str(error.get("msg", "")),
-        )
+    for error in errors:
+        if error.get("type") == UNKNOWN_PARAMETER_RULE:
+            activity.record(
+                "refusal",
+                rule=UNKNOWN_PARAMETER_RULE,
+                path=path,
+                reason=str(error.get("msg", "")),
+            )

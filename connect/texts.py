@@ -302,7 +302,7 @@ def MINED_REVERT(tx_hash: str, reason: object) -> str:
     return f"transaction {tx_hash} reverted: {reason}"
 
 
-# the reference's revert wording: a reasonless revert's text, a send revert's prefix
+# Connect's own: a reasonless revert's text, a send revert's prefix
 EXECUTION_REVERTED = "execution reverted"
 
 

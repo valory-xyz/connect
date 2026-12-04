@@ -57,6 +57,7 @@ from connect.signer_errors import (
     cause_matches,
     logged_cause,
 )
+from connect.texts import tool_failed
 
 logger = logging.getLogger("agent")
 
@@ -427,7 +428,7 @@ def merge_outcomes(payload: dict, report: t.Mapping) -> None:
 
 # what a caller is told of a failure whose words are a library's, which may
 # name an RPC URL and its key; the cause goes to the log
-UNSAID = "mech-client failed (the cause is in Connect's log)"
+UNSAID = tool_failed("mech-client")
 
 
 def request_label(chain: str, mech: str, tool: str, request_id: str | None) -> str:

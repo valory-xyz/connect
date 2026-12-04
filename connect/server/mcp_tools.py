@@ -128,7 +128,7 @@ Cap = t.Annotated[
 
 
 # Extra keys are kept for `intent.parse_intent`, the one judge of an intent's
-# shape, which refuses them by name; these types only declare the amounts.
+# shape, which ignores them as the reference does; these types only declare the amounts.
 @with_config(ConfigDict(extra="allow"))
 class ToolApproval(TypedDict, total=False):
     """One approval an intent allows the call to grant."""
@@ -238,7 +238,7 @@ class ConnectMCP(FastMCP):
         taken = set(argument_names(tool.fn_metadata.arg_model))
         if name in TOOLS_TAKING_TO_FOR_TARGET:
             taken |= {"to"}
-        ignored = sorted(arguments.keys() - taken)
+        ignored = sorted(cut(k) for k in arguments.keys() - taken)
         if shadowed_to(name, arguments):
             ignored.append("to")
         try:  # the arguments' check is Connect's; one inside a tool body is not
@@ -249,7 +249,7 @@ class ConnectMCP(FastMCP):
             }
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
-            check_intent_amounts({k: v for k, v in parsed.items() if k in taken})
+            check_intent_amounts(parsed)
             metadata.arg_model.model_validate(parsed)
             # the model refuses a missing required field; an empty one is none too
             empty = [
@@ -274,7 +274,11 @@ class ConnectMCP(FastMCP):
         """Call a tool, raising its own error text with no transport prefix."""
         arguments, ignored = self._checked(name, arguments)
         if ignored:  # logged here, once: the mount checks a call too
-            logger.warning("ignored %s on %s: not an argument it reads", ignored, name)
+            logger.warning(
+                "ignored [%s] on %s: not an argument it reads",
+                bounded(ignored, ", ", repr),
+                name,
+            )
         try:
             return await super().call_tool(name, arguments)
         except ToolError as e:

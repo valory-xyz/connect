@@ -659,6 +659,47 @@ class TestSignerGate:
         assert str(refused.value) == expected
         assert not fake_w3.eth.sent
 
+    def test_with_no_guardrail_the_floor_reads_a_chain_name_in_any_case(
+        self,
+        test_signer: Signer,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A mixed-case chain still finds its marketplaces, so the floor holds."""
+        from connect import (
+            guard as guard_module,  # pylint: disable=import-outside-toplevel
+        )
+
+        market = "0x" + "5b" * 20
+        monkeypatch.setattr(
+            guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
+        )
+        reason, _ = test_signer.check(
+            "TestChain", market, data="0x", via_safe=False, run_intent_gate=False
+        )
+        assert reason == guard_marketplace(market, "testchain")
+        assert not fake_w3.eth.sent
+
+    def test_a_dry_run_spends_no_single_use_allowance(
+        self,
+        test_signer: Signer,
+        restricted_guard: Guard,
+        fake_w3: FakeW3,
+    ) -> None:
+        """Preflight asks about the server's armed deposit; the deposit still goes."""
+        tracker = "0x" + "7c" * 20
+        restricted_guard.allow_safe_deposit_once(
+            chain="testchain", tracker=tracker, amount_cap=10, is_token=False
+        )
+        reason, _ = test_signer.check(
+            "testchain", tracker, value=10, run_intent_gate=False
+        )
+        assert reason is None
+        test_signer.send_via_safe(
+            "testchain", tracker, value=10, intent=pay(tracker, 10)
+        )
+        assert len(fake_w3.eth.sent) == 1
+
     def test_with_no_guardrail_attached_the_mech_flow_still_reaches_its_marketplace(
         self,
         test_signer: Signer,

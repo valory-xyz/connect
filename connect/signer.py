@@ -198,9 +198,8 @@ class Signer:
         self, chain: str, target: str, value: int, data: str, *, via_safe: bool
     ) -> TxParams:
         """Return a call as its sender makes it: the safe's call, or the EOA's."""
-        sender = self._config.chain(chain).safe_address if via_safe else self.address
         return {
-            "from": Web3.to_checksum_address(t.cast(str, sender)),
+            "from": Web3.to_checksum_address(self._sender(chain, via_safe)),
             "to": Web3.to_checksum_address(target),
             "value": value,
             "data": t.cast(t.Any, "0x" + safe_module.calldata_hex(data)),

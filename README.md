@@ -423,9 +423,10 @@ the agent's reach and give the agent only a minted, capped child token
 
 ## Intent gate
 
-After the guardrail, every agent-originated send (`safe_transaction` and
-`send_transaction`, MCP and HTTP alike) may carry an **intent** — spend caps
-per token, minimum receive, allowed recipients, approvals — and is simulated
+After the guardrail, every agent-originated send is simulated before it is
+signed, and `safe_transaction` (MCP and HTTP) and `POST /sign-and-send` may
+carry an **intent** (the MCP `send_transaction` takes none) — spend caps
+per token, minimum receive, allowed recipients, approvals. The simulation runs
 at head over the chain's RPC with `eth_simulateV1`
 (`traceTransfers: true`, `validation: false`) before it is signed. The asset
 diff comes from the simulated logs (`connect/intent.py`): no fork, no trace, so
@@ -445,8 +446,7 @@ burns to the zero address skipped) and
 as a maximum, even when revoking). A send with no intent is held to the
 `no_intent_policy` switch ([Bench parity](#bench-parity)): `simulate-only`, in
 Pearl and for the bench alike, refuses a no-intent send only when it reverts,
-as the reference does. `strict`, kept as a setting both sides may adopt after
-OnchainBench run 1 and off in both positions, reads it as declaring only what
+as the reference does. `strict`, a setting neither position uses, reads it as declaring only what
 the call itself says (a spend of its own `value` in native, its target as the
 one recipient, no approvals and no position leaving) and refuses whatever goes
 beyond that by the rule it breaks. Under a capped token, which no cap could
@@ -1339,20 +1339,21 @@ Connect. Two public modules carry that contract:
   its answers are Connect's own; and `transaction_status`'s, which names
   `pending` too. The bench imports
   the module, so a rename fails its suite.
-- `connect.switches` — `Switches`, one position per feature only Connect has.
-  Where Connect and the reference both have a behaviour and they differ,
-  Connect does what the reference does in every position, Pearl included,
-  until a difference is agreed for both sides; only a feature the reference
-  lacks keeps a switch, on in `PRODUCTION` (what Pearl runs) and off in
-  `TEST_INTERFACE` (the reference's behaviour). The set is given once, to
+- `connect.switches` — `Switches`, the settings that may differ between
+  `PRODUCTION` (what Pearl runs) and `TEST_INTERFACE` (the reference's
+  behaviour). Where Connect and the reference both have a behaviour and they
+  differ, Connect does what the reference does in every position, Pearl
+  included, until a difference is agreed for both sides; only a feature the
+  reference lacks keeps a switch that differs, on in `PRODUCTION` and off in
+  `TEST_INTERFACE`. The set is given once, to
   `Signer(..., switches=)`, and `create_app` / `build_mcp` read it from the
   signer, so one build cannot mix two sets: no env var,
   setting or route can set one, `__main__` passes none, and the release binary
-  excludes `connect.testing`. So far: `no_intent_policy` (`simulate-only` in
-  both positions; `strict` is a setting neither uses, kept as a candidate for
-  both sides; see [Intent gate](#intent-gate)), `rest_signing_routes`
+  excludes `connect.testing`. The switches that differ: `rest_signing_routes`
   (`POST /sign-and-send`; on in Pearl) and `agent_topup_at_boot` (the
-  [Agent top-up](#agent-top-up); on in Pearl).
+  [Agent top-up](#agent-top-up); on in Pearl). One setting both positions
+  hold the same way: `no_intent_policy`, `simulate-only` in each (`strict` is
+  a policy neither uses; see [Intent gate](#intent-gate)).
 
 The tool listing is the reference's, field for field, in both positions: the
 reference's arguments and no others, each as the reference presents it — a

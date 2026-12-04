@@ -396,7 +396,7 @@ def _string_constants() -> dict[str, str]:
 
 @pytest.mark.parametrize("module", READERS)
 def test_no_reader_restates_a_text_inline(module: str) -> None:
-    """A text lives only in the texts module: no literal in a reader repeats one."""
+    """A constant text lives only in the texts module: no literal in a reader repeats one."""
     source = Path(texts.__file__).parent / module
     literals = {
         node.value

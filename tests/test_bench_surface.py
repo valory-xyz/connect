@@ -22,6 +22,7 @@
 
 import json
 import logging
+import re
 import typing as t
 
 import pytest
@@ -29,6 +30,7 @@ from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from web3.exceptions import ContractLogicError
 
 from connect import chain_read
 from connect import settings as settings_module
@@ -140,6 +142,24 @@ def test_a_gate_refusal_ends_not_sent_through_the_transport(
         f"intent gate: rule 'undeclared-recipient' ({RECIPIENT}){texts.NOT_SENT_SUFFIX}"
     )
     assert not fake_w3.eth.sent
+
+
+def test_a_mined_revert_reads_as_its_text_through_the_transport(
+    client: TestClient, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client reads `transaction 0x… reverted: <reason>`, nothing prepended."""
+    fake_w3.eth.receipt = {"status": 0, "blockNumber": 7, "gasUsed": 1, "logs": []}
+
+    def replay(call: dict, block_identifier: t.Any = None) -> bytes:
+        raise ContractLogicError("execution reverted: STF", data="0x")
+
+    monkeypatch.setattr(fake_w3.eth, "call", replay)
+    text = _tool_error(
+        client, "safe_transaction", {"chain": "testchain", "target": RECIPIENT}
+    )
+    assert re.fullmatch(
+        r"transaction 0x[0-9a-f]{64} reverted: execution reverted: STF", text
+    )
 
 
 def test_a_no_intent_send_is_simulate_only_in_pearl_through_the_transport(

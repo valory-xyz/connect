@@ -49,9 +49,6 @@ RECEIPT_ERROR = (
     "prove it was not sent, so resend only under the same request_id"
 )
 
-# how a transaction settled, as the send tools and transaction_status say it
-SettlementStatus = t.Literal["success", "reverted", "pending", "not_found"]
-
 logger = logging.getLogger("agent")
 
 ReceiptStatus = t.Literal["success", "reverted", "pending"]
@@ -189,6 +186,12 @@ def revert_reason(w3: Web3, call: TxParams, tx_hash: str, block: int) -> str:
             tx_hash,
             block,
             logged_cause(e),
+        )
+    else:
+        logger.warning(
+            "replay of %s before block %d did not revert; its reason is unknown",
+            tx_hash,
+            block,
         )
     return EXECUTION_REVERTED
 

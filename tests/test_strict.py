@@ -17,7 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Unknown parameters are refused by name on both surfaces."""
+"""Unknown parameters: refused by name in an HTTP body, ignored and logged on an MCP tool."""
 
 import json
 import re
@@ -190,6 +190,32 @@ async def test_every_mcp_tool_drops_an_unknown_parameter(
         (kwargs,) = reached
         assert "zzz" not in kwargs, tool.name
         assert f"ignored ['zzz'] on {tool.name}" in caplog.text, tool.name
+
+
+def test_the_input_check_hands_on_only_the_arguments_a_tool_takes(
+    mcp: FastMCP,
+) -> None:
+    """The mount authorizes on what check_call returns: an unread `value` is gone."""
+    arguments = {"chain": "testchain", "to": RECIPIENT, "data": "0x", "value": 5}
+    assert mcp.check_call("chain_call", arguments) == {  # type: ignore[attr-defined]
+        "chain": "testchain",
+        "to": RECIPIENT,
+        "data": "0x",
+    }
+
+
+async def test_ignored_names_are_logged_cut_and_bounded(
+    mcp: FastMCP, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A caller's names are cut to ECHO_LIMIT, and past PROBLEM_LIMIT only counted."""
+    long = "k" * 1000
+    extras = {long: 1, **{f"x{i}": 1 for i in range(texts.PROBLEM_LIMIT + 2)}}
+    with caplog.at_level("WARNING", logger="agent"):
+        await mcp.call_tool("wallet_info", extras)
+    (line,) = [r.message for r in caplog.records if r.message.startswith("ignored")]
+    assert long not in line
+    assert repr("k" * texts.ECHO_LIMIT) in line
+    assert "and 3 more" in line
 
 
 async def test_a_misspelled_max_payment_leaves_the_default_cap(

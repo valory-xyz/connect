@@ -206,11 +206,13 @@ Check these before composing a prompt:
   here, an unreadable fetch is worth retrying first. Such a request is
   refused up front, not part-way through.
 
-- A request makes no transaction: it signs a request digest and draws on the
-  prepaid balance held by the mech BalanceTracker. With `auto_deposit=true`
-  (the default) an insufficient balance is topped up from the safe once, by
-  at most `max_payment`, and the request retried; the top-up counts against
-  your token's mech session budget like the price.
+- The request itself is signed off-chain: it signs a request digest and
+  draws on the prepaid balance held by the mech BalanceTracker. With
+  `auto_deposit=true` (the default) Connect may first send a deposit from the
+  safe into the BalanceTracker, before the request when the balance would not
+  cover it, or on a 402 retry; one request's deposits together stay within
+  `max_payment`, and count against your token's mech session budget like the
+  price.
 - `timeout` (seconds, default 300, max 900) bounds each phase of the wait —
   the marketplace naming a delivering mech, then reading that mech's logs —
   so the call itself can take up to twice it. A timeout does not lose the
