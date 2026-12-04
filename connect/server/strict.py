@@ -17,23 +17,20 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Refuse unknown parameters on every agent-facing surface.
+"""Refuse unknown parameters in an HTTP request body, by name.
 
-A parameter a tool does not take would otherwise be dropped without a word:
-a session that sent `to` to `safe_transaction` would have its recipient
-ignored and the call made with the default. Both surfaces refuse it and name
-the parameters the tool does take, so the mistake is visible and fixable.
+A field a route does not take would otherwise be dropped without a word: a
+skill that sent `to` to `/safe-transaction` would have its recipient ignored
+and the call made with the default. The body is refused instead, naming the
+fields the route takes. The MCP tools ignore an argument they do not read,
+as OnchainBench's reference does (README, "Bench parity").
 """
 
 import difflib
 import typing as t
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.fastmcp.tools import Tool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.fields import FieldInfo
-from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
 
 from connect.activity import ActivityLog
@@ -84,51 +81,11 @@ def unknown_parameters_message(
 
 
 UNKNOWN_PARAMETER_RULE = "unknown-parameter"
-# set on an unknown-parameter error whose refusal `on_refusal` already recorded
-AUDITED = "audited"
-
-OnRefusal = t.Callable[[str], None]
 
 
 def argument_names(model: type[BaseModel]) -> dict[str, FieldInfo]:
     """Map each argument `model` takes, by the name a caller sends, to its field."""
     return {field.alias or name: field for name, field in model.model_fields.items()}
-
-
-def _check_known(
-    cls: type[BaseModel],
-    data: t.Any,
-    on_refusal: OnRefusal | None = None,
-    listed: t.Collection[str] | None = None,
-) -> t.Any:
-    """Refuse keys `listed` lacks (None: every field), except `SkipJsonSchema` ones."""
-    if isinstance(data, dict):
-        names = argument_names(cls)
-        skipped = {
-            n
-            for n, field in names.items()
-            if any(isinstance(m, SkipJsonSchema) for m in field.metadata)
-        }
-        published = {
-            n for n in names if n not in skipped and (listed is None or n in listed)
-        }
-        expected = published | skipped
-        message = unknown_parameters_message(data, expected, published)
-        if message is not None:
-            if on_refusal is not None:
-                on_refusal(message)
-            # typed, so the HTTP audit finds its own refusals by type, not text
-            # message last: pydantic fills the context in order, so "{audited}" stays
-            raise PydanticCustomError(
-                UNKNOWN_PARAMETER_RULE,
-                "{message}",
-                {AUDITED: on_refusal is not None, "message": message},
-            )
-    return data
-
-
-class AuditedRefusal(ToolError):
-    """A tool call's refusal already recorded where it was refused."""
 
 
 class StrictBody(BaseModel):
@@ -139,46 +96,14 @@ class StrictBody(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _refuse_unknown(cls, data: t.Any) -> t.Any:
-        return _check_known(cls, data)
-
-
-def strict_arg_model(
-    model: type[BaseModel],
-    on_refusal: OnRefusal,
-    listed: t.Collection[str],
-) -> type[BaseModel]:
-    """Return a subclass of an MCP tool's argument model that refuses unknown keys."""
-
-    class Strict(model):  # type: ignore[valid-type, misc]
-        """The tool's arguments, with unknown ones refused by name."""
-
-        model_config = ConfigDict(**{**model.model_config, "extra": "forbid"})
-
-        @model_validator(mode="before")
-        @classmethod
-        def _refuse_unknown(cls, data: t.Any) -> t.Any:
-            return _check_known(cls, data, on_refusal, listed)
-
-    Strict.__name__ = Strict.__qualname__ = model.__name__
-    return Strict
-
-
-def make_tools_strict(
-    mcp: FastMCP,
-    activity: ActivityLog,
-    listed_of: t.Callable[[Tool], t.Collection[str]],
-) -> None:
-    """Make every registered tool refuse arguments it does not list, audited."""
-    for tool in mcp._tool_manager.list_tools():  # pylint: disable=protected-access
-
-        def audit(message: str, name: str = tool.name) -> None:
-            activity.record(
-                "refusal", rule=UNKNOWN_PARAMETER_RULE, tool=name, reason=message
-            )
-
-        tool.fn_metadata.arg_model = strict_arg_model(
-            tool.fn_metadata.arg_model, audit, listed_of(tool)
-        )
+        if isinstance(data, dict):
+            message = unknown_parameters_message(data, argument_names(cls))
+            if message is not None:
+                # typed, so the HTTP audit finds its own refusals by type, not text
+                raise PydanticCustomError(
+                    UNKNOWN_PARAMETER_RULE, "{message}", {"message": message}
+                )
+        return data
 
 
 def unknown_parameter_errors(
@@ -186,13 +111,6 @@ def unknown_parameter_errors(
 ) -> list[t.Mapping[str, t.Any]]:
     """Return the validation errors that are unknown-parameter refusals."""
     return [e for e in errors if e.get("type") == UNKNOWN_PARAMETER_RULE]
-
-
-def already_audited(errors: t.Iterable[t.Mapping[str, t.Any]]) -> bool:
-    """Whether a refusal among `errors` was recorded where it was refused."""
-    return any(
-        (e.get("ctx") or {}).get(AUDITED) for e in unknown_parameter_errors(errors)
-    )
 
 
 def audit_unknown_parameters(

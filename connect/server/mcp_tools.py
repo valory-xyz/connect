@@ -67,10 +67,7 @@ from connect.server.feed_cards import Carding, FeedCards, run_send
 from connect.server.receipts import Settled, settled, settlement
 from connect.server.strict import (
     ActionId,
-    AuditedRefusal,
-    already_audited,
     argument_names,
-    make_tools_strict,
 )
 from connect.settings import SettingsStore
 from connect.signer import Signer, SignerError
@@ -250,8 +247,7 @@ class ConnectMCP(FastMCP):
             ignored.append("to")
         try:  # the arguments' check is Connect's; one inside a tool body is not
             check_arguments(arguments)
-            if not self._switches.strict_parameters:  # strict refuses them by name
-                arguments = {k: v for k, v in arguments.items() if k not in unread}
+            arguments = {k: v for k, v in arguments.items() if k not in unread}
             arguments = with_aliases(name, arguments)
             metadata = tool.fn_metadata
             parsed = metadata.pre_parse_json(arguments)
@@ -268,25 +264,13 @@ class ConnectMCP(FastMCP):
         except InputError as e:
             raise ToolError(str(e)) from e
         except ValidationError as e:
-            refusal = AuditedRefusal if already_audited(e.errors()) else ToolError
-            raise refusal(
+            raise ToolError(
                 INVALID_REQUEST(type(e).__name__, argument_problems(e))
             ) from e
         except Exception as e:  # e.g. a JSON intent nested past the stack
             logger.error("tool %s failed: %s", name, logged_cause(e))
             raise ToolError(tool_failed(name)) from e
         return arguments, ignored
-
-    def apply_strict_parameters(self, activity: ActivityLog) -> None:
-        """With `strict_parameters` on, have every tool refuse what it does not list."""
-        if self._switches.strict_parameters:
-            make_tools_strict(
-                self,
-                activity,
-                lambda tool: tool_schema.listed(
-                    tool.name, tool.parameters, self._switches
-                ),
-            )
 
     async def call_tool(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
         """Call a tool, raising its own error text with no transport prefix."""
@@ -585,7 +569,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             """
             return await asyncio.to_thread(lambda: settings_store.load().to_dict())
 
-    mcp.apply_strict_parameters(activity)
     return mcp
 
 

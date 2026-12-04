@@ -49,7 +49,7 @@ from connect.server.auth import (
 )
 from connect.server.mcp_auth import AuthMiddleware
 from connect.signer import Signer
-from connect.switches import Switches, TEST_INTERFACE
+from connect.switches import TEST_INTERFACE
 from connect.texts import AMOUNT_REFUSED, CAP_REFUSED
 
 from tests.conftest import (
@@ -1212,42 +1212,17 @@ def test_mcp_a_malformed_address_is_refused_before_the_budget_is_drawn(
     assert len(fake_w3.eth.sent) == 1
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_mcp_the_cap_reads_an_unknown_intent_key_as_the_gate_does(  # pylint: disable=too-many-arguments
-    test_signer: Signer,
-    app_config: AppConfig,
-    activity: ActivityLog,
-    make_app: t.Callable,
-    fake_w3: FakeW3,
-    strict: bool,
+def test_mcp_the_cap_reads_an_unknown_intent_key_as_the_gate_does(
+    client: TestClient, fake_w3: FakeW3
 ) -> None:
-    """Under strict_parameters it is refused before any draw; otherwise it is ignored."""
-    app = make_app(
-        test_signer,
-        app_config,
-        activity,
-        token=WORKSPACE,
-        switches=Switches(strict_parameters=strict),
+    """Ignored by the cap and the gate alike: the call is sent and 10 drawn."""
+    capped = _session_capped(client)
+    intent = {**pay(RECIPIENT, 10), "limit": 1}
+    arguments = {"chain": "testchain", "target": RECIPIENT, "value": 10}
+    first = _mcp_call(
+        client, capped, "safe_transaction", {**arguments, "intent": intent}
     )
-    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
-        capped = _session_capped(client)
-        intent = {**pay(RECIPIENT, 10), "limit": 1}
-        arguments = {"chain": "testchain", "target": RECIPIENT, "value": 10}
-        first = _mcp_call(
-            client, capped, "safe_transaction", {**arguments, "intent": intent}
-        )
-        if not strict:  # ignored by the cap and the gate alike: sent, 10 drawn
-            assert _refused_rule(first) is None
-            assert len(fake_w3.eth.sent) == 1
-            return
-        assert _refused_rule(first) == "bad-intent"
-        sent = _mcp_call(
-            client,
-            capped,
-            "safe_transaction",
-            {**arguments, "intent": pay(RECIPIENT, 10)},
-        )
-        assert _refused_rule(sent) is None  # the session's 10 are all still there
+    assert _refused_rule(first) is None
     assert len(fake_w3.eth.sent) == 1
 
 

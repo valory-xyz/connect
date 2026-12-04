@@ -36,7 +36,6 @@ from connect.server.auth import (
     REPLAYS,
     origin_is_local,
 )
-from connect.server.strict import AuditedRefusal
 from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP
 
 _TOO_DEEP = object()  # a body nested past the JSON parser's recursion limit
@@ -139,8 +138,7 @@ class AuthMiddleware:
             if spared is not None:
                 replays.add((name, spared))
         except ToolError as e:
-            if not isinstance(e, AuditedRefusal):  # else recorded where refused
-                self._refuse(INPUT_REFUSED_RULE, str(e), tool=name)
+            self._refuse(INPUT_REFUSED_RULE, str(e), tool=name)
             return _rpc_tool_error(call.get("id"), str(e))
         except GrantRefused as e:
             self._refuse(e.rule, str(e), tool=name)

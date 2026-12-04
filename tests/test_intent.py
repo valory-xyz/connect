@@ -26,7 +26,7 @@ from importlib import resources
 import pytest
 from web3 import Web3
 
-from connect import intent, texts
+from connect import intent
 
 from tests.conftest import (
     abi_word,
@@ -127,24 +127,22 @@ def test_an_approval_by_the_celo_face_is_an_approval() -> None:
         }
     ]
     assert intent.check_intent(diff, None) == []
-    assert rules(
-        intent.check_intent(diff, intent.parse_intent({}, strict_parameters=False)[0])
-    ) == ["undeclared-approval"]
+    assert rules(intent.check_intent(diff, intent.parse_intent({})[0])) == [
+        "undeclared-approval"
+    ]
 
 
 def test_a_spend_naming_the_celo_face_is_a_native_spend() -> None:
     """Face moves are booked under native, so an intent naming the face is too."""
     parsed, problems = intent.parse_intent(
-        {"spend": {CELO_FACE.upper().replace("0X", "0x"): 3}}, strict_parameters=False
+        {"spend": {CELO_FACE.upper().replace("0X", "0x"): 3}}
     )
     assert problems == []
     assert parsed is not None
     assert parsed["spend"] == {"native": 3}
     diff = simulate([transfer_log(SAFE, CONTRACT, 3, address=CELO_FACE)])
     assert rules(intent.check_intent(diff, parsed)) == []
-    _, twice = intent.parse_intent(
-        {"spend": {"native": 1, CELO_FACE: 2}}, strict_parameters=False
-    )
+    _, twice = intent.parse_intent({"spend": {"native": 1, CELO_FACE: 2}})
     assert rules(twice) == ["bad-intent"]
     assert "twice" in twice[0]["detail"]
 
@@ -622,9 +620,7 @@ def test_an_amount_the_reference_refuses_is_refused(
 @pytest.mark.parametrize("raw", [0.9, float(2**53 + 2), True])
 def test_an_amount_is_never_truncated(raw: t.Any) -> None:
     """A float minimum of 0.9 must not become 0: inexact floats and bools are refused."""
-    _, problems = intent.parse_intent(
-        {"receive_min": {TOKEN: raw}}, strict_parameters=False
-    )
+    _, problems = intent.parse_intent({"receive_min": {TOKEN: raw}})
     assert rules(problems) == ["bad-intent"]
     assert "whole number" in problems[0]["detail"]
 
@@ -784,12 +780,7 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
             {"token": TOKEN, "spender": SPENDER, "amount": intent.MAX_UINT160}
         ]
     }
-    assert (
-        intent.check_intent(
-            diff, intent.parse_intent(declared, strict_parameters=False)[0]
-        )
-        == []
-    )
+    assert intent.check_intent(diff, intent.parse_intent(declared)[0]) == []
     elsewhere = simulate([{**log, "address": TOKEN}])  # not Permit2: not its grant
     assert elsewhere["approvals"] == []
     for_another = simulate(
@@ -878,7 +869,6 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
             "recipients": [EOA.upper().replace("0X", "0x")],
             "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
         },
-        strict_parameters=False,
     )
     assert problems == []
     assert parsed == {
@@ -887,7 +877,7 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         "recipients": [EOA],
         "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
     }
-    assert intent.parse_intent(None, strict_parameters=False) == (None, [])
+    assert intent.parse_intent(None) == (None, [])
     for bad in (
         "spend 5",
         {"spend": {"native": -1}},
@@ -897,15 +887,15 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         {"approvals": ["x"]},
         {"approvals": [{"token": TOKEN}]},
     ):
-        _, problems = intent.parse_intent(bad, strict_parameters=False)
+        _, problems = intent.parse_intent(bad)
         assert rules(problems) == ["bad-intent"], bad
 
 
-def test_an_unread_intent_key_is_ignored_unless_strict() -> None:
-    """The intent is read on the keys it carries; strict_parameters refuses the rest."""
+def test_an_unread_intent_key_is_ignored() -> None:
+    """The intent is read on the keys it carries, as the reference reads it."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": 2}
     raw = {"spend": {"native": 3}, "limit": 1, "approvals": [approval]}
-    parsed, problems = intent.parse_intent(raw, strict_parameters=False)
+    parsed, problems = intent.parse_intent(raw)
     assert problems == []
     assert parsed == {
         "spend": {"native": 3},
@@ -913,10 +903,7 @@ def test_an_unread_intent_key_is_ignored_unless_strict() -> None:
         "recipients": [],
         "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
     }
-    _, problems = intent.parse_intent({"limit": 1}, strict_parameters=True)
-    assert problems == [
-        intent.Problem(rule="bad-intent", detail="unknown intent keys ['limit']")
-    ]
+    assert intent.parse_intent({"limit": 1})[1] == []
 
 
 def test_an_ignored_intent_key_is_named_never_its_value() -> None:
@@ -928,44 +915,6 @@ def test_an_ignored_intent_key_is_named_never_its_value() -> None:
     assert names == ["k" * 60, "recieve_min", "approvals[0].max"]
     assert "SECRET" not in str(names)
     assert intent.ignored_keys("not an intent") == []
-
-
-def test_a_strict_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """Unknown keys are the caller's: each cut to ECHO_LIMIT, past PROBLEM_LIMIT only counted."""
-    raw = {f"{i}" + "k" * 100: 1 for i in range(texts.PROBLEM_LIMIT + 2)}
-    _, problems = intent.parse_intent(raw, strict_parameters=True)
-    shown = ", ".join(repr(f"{i}" + "k" * 59) for i in range(texts.PROBLEM_LIMIT))
-    assert problems == [
-        intent.Problem(
-            rule="bad-intent", detail=f"unknown intent keys [{shown}, and 2 more]"
-        )
-    ]
-
-
-def test_a_strict_approval_refusal_cuts_and_counts_the_caller_s_keys() -> None:
-    """Approval keys are the caller's too, so they are cut and counted like top-level ones."""
-    approval = {"token": TOKEN, "spender": SPENDER, "amount": 1}
-    approval |= {f"{i}" + "m" * 100: 2 for i in range(texts.PROBLEM_LIMIT + 2)}
-    _, problems = intent.parse_intent({"approvals": [approval]}, strict_parameters=True)
-    shown = ", ".join(repr(f"{i}" + "m" * 59) for i in range(texts.PROBLEM_LIMIT))
-    assert problems == [
-        intent.Problem(
-            rule="bad-intent",
-            detail=f"unknown intent approval keys [{shown}, and 2 more]",
-        )
-    ]
-
-
-def test_an_unknown_approval_key_is_refused_by_name_under_strict() -> None:
-    """Under strict_parameters, an approval with a key it does not know is bad-intent, by name."""
-    approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": 2}
-    parsed, problems = intent.parse_intent(
-        {"approvals": [approval]}, strict_parameters=True
-    )
-    assert parsed is None
-    assert problems == [
-        intent.Problem(rule="bad-intent", detail="unknown intent approval keys ['max']")
-    ]
 
 
 def test_refusal_message_names_every_rule() -> None:

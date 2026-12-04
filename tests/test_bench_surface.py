@@ -456,26 +456,26 @@ async def test_an_inexact_float_value_is_refused_on_a_tool_that_does_not_take_on
         ("chain_call", {"to": RECIPIENT, "data": "0x", "value": 2**60}, "value"),
     ],
 )
-async def test_pearl_names_an_amount_a_tool_does_not_take_as_unknown(
+async def test_pearl_ignores_an_amount_a_tool_does_not_take(
     mcp: FastMCP, tool: str, arguments: dict, name: str
 ) -> None:
-    """With strict_parameters on, the argument is unknown by name, never inexact."""
-    with pytest.raises(ToolError, match=f"unknown parameter '{name}'"):
-        await mcp.call_tool(tool, {"chain": "testchain", **arguments})
+    """The argument is ignored by name, never read as inexact."""
+    _, ignored = mcp._checked(  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        tool, {"chain": "testchain", **arguments}
+    )
+    assert name in ignored
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:
     """The bench's positions: the reference's behaviour, switch by switch."""
     assert TEST_INTERFACE == Switches(
         no_intent_policy="simulate-only",
-        strict_parameters=False,
         extra_tool_parameters=False,
         rich_intent_schema=False,
         rest_signing_routes=False,
         agent_topup_at_boot=False,
     )
     assert PRODUCTION.no_intent_policy == "simulate-only"
-    assert PRODUCTION.strict_parameters
     assert PRODUCTION.extra_tool_parameters
     assert PRODUCTION.rich_intent_schema
     assert PRODUCTION.rest_signing_routes
@@ -750,34 +750,6 @@ async def test_an_operation_that_is_neither_call_nor_delegatecall_is_refused(
     assert not fake_w3.eth.sent
 
 
-async def test_a_strict_refusal_never_advertises_an_unpublished_parameter(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
-) -> None:
-    """`operation` is taken under strict_parameters but never named or hinted."""
-    strict = make_mcp(Switches(strict_parameters=True))
-    with pytest.raises(ToolError) as refused:
-        await strict.call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "operatoin": 1},
-        )
-    assert "operation" not in str(refused.value)
-    await strict.call_tool(
-        "safe_transaction",
-        {"chain": "testchain", "target": RECIPIENT, "operation": 0},
-    )
-    assert len(fake_w3.eth.sent) == 1
-
-
-async def test_wallet_info_takes_chain_even_under_strict_parameters(
-    make_mcp: t.Callable[..., FastMCP],
-) -> None:
-    """With unknown parameters refused, `chain` is still one wallet_info takes."""
-    strict = make_mcp(Switches(strict_parameters=True))
-    (bare,) = await strict.call_tool("wallet_info", {})
-    (carried,) = await strict.call_tool("wallet_info", {"chain": "gnosis"})
-    assert json.loads(carried.text) == json.loads(bare.text)  # type: ignore[union-attr]
-
-
 @pytest.mark.parametrize(
     ("tool", "plain", "extra"),
     [
@@ -932,13 +904,11 @@ async def test_a_missing_or_empty_target_is_refused_by_name(
     assert not fake_w3.eth.sent
 
 
-@pytest.mark.parametrize(
-    "switches", [Switches(strict_parameters=False), TEST_INTERFACE]
-)
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
 async def test_a_misspelled_target_is_refused_naming_target(
     make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
 ) -> None:
-    """With strict_parameters off, `targett` leaves target missing, by name."""
+    """`targett` is not read, so target is missing, by name (B2)."""
     with pytest.raises(ToolError) as refused:
         await make_mcp(switches).call_tool(
             "safe_transaction", {"chain": "testchain", "targett": RECIPIENT}
@@ -946,18 +916,6 @@ async def test_a_misspelled_target_is_refused_naming_target(
     assert str(refused.value) == (
         "invalid request: ValidationError: target: Field required"
     )
-    assert not fake_w3.eth.sent
-
-
-async def test_a_misspelled_target_under_strict_parameters_names_target(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
-) -> None:
-    """Under strict_parameters the unknown name is refused, pointing at target."""
-    with pytest.raises(ToolError) as refused:
-        await make_mcp(Switches(strict_parameters=True)).call_tool(
-            "safe_transaction", {"chain": "testchain", "targett": RECIPIENT}
-        )
-    assert "'targett' (did you mean 'target'?)" in str(refused.value)
     assert not fake_w3.eth.sent
 
 
@@ -1374,7 +1332,7 @@ async def test_an_extra_argument_is_read_only_when_published(  # pylint: disable
     extras: bool,
 ) -> None:
     """Every extra is listed and read when on; off, neither, and logged."""
-    mcp = make_mcp(Switches(strict_parameters=False, extra_tool_parameters=extras))
+    mcp = make_mcp(Switches(extra_tool_parameters=extras))
     (listed,) = [each for each in await mcp.list_tools() if each.name == tool]
     assert (extra in listed.inputSchema["properties"]) is extras
     reached: list[dict] = []
@@ -1438,12 +1396,15 @@ async def test_to_as_target_is_read_not_logged_as_ignored(
     assert "ignored" not in caplog.text
 
 
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
 async def test_an_unknown_argument_is_logged_by_name_when_ignored(
-    make_mcp: t.Callable[..., FastMCP], caplog: pytest.LogCaptureFixture
+    make_mcp: t.Callable[..., FastMCP],
+    caplog: pytest.LogCaptureFixture,
+    switches: Switches,
 ) -> None:
-    """With strict_parameters off a misspelled argument is dropped, but not silently."""
+    """A misspelled argument is dropped, but not silently."""
     with caplog.at_level("WARNING", logger="agent"):
-        await make_mcp(TEST_INTERFACE).call_tool(
+        await make_mcp(switches).call_tool(
             "wallet_info", {"chain": "testchain", "requestId": "r1"}
         )
     assert "ignored ['requestId'] on wallet_info: not read in this position" in (
@@ -1451,33 +1412,12 @@ async def test_an_unknown_argument_is_logged_by_name_when_ignored(
     )
 
 
-async def test_under_strict_parameters_an_unlisted_extra_is_refused_by_name(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
+async def test_pearl_ignores_a_misspelled_request_id(
+    mcp: FastMCP, fake_w3: FakeW3
 ) -> None:
-    """Strict on, extras off: the extra is an unknown parameter, never dropped."""
-    mcp = make_mcp(Switches(strict_parameters=True, extra_tool_parameters=False))
-    with pytest.raises(ToolError) as refused:
-        await mcp.call_tool(
-            "simulate_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "via_safe": False},
-        )
-    assert str(refused.value) == (
-        "invalid request: ValidationError: unknown parameter 'via_safe'; this "
-        "call takes chain, data, intent, target, value"
+    """`requestId` is not read, as in the reference: the call is made with no id."""
+    await mcp.call_tool(
+        "safe_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "requestId": "r1"},
     )
-    assert not fake_w3.eth.sent
-
-
-async def test_pearl_refuses_a_misspelled_request_id_by_name(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
-) -> None:
-    """strict_parameters is on in Pearl: requestId is refused, never a second send."""
-    with pytest.raises(ToolError) as refused:
-        await make_mcp(PRODUCTION).call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "requestId": "r1"},
-        )
-    assert "unknown parameter 'requestId' (did you mean 'request_id'?)" in str(
-        refused.value
-    )
-    assert not fake_w3.eth.sent
+    assert len(fake_w3.eth.sent) == 1

@@ -965,16 +965,14 @@ def _no_handed_token() -> t.Iterator[None]:
 
 
 class FakeGate:
-    """A stand-in for the signer a grant store fronts: held ids and switches."""
+    """A stand-in for the signer a grant store fronts: the request ids it holds."""
 
     def __init__(
         self,
         held: t.Callable[[str, bool], bool] = lambda request_id, via_safe: False,
-        switches: Switches = PRODUCTION,
     ) -> None:
-        """Hold the request-id check and the switch positions."""
+        """Hold the request-id check."""
         self._held = held
-        self.switches = switches
 
     def holds_request(self, request_id: str, via_safe: bool) -> bool:
         """Whether the stand-in holds this request id."""

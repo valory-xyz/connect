@@ -94,8 +94,7 @@ other non-aea agent. It:
      its text), so a bug in Connect's own code is located. Every body
      refuses a parameter it does not take, with an error naming the ones it
      does (`to` on the safe path is pointed at `target`); an MCP tool ignores
-     one, as OnchainBench's reference does, only when the `strict_parameters`
-     switch is off (on in Pearl, off for the bench; see
+     one, as OnchainBench's reference does, and logs its name (see
      [Bench parity](#bench-parity));
      read-only tools carry `readOnlyHint`
    - MCP (streamable HTTP) at `/mcp`, its published descriptions, initialize
@@ -151,8 +150,7 @@ other non-aea agent. It:
      text: as `value` or `max_payment` on any tool (the reference checks them
      by name, as sent), and in an intent on a tool that takes one; an amount
      argument a tool does not take (an `intent` on `preflight_transaction`)
-     is otherwise ignored, or named an unknown parameter under
-     `strict_parameters`, like any other. A JSON integer of any size is taken
+     is otherwise ignored, like any other. A JSON integer of any size is taken
      as sent, in every position, as the reference takes it.
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
@@ -474,11 +472,9 @@ bytes (a space or a newline included) is refused before anything reaches the
 RPC (`bad-calldata`), on a send, `preflight_transaction`
 and `simulate_transaction` alike, rather than reading as an RPC that cannot
 simulate. An RPC that cannot simulate is also logged to `log.txt` with the
-cause, since every agent send on that chain is refused until it can. In Pearl
-(the `strict_parameters` switch on) a key an intent does not know, at its top
-level or in an approval, is `bad-intent`, naming the key, and the cap of a
-scoped token refuses it before drawing on any budget. For the bench (off) it
-is ignored on every surface, as OnchainBench's reference ignores it: the intent
+cause, since every agent send on that chain is refused until it can. A key an
+intent does not know, at its top level or in an approval, is ignored on every
+surface, as OnchainBench's reference ignores it: the intent
 is checked on the keys it does carry, so a misspelled `spend` allows no spend
 and a misspelled `receive_min` sets no floor, and the gate logs the ignored
 keys to `log.txt` once per call, by name with the call's chain and target,
@@ -945,7 +941,7 @@ when it sits in an intent), come back as the HTTP 403/401 detail or a JSON-RPC
 error, and are recorded as activity `refusal` entries. MCP calls are authorized
 in the mount's middleware, which reads each JSON-RPC `tools/call` before the
 MCP server does: it first runs the tool's own input check, so a malformed call
-(address, hex, amount, an unknown parameter under `strict_parameters`) is
+(address, hex, amount, a missing required field) is
 answered as the tool's error, in its words (at most `texts.PROBLEM_LIMIT`
 problems named, the rest counted, and each name the caller chose cut to
 `texts.ECHO_LIMIT`), and audited once, as `invalid-request`, before any budget
@@ -1339,10 +1335,7 @@ Connect. Two public modules carry that contract:
   excludes `connect.testing`. So far: `no_intent_policy` (`simulate-only` in
   both positions; `strict` is a setting neither uses; see
   [Intent gate](#intent-gate)),
-  `strict_parameters` (on in Pearl: an MCP tool refuses an argument it does
-  not take, a Connect extra unlisted while `extra_tool_parameters` is off
-  included, and the gate an intent key it does not read, each by name; off for
-  the bench, both are ignored), `extra_tool_parameters` (on in Pearl: the arguments only
+  `extra_tool_parameters` (on in Pearl: the arguments only
   Connect has, `wait_for_receipt` and `timeout` on the send tools, `intent` on
   `send_transaction`, `via_safe` on `simulate_transaction`, `block` on
   `chain_call`, `limit` and `offset` on `mech_tools`, `timeout` on

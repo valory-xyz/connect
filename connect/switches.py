@@ -33,8 +33,6 @@ class Switches:
 
     # `strict` is kept as a candidate for both sides after run 1; off in both
     no_intent_policy: NoIntentPolicy = "simulate-only"
-    # refuse by name a tool argument or intent key that is not read; off, ignore it
-    strict_parameters: bool = True
     # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`)
     extra_tool_parameters: bool = True
     # `intent` published as its typed definitions, not a bare object
@@ -58,7 +56,6 @@ class Switches:
 PRODUCTION = Switches()
 
 TEST_INTERFACE = Switches(
-    strict_parameters=False,
     extra_tool_parameters=False,
     rich_intent_schema=False,
     rest_signing_routes=False,

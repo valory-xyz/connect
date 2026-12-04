@@ -525,9 +525,7 @@ class Signer:
         problem = intent_module.calldata_problem(call.data)
         if problem is not None:
             return None, None, [problem]
-        parsed, problems = intent_module.parse_intent(
-            raw_intent, strict_parameters=self._switches.strict_parameters
-        )
+        parsed, problems = intent_module.parse_intent(raw_intent)
         if problems:
             return None, None, problems
         ignored = intent_module.ignored_keys(raw_intent)

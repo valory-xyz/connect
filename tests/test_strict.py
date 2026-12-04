@@ -24,7 +24,6 @@ import re
 import typing as t
 
 import pytest
-from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -41,21 +40,18 @@ from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
     MAX_ACTION_ID_CHARS,
     StrictBody,
-    already_audited,
     audit_unknown_parameters,
-    strict_arg_model,
     unknown_parameters_message,
 )
 from connect.signer import Signer
-from connect.switches import Switches, TEST_INTERFACE
+from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, audit_entries, mcp_call, on_fake_chain, tool_error
+from tests.conftest import FakeW3, audit_entries
 
 TOKEN = "strict-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
 
 
-STRICT = Switches(strict_parameters=True)
 # the tools that take a base-unit `value`
 VALUE_TOOLS = (
     "safe_transaction",
@@ -65,28 +61,18 @@ VALUE_TOOLS = (
 )
 
 
-@pytest.fixture(name="test_signer")
-def strict_signer(
-    account: LocalAccount, app_config: AppConfig, activity: ActivityLog, fake_w3: FakeW3
-) -> Signer:
-    """Return the test signer with the strict_parameters switch on, for this module."""
-    return on_fake_chain(
-        Signer(account, app_config, activity, switches=STRICT), fake_w3
-    )
-
-
 @pytest.fixture
 def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
-    """Return the MCP server built with the strict_parameters switch on."""
-    return make_mcp(STRICT)
+    """Return the MCP server as Pearl builds it."""
+    return make_mcp()
 
 
-async def test_an_unknown_parameter_is_ignored_with_the_switch_off(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_an_unknown_parameter_is_ignored_in_every_position(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
 ) -> None:
-    """The strict_parameters switch is off in the test interface: the key is dropped."""
-    lenient = make_mcp(TEST_INTERFACE)
-    await lenient.call_tool(
+    """`targett` beside `target` is dropped and the call made, as the reference does."""
+    await make_mcp(switches).call_tool(
         "safe_transaction",
         {"chain": "testchain", "target": RECIPIENT, "targett": RECIPIENT},
     )
@@ -126,40 +112,18 @@ def test_message_falls_back_to_the_closest_name_or_none() -> None:
     assert unknown_parameters_message({"value"}, {"value"}) is None
 
 
-@pytest.mark.parametrize("name", ["{audited}", "{message}"])
-@pytest.mark.parametrize("audited", [False, True])
-def test_a_parameter_named_like_a_template_field_is_named_as_sent(
-    audited: bool, name: str
-) -> None:
-    """The caller's names are never read as a template: `{audited}` stays itself."""
+def test_a_parameter_named_like_a_template_field_is_named_as_sent() -> None:
+    """The caller's names are never read as a template: `{message}` stays itself."""
 
     class Body(StrictBody):
         """A body taking one value."""
 
         value: int = 0
 
-    model = strict_arg_model(Body, lambda _: None, {"value"}) if audited else Body
     with pytest.raises(ValidationError) as refused:
-        model.model_validate({name: 1})
+        Body.model_validate({"{message}": 1})
     (error,) = refused.value.errors()
-    assert error["msg"] == f"unknown parameter '{name}'; this call takes value"
-
-
-def test_only_a_refusal_recorded_where_refused_reads_as_audited() -> None:
-    """The mount skips its own audit only for a refusal the strict model recorded."""
-
-    class Body(StrictBody):
-        """An HTTP body: refused by name, recorded by nobody."""
-
-        value: int = 0
-
-    recorded: list[str] = []
-    tool_model = strict_arg_model(Body, recorded.append, {"value"})
-    for model, audited in ((Body, False), (tool_model, True)):
-        with pytest.raises(ValidationError) as refused:
-            model.model_validate({"valeu": 1})
-        assert already_audited(refused.value.errors()) is audited
-    assert len(recorded) == 1
+    assert error["msg"] == "unknown parameter '{message}'; this call takes value"
 
 
 def test_message_cuts_each_name_and_counts_past_the_limit() -> None:
@@ -172,30 +136,8 @@ def test_message_cuts_each_name_and_counts_past_the_limit() -> None:
     assert message == f"unknown parameter {shown}, and 3 more; this call takes value"
 
 
-async def test_a_misspelled_target_is_refused_by_name(
-    mcp: FastMCP, fake_w3: FakeW3, store_path: t.Any
-) -> None:
-    """`targett` beside `target` is refused and the message names `target`."""
-    with pytest.raises(ToolError) as refused:
-        await mcp.call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "targett": RECIPIENT},
-        )
-    # a model-level refusal has no argument to name before it
-    assert str(refused.value) == (
-        "invalid request: ValidationError: unknown parameter 'targett' (did you "
-        "mean 'target'?); this call takes action_id, chain, data, intent, "
-        "request_id, target, timeout, value, wait_for_receipt"
-    )
-    assert not fake_w3.eth.sent
-    (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
-    assert entry == {**entry, "rule": "unknown-parameter", "tool": "safe_transaction"}
-
-
-async def test_to_is_an_alias_of_target_with_the_switch_on(
-    mcp: FastMCP, fake_w3: FakeW3
-) -> None:
-    """`to` aliases a safe call's `target`, so strictness does not refuse it."""
+async def test_to_is_an_alias_of_target(mcp: FastMCP, fake_w3: FakeW3) -> None:
+    """`to` aliases a safe call's `target`, so it is read, not dropped."""
     await mcp.call_tool("safe_transaction", {"chain": "testchain", "to": RECIPIENT})
     assert len(fake_w3.eth.sent) == 1
 
@@ -219,10 +161,12 @@ def _placeholder(name: str, schema: dict) -> t.Any:
     return "testchain"
 
 
-async def test_every_mcp_tool_refuses_an_unknown_parameter(
-    mcp: FastMCP, fake_w3: FakeW3, store_path: t.Any
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_every_mcp_tool_drops_an_unknown_parameter(
+    make_mcp: t.Callable[..., FastMCP], store_path: t.Any, switches: Switches
 ) -> None:
-    """A tool that skipped the strict wrapper would drop the name silently."""
+    """Every tool's input check names an argument it does not read, and refuses nothing."""
+    mcp = make_mcp(switches)
     tools = await mcp.list_tools()
     assert len(tools) > 10
     for tool in tools:
@@ -231,36 +175,37 @@ async def test_every_mcp_tool_refuses_an_unknown_parameter(
             name: _placeholder(name, properties[name])
             for name in tool.inputSchema.get("required", [])
         }
-        with pytest.raises(ToolError, match="unknown parameter 'zzz'"):
-            await mcp.call_tool(tool.name, {**required, "zzz": 1})
-    assert not fake_w3.eth.sent
-    refused = [
-        e["tool"]
-        for e in audit_entries(store_path)
-        if e["kind"] == "refusal" and e["rule"] == "unknown-parameter"
-    ]
-    assert sorted(refused) == sorted(tool.name for tool in tools)
+        _, ignored = mcp._checked(  # type: ignore[attr-defined]  # pylint: disable=protected-access
+            tool.name, {**required, "zzz": 1}
+        )
+        assert ignored == ["zzz"], tool.name
+    assert not [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
 
 
-async def test_a_misspelled_max_payment_is_refused_not_uncapped(
+async def test_a_misspelled_max_payment_leaves_the_default_cap(
     mcp: FastMCP, mech_service: MechService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """mech_request's cap dropped silently would pay the default; it is named instead."""
-    monkeypatch.setattr(mech_service, "request", lambda *a, **k: pytest.fail("sent"))
-    with pytest.raises(
-        ToolError, match=r"'max_paymnet' \(did you mean 'max_payment'\?\)"
-    ):
-        await mcp.call_tool(
-            "mech_request", {"prompt": "q", "tool": "t", "max_paymnet": 10}
-        )
+    """`max_paymnet` is not read, so the request carries no cap of its own."""
+    asked: list[t.Any] = []
+
+    def request(*_args: t.Any, **kwargs: t.Any) -> dict:
+        asked.append(kwargs["max_payment"])
+        return {"request_ids": []}
+
+    monkeypatch.setattr(mech_service, "request", request)
+    await mcp.call_tool("mech_request", {"prompt": "q", "tool": "t", "max_paymnet": 10})
+    assert asked == [None]
 
 
-async def test_send_transaction_hints_the_other_way(mcp: FastMCP) -> None:
-    """The EOA path takes `to`, so `target` there is pointed back at it."""
-    with pytest.raises(ToolError, match=r"'target' \(did you mean 'to'\?\)"):
+async def test_send_transaction_with_target_and_no_to_is_refused_by_name(
+    mcp: FastMCP, fake_w3: FakeW3
+) -> None:
+    """B2: the EOA path requires `to`, so a call naming only `target` lacks it."""
+    with pytest.raises(ToolError, match=r"^invalid request: ValidationError: to: "):
         await mcp.call_tool(
             "send_transaction", {"chain": "testchain", "target": RECIPIENT}
         )
+    assert not fake_w3.eth.sent
 
 
 @pytest.mark.parametrize("action_id", ["", "a" * (MAX_ACTION_ID_CHARS + 1)])
@@ -300,7 +245,7 @@ async def test_an_action_id_at_either_limit_is_taken_on_every_surface(
 
 
 async def test_known_arguments_still_work(mcp: FastMCP, fake_w3: FakeW3) -> None:
-    """Strictness changes nothing for a call that names its parameters right."""
+    """A call that names its parameters right is made."""
     await mcp.call_tool("safe_transaction", {"chain": "testchain", "target": RECIPIENT})
     assert len(fake_w3.eth.sent) == 1
 
@@ -601,7 +546,7 @@ async def test_a_decimal_string_intent_amount_reaches_the_gate_exactly(
             },
         )
     for intent in seen:
-        parsed, problems = parse_intent(intent, strict_parameters=False)
+        parsed, problems = parse_intent(intent)
         assert not problems
         assert parsed is not None
         if where == "approvals":
@@ -637,7 +582,7 @@ async def test_a_json_integer_intent_amount_reaches_the_gate_exactly(
         },
     )
     (intent,) = seen
-    parsed, problems = parse_intent(intent, strict_parameters=False)
+    parsed, problems = parse_intent(intent)
     assert not problems
     assert parsed is not None
     if where == "approvals":
@@ -665,50 +610,30 @@ async def test_a_json_integer_intent_amount_reaches_the_gate_exactly(
         ),
     ],
 )
-async def test_a_misspelled_intent_key_on_a_tool_is_refused_not_dropped(
-    mcp: FastMCP, fake_w3: FakeW3, intent: dict, unknown: str
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+async def test_an_unread_intent_key_is_ignored_in_every_position(
+    make_mcp: t.Callable[..., FastMCP],
+    fake_w3: FakeW3,
+    intent: dict,
+    unknown: str,
+    switches: Switches,
 ) -> None:
-    """A key the intent does not know reaches the gate, which refuses it by name."""
-    with pytest.raises(ToolError, match="rule 'bad-intent'") as refused:
-        await mcp.call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "intent": intent},
-        )
-    assert unknown in str(refused.value)
-    (content,) = await mcp.call_tool(
-        "simulate_transaction",
-        {"chain": "testchain", "target": RECIPIENT, "intent": intent},
-    )
-    (problem,) = json.loads(content.text)["problems"]  # type: ignore[union-attr]
-    assert problem.startswith("intent gate: rule 'bad-intent' (")
-    assert unknown in problem
-    assert not fake_w3.eth.sent
-
-
-async def test_an_unread_intent_key_is_ignored_with_the_switch_off(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3
-) -> None:
-    """With the switch off, the intent is checked on the keys it carries."""
-    lenient = make_mcp(TEST_INTERFACE)
-    intent = {
-        "recipients": [RECIPIENT],
-        "receive_minimum": {"native": "1000"},
-        "approvals": [
-            {"token": RECIPIENT, "spender": RECIPIENT, "amount": "1", "amout": "1"}
-        ],
-    }
-    await lenient.call_tool(
+    """The intent is checked on the keys it carries; `unknown` declares nothing."""
+    mcp = make_mcp(switches)
+    intent = {"recipients": [RECIPIENT], **intent}
+    await mcp.call_tool(
         "safe_transaction",
         {"chain": "testchain", "target": RECIPIENT, "intent": intent},
     )
     assert len(fake_w3.eth.sent) == 1
-    (content,) = await lenient.call_tool(
+    (content,) = await mcp.call_tool(
         "simulate_transaction",
         {"chain": "testchain", "target": RECIPIENT, "intent": intent},
     )
     answer = json.loads(content.text)  # type: ignore[union-attr]
     assert answer["fits_intent"] is True
     assert answer["problems"] == []
+    assert unknown not in json.dumps(answer)
 
 
 async def test_an_ignored_intent_key_is_logged_once_with_the_call(
@@ -717,7 +642,7 @@ async def test_an_ignored_intent_key_is_logged_once_with_the_call(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One line per call, from the gate's read, naming the chain and the target."""
-    lenient = make_mcp(TEST_INTERFACE)
+    lenient = make_mcp()
     intent = {"recipients": [RECIPIENT], "recieve_min": {"native": "SECRET"}}
     with caplog.at_level("WARNING", logger="agent"):
         await lenient.call_tool(
@@ -730,21 +655,3 @@ async def test_an_ignored_intent_key_is_logged_once_with_the_call(
     )
     assert "SECRET" not in caplog.text
     assert len(fake_w3.eth.sent) == 1
-
-
-def test_over_the_mount_a_strict_refusal_is_audited_once(
-    client: TestClient, store_path: t.Any
-) -> None:
-    """The strict model records the unknown parameter; the mount adds no second entry."""
-    answer = mcp_call(
-        client,
-        TOKEN,
-        "tools/call",
-        {
-            "name": "safe_transaction",
-            "arguments": {"chain": "testchain", "targett": RECIPIENT},
-        },
-    )
-    assert tool_error(answer.json()).startswith("invalid request: ")
-    refusals = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
-    assert [e["rule"] for e in refusals] == ["unknown-parameter"]

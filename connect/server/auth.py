@@ -52,7 +52,6 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
-from connect.switches import Switches
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -224,7 +223,7 @@ def _key(token: str) -> str:
 
 
 def _declared(
-    arguments: t.Mapping[str, t.Any], *, strict_parameters: bool
+    arguments: t.Mapping[str, t.Any],
 ) -> tuple[dict[str, int], list[intent_module.IntentApproval]]:
     """Return what a call may spend, and the approvals its intent allows.
 
@@ -238,9 +237,7 @@ def _declared(
     :raises GrantRefused: a malformed intent or a value that is not a whole
         number >= 0, before any budget is drawn on.
     """
-    parsed, problems = intent_module.parse_intent(
-        _intent_argument(arguments), strict_parameters=strict_parameters
-    )
+    parsed, problems = intent_module.parse_intent(_intent_argument(arguments))
     if problems:
         raise GrantRefused("bad-intent", problems[0]["detail"])
     declared = dict((parsed or {}).get("spend", {}))
@@ -265,10 +262,6 @@ def _is_universal_router(spender: str, chain: t.Any) -> bool:
 class GateView(t.Protocol):
     """What the grant store reads of the signer whose gate it fronts."""
 
-    @property
-    def switches(self) -> Switches:
-        """The signer's switch positions."""
-
     def holds_request(self, request_id: str, via_safe: bool) -> bool:
         """Whether the signer holds this request id, completed or still sending."""
 
@@ -287,7 +280,6 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
     ) -> None:
         """Hold the workspace token; `signer` is the gate this store's caps front."""
         self._held = signer.holds_request
-        self._strict_parameters = signer.switches.strict_parameters
         # what each (token, action, request_id) has drawn, so a retry of a
         # request this token already paid for is not drawn again; forgotten
         # past the bound, which only draws again
@@ -539,9 +531,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         draw: bool,
     ) -> str | None:
         """Hold a send to the caps; return the request id whose draw was relieved."""
-        declared, approvals = _declared(  # refuses malformed first
-            arguments, strict_parameters=self._strict_parameters
-        )
+        declared, approvals = _declared(arguments)  # refuses malformed first
         self._check_approvals(grant, approvals)
         per_tx = grant.max_value_per_tx
         if per_tx is not None:
