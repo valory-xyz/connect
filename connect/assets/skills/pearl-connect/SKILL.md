@@ -22,11 +22,16 @@ removes it; never edit or delete it yourself.
   EOA pays gas.
 - Call `wallet_info` first: **act only on `actionable_chains`** — usually a
   single chain. The launcher configures an RPC for every chain it supports,
-  so the rest are listed with no safe or no gas. That is the normal shape,
-  not something to fix; `not_actionable_because` says which state each is in.
-  Each supported chain's entry also carries `chain_id`, `native_symbol` and
-  `marketplace`: with `marketplace: false` there is no mech marketplace on
-  that chain, so `mech_request` cannot be used there.
+  so the rest are listed with no safe (`safe: null`, and `native: null` with
+  it, since there is no holder) or with no gas. That is the normal shape, not
+  something to fix.
+- Each chain's entry carries `safe`, `balances`, `tokens`, `native_symbol`,
+  `rpc` and `chain_id`. `balances` holds the safe's `native`, the EOA's
+  `eoa_native`, and one entry per token in `tokens`, which maps a symbol to
+  its `address` and `decimals`. Amounts are base units, as decimal strings.
+- Whether a chain has mechs is `mech_tools`' answer, not the wallet's: where
+  it lists none there is no mech marketplace there, so `mech_request` cannot
+  be used on that chain.
 
 Minutes per run (Auto-run turns): see "Minutes per run" in `CLAUDE.md`.
 

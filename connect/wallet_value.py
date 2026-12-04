@@ -31,7 +31,7 @@ from web3 import Web3
 
 from connect import wallet
 from connect.activity import Metric
-from connect.chains import NATIVE_ERC20_FACES, chain_info
+from connect.chains import chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 from connect.feed import LifetimeCount
 from connect.signer import Signer
@@ -50,18 +50,6 @@ COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
 ROBINHOOD_CHAIN = "robinhood"
 ROBINHOOD_ASSETS_URL = "https://api.robinhood.com/rhj/assets"
 ROBINHOOD_PRICES_URL = "https://api.robinhood.com/rhj/prices/{symbol}"
-# ERC-20s the bundled skills keep in the Agent Safe, which the service's fund
-# requirements need not list; copied from the skills, which the server cannot import
-SKILL_TOKENS: dict[str, tuple[str, ...]] = {
-    "polygon": (
-        "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",  # pUSD
-        "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",  # USDC.e
-    ),
-    ROBINHOOD_CHAIN: (
-        "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",  # USDG
-        "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",  # WETH
-    ),
-}
 PRICE_TTL_SECONDS = 300.0
 REGISTRY_TTL_SECONDS = 3600.0
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -234,7 +222,7 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
                 wallet.scaled(native, wallet.NATIVE_DECIMALS),
             )
         ]
-        for asset in self._erc20_assets(chain):
+        for asset in wallet.erc20_assets(self._config, chain):
             self._reading = f"{asset} on {chain}"
             reads = [
                 wallet.asset_balance(w3, asset, holder, chain) for holder in holders
@@ -250,17 +238,6 @@ class WalletValuer:  # pylint: disable=too-many-instance-attributes
             self._reading = f"the Stock Tokens on {chain}"
             holdings.extend(self._stock_holdings(w3, chain, info["chain_id"], holders))
         return holdings
-
-    def _erc20_assets(self, chain: str) -> list[str]:
-        """Return the service's and the skills' ERC-20s on `chain`, less the native face."""
-        face = NATIVE_ERC20_FACES.get(chain)
-        assets = {
-            asset.lower()
-            for role in self._config.fund_requirements.get(chain, {}).values()
-            for asset in role
-        }
-        assets.update(asset.lower() for asset in SKILL_TOKENS.get(chain, ()))
-        return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
 
     def _stock_holdings(  # pylint: disable=too-many-locals
         self, w3: Web3, chain: str, chain_id: int, holders: tuple[str, str]

@@ -351,6 +351,42 @@ def _string_constants() -> dict[str, str]:
     }
 
 
+MODE_WORDS = ("unrestricted", "restricted")
+
+
+def _docstrings(tree: ast.AST) -> set[int]:
+    """Return the id of every docstring node in `tree`."""
+    holders = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, holders) and ast.get_docstring(node) is not None:
+            first = node.body[0]
+            assert isinstance(first, ast.Expr)
+            found.add(id(first.value))
+    return found
+
+
+def test_no_agent_visible_text_names_a_mode() -> None:
+    """B20: which mode is in force is the operator's business, not the agent's.
+
+    `whitelist` is a rule id, which the reference publishes too; what must not
+    reach an agent is the mode. Every agent-visible text lives in this module,
+    so scanning its own literals covers the formatters' interpolated text as
+    well as the constants. Docstrings are not texts and are left out.
+    """
+    tree = ast.parse(Path(texts.__file__).read_text(encoding="utf-8"))
+    docstrings = _docstrings(tree)
+    named = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+        and any(word in node.value.lower() for word in MODE_WORDS)
+    }
+    assert not named, sorted(named)
+
+
 @pytest.mark.parametrize("module", READERS)
 def test_no_reader_restates_a_text_inline(module: str) -> None:
     """A constant text lives only in the texts module: no literal in a reader repeats one."""

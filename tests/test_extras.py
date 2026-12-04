@@ -1293,17 +1293,29 @@ class TestMcpTools:
         manager = mcp._tool_manager  # pylint: disable=protected-access
         return {tool.name: tool.fn for tool in manager.list_tools()}
 
-    async def test_wallet_info(
+    async def test_wallet_info_answers_the_reference_s_keys(
         self, tools: dict[str, t.Callable], test_signer: Signer
     ) -> None:
-        """wallet_info reports the agent EOA, balances and what is actionable."""
+        """B24: the key set at both levels is the reference's, asserted as equality.
+
+        Equality, not containment: a key only Connect has (the per-chain
+        verdict, the marketplace flag) would fail here, which is what the
+        bench compares. `GET /wallet` keeps them.
+        """
         info = await tools["wallet_info"]()
-        assert info["agent_eoa"] == test_signer.address
-        assert info["chains"]["testchain"]["balances"]["agent_eoa"] == "12345"
-        # the verdict is stated, not left to be inferred from the other keys
+        assert set(info) == {"eoa", "chains", "actionable_chains"}
+        assert info["eoa"] == test_signer.address
         assert info["actionable_chains"] == ["testchain"]
-        assert info["chains"]["testchain"]["actionable"] is True
-        assert "not_actionable_because" not in info["chains"]["testchain"]
+        entry = info["chains"]["testchain"]
+        assert set(entry) == {
+            "safe",
+            "balances",
+            "tokens",
+            "native_symbol",
+            "rpc",
+            "chain_id",
+        }
+        assert entry["balances"]["eoa_native"] == "12345"
 
     async def test_send_transaction_request_id_idempotency(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3

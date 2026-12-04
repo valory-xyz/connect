@@ -1458,6 +1458,26 @@ reads the latest block, `mech_tools` answers its first page, `mech_request`
 uses the off-chain flow with no `request_context`, and `mech_result` waits
 its default.
 
+`wallet_info` answers the reference's keys and no others:
+`{eoa, chains, actionable_chains}`, each chain
+`{safe, balances, tokens, native_symbol, rpc, chain_id}`. `balances` carries
+the safe's `native`, the agent EOA's `eoa_native` and one entry per token in
+`tokens`, which maps a symbol to its `address` and `decimals`; the two key
+sets agree, because a token the chain answered no balance for is in neither.
+The known tokens on a chain are the service's ERC-20s (`fund_requirements`)
+and the ones the bundled skills keep in the safe (`wallet.SKILL_TOKENS`). A
+chain with no safe has no holder, so `safe` and `native` are null and it
+reports no token. A native balance that cannot be read makes the call an
+error, `wallet.BalanceUnreadable` with Connect's fixed
+`BALANCE_READ_FAILED`, rather than a reported one, so no caller reads an
+unreachable chain as an empty one; a token balance that cannot be read costs
+only that token, logged. The guardrail mode is not among the keys, and
+`actionable_chains` is. `GET /wallet` and `/funds-status` keep Connect's own
+answer, with the per-chain `actionable`, `not_actionable_because`,
+`marketplace` and `facilitator` beside these and a `balances.error` object
+for a chain it could not read: the bundled skills read that route, and the
+bench compares the MCP surface.
+
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
 `payment`, so an agent compares a price with its own `max_payment` without

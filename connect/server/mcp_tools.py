@@ -95,6 +95,7 @@ from connect.texts import (
     cut,
     tool_failed,
 )
+from connect.wallet import BalanceUnreadable
 
 # tools that read and never sign, broadcast or pay: harnesses may run them
 # without asking the operator
@@ -163,6 +164,7 @@ CALLER_ERRORS: tuple[type[Exception], ...] = (
     GrantRefused,
     MechError,
     InFlightError,
+    BalanceUnreadable,
 )
 
 
@@ -470,7 +472,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         del chain
 
         def _run() -> dict:
-            overview = wallet.wallet_overview(config, signer)
+            overview = wallet.tool_overview(config, signer)
             if expose_mode:
                 overview["mode"] = guard.mode()
             return overview
