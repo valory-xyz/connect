@@ -542,6 +542,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=False,
         auth_hardening=False,
         diff_source="trace",
+        extra_response_fields=False,
         replay_id_strict=False,
         mech_queue_reports=False,
     )
@@ -553,6 +554,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=True,
         auth_hardening=True,
         diff_source="logs",
+        extra_response_fields=True,
         replay_id_strict=True,
         mech_queue_reports=True,
     )
@@ -847,6 +849,28 @@ async def test_an_id_reused_for_another_call_is_refused_only_in_pearl(
     else:
         assert await _answered(mcp, "safe_transaction", repeat) == first
     assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+async def test_wallet_info_carries_connect_s_own_keys_only_in_pearl(
+    make_mcp: t.Callable[..., FastMCP], switches: Switches
+) -> None:
+    """S5, B24: off, the key set is the reference's at both levels, as equality.
+
+    On, Connect's own per-chain verdict sits beside them, which is what a
+    Pearl session reads to know which chain it can act on at all.
+    """
+    answer = await _answered(make_mcp(switches), "wallet_info", {})
+    entry = answer["chains"]["testchain"]
+    reference = {"safe", "balances", "tokens", "native_symbol", "rpc", "chain_id"}
+
+    assert set(answer) == {"eoa", "chains", "actionable_chains"}
+    if switches.extra_response_fields:
+        assert set(entry) - reference == {"actionable"}
+    else:
+        assert set(entry) == reference
 
 
 async def _answered(mcp: FastMCP, tool: str, arguments: dict) -> dict:

@@ -124,15 +124,15 @@ def test_a_mech_that_cannot_be_read_is_left_off_the_listing(
     with caplog.at_level("WARNING", logger="agent"):
         answer = listing(CHAIN, [MECH, OTHER], reader, DetailCache(now=Clock()))
 
-    assert answer == {
-        "mechs": [
-            {
-                "address": OTHER,
-                "tools": DETAIL.tools,
-                "max_delivery_rate": DETAIL.max_delivery_rate,
-            }
-        ]
-    }
+    assert answer["mechs"] == [
+        {
+            "address": OTHER,
+            "tools": DETAIL.tools,
+            "max_delivery_rate": DETAIL.max_delivery_rate,
+        }
+    ]
+    # `total` counts the live mechs, so the one left off is not simply missing
+    assert answer["total"] == 2
     assert f"{MECH} on {CHAIN} has no readable price or tools" in caplog.text
 
 
@@ -152,3 +152,23 @@ def test_the_default_clock_moves_forward() -> None:
     cache.read(CHAIN, MECH, reader)
 
     assert reader.asked == [MECH, MECH]  # a zero TTL expires at once
+
+
+def test_the_listing_carries_connect_s_own_fields_beside_the_mechs() -> None:
+    """`chain`, `total` and the follow-up note are what S5 holds back."""
+    answer = listing(CHAIN, [MECH], Reader(), DetailCache(now=Clock()))
+
+    assert answer["chain"] == CHAIN
+    assert answer["total"] == 1
+    assert "priority_mech" in answer["note"]
+
+
+def test_a_listing_of_no_mech_asks_the_reader_for_nothing() -> None:
+    """A chain with no live mech opens no connection to read one."""
+    reader = Reader()
+
+    answer = listing(CHAIN, [], reader, DetailCache(now=Clock()))
+
+    assert answer["mechs"] == []
+    assert answer["total"] == 0
+    assert reader.asked == []

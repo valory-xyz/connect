@@ -33,9 +33,11 @@ import time
 import typing as t
 from dataclasses import dataclass
 
+from mech_client import offchain_blocker
 from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 
 from connect.chains import mech_client_chain
+from connect.mech_budget import payment_labelled, payment_report
 from connect.mech_types import MechError, published_tools, said
 
 logger = logging.getLogger("agent")
@@ -99,13 +101,23 @@ class DetailCache:
         return detail
 
 
+# what the listing says a per-mech report adds, which only Connect answers
+LISTING_NOTE = (
+    "call mech_tools with priority_mech=<address> for a mech's payment asset, "
+    "whose terms apply and whether it can be reached off-chain"
+)
+
+
 def listing(
     chain: str, addresses: t.Sequence[str], reader: DetailReader, cache: DetailCache
 ) -> dict:
     """Return the mech listing: every mech whose tools and price could be read.
 
     `addresses` is the marketplace's live mechs in the order the indexer gave
-    them, most active first, which the answer keeps.
+    them, most active first, which the answer keeps. `chain`, `total` and
+    `note` are Connect's own, which `extra_response_fields` off holds back
+    (`connect/answers.py`); `reader` is asked only for a mech there is, so a
+    listing of none opens no connection.
     """
     mechs = []
     for address in addresses:
@@ -119,7 +131,12 @@ def listing(
                 "max_delivery_rate": detail.max_delivery_rate,
             }
         )
-    return {"mechs": mechs}
+    return {
+        "chain": chain,
+        "mechs": mechs,
+        "total": len(addresses),
+        "note": LISTING_NOTE,
+    }
 
 
 def live_mechs(chain: str, *, limit: int | None, offset: int) -> list[str]:
@@ -153,3 +170,43 @@ def detail_of(service: t.Any, address: str) -> MechDetail:
         tools=published_tools(read.document),
         max_delivery_rate=int(info.max_delivery_rate),
     )
+
+
+def report_of(service: t.Any, chain: str, priority_mech: str) -> dict:
+    """Return one mech's own report: its price, tools, reachability and terms.
+
+    Both the tool list and the off-chain endpoint come from the same service
+    metadata document, so one report answers whether the mech can be reached
+    off-chain (`offchain_capable`) and with which tools. An unreadable
+    document degrades to notes rather than an error: the mech remains usable
+    on-chain, which is what the notes say. `chain`, `payment_type`,
+    `service_id` and the two notes are Connect's own, which
+    `extra_response_fields` off holds back (`connect/answers.py`).
+    """
+    mech_info = service.mech_info(priority_mech)
+    payment_type, service_id = mech_info.payment_type, mech_info.service_id
+    info: dict = {
+        "chain": chain,
+        "priority_mech": priority_mech,
+        "payment_type": payment_type.name,
+        **payment_report(payment_type, chain),
+        "service_id": service_id,
+        "max_delivery_rate": int(mech_info.max_delivery_rate),
+    }
+    read = service.tool_manager.read_tools_metadata(service_id)
+    # always a list, as the reference answers it (B26); why it is empty is
+    # `tools_note`, which `extra_response_fields` carries
+    info["tools"] = published_tools(read.document)
+    if not info["tools"]:
+        # the two causes stay distinct: one may clear on retry, one will not
+        info["tools_note"] = (
+            "tool metadata unreadable; a known tool still works"
+            if read.document is None
+            else "metadata lists no tools; a known tool still works"
+        )
+    blocker = offchain_blocker(read)
+    info["offchain_capable"] = blocker is None
+    if blocker is not None:
+        info["offchain_note"] = blocker
+    report = service.tool_manager.mech_report_or_terms(priority_mech, read.document)
+    return info | payment_labelled(report)

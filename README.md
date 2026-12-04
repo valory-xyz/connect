@@ -1448,6 +1448,20 @@ alias on the way in, so nothing the operator set stops binding.
   logging it, a log that understates a move, and a contract that emitted
   nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
   call tracer, which Pearl's RPCs do not have),
+  `extra_response_fields` (on in Pearl: Connect's own fields on an answer,
+  which the reference has no equivalent of — the per-chain `actionable`,
+  `not_actionable_because`, `marketplace` and `facilitator` in `wallet_info`,
+  the mech listing's `chain`, `total` and `note`, a mech report's
+  `tools_note` and `offchain_note` and its `chain`, `payment_type` and
+  `service_id`, and everything a mech request reports beyond the reference's
+  five keys: `expires`, the queue report, `delivery_urls`, `watch_errors`,
+  `failed_runs`, `reported_charges`, `replayed`, `chat_error`. A failed run
+  and what the mech charged for it have no other surface, which is why Pearl
+  keeps them. Off, each of those answers is held to the reference's keys,
+  each present whatever Connect could read — `tools` an empty list rather
+  than absent — and the bench compares it as a whole
+  (`connect/answers.py`). Held at the tool, so the chat, the feed cards and
+  the audit still read the whole report),
   `replay_id_strict` (on in Pearl: Connect's own request-id protections —
   the per-path namespaces (`safe:{id}` for a safe send against `{id}` for an
   EOA send), the refusal of an id reused for a different call, and the
@@ -1491,8 +1505,7 @@ reads the latest block, `mech_tools` answers every live mech,
 `mech_result` waits its default.
 
 `mech_tools` with no `priority_mech` answers `{"mechs": [...]}`, one entry
-per live mech on the chain and nothing else: `{address, tools,
-max_delivery_rate}`, the address as the indexer gave it, most active first.
+per live mech on the chain: `{address, tools, max_delivery_rate}`, the address as the indexer gave it, most active first.
 Each entry costs one contract read for the price and one metadata fetch for
 the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
@@ -1505,7 +1518,15 @@ is one it cannot pay. The reads go through a service built for reading only
 discovery still needs no safe, which only paying does. A caller may still
 pass `limit`/`offset` to slice it; no MCP tool does, and the answer carries
 no paging field, so the default is the whole list rather than a cap it could
-not mention.
+not mention. With `priority_mech` it answers `priority_mech` (not `mech`),
+`tools` (always a list; why it is empty is the `tools_note` that
+`extra_response_fields` carries), `max_delivery_rate`, `payment_token`,
+`valory_operated`, `offchain_capable`, `default_max_payment`, `terms` and
+`operator`, and a `mech_request` answers `request_ids`,
+`delivery_results`, `pending_request_ids`, `payment` and `valory_operated`.
+Connect's own fields sit beside each of those while
+`extra_response_fields` is on; see [Bench parity](#bench-parity) for the
+list.
 
 `wallet_info` answers the reference's keys and no others:
 `{eoa, chains, actionable_chains}`, each chain

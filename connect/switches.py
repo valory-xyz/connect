@@ -56,6 +56,10 @@ class Switches:  # pylint: disable=too-many-instance-attributes
     # where the asset diff comes from; `trace` needs an RPC with snapshot and
     # trace support, which is why it is the test interface's position
     diff_source: DiffSource = "logs"
+    # Connect's own fields on an answer, which the reference has no
+    # equivalent of (connect/answers.py). Off, each answer is held to the
+    # reference's keys
+    extra_response_fields: bool = True
     # Connect's own request-id protections: the per-path namespaces, the
     # refusal of an id reused for a different call, and the in-flight
     # refusal. Off, one map holds every tool's request ids and a repeat
@@ -90,6 +94,7 @@ TEST_INTERFACE = Switches(
     scoped_tokens=False,
     auth_hardening=False,
     diff_source="trace",
+    extra_response_fields=False,
     replay_id_strict=False,
     mech_queue_reports=False,
 )

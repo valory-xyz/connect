@@ -65,14 +65,19 @@ from connect.mech_budget import (
     DEFAULT_MAX_PAYMENT,
     charged,
     offchain_priced,
-    payment_labelled,
-    payment_report,
     price_mech,
     replay_payment,
     result_charge,
     settle_payment,
 )
-from connect.mech_listing import DetailCache, detail_of, listing, live_mechs
+from connect.mech_listing import (
+    DetailCache,
+    MechDetail,
+    detail_of,
+    listing,
+    live_mechs,
+    report_of,
+)
 from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
@@ -99,7 +104,6 @@ from connect.mech_types import (
     lost_answer,
     merge_outcomes,
     not_bought,
-    published_tools,
     record_blocked,
     record_failed_runs,
     refusal,
@@ -250,34 +254,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         if priority_mech is None:
             self._config.chain(chain)
             return self._list_mechs(chain, limit=limit, offset=offset)
-        service = self._service(chain)
-        mech_info = service.mech_info(priority_mech)
-        payment_type, service_id = mech_info.payment_type, mech_info.service_id
-        max_delivery_rate = mech_info.max_delivery_rate
-        info: dict = {
-            "chain": chain,
-            "mech": priority_mech,
-            "payment_type": payment_type.name,
-            **payment_report(payment_type, chain),
-            "service_id": service_id,
-            "max_delivery_rate": int(max_delivery_rate),
-        }
-        read = service.tool_manager.read_tools_metadata(service_id)
-        tool_names = published_tools(read.document)
-        if tool_names:
-            info["tools"] = tool_names
-        elif read.document is None:
-            # the two causes stay distinct: one may clear on retry, one will not
-            info["tools_note"] = "tool metadata unreadable; a known tool still works"
-        else:
-            info["tools_note"] = "metadata lists no tools; a known tool still works"
-        blocker = offchain_blocker(read)
-        info["offchain_capable"] = blocker is None
-        if blocker is not None:
-            info["offchain_note"] = blocker
-        report = service.tool_manager.mech_report_or_terms(priority_mech, read.document)
-        info |= payment_labelled(report)
-        return info
+        return report_of(self._service(chain), chain, priority_mech)
 
     def _list_mechs(self, chain: str, *, limit: int | None, offset: int) -> dict:
         """Return the live marketplace mechs with their tools and price (B26).
@@ -289,10 +266,11 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         cannot see is one it cannot pay.
         """
         addresses = live_mechs(chain, limit=limit, offset=offset)
-        if not addresses:
-            return {"mechs": []}
-        service = self._read_service(chain)
-        return listing(chain, addresses, partial(detail_of, service), self._details)
+        return listing(chain, addresses, partial(self._detail, chain), self._details)
+
+    def _detail(self, chain: str, address: str) -> MechDetail:
+        """Read one mech's price and tool list, through the read-only service."""
+        return detail_of(self._read_service(chain), address)
 
     def _read_service(self, chain: str) -> MarketplaceService:
         """Lazily build the service the listing reads a mech's price and tools through.

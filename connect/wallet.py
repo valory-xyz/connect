@@ -188,10 +188,19 @@ def _held(
     )
 
 
-def _chain_answer(
-    config: AppConfig, signer: Signer, chain: str, chain_config: ChainConfig
+def _chain_answer(  # pylint: disable=too-many-arguments
+    config: AppConfig,
+    signer: Signer,
+    chain: str,
+    chain_config: ChainConfig,
+    *,
+    extras: bool,
 ) -> dict:
-    """Return one chain's entry of the `wallet_info` answer (B24)."""
+    """Return one chain's entry of the `wallet_info` answer (B24).
+
+    `extras` is `extra_response_fields` (S5): with it, Connect's own verdict
+    for this chain and what it offers sit beside the reference's keys.
+    """
     safe = chain_config.safe_address
     try:
         w3 = signer.w3(chain)
@@ -213,7 +222,7 @@ def _chain_answer(
     balances.update(held)
     # the caller's own table first, as `wallet_overview` reads it (T1)
     info = chain_config.info or chain_info(chain)
-    return {
+    entry = {
         "safe": safe,
         "balances": balances,
         "tokens": tokens,
@@ -221,20 +230,33 @@ def _chain_answer(
         "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
         "chain_id": info["chain_id"] if info else None,
     }
+    if not extras:
+        return entry
+    reason = _not_actionable_because(safe, balances["eoa_native"])
+    entry["actionable"] = reason is None
+    if reason is not None:
+        entry["not_actionable_because"] = reason
+    if info is not None:
+        # whether a mech marketplace (or the facilitator) is there, so "none
+        # here" is known before a request
+        entry["marketplace"] = info["marketplace"]
+        entry["facilitator"] = info["facilitator"]
+    return entry
 
 
-def tool_overview(config: AppConfig, signer: Signer) -> dict:
+def tool_overview(config: AppConfig, signer: Signer, *, extras: bool = True) -> dict:
     """Return what the `wallet_info` tool answers: the reference's keys (B24).
 
-    `wallet_overview` is Pearl's, for `GET /wallet` and `/funds-status`, and
-    carries Connect's own per-chain verdict beside these; this answer carries
-    the reference's keys and nothing else, so the bench compares it as a whole.
+    `wallet_overview` is Pearl's, for `GET /wallet` and `/funds-status`, whose
+    shape is Connect's own throughout; this answer carries the reference's
+    keys, and Connect's own per-chain ones beside them only while `extras`
+    (`extra_response_fields`, S5) is on, so the bench compares it as a whole.
     A balance it cannot read is an error rather than a reported one, as the
     reference reads it, so no caller mistakes an unreadable chain for an empty
     one.
     """
     chains = {
-        chain: _chain_answer(config, signer, chain, chain_config)
+        chain: _chain_answer(config, signer, chain, chain_config, extras=extras)
         for chain, chain_config in config.chains.items()
     }
     return {

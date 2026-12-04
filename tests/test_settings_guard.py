@@ -79,6 +79,7 @@ from mech_client.services.marketplace_service import (
 from web3 import Web3
 from web3.datastructures import AttributeDict
 
+from connect import answers as reference
 from connect import chains as chains_module
 from connect import guard as guard_module
 from connect import mech as mech_module
@@ -169,6 +170,7 @@ from connect.signer_errors import (
     TopUpBudgetSpent,
     cause_chain,
 )
+from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
     EXEC_TRANSACTION_OVERFLOW,
@@ -6916,10 +6918,11 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """B26: every entry is the address, its tools and its price, and nothing else.
+        """Every entry is the address, its tools and its price (B26).
 
-        Asserted as equality at both levels: a paging field or a note only
-        Connect has would fail here, which is what the bench compares.
+        This is what `MechService` answers: the reference's entries, with
+        Connect's own `chain`, `total` and `note` beside them, which
+        `extra_response_fields` holds back (`tests/test_bench_surface.py`).
         """
         monkeypatch.setattr(
             listing_module,
@@ -6937,13 +6940,16 @@ class TestMech:
         answer = mech_service.tools(chain="testchain")
 
         assert answer == {
+            "chain": "testchain",
             "mechs": [
                 {
                     "address": OTHER,
                     "tools": ["prediction-online"],
                     "max_delivery_rate": 10**16,
                 }
-            ]
+            ],
+            "total": 1,
+            "note": listing_module.LISTING_NOTE,
         }
         # the reference's integer amounts: a JSON number, never a string
         rate = answer["mechs"][0]["max_delivery_rate"]
@@ -7081,7 +7087,7 @@ class TestMech:
     ) -> None:
         """With priority_mech, payment info and tool names are returned."""
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert info["mech"] == OTHER
+        assert info["priority_mech"] == OTHER
         assert info["payment_type"] == "NATIVE"
         assert info["payment_token"] == "native"
         assert info["default_max_payment"] == 10**17
@@ -7289,7 +7295,7 @@ class TestMech:
             mech_report_or_terms=patched_mech.tool_manager.mech_report_or_terms,
         )
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "unreadable" in info["tools_note"]
         assert info["offchain_capable"] is False
         # the cause travels with the verdict, and the verdict does not claim
@@ -7337,7 +7343,7 @@ class TestMech:
         """Readable metadata listing no tools is not "metadata unavailable"."""
         patched_mech.metadata = {"url": "https://mech.example/offchain"}
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "lists no tools" in info["tools_note"]
         assert info["offchain_capable"] is True  # the endpoint is still there
 
@@ -7357,7 +7363,7 @@ class TestMech:
         """
         patched_mech.metadata = {"tools": published, "url": "https://m.example"}
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "lists no tools" in info["tools_note"]
 
     def test_tools_drops_entries_that_are_not_names(
@@ -7382,7 +7388,7 @@ class TestMech:
         """A non-dict payload degrades like an unreadable one, not a crash."""
         patched_mech.metadata = ["not", "a", "document"]  # type: ignore[assignment]
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert info["offchain_capable"] is False
 
     @pytest.mark.parametrize("url", ["   ", "", 1, ["https://m.example"], None])
@@ -11299,6 +11305,59 @@ class TestMcpGuardrailTools:
             "mechs": []
         }
         assert calls == [{"chain": "testchain", "priority_mech": OTHER}]
+
+    @pytest.mark.parametrize(
+        "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+    )
+    async def test_a_mech_answer_carries_connect_s_own_keys_only_in_pearl(
+        self,  # pylint: disable=too-many-arguments
+        signer_with: t.Callable[[Switches], Signer],
+        app_config: AppConfig,
+        activity: ActivityLog,
+        guard: Guard,
+        mech_service: MechService,
+        settings_store: SettingsStore,
+        monkeypatch: pytest.MonkeyPatch,
+        switches: Switches,
+    ) -> None:
+        """S5, B26: off, each mech answer is held to the reference's keys.
+
+        The tool is what holds it, so the flow and the chat still read the
+        whole report (`connect/answers.py` is what each key set is, and
+        `tests/test_answers.py` what holding one to it does).
+        """
+        listed = {"chain": "testchain", "mechs": [], "total": 0, "note": "n"}
+        reported = {"chain": "testchain", "priority_mech": OTHER, "service_id": 42}
+        sent = {"chain": "testchain", "request_ids": ["0x01"], "expires": None}
+        monkeypatch.setattr(
+            mech_service,
+            "tools",
+            lambda **kwargs: reported if kwargs.get("priority_mech") else listed,
+        )
+        monkeypatch.setattr(mech_service, "request", lambda *a, **k: sent)
+        tools = _build_tools(
+            signer_with(switches),
+            app_config,
+            activity,
+            guard,
+            mech_service,
+            settings_store,
+        )
+
+        answers = [
+            await tools["mech_tools"]("testchain"),
+            await tools["mech_tools"]("testchain", priority_mech=OTHER),
+            await tools["mech_request"]("p", "t", chain="testchain"),
+        ]
+
+        if switches.extra_response_fields:
+            assert answers == [listed, reported, sent]
+            return
+        assert [set(answer) for answer in answers] == [
+            {"mechs"},
+            set(reference.MECH_REPORT),
+            set(reference.MECH_REQUEST),
+        ]
 
     async def test_mech_request_tool_delegates(
         self,

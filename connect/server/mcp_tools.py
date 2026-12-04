@@ -40,6 +40,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
 
+from connect import answers as reference
 from connect import chain_read
 from connect import settings as settings_config
 from connect import wallet
@@ -473,6 +474,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     expose_mode = settings_config.EXPOSE_MODE_TO_AGENT
     # one map for every tool's request ids, or none: `replay_id_strict`
     replays = None if signer.switches.replay_id_strict else ReplayMap()
+    # Connect's own fields on an answer, or the reference's keys alone (S5)
+    extras = signer.switches.extra_response_fields
     # no instructions at initialize: the reference sends none
     mcp = ConnectMCP(
         name=SERVER_INFO["name"],
@@ -487,7 +490,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         del chain
 
         def _run() -> dict:
-            overview = wallet.tool_overview(config, signer)
+            overview = wallet.tool_overview(config, signer, extras=extras)
             if expose_mode:
                 overview["mode"] = guard.mode()
             return overview
@@ -685,7 +688,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 top_up_budget=_top_up_budget(grants, ctx),
             ),
         )
-        return await asyncio.to_thread(_replayed, replays, request_id, send)
+        answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        return answer if extras else reference.mech_request(answer)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
     async def mech_result(request_id: str) -> dict:
@@ -699,9 +703,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """List mechs, or one mech's tools and terms."""
         # same as mech_request: the sync gql subgraph client refuses to run
         # on an already-running loop
-        return await asyncio.to_thread(
+        answer = await asyncio.to_thread(
             mech.tools, chain=chain, priority_mech=priority_mech
         )
+        return answer if extras else reference.mech_answer(answer)
 
     if expose_mode:
 

@@ -1293,14 +1293,13 @@ class TestMcpTools:
         manager = mcp._tool_manager  # pylint: disable=protected-access
         return {tool.name: tool.fn for tool in manager.list_tools()}
 
-    async def test_wallet_info_answers_the_reference_s_keys(
+    async def test_wallet_info_answers_the_reference_s_keys_and_connect_s(
         self, tools: dict[str, t.Callable], test_signer: Signer
     ) -> None:
-        """B24: the key set at both levels is the reference's, asserted as equality.
+        """B24's keys at both levels, with Connect's own per-chain ones beside them.
 
-        Equality, not containment: a key only Connect has (the per-chain
-        verdict, the marketplace flag) would fail here, which is what the
-        bench compares. `GET /wallet` keeps them.
+        This is Pearl's answer; `extra_response_fields` off holds it to the
+        reference's keys alone (`tests/test_bench_surface.py`).
         """
         info = await tools["wallet_info"]()
         assert set(info) == {"eoa", "chains", "actionable_chains"}
@@ -1314,8 +1313,14 @@ class TestMcpTools:
             "native_symbol",
             "rpc",
             "chain_id",
+            "actionable",
         }
         assert entry["balances"]["eoa_native"] == "12345"
+        assert entry["actionable"] is True
+        assert "not_actionable_because" not in entry
+        # `marketplace` and `facilitator` come from the chain table, which
+        # holds no entry for this fake chain, so neither is reported
+        assert entry["chain_id"] is None
 
     async def test_send_transaction_request_id_idempotency(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
