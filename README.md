@@ -428,7 +428,7 @@ signed, and `safe_transaction` (MCP and HTTP) and `POST /sign-and-send` may
 carry an **intent** (the MCP `send_transaction` takes none) — spend caps
 per token, minimum receive, allowed recipients, approvals. The simulation runs
 at head over the chain's RPC with `eth_simulateV1`
-(`traceTransfers: true`, `validation: false`) before it is signed. The asset
+(`traceTransfers: true`, `validation: false`). The asset
 diff comes from the simulated logs (`connect/intent.py`): no fork, no trace, so
 `called` lists the target plus every contract that emitted a log. Native value
 comes from the synthetic `0xeeee…eeee` logs plus, on Celo, the `0x471E…` CELO

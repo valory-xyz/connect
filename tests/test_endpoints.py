@@ -663,7 +663,7 @@ class TestAuth:
         assert not fake_w3.eth.sent
         paths = app.openapi()["paths"]
         assert "/sign-and-send" not in paths
-        # S13 names /sign-and-send alone as the signing route the reference lacks
+        # /sign-and-send is the only signing route the reference lacks
         assert "/safe-transaction" in paths
 
     def test_a_safe_transfer_is_one_sent_funds_card_unless_under_an_action(

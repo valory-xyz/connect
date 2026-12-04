@@ -1424,6 +1424,8 @@ class TestMcpTools:
                 await tools["safe_transaction"]("testchain", "0x" + "aa" * 20)
         assert str(raised.value).endswith(f" reverted: {texts.EXECUTION_REVERTED}")
         logged = "could not replay 0x" in caplog.text
+        unknown = "did not revert; its reason is unknown" in caplog.text
+        assert unknown is (replayed == "succeeds")
         assert logged is (replayed == "fails")
         assert "SECRETKEY" not in caplog.text
 
