@@ -3240,7 +3240,10 @@ class TestMech:
             {"asset": "native", "amount": str(ON_CHAIN_RATE)}
         )
         budget = 2 * ON_CHAIN_RATE - 1  # above the on-chain price, below the cap
-        with pytest.raises(MechNotSent, match="would be signed a cap of"):
+        with pytest.raises(
+            MechNotSent,
+            match=r"refused before payment: mech price \d+ exceeds max_payment",
+        ):
             mech_service.request(
                 "q",
                 PRICED_TOOL,
@@ -3691,7 +3694,7 @@ class TestMech:
             top_up_budget=None,
         )
         assert "pending_request_ids" not in result
-        with pytest.raises(MechError, match="nothing is awaiting delivery"):
+        with pytest.raises(MechError, match=f"^{texts.MECH_NO_PENDING}$"):
             mech_service.result("ab")
 
     def test_undelivered_request_is_reported_and_pollable(
@@ -3742,7 +3745,7 @@ class TestMech:
         assert watched["pending"].from_block == 4321
         assert watched["pending"].offchain is False
         # delivered once, so it stops being pending
-        with pytest.raises(MechError, match="nothing is awaiting delivery"):
+        with pytest.raises(MechError, match=f"^{texts.MECH_NO_PENDING}$"):
             mech_service.result("ab")
 
     def _job(
@@ -5787,7 +5790,10 @@ class TestMech:
         )
         patched_mech.prepaid.balance = 0
         drawn: list[int] = []
-        with pytest.raises(MechNotSent, match="pass a higher max_payment"):
+        with pytest.raises(
+            MechNotSent,
+            match="^refused before payment: mech price 10000000000000000 exceeds max_payment 5000000000000000$",
+        ):
             service.request(
                 "q",
                 "tool",
@@ -7044,7 +7050,10 @@ class TestMech:
         """0.1 of the asset, pinned per type: a dropped key must fail here."""
         assert set(mech_budget.DEFAULT_MAX_PAYMENT) == set(PaymentType)
         patched_mech.info = (kind, 42, budget + 1)
-        with pytest.raises(MechError, match=f"exceeds max_payment={budget}"):
+        with pytest.raises(
+            MechError,
+            match=f"^refused before payment: mech price {budget + 1} exceeds max_payment {budget}$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -7110,7 +7119,10 @@ class TestMech:
         """0.1 of a 6-decimal token is 10**5, not the native 10**17."""
         usdc = PaymentType.USDC_TOKEN
         patched_mech.info = (usdc, 42, 10**5 + 1)
-        with pytest.raises(MechError, match="exceeds max_payment=100000"):
+        with pytest.raises(
+            MechError,
+            match="^refused before payment: mech price 100001 exceeds max_payment 100000$",
+        ):
             mech_service.request(
                 "q",
                 "t",

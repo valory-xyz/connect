@@ -55,6 +55,7 @@ from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
+from connect import texts
 from connect.activity import ActivityLog, MECH_REQUEST_KIND
 from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
@@ -98,7 +99,6 @@ from connect.mech_types import (
     lost_answer,
     merge_outcomes,
     not_bought,
-    over_max_payment,
     published_tools,
     record_blocked,
     record_failed_runs,
@@ -555,10 +555,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         if priced.rate > max_payment:
             detail = f"{priced.rate} > {max_payment}"
             self._blocked(chain, tool, "over-max-payment", detail)
-            signed = read is not None
-            raise MechNotSent(
-                over_max_payment(priority_mech, priced.rate, max_payment, signed)
-            )
+            raise MechNotSent(texts.MECH_OVER_CAP(priced.rate, max_payment))
         if read is not None:
             # before any allowance is armed, so a failure here spends nothing
             terms = service.tool_manager.mech_report_or_terms(
@@ -631,9 +628,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             raise
         except MechPriceExceeded as e:  # mech-client's cap: nothing was paid
             self._blocked(plan.chain, plan.tool, "over-max-payment", str(e))
-            raise MechNotSent(
-                over_max_payment(plan.priced.mech, e.price, e.max_price)
-            ) from e
+            raise MechNotSent(texts.MECH_OVER_CAP(e.price, e.max_price)) from e
         except NonceRefused as e:
             note = self.queue.note(plan.chain)
             deposited = getattr(e.__cause__, "deposited", 0)
@@ -920,11 +915,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             pending = self._pending.get(key)
         if pending is None:
-            raise MechUnknownRequest(
-                f"nothing is awaiting delivery for request {key}; mech_result "
-                "polls the ids mech_request reported as pending, and a restart "
-                "of this service clears them"
-            )
+            raise MechUnknownRequest(texts.MECH_NO_PENDING)
         service = self._service(pending.chain)
         try:
             delivered = asyncio.run(self._watch(service, pending, key, timeout))

@@ -172,6 +172,11 @@ other non-aea agent. It:
      argument a tool does not take (an `intent` on `preflight_transaction`)
      is otherwise ignored, like any other. A JSON integer of any size is taken
      as sent, in every position, as the reference takes it.
+     `mech_request` refuses a mech priced above `max_payment` with the
+     reference's `texts.MECH_OVER_CAP` (`refused before payment: mech price
+     {price} exceeds max_payment {cap}`), and `mech_result` answers an id
+     nothing is awaiting (never sent, delivered, or lost to a restart) with
+     `texts.MECH_NO_PENDING` (`no pending request with that id`).
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
 `POST /session`. A launch failure (harness not installed, deep link unhandled)

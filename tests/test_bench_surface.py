@@ -530,7 +530,7 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
         SignerError(texts.GUARD_NO_SELF_CALL),
         GuardError(texts.GUARD_NO_DELEGATECALL),
         GrantRefused("token-scope", "this token does not allow it"),
-        MechError("refused before payment"),
+        MechError(texts.MECH_OVER_CAP(10, 5)),
         InFlightError("request r1 is still in flight"),
         ToolError("a tool's own refusal"),
     ],
