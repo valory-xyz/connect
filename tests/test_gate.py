@@ -26,6 +26,7 @@ import typing as t
 from pathlib import Path
 
 import pytest
+from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from web3 import Web3
@@ -60,6 +61,7 @@ from tests.conftest import (
     FakeW3,
     approval_log,
     audit_entries,
+    on_fake_chain,
     pay,
     position_out_log,
     transfer_log,
@@ -83,8 +85,23 @@ def _rules(problems: list[str]) -> list[str]:
     return rules
 
 
+# the strict no-intent policy, off in both positions and kept as a setting
+STRICT = Switches(no_intent_policy="strict")
+
+
 def _approval_log(amount: int, owner: str = SAFE) -> dict:
     return approval_log(TOKEN, owner, SPENDER, amount)
+
+
+@pytest.fixture
+def test_signer(
+    account: LocalAccount, app_config: AppConfig, activity: ActivityLog, fake_w3: FakeW3
+) -> Signer:
+    """The signer at the `strict` no-intent policy, which these tests hold calls to."""
+    signer = Signer(
+        account=account, config=app_config, activity=activity, switches=STRICT
+    )
+    return on_fake_chain(signer, fake_w3)
 
 
 @pytest.fixture
@@ -93,7 +110,7 @@ def tools(
 ) -> dict[str, t.Callable]:
     """Return the registered MCP tool functions keyed by name."""
     test_signer.set_guard(guard)
-    mcp = make_mcp()
+    mcp = make_mcp(STRICT)
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}
 
@@ -133,15 +150,20 @@ class TestSignerGate:
         assert f"rule 'undeclared-recipient' ({SPENDER})" in str(refused.value)
         assert not fake_w3.eth.sent
 
-    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize(
+        ("switches", "strict"),
+        [(STRICT, True), (PRODUCTION, False), (TEST_INTERFACE, False)],
+        ids=["strict", "production", "test-interface"],
+    )
     def test_a_no_intent_token_spend_is_refused_only_under_strict(
         self,
         signer_with: t.Callable[[Switches], Signer],
         fake_w3: FakeW3,
+        switches: Switches,
         strict: bool,
     ) -> None:
-        """Strict names the implied limit; simulate-only sends the same call."""
-        signer = signer_with(PRODUCTION if strict else TEST_INTERFACE)
+        """Strict names the implied limit; simulate-only, both positions, sends it."""
+        signer = signer_with(switches)
         fake_w3.eth.contracts.add(SPENDER)  # paid to a contract: no recipient rule
         fake_w3.provider.logs = [transfer_log(SAFE, SPENDER, 4, address=TOKEN)]
         if strict:

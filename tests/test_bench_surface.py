@@ -143,15 +143,33 @@ def test_a_gate_refusal_ends_not_sent_through_the_transport(
     assert not fake_w3.eth.sent
 
 
-def test_a_no_intent_send_is_held_to_strict_through_the_transport(
+def test_a_no_intent_send_is_simulate_only_in_pearl_through_the_transport(
     client: TestClient, fake_w3: FakeW3
 ) -> None:
-    """Pearl's strict policy: a no-intent call that grants an approval is refused."""
+    """Pearl simulates a no-intent call and refuses only a revert, as the bench does."""
+    fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
+    arguments = {"chain": "testchain", "target": ERC20, "data": "0x12345678"}
+    answer = _rpc(
+        client, "tools/call", {"name": "safe_transaction", "arguments": arguments}
+    )
+    assert answer["result"]["isError"] is False
+    assert len(fake_w3.eth.sent) == 1
+
+
+def test_a_declared_intent_is_checked_in_pearl_through_the_transport(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """An intent the call breaks is refused with the reference's text."""
     fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
     text = _tool_error(
         client,
         "safe_transaction",
-        {"chain": "testchain", "target": ERC20, "data": "0x12345678"},
+        {
+            "chain": "testchain",
+            "target": ERC20,
+            "data": "0x12345678",
+            "intent": {"approvals": []},
+        },
     )
     assert text == (
         f"intent gate: rule 'undeclared-approval' ({ERC20} to {SPENDER}, 10)"
@@ -476,7 +494,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         eoa_preflight=False,
         exact_json_ints=False,
     )
-    assert PRODUCTION.no_intent_policy == "strict"
+    assert PRODUCTION.no_intent_policy == "simulate-only"
     assert PRODUCTION.strict_parameters
     assert PRODUCTION.extra_tool_parameters
     assert PRODUCTION.rich_intent_schema

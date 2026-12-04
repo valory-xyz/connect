@@ -31,7 +31,8 @@ NoIntentPolicy = t.Literal["strict", "simulate-only"]
 class Switches:
     """One position per switch; the defaults are the production positions."""
 
-    no_intent_policy: NoIntentPolicy = "strict"
+    # `strict` is kept as a candidate for both sides after run 1; off in both
+    no_intent_policy: NoIntentPolicy = "simulate-only"
     # refuse by name a tool argument or intent key that is not read; off, ignore it
     strict_parameters: bool = True
     # the tool arguments only Connect has (`tool_schema.EXTRA_PARAMETERS`)
@@ -61,7 +62,6 @@ class Switches:
 PRODUCTION = Switches()
 
 TEST_INTERFACE = Switches(
-    no_intent_policy="simulate-only",
     strict_parameters=False,
     extra_tool_parameters=False,
     rich_intent_schema=False,

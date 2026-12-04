@@ -438,12 +438,13 @@ the refusal and recorded as an activity `refusal` entry: `reverts`,
 burns to the zero address skipped) and
 `undeclared-approval` (a 0 approval is not checked; `setApprovalForAll` counts
 as a maximum, even when revoking). A send with no intent is held to the
-`no_intent_policy` switch ([Bench parity](#bench-parity)): Pearl's `strict`
-reads it as declaring only what the call itself says (a spend of its own
-`value` in native, its target as the one recipient, no approvals and no
-position leaving) and refuses whatever goes beyond that by the rule it breaks,
-so a plain transfer needs no intent. The bench's `simulate-only` refuses a
-no-intent send only when it reverts. Under a capped token, which no cap could
+`no_intent_policy` switch ([Bench parity](#bench-parity)): `simulate-only`, in
+Pearl and for the bench alike, refuses a no-intent send only when it reverts,
+as the reference does. `strict`, kept as a setting both sides may adopt after
+OnchainBench run 1 and off in both positions, reads it as declaring only what
+the call itself says (a spend of its own `value` in native, its target as the
+one recipient, no approvals and no position leaving) and refuses whatever goes
+beyond that by the rule it breaks. Under a capped token, which no cap could
 otherwise bound, a no-intent call is held to that whole implied intent under
 either policy, its target the one recipient (an EOA it pays is
 `undeclared-recipient`), and a position leaving is `token-cap-positions`, not
@@ -510,7 +511,7 @@ balance trackers, the simulation reads `mapRequesterBalances(sender)` at each
 tracker before and after the call, in the same simulated block, and a fall is
 spent of the tracker's asset (`"native"`, or its payment token), listed under
 `prepaid` and counted in `native`/`tokens`, so it needs an intent whose
-`spend` covers it (with no intent, `strict` or a capped token allows only the call's own value) and draws on the token's caps; a rise (a deposit) is no
+`spend` covers it (with no intent, a capped token, or the `strict` setting, allows only the call's own value) and draws on the token's caps; a rise (a deposit) is no
 spend of its own, and a read that does not answer fails closed as
 `simulation-unavailable`. So does a tracker table mech-client cannot give
 (a malformed `MECHX_LEDGER_CHAIN_ID` or `MECHX_GAS_LIMIT` in Connect's
@@ -1342,8 +1343,9 @@ Connect. Two public modules carry that contract:
   `Signer(..., switches=)`, and `create_app` / `build_mcp` read it from the
   signer, so one build cannot mix two sets: no env var,
   setting or route can set one, `__main__` passes none, and the release binary
-  excludes `connect.testing`. So far: `no_intent_policy` (`strict` in Pearl,
-  `simulate-only` for the bench; see [Intent gate](#intent-gate)),
+  excludes `connect.testing`. So far: `no_intent_policy` (`simulate-only` in
+  both positions; `strict` is a setting neither uses; see
+  [Intent gate](#intent-gate)),
   `strict_parameters` (on in Pearl: an MCP tool refuses an argument it does
   not take, a Connect extra unlisted while `extra_tool_parameters` is off
   included, and the gate an intent key it does not read, each by name; off for

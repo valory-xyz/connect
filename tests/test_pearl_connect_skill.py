@@ -428,11 +428,11 @@ def test_send_outcome_knows_every_refusal_the_signer_raises_before_signing(
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
         send(chain="mystery")
         send(chain="nosafe")
-        # grants an approval with no intent: the intent gate refuses
+        # grants an approval its intent does not declare: the intent gate refuses
         fake_w3.provider.logs = [
             approval_log("0x" + "70" * 20, safe, "0x" + "5e" * 20, 1)
         ]
-        send(to="0x" + "70" * 20, data="0x12345678")
+        send(to="0x" + "70" * 20, data="0x12345678", intent={"approvals": []})
         fake_w3.provider.logs = []
         capped = client.post(
             "/tokens",

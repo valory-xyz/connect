@@ -90,9 +90,10 @@ more than that. What a refusal won't tell you:
 - A Permit2 grant (`approve` on Permit2, or a permit the router carries) is
   always declared as an approval of the token to its spender, even within an
   existing allowance.
-- A call with no intent may spend only its own `value`, pay only its target,
-  grant no approval and move no position out; a call that moves nothing (a
-  claim, a vote) needs none.
+- A call with no intent is simulated and refused only if it reverts: nothing
+  checks what it spends, pays or approves, so attach an intent to any call
+  that moves value. Under a capped token it may spend only its own `value`,
+  pay only its target, grant no approval and move no position out.
 - `simulation-unavailable` means Connect cannot simulate on that chain: no
   call can be sent there until it can.
 
@@ -288,8 +289,8 @@ tx_hash = signer.send_transaction(                              # sent by the sa
 ```
 
 Only `signer.send_transaction` carries an intent; `.transact()` and
-`w3.eth.send_transaction` send the bare call, which is held to what a call
-with no intent may do (see "Intents" above).
+`w3.eth.send_transaction` send the bare call, which is checked only as a call
+with no intent is (see "Intents" above).
 
 Two things `connect()` handles that hand-rolled web3 code gets wrong: PoA
 chains (Polygon above all) pad `extraData` past 32 bytes and break every block
