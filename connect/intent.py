@@ -149,11 +149,7 @@ def calldata_problem(data: str) -> Problem | None:
 
 
 class AssetDiff(t.TypedDict):
-    """What a simulated transaction does to the sender's assets: the reference's keys.
-
-    `native` and `tokens` include each fall of the sender's prepaid balance at a
-    mech balance tracker, in that tracker's asset.
-    """
+    """What a simulated transaction does to the sender's assets: the reference's keys."""
 
     ok: bool
     revert: str | None

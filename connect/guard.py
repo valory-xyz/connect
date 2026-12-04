@@ -36,8 +36,7 @@ the server's mech flow composes (`check_transaction(server_built=True)`). The
 marketplaces are Connect's own table (`chains.MECH_MARKETPLACES`), so the
 rule holds whether or not mech-client's configuration can be read. It, the
 payment-token approve rule and the restricted-mode raw-digest refusal below
-are the signer's `guardrail_extra_rules` switch (`extra_rules=`): on in
-`PRODUCTION`, off in `TEST_INTERFACE`, which answers as the reference does.
+are the signer's `guardrail_extra_rules` (connect/switches.py, `extra_rules=`).
 
 That guarantee is scoped to the safe itself. State granted on *other*
 contracts while unrestricted — an ERC-20 allowance above all — persists until
@@ -46,10 +45,11 @@ with no further signing. The floor cannot see allowances; revoking them is
 part of flipping the switch back, not a consequence of it.
 
 Everything else is the mode. In restricted mode the agent EOA may only have the
-safe CALL a whitelisted address via execTransaction, and raw digest signing is
-disabled: a digest is an opaque hash this gate cannot inspect, and the EOA
-owns the safe at threshold 1, so an attacker-chosen digest could be the hash
-of a safe transaction — one signature over it and the whitelist is bypassed.
+safe CALL a whitelisted address via execTransaction, and, while the signer's
+`guardrail_extra_rules` is on, raw digest signing is disabled: a digest is an
+opaque hash this gate cannot inspect, and the EOA owns the safe at threshold 1,
+so an attacker-chosen digest could be the hash of a safe transaction — one
+signature over it and the whitelist is bypassed.
 The exceptions are allowances the server registers for itself, and the agent
 session can register neither. For signing, the mech flow wraps the request
 id mech-client derived locally and checked against getRequestId (handed to
@@ -169,13 +169,9 @@ def checked_exec(chain: str, to: str, data: str) -> SafeExec:
 
 
 def floor(
-    chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool = True
+    chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool
 ) -> SafeExec | None:
-    """Enforce every rule no mode lifts; return the call decoded.
-
-    `extra_rules` is the signer's `guardrail_extra_rules`: without it, the
-    marketplace rule is lifted, as the reference has none.
-    """
+    """Enforce the floor; `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py)."""
     chain = chain.lower()
     exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
     if extra_rules and not server_built:
@@ -333,14 +329,14 @@ class Guard:
                 )
                 del self._checkpoint_allowances[(chain, contract)]
 
-    def check_sign_digest(self, digest: bytes, *, extra_rules: bool = True) -> None:
+    def check_sign_digest(self, digest: bytes, *, extra_rules: bool) -> None:
         """Raise unless this digest may be signed; consumes its allowance.
 
         Unrestricted mode signs anything, and so does restricted mode without
-        `extra_rules` (the reference leaves this to its caller, B23). With
-        them, restricted mode signs only a digest previously registered via
-        allow_digest_once, exactly once — the pop makes a replayed request for
-        the same signature a refusal, not a second signature.
+        `extra_rules` (connect/switches.py). With them, restricted mode signs
+        only a digest previously registered via allow_digest_once, exactly
+        once — the pop makes a replayed request for the same signature a
+        refusal, not a second signature.
         """
         if not extra_rules or self._store.load().protected.mode != MODE_RESTRICTED:
             return
@@ -359,7 +355,7 @@ class Guard:
         *,
         consume: bool = True,
         server_built: bool = False,
-        extra_rules: bool = True,
+        extra_rules: bool,
     ) -> None:
         """Raise unless the EOA transaction is allowed.
 
@@ -369,8 +365,7 @@ class Guard:
         asking whether a call would pass cannot break the call that follows.
         `server_built` marks a transaction the server composed itself (the
         signer's SERVER_BUILT), the only kind that may call the marketplace.
-        `extra_rules` is the signer's `guardrail_extra_rules`: the marketplace
-        floor and the payment-token approve rule, both lifted without it.
+        `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py).
         """
         chain = chain.lower()
         safe = self._config.chain(chain).safe_address

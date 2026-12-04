@@ -1126,7 +1126,7 @@ def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
     assert [p["id"] for p in diff["positions"]] == ["0x2", "0x10", "0x1f"]
 
 
-# the reference's `simulate` keys (onchainbench interim/intent_gate.py, 21026ac)
+# the reference's `simulate` keys
 REFERENCE_DIFF_KEYS = {
     "ok",
     "revert",
@@ -1141,7 +1141,7 @@ REFERENCE_DIFF_KEYS = {
 
 
 def test_the_diff_has_the_reference_s_keys_exactly() -> None:
-    """B10: the diff's key set equals the reference's, a prepaid fall included."""
+    """The diff's key set equals the reference's, a prepaid fall included."""
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert set(diff) == REFERENCE_DIFF_KEYS
     held = intent.simulation_answer(diff, {"spend": {"native": 60}}, [])

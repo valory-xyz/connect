@@ -643,11 +643,12 @@ Two rules hold in **every** mode, and no setting lifts them: the safe may not
 `addOwnerWithThreshold`, `setGuard` — the ways a Safe changes what it *is*).
 Both would outlive a switch back to restricted mode, so the guardrail refuses
 them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
-The signer holds both, and the marketplace rule below, even with no guardrail
-attached (`guard.floor`), on a send and a dry run alike, so no build of Connect
-lifts them either.
-A third holds in every mode too, in Pearl (`guardrail_extra_rules`, see
-[Bench parity](#bench-parity)): the mech marketplace takes only the calls the
+The signer holds both, and `undecodable-exec-transaction` below, even with no
+guardrail attached (`guard.floor`), on a send and a dry run alike, under every
+`Switches` position.
+A third holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
+see [Bench parity](#bench-parity)), guardrail attached or not: the mech
+marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
@@ -661,13 +662,13 @@ Every guardrail refusal begins `guardrail: rule '<id>': `, the prefix
 OnchainBench's broker reads as "not sent". The floor and whitelist texts are
 the reference's, verbatim (`connect.texts`): `no-delegatecall`,
 `no-self-call` and `whitelist` (naming the safe's call target and the chain).
-Connect's own rules use the same form, and are the same under every
-`Switches` position, their texts in `connect.texts` beside the reference's
-(`GuardRule` names every rule id): `marketplace`,
-`undecodable-exec-transaction` (an
-`execTransaction` it cannot decode) and, in restricted mode, `no-safe`,
-`safe-only`, `exec-transaction-only`, `outer-value`, `refund`,
-`payment-token-approve` and `raw-digest`.
+Connect's own rules use the same form, their texts in `connect.texts` beside
+the reference's (`GuardRule` names every rule id). Under every `Switches`
+position: `undecodable-exec-transaction` (an `execTransaction` it cannot
+decode) and, in restricted mode, `no-safe`, `safe-only`,
+`exec-transaction-only`, `outer-value` and `refund`. Only while
+`guardrail_extra_rules` is on (`PRODUCTION`): `marketplace` and, in restricted
+mode, `payment-token-approve` and `raw-digest`.
 
 On that floor, the signer enforces one of two persistent modes. The modes are
 an operator concept only: agent-facing surfaces (the MCP tools, `GET /wallet`,

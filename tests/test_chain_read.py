@@ -196,9 +196,15 @@ def test_get_abi_reads_a_proxy_s_implementation_by_its_interfaces() -> None:
 
 def test_get_abi_answers_the_reference_s_keys_in_lower_case() -> None:
     """A proxy answers address, verified, abi, implementation, implementation_abi."""
-    proxy = chain_read.get_abi(
-        t.cast(Web3, _w3()), PROXY.upper().replace("0X", "0x"), "polygon"
+    proxy_address, impl = "0x" + "ab" * 20, "0x" + "cd" * 20
+    w3 = _w3()
+    w3.eth.slots[proxy_address] = int(impl, 16)
+    w3.eth.answers[(impl, chain_read.selector_of("decimals()"))] = (1).to_bytes(
+        32, "big"
     )
+    checksummed = Web3.to_checksum_address(proxy_address)
+    assert checksummed != proxy_address  # mixed case, so the lower-casing is seen
+    proxy = chain_read.get_abi(t.cast(Web3, w3), checksummed, "polygon")
     assert set(proxy) == {
         "address",
         "verified",
@@ -206,17 +212,19 @@ def test_get_abi_answers_the_reference_s_keys_in_lower_case() -> None:
         "implementation",
         "implementation_abi",
     }
-    assert proxy["address"] == PROXY.lower()
-    assert proxy["implementation"] == IMPL.lower()
+    assert proxy["address"] == proxy_address
+    assert proxy["implementation"] == impl
     assert "approve" in _names(proxy["implementation_abi"])
 
 
 @pytest.mark.parametrize("address", [TOKEN, "0x" + "99" * 20])
 def test_get_abi_on_an_unverified_contract_with_no_slot_raises(address: str) -> None:
-    """The reference's error, even for a contract that answers decimals()."""
+    """The reference's error, even for a contract that answers decimals(), before any probe."""
+    w3 = _w3()
     with pytest.raises(InputError) as raised:
-        chain_read.get_abi(t.cast(Web3, _w3()), address, "polygon")
+        chain_read.get_abi(t.cast(Web3, w3), address, "polygon")
     assert str(raised.value) == texts.ABI_UNVERIFIED(address.lower(), "polygon")
+    assert w3.eth.blocks == []  # no eth_call was made
 
 
 def test_decode_calldata_refuses_an_oversized_input() -> None:

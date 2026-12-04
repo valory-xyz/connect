@@ -772,6 +772,7 @@ class TestGuardAllowance:
             staking.CHECKPOINT_DATA,
             server_built=True,
             **kwargs,
+            extra_rules=True,
         )
 
     @pytest.mark.parametrize(
@@ -791,7 +792,12 @@ class TestGuardAllowance:
         """Value, other calldata, another contract or an agent's copy: refused, kept."""
         with pytest.raises(Exception, match="only allow transactions targeting"):
             armed.check_transaction(
-                "testchain", to, value, data, server_built=server_built
+                "testchain",
+                to,
+                value,
+                data,
+                server_built=server_built,
+                extra_rules=True,
             )
         # the allowance is still there for the exact call
         self._check(armed)

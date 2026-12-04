@@ -720,7 +720,7 @@ class Signer:
         consume: bool = True,
         server_built: bool = False,
     ) -> None:
-        """Ask the guardrail, or, with none attached, the floor no build lifts."""
+        """Ask the guardrail, or, with none attached, the floor no mode lifts."""
         if self._guard is not None:
             self._guard.check_transaction(
                 chain,

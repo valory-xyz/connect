@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 from eth_abi import encode as abi_encode
+from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
@@ -41,7 +42,6 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.input_errors import InputError
 from connect.safe import APPROVE_SELECTOR
-from connect.settings import MODE_RESTRICTED, Protected, Settings, SettingsStore
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
     ReplayRefused,
@@ -621,15 +621,26 @@ class TestSignerGate:
         (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "blocked"]
         assert entry["reason"] == GUARD_NO_DELEGATECALL
 
-    @pytest.mark.parametrize("case", ["delegatecall", "self-call", "marketplace"])
-    def test_with_no_guardrail_attached_the_dry_run_holds_the_floor(
+    @pytest.mark.parametrize(
+        ("case", "switches"),
+        [
+            (case, switches)
+            for case in ("delegatecall", "self-call", "undecodable", "marketplace")
+            for switches in (STRICT, TEST_INTERFACE)
+            # the marketplace rule is one of the extra rules, off in the test interface
+            if not (case == "marketplace" and switches == TEST_INTERFACE)
+        ],
+    )
+    def test_with_no_guardrail_attached_the_dry_run_holds_the_floor(  # pylint: disable=too-many-arguments
         self,
-        test_signer: Signer,
+        signer_with: t.Callable[[Switches], Signer],
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
         case: str,
+        switches: Switches,
     ) -> None:
-        """Preflight answers a floor refusal as the send gives it, guard or none."""
+        """Preflight answers a floor refusal as the send gives it, in every position."""
+        test_signer = signer_with(switches)
         from connect import (
             guard as guard_module,  # pylint: disable=import-outside-toplevel
         )
@@ -653,6 +664,7 @@ class TestSignerGate:
                 safe_module.exec_transaction(SAFE, 0, "0x", owner),
                 GUARD_NO_SELF_CALL,
             ),
+            "undecodable": (SAFE, "0x6a761202" + "00" * 4, GUARD_UNDECODABLE),
             "marketplace": (market, "0x", guard_marketplace(market, "testchain")),
         }[case]
         reason, _ = test_signer.check(
@@ -1502,21 +1514,17 @@ def test_http_routes_take_an_intent(
     assert sent.status_code == 200
 
 
-def _restricted(signer: Signer, store: SettingsStore, config: AppConfig) -> Guard:
-    """Attach a restricted guard, with an empty whitelist, to `signer`."""
-    store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
-    guard = Guard(store, config, agent_signer=signer.address)
-    signer.set_guard(guard)
-    return guard
-
-
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
-def test_the_marketplace_floor_holds_only_with_the_extra_rules(
+@pytest.mark.parametrize("guarded", [False, True])
+def test_the_marketplace_floor_holds_only_with_the_extra_rules(  # pylint: disable=too-many-arguments
     signer_with: t.Callable[[Switches], Signer],
+    guard: Guard,
+    fake_w3: FakeW3,
     monkeypatch: pytest.MonkeyPatch,
     switches: Switches,
+    guarded: bool,
 ) -> None:
-    """Pearl refuses an agent's marketplace call; the test interface lets it through."""
+    """Pearl refuses an agent's marketplace call, guard or none; the test interface sends it."""
     from connect import guard as guard_module  # pylint: disable=import-outside-toplevel
 
     market = "0x" + "5b" * 20
@@ -1524,33 +1532,46 @@ def test_the_marketplace_floor_holds_only_with_the_extra_rules(
         guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
     )
     signer = signer_with(switches)
+    if guarded:
+        signer.set_guard(guard)
     reason, _ = signer.check("testchain", market, via_safe=False, run_intent_gate=False)
     expected = guard_marketplace(market, "testchain")
-    assert reason == (expected if switches.guardrail_extra_rules else None)
+    if switches.guardrail_extra_rules:
+        assert reason == expected
+        with pytest.raises(SignerError, match=re.escape(expected)):
+            signer.send("testchain", market, data="0x")
+        assert not fake_w3.eth.sent
+    else:
+        assert reason is None
+        signer.send("testchain", market, data="0x")
+        assert len(fake_w3.eth.sent) == 1
 
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
 def test_restricted_mode_signs_a_raw_digest_only_without_the_extra_rules(
     signer_with: t.Callable[[Switches], Signer],
-    settings_store: SettingsStore,
-    app_config: AppConfig,
+    restricted_guard: Guard,
     switches: Switches,
 ) -> None:
-    """B23 holds in the test interface; Pearl keeps the raw-digest refusal."""
+    """The test interface signs any digest in restricted mode; Pearl refuses it."""
     signer = signer_with(switches)
-    _restricted(signer, settings_store, app_config)
+    signer.set_guard(restricted_guard)
+    digest = b"\x11" * 32
     if switches.guardrail_extra_rules:
         with pytest.raises(SignerError, match=re.escape(GUARD_RAW_DIGEST)):
-            signer.sign_digest(b"\x11" * 32)
+            signer.sign_digest(digest)
     else:
-        assert signer.sign_digest(b"\x11" * 32).startswith("0x")
+        signature = signer.sign_digest(digest)
+        recovered = Account._recover_hash(  # pylint: disable=protected-access
+            digest, signature=bytes.fromhex(signature.removeprefix("0x"))
+        )
+        assert recovered == signer.address
 
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
-def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(  # pylint: disable=too-many-arguments
+def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(
     signer_with: t.Callable[[Switches], Signer],
-    settings_store: SettingsStore,
-    app_config: AppConfig,
+    restricted_guard: Guard,
     monkeypatch: pytest.MonkeyPatch,
     switches: Switches,
 ) -> None:
@@ -1562,7 +1583,7 @@ def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(  # pyli
         guard_module, "token_approve_targets", lambda chain: {TOKEN: tracker}
     )
     signer = signer_with(switches)
-    _restricted(signer, settings_store, app_config)
+    signer.set_guard(restricted_guard)
     approve = (
         "0x" + APPROVE_SELECTOR + abi_encode(["address", "uint256"], [tracker, 5]).hex()
     )

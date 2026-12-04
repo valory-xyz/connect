@@ -20,12 +20,9 @@
 """Read-only chain tools: call a contract, find its ABI, decode calldata.
 
 Nothing here signs or spends. `get_abi` resolves only what Connect ships: a
-few well-known contracts by address, and the standard interfaces a contract
-answers to (ERC-20 by its `decimals()`, ERC-721/1155 by `supportsInterface`).
-It follows the EIP-1967 implementation slot, as the reference gate does, and
-makes no block-explorer call. A contract Connect knows nothing for by address,
-with no implementation slot, is an error, as in the reference; a proxy's
-implementation may be read by the interfaces it answers to.
+few well-known contracts by address, and, for a proxy's implementation, the
+standard interfaces it answers to.
+It follows the EIP-1967 implementation slot and makes no block-explorer call.
 """
 
 import typing as t
@@ -319,23 +316,20 @@ def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]
 
 
 def get_abi(w3: Web3, address: str, chain: str) -> dict:
-    """Return what Connect can say about a contract's ABI, as the reference answers.
-
-    :raises InputError: `texts.ABI_UNVERIFIED`, for a contract Connect ships no
-        ABI for that has no EIP-1967 implementation slot either.
-    """
+    """Return the ABI Connect ships for a contract, and for its EIP-1967 implementation."""
     checksummed = to_checksum_address(checked_address("address", address))
     address = str(checksummed).lower()
     chain_id = int(w3.eth.chain_id)
-    verified, signatures = _interfaces(w3, checksummed, chain_id)
+    known = known_contract(address, chain_id)
     slot = int.from_bytes(
         bytes(w3.eth.get_storage_at(checksummed, IMPLEMENTATION_SLOT)), "big"
     )
-    if not verified and not slot:
+    if known is None and not slot:
         raise InputError(ABI_UNVERIFIED(address, chain))
+    signatures = list(known.signatures) if known is not None else []
     report: dict = {
         "address": address,
-        "verified": verified,
+        "verified": known is not None,
         "abi": [_abi_entry(s) for s in dict.fromkeys(signatures)],
     }
     if slot:

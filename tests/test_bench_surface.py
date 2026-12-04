@@ -876,13 +876,13 @@ async def test_get_abi_takes_an_address_alone_on_the_instance_chain(
     read: list[t.Any] = []
 
     def get_abi(w3: t.Any, address: str, chain: str) -> dict:
-        read.append((w3, address))
+        read.append((w3, address, chain))
         return {"address": address}
 
     monkeypatch.setattr(chain_read, "get_abi", get_abi)
     (answer,) = await mcp.call_tool("get_abi", {"address": RECIPIENT})
     assert json.loads(answer.text) == {"address": RECIPIENT}  # type: ignore[union-attr]
-    assert read == [(test_signer.w3("testchain"), RECIPIENT)]
+    assert read == [(test_signer.w3("testchain"), RECIPIENT, "testchain")]
 
 
 async def test_get_abi_with_no_chain_and_no_instance_chain_is_refused(
@@ -1155,13 +1155,13 @@ async def test_get_abi_reads_the_chain_it_is_given_over_the_instance_s(
     read: list[t.Any] = []
 
     def get_abi(w3: t.Any, address: str, chain: str) -> dict:
-        read.append((w3, address))
+        read.append((w3, address, chain))
         return {}
 
     monkeypatch.setattr(chain_read, "get_abi", get_abi)
     monkeypatch.setattr(AppConfig, "instance_chain", property(lambda _s: "nochain"))
     await mcp.call_tool("get_abi", {"address": RECIPIENT, "chain": "testchain"})
-    assert read == [(test_signer.w3("testchain"), RECIPIENT)]
+    assert read == [(test_signer.w3("testchain"), RECIPIENT, "testchain")]
 
 
 WEI = {"type": "string", "description": texts.WEI_DESCRIPTION}

@@ -117,7 +117,8 @@ NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
 
 
-# every guardrail rule id; Connect's own hold under every `Switches` position
+# every guardrail rule id; Connect's own hold under every `Switches` position,
+# except marketplace, payment-token-approve and raw-digest (`guardrail_extra_rules`)
 GuardRule = t.Literal[
     "no-delegatecall",
     "no-self-call",
