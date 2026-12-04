@@ -1474,7 +1474,9 @@ trial builds and stops a server of its own. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
 `set_extra_tools`, `set_mechs` and `set_prepaid` change a trial mid-flight,
 each taking effect from the next call or the next listing rather than from
-whatever is in flight.
+whatever is in flight. The guardrail is the one exception, by design: it
+re-reads its settings on every check, so settings changed during a call still
+reach a check that call makes after them.
 
 Every record Connect writes reaches the sink as a dict, before the call it
 belongs to answers. The kinds, the fields each carries and the record set per
