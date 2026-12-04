@@ -39,7 +39,7 @@ from eth_utils import keccak
 from fastapi.testclient import TestClient
 
 from connect import config as config_module
-from connect import keystore, testing
+from connect import keystore, testing, texts
 from connect.chain_read import SELECTORS, SYMBOL_SELECTOR
 from connect.intent import NATIVE_LOG_ADDRESS
 from connect.settings import MODE_RESTRICTED
@@ -1403,3 +1403,20 @@ def test_a_build_with_unusable_settings_leaves_nothing_behind(
             ),
         )
     assert {thread.name for thread in threading.enumerate()} == running
+
+
+# what the test interface publishes: the reference's descriptions, with the
+# one Connect keeps (`transaction_status`, decision 11)
+PUBLISHED = {
+    **texts.TOOL_DESCRIPTIONS,
+    "transaction_status": texts.TRANSACTION_STATUS_DESCRIPTION,
+}
+
+
+def test_the_parity_floor_is_one_build_with_no_further_argument(
+    app: testing.ConnectApp,
+) -> None:
+    """T11: chains and an account are enough for the reference's own listing."""
+    published = {each["name"]: each["description"] for each in app.tool_specs()}
+    assert published == PUBLISHED
+    assert app.signer.switches == TEST_INTERFACE
