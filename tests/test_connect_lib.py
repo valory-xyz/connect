@@ -346,7 +346,7 @@ class _Answered(Exception):
             "send not confirmed after 3 attempts (timed out)"
         ),
         # read by its status, never its words
-        RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
+        RuntimeError("signer returned HTTP 400: intent gate: rule 'overspend' (x)"),
         # a status and detail on another error are not the signer's answer
         _Answered(400, "intent gate: rule 'overspend' (x)"),
     ],

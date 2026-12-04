@@ -89,11 +89,7 @@ class IdempotencyCache:
         return self._execute(key, stamp, action)
 
     def cached(self, key: str, stamp: str) -> str | None:
-        """Return the result of a completed run of this key, if any.
-
-        :raises SignerError: when the key was used for a different call.
-        :raises SendUnknown: for a key whose broadcast may not have landed.
-        """
+        """Return the result of a completed run of this key, if any (`_same_call` raises)."""
         with self._lock:
             cached = self._results.get(key)
         return None if cached is None else _same_call(key, cached, stamp)

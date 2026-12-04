@@ -1367,8 +1367,10 @@ class TestMcpTools:
     ) -> None:
         """A mined revert raises with the call replayed once at the parent block."""
         fake_w3.eth.receipt = {
-            **{"status": 1, "blockNumber": 7, "gasUsed": 21000, "logs": []},
             "status": 0,
+            "blockNumber": 7,
+            "gasUsed": 21000,
+            "logs": [],
         }
         replays: list[tuple[dict, t.Any]] = []
 
@@ -1407,8 +1409,10 @@ class TestMcpTools:
     ) -> None:
         """A replay that does not revert, or fails, never leaves the reason empty."""
         fake_w3.eth.receipt = {
-            **{"status": 1, "blockNumber": 7, "gasUsed": 21000, "logs": []},
             "status": 0,
+            "blockNumber": 7,
+            "gasUsed": 21000,
+            "logs": [],
         }
 
         def replay(call: dict, block_identifier: t.Any = None) -> bytes:

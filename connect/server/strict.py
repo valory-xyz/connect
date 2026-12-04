@@ -17,20 +17,12 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Refuse unknown parameters in an HTTP request body, by name.
-
-A field a route does not take would otherwise be dropped without a word: a
-skill that sent `to` to `/safe-transaction` would have its recipient ignored
-and the call made with the default. The body is refused instead, naming the
-fields the route takes. The MCP tools ignore an argument they do not read,
-as OnchainBench's reference does (README, "Bench parity").
-"""
+"""Refuse unknown parameters in an HTTP request body, by name."""
 
 import difflib
 import typing as t
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic.fields import FieldInfo
 from pydantic_core import PydanticCustomError
 
 from connect.activity import ActivityLog
@@ -52,10 +44,10 @@ def unknown_parameters_message(
     given: t.Iterable[str], expected: t.Collection[str]
 ) -> str | None:
     """Name the unknown parameters and those `expected`, or None."""
-    unknown = sorted(set(given) - set(expected))
+    named = set(expected)
+    unknown = sorted(set(given) - named)
     if not unknown:
         return None
-    named = set(expected)
 
     def show(name: str) -> str:
         name = cut(name)
@@ -81,9 +73,9 @@ def unknown_parameters_message(
 UNKNOWN_PARAMETER_RULE = "unknown-parameter"
 
 
-def argument_names(model: type[BaseModel]) -> dict[str, FieldInfo]:
-    """Map each argument `model` takes, by the name a caller sends, to its field."""
-    return {field.alias or name: field for name, field in model.model_fields.items()}
+def argument_names(model: type[BaseModel]) -> frozenset[str]:
+    """Return each argument `model` takes, by the name a caller sends."""
+    return frozenset(field.alias or name for name, field in model.model_fields.items())
 
 
 class StrictBody(BaseModel):

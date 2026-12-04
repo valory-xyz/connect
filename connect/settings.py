@@ -326,7 +326,8 @@ def _mech_system_addresses() -> dict[str, list[str]]:
     defaults at load time would silently re-add an address the operator
     deliberately removed. An upgrade that moves the marketplace reaches them
     only when settings are reset or re-saved; until then the address they
-    hold stays in `chains.MECH_MARKETPLACES`, so it admits no agent call.
+    hold stays in `chains.MECH_MARKETPLACES`, so it admits no agent call
+    while the signer's `guardrail_extra_rules` is on.
     """
     # pylint: disable=import-outside-toplevel
     try:

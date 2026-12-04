@@ -259,13 +259,6 @@ def _is_universal_router(spender: str, chain: t.Any) -> bool:
     return known is not None and known.name == UNIVERSAL_ROUTER_NAME
 
 
-class GateView(t.Protocol):
-    """What the grant store reads of the signer whose gate it fronts."""
-
-    def holds_request(self, request_id: str, via_safe: bool) -> bool:
-        """Whether the signer holds this request id, completed or still sending."""
-
-
 class GrantStore:  # pylint: disable=too-many-instance-attributes
     """The bearer tokens this process honours, and what each may do.
 
@@ -276,10 +269,10 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         self,
         workspace_token: str,
         *,
-        signer: GateView,
+        held: t.Callable[[str, bool], bool],
     ) -> None:
-        """Hold the workspace token; `signer` is the gate this store's caps front."""
-        self._held = signer.holds_request
+        """Hold the workspace token; `held`: whether the signer holds a request id."""
+        self._held = held
         # what each (token, action, request_id) has drawn, so a retry of a
         # request this token already paid for is not drawn again; forgotten
         # past the bound, which only draws again
@@ -564,6 +557,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 with self._lock:
                     paid = self._drawn.get(id_key, {})
         owed = {asset: max(0, n - paid.get(asset, 0)) for asset, n in drawn.items()}
+        spared = t.cast(str, request_id) if paid else None
         with self._lock:
             # this token and every ancestor it was minted from: minting more
             # children must not multiply a parent's session budget
@@ -585,14 +579,14 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                             f"{amount} (spend and approvals)",
                         )
             if not draw:
-                return _spared(id_key, paid)
+                return spared
             for holder, _ in capped:
                 spent = self._spent.setdefault(holder, {})
                 for asset, amount in owed.items():
                     spent[asset] = spent.get(asset, 0) + amount
             if id_key is not None and capped:
                 self._remember(id_key, paid, drawn)
-        return _spared(id_key, paid)
+        return spared
 
     def _remember(
         self, key: tuple[str, str, str], paid: dict[str, int], drawn: dict[str, int]
@@ -760,11 +754,6 @@ def require_local_origin(request: Request) -> None:
         raise HTTPException(
             status_code=403, detail="cross-origin requests are not allowed"
         )
-
-
-def _spared(id_key: tuple[str, str, str] | None, paid: dict[str, int]) -> str | None:
-    """Return the request id a retry's draw was spared on, or None."""
-    return id_key[2] if id_key is not None and paid else None
 
 
 def authorize_route(

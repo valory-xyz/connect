@@ -56,7 +56,7 @@ from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.safe import OPERATION_CALL, Operation
-from connect.server import tool_schema
+from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
@@ -126,8 +126,8 @@ Cap = t.Annotated[
 ]
 
 
-# Extra keys are kept for `intent.parse_intent`, the one judge of an intent's
-# shape, which ignores them as the reference does; these types only declare the amounts.
+# Extra keys are kept so the gate can log them (`intent.ignored_keys`); these
+# types only declare the amounts.
 @with_config(ConfigDict(extra="allow"))
 class ToolApproval(TypedDict, total=False):
     """One approval an intent allows the call to grant."""
@@ -223,6 +223,15 @@ class ConnectMCP(FastMCP):
         """Return the names of the registered tools."""
         return frozenset(tool.name for tool in self._tool_manager.list_tools())
 
+    async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
+        """Whether this server's transport would run `message`."""
+        return await mcp_dispatch.will_dispatch(
+            scope,
+            message,
+            security=self.settings.transport_security,
+            json_response=self.settings.json_response,
+        )
+
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
         """Refuse a registered tool's malformed arguments; return them aliased."""
         return self._checked(name, arguments)[0]
@@ -234,7 +243,7 @@ class ConnectMCP(FastMCP):
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             raise ToolError(UNKNOWN_TOOL(name))
-        taken = set(argument_names(tool.fn_metadata.arg_model))
+        taken = argument_names(tool.fn_metadata.arg_model)
         if name in TOOLS_TAKING_TO_FOR_TARGET:
             taken |= {"to"}
         ignored = sorted(cut(k) for k in arguments.keys() - taken)
@@ -265,8 +274,7 @@ class ConnectMCP(FastMCP):
                 INVALID_REQUEST(type(e).__name__, argument_problems(e))
             ) from e
         except Exception as e:  # e.g. a JSON intent nested past the stack
-            logger.error("tool %s failed: %s", name, logged_cause(e))
-            raise ToolError(tool_failed(name)) from e
+            raise _unworded(name, e) from e
         return arguments, ignored
 
     async def call_tool(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
@@ -284,8 +292,13 @@ class ConnectMCP(FastMCP):
             cause = e.__cause__ or e
             if isinstance(cause, (ToolError, *CALLER_ERRORS)):
                 raise ToolError(str(cause)) from cause
-            logger.error("tool %s failed: %s", name, logged_cause(cause))
-            raise ToolError(tool_failed(name)) from cause
+            raise _unworded(name, cause) from cause
+
+
+def _unworded(name: str, cause: BaseException) -> ToolError:
+    """Log an error Connect did not word; return the fixed answer (decision 5)."""
+    logger.error("tool %s failed: %s", name, logged_cause(cause))
+    return ToolError(tool_failed(name))
 
 
 def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-locals

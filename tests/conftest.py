@@ -777,6 +777,25 @@ def make_mcp(  # pylint: disable=too-many-arguments
 
 
 @pytest.fixture
+def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
+    """Return the MCP server as Pearl builds it."""
+    return make_mcp()
+
+
+def record_calls(mcp: FastMCP, tool: str) -> list[dict]:
+    """Replace a tool's body with one recording the arguments it is called with."""
+    reached: list[dict] = []
+
+    async def record(**kwargs: t.Any) -> dict:
+        reached.append(kwargs)
+        return {}
+
+    registered = mcp._tool_manager.get_tool(tool)  # pylint: disable=protected-access
+    registered.fn = record
+    return reached
+
+
+@pytest.fixture
 def make_app(
     guard: Guard,
     settings_store: SettingsStore,
@@ -967,21 +986,6 @@ def _no_handed_token() -> t.Iterator[None]:
         yield
 
 
-class FakeGate:
-    """A stand-in for the signer a grant store fronts: the request ids it holds."""
-
-    def __init__(
-        self,
-        held: t.Callable[[str, bool], bool] = lambda request_id, via_safe: False,
-    ) -> None:
-        """Hold the request-id check."""
-        self._held = held
-
-    def holds_request(self, request_id: str, via_safe: bool) -> bool:
-        """Whether the stand-in holds this request id."""
-        return self._held(request_id, via_safe)
-
-
 class FakeBoundary:
     """A stand-in MCP app boundary for the mount: named tools, an input check."""
 
@@ -1004,6 +1008,10 @@ class FakeBoundary:
             self._check(name, arguments)
         return arguments
 
+    async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
+        """Run every message, as a transport given a well-formed request does."""
+        return True
+
 
 @pytest.fixture(autouse=True)
 def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
@@ -1018,7 +1026,7 @@ def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
 
 def grant_store(token: str) -> GrantStore:
     """Return a GrantStore over a signer that holds no request id."""
-    return GrantStore(token, signer=FakeGate())
+    return GrantStore(token, held=lambda request_id, via_safe: False)
 
 
 # a minted token's expiry, far enough out never to pass during a test

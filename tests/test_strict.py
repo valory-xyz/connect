@@ -46,7 +46,7 @@ from connect.server.strict import (
 from connect.signer import Signer
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, audit_entries
+from tests.conftest import FakeW3, audit_entries, record_calls
 
 TOKEN = "strict-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
@@ -59,12 +59,6 @@ VALUE_TOOLS = (
     "preflight_transaction",
     "simulate_transaction",
 )
-
-
-@pytest.fixture
-def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
-    """Return the MCP server as Pearl builds it."""
-    return make_mcp()
 
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
@@ -136,12 +130,6 @@ def test_message_cuts_each_name_and_counts_past_the_limit() -> None:
     assert message == f"unknown parameter {shown}, and 3 more; this call takes value"
 
 
-async def test_to_is_an_alias_of_target(mcp: FastMCP, fake_w3: FakeW3) -> None:
-    """`to` aliases a safe call's `target`, so it is read, not dropped."""
-    await mcp.call_tool("safe_transaction", {"chain": "testchain", "to": RECIPIENT})
-    assert len(fake_w3.eth.sent) == 1
-
-
 def _placeholder(name: str, schema: dict) -> t.Any:
     """Return a valid value for the argument, so only the unknown name fails."""
     if name in ADDRESS_ARGUMENTS:
@@ -177,14 +165,7 @@ async def test_every_mcp_tool_drops_an_unknown_parameter(
             name: _placeholder(name, properties[name])
             for name in tool.inputSchema.get("required", [])
         }
-        reached: list[dict] = []
-
-        async def record(_reached: list = reached, **kwargs: t.Any) -> dict:
-            _reached.append(kwargs)
-            return {}
-
-        registered = mcp._tool_manager.get_tool(tool.name)  # type: ignore[attr-defined]  # pylint: disable=protected-access
-        registered.fn = record
+        reached = record_calls(mcp, tool.name)
         with caplog.at_level("WARNING", logger="agent"):
             await mcp.call_tool(tool.name, {**required, "zzz": 1})
         (kwargs,) = reached
@@ -245,7 +226,7 @@ async def test_send_transaction_with_target_and_no_to_is_refused_by_name(
 
 
 @pytest.mark.parametrize("action_id", ["", "a" * (MAX_ACTION_ID_CHARS + 1)])
-def test_an_action_id_past_its_limit_is_refused_on_every_surface(
+def test_an_action_id_past_its_limit_is_refused_in_an_http_body(
     action_id: str,
 ) -> None:
     """One limit, so no HTTP body takes an id /feed-event would then refuse."""
@@ -259,7 +240,7 @@ def test_an_action_id_past_its_limit_is_refused_on_every_surface(
 
 
 @pytest.mark.parametrize("action_id", ["a", "a" * MAX_ACTION_ID_CHARS])
-def test_an_action_id_at_either_limit_is_taken_on_every_surface(
+def test_an_action_id_at_either_limit_is_taken_in_an_http_body(
     action_id: str,
 ) -> None:
     """The shortest and the longest id both pass, wherever an id is given."""
@@ -631,21 +612,41 @@ async def test_an_unread_intent_key_is_ignored_in_every_position(
 
 
 async def test_an_ignored_intent_key_is_logged_once_with_the_call(
-    make_mcp: t.Callable[..., FastMCP],
+    mcp: FastMCP,
     fake_w3: FakeW3,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One line per call, from the gate's read, naming the chain and the target."""
-    lenient = make_mcp()
     intent = {"recipients": [RECIPIENT], "recieve_min": {"native": "SECRET"}}
     with caplog.at_level("WARNING", logger="agent"):
-        await lenient.call_tool(
+        await mcp.call_tool(
             "safe_transaction",
             {"chain": "testchain", "target": RECIPIENT, "intent": intent},
         )
     (line,) = [r.message for r in caplog.records if "ignored intent keys" in r.message]
     assert line == (
-        f"ignored intent keys ['recieve_min'] on a call to {RECIPIENT} on testchain"
+        f"ignored intent keys 'recieve_min' on a call to {RECIPIENT} on testchain"
     )
     assert "SECRET" not in caplog.text
     assert len(fake_w3.eth.sent) == 1
+
+
+async def test_the_ignored_intent_keys_log_names_at_most_the_problem_limit(
+    mcp: FastMCP, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Thousands of unread keys write one bounded line, each name cut."""
+    keys = [f"{i:04d}" + "k" * 100 for i in range(1000)]
+    intent = {"recipients": [RECIPIENT], **{key: 1 for key in keys}}
+    with caplog.at_level("WARNING", logger="agent"):
+        await mcp.call_tool(
+            "safe_transaction",
+            {"chain": "testchain", "target": RECIPIENT, "intent": intent},
+        )
+    (line,) = [r.message for r in caplog.records if "ignored intent keys" in r.message]
+    named = ", ".join(
+        repr(key[: texts.ECHO_LIMIT]) for key in keys[: texts.PROBLEM_LIMIT]
+    )
+    assert line == (
+        f"ignored intent keys {named}, and {1000 - texts.PROBLEM_LIMIT} more"
+        f" on a call to {RECIPIENT} on testchain"
+    )

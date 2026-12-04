@@ -35,6 +35,7 @@ from web3 import Web3
 from web3.exceptions import Web3RPCError
 
 from connect import chain_read
+from connect import guard as guard_module
 from connect import intent as intent_module
 from connect import signer as signer_module
 from connect.activity import ActivityLog
@@ -96,6 +97,16 @@ STRICT = Switches(no_intent_policy="strict")
 
 def _approval_log(amount: int, owner: str = SAFE) -> dict:
     return approval_log(TOKEN, owner, SPENDER, amount)
+
+
+@pytest.fixture
+def market(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make one address the test chain's mech marketplace; return it."""
+    address = "0x" + "5b" * 20
+    monkeypatch.setattr(
+        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({address})}
+    )
+    return address
 
 
 @pytest.fixture
@@ -635,23 +646,16 @@ class TestSignerGate:
         self,
         signer_with: t.Callable[[Switches], Signer],
         fake_w3: FakeW3,
-        monkeypatch: pytest.MonkeyPatch,
+        market: str,
         case: str,
         switches: Switches,
     ) -> None:
         """Preflight answers a floor refusal as the send gives it, in every position."""
         test_signer = signer_with(switches)
         from connect import (
-            guard as guard_module,  # pylint: disable=import-outside-toplevel
-        )
-        from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
         )
 
-        market = "0x" + "5b" * 20
-        monkeypatch.setattr(
-            guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
-        )
         owner = test_signer.address
         target, data, expected = {
             "delegatecall": (
@@ -680,17 +684,9 @@ class TestSignerGate:
         self,
         test_signer: Signer,
         fake_w3: FakeW3,
-        monkeypatch: pytest.MonkeyPatch,
+        market: str,
     ) -> None:
         """A mixed-case chain still finds its marketplaces, so the floor holds."""
-        from connect import (
-            guard as guard_module,  # pylint: disable=import-outside-toplevel
-        )
-
-        market = "0x" + "5b" * 20
-        monkeypatch.setattr(
-            guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
-        )
         reason, _ = test_signer.check(
             "TestChain", market, data="0x", via_safe=False, run_intent_gate=False
         )
@@ -721,17 +717,9 @@ class TestSignerGate:
         self,
         test_signer: Signer,
         fake_w3: FakeW3,
-        monkeypatch: pytest.MonkeyPatch,
+        market: str,
     ) -> None:
         """The floor refuses the agent a marketplace, never the server's own request."""
-        from connect import (
-            guard as guard_module,  # pylint: disable=import-outside-toplevel
-        )
-
-        market = "0x" + "5b" * 20
-        monkeypatch.setattr(
-            guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
-        )
         test_signer.send("testchain", market, data="0x", intent=SERVER_BUILT)
         assert len(fake_w3.eth.sent) == 1
 
@@ -1520,17 +1508,11 @@ def test_the_marketplace_floor_holds_only_with_the_extra_rules(  # pylint: disab
     signer_with: t.Callable[[Switches], Signer],
     guard: Guard,
     fake_w3: FakeW3,
-    monkeypatch: pytest.MonkeyPatch,
+    market: str,
     switches: Switches,
     guarded: bool,
 ) -> None:
     """Pearl refuses an agent's marketplace call, guard or none; the test interface sends it."""
-    from connect import guard as guard_module  # pylint: disable=import-outside-toplevel
-
-    market = "0x" + "5b" * 20
-    monkeypatch.setattr(
-        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({market})}
-    )
     signer = signer_with(switches)
     if guarded:
         signer.set_guard(guard)
@@ -1576,8 +1558,6 @@ def test_the_payment_token_approve_rule_holds_only_with_the_extra_rules(
     switches: Switches,
 ) -> None:
     """Pearl admits a payment token's approve to its tracker; off, the whitelist decides."""
-    from connect import guard as guard_module  # pylint: disable=import-outside-toplevel
-
     tracker = "0x" + "ee" * 20
     monkeypatch.setattr(
         guard_module, "token_approve_targets", lambda chain: {TOKEN: tracker}

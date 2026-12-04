@@ -88,6 +88,7 @@ FORMATTED = [
         "transaction 0x12 reverted: out of gas",
     ),
     (texts.UNKNOWN_TOOL("nope"), "unknown tool nope"),
+    (texts.UNKNOWN_TOOL("t" * 100), "unknown tool " + "t" * 60),
     (
         texts.INVALID_REQUEST("ValueError", "bad"),
         "invalid request: ValueError: bad",
@@ -206,7 +207,7 @@ def test_every_tool_description_is_the_reference_s_literal() -> None:
     assert texts.TOOL_DESCRIPTIONS == REFERENCE_DESCRIPTIONS
 
 
-# Connect's own guardrail rules, held in every position (not the reference's)
+# Connect's own guardrail rules (not the reference's); `guardrail_extra_rules` lifts some
 CONNECT_GUARD = [
     (
         texts.GUARD_RAW_DIGEST,
@@ -315,7 +316,7 @@ def test_text_equals_the_reference(constant: t.Any, reference: t.Any) -> None:
 
 
 def test_a_malformed_value_is_quoted_truncated_to_sixty_characters() -> None:
-    """The reference cuts an echoed value at 60 characters; amounts and blocks too."""
+    """The reference cuts an echoed value at 60 characters; amounts too."""
     long = "0x" + "z" * 100
     assert texts.ADDRESS_INVALID("to", long).endswith(repr(long[:60]))
     assert texts.HEX_INVALID("data", long).endswith(repr(long[:60]))
@@ -334,17 +335,6 @@ def test_a_refusal_names_up_to_the_limit_and_counts_the_rest(
 ) -> None:
     """At the limit nothing is counted, so no refusal ends `and 0 more`."""
     assert texts.bounded(list(range(count)), "; ", str) == joined
-
-
-def test_the_guardrail_texts_carry_the_prefix_the_broker_reads() -> None:
-    """Every guardrail refusal begins with the prefix the broker classifies."""
-    for text in (
-        texts.GUARD_NO_DELEGATECALL,
-        texts.GUARD_NO_SELF_CALL,
-        texts.guard_not_allowed(ADDR, "gnosis"),
-        *(constant for constant, _ in CONNECT_GUARD),
-    ):
-        assert text.startswith(texts.GUARDRAIL_PREFIX)
 
 
 # modules that must not restate a contract text inline

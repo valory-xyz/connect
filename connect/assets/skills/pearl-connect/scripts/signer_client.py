@@ -134,8 +134,7 @@ REVERTED_BEFORE_SIGNING: t.Final[SendOutcome] = (
 )
 
 
-# the signer's refusals raised before signing, the guard's, the intent gate's
-# and a scoped token's; pinned to the server by a test
+# the refusals raised before signing, by status; pinned to the server by a test
 SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
     400: (
         "unknown chain '",

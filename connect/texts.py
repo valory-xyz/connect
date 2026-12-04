@@ -117,8 +117,7 @@ NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
 
 
-# every guardrail rule id; Connect's own hold under every `Switches` position,
-# except marketplace, payment-token-approve and raw-digest (`guardrail_extra_rules`)
+# every guardrail rule id; `guardrail_extra_rules` (connect/switches.py) lifts some
 GuardRule = t.Literal[
     "no-delegatecall",
     "no-self-call",
@@ -307,7 +306,7 @@ SIGNER_REFUSED = (
 
 def UNKNOWN_TOOL(tool: str) -> str:
     """Return the error for a call to a tool Connect does not serve."""
-    return f"unknown tool {tool}"
+    return f"unknown tool {cut(tool)}"
 
 
 UNAUTHORIZED_BODY: t.Mapping[str, str] = MappingProxyType({"detail": "unauthorized"})

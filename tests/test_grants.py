@@ -53,7 +53,6 @@ from connect.texts import AMOUNT_REFUSED, CAP_REFUSED
 
 from tests.conftest import (
     FakeBoundary,
-    FakeGate,
     FakeW3,
     TOKEN_EXPIRES_AT,
     advance_token_clock,
@@ -700,12 +699,7 @@ def test_http_capped_token_is_refused_above_its_cap(
 def test_http_a_fall_of_the_prepaid_mech_balance_is_held_to_the_intent_and_caps(
     client: TestClient, fake_w3: FakeW3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A safe call that spends the prepaid mech balance is held to an intent, in caps.
-
-    No intent declares no spend beyond the call's own value, so the fall is
-    `overspend`; so is an intent short of it; one that declares it past the
-    token's cap is `token-cap-per-tx`.
-    """
+    """A safe call that spends the prepaid mech balance is held to an intent, in caps."""
     tracker = "0x" + "7e" * 20
     monkeypatch.setattr(
         signer_module, "prepaid_balance_trackers", lambda chain: {tracker: "native"}
@@ -1522,9 +1516,7 @@ def test_a_spared_retry_never_sends_fresh_after_the_first_send_fails(  # pylint:
 def test_a_held_request_id_is_drawn_only_past_this_token_s_own_draw() -> None:
     """The exemption covers what this token drew for the id, and nothing more."""
     held: set = set()
-    store = GrantStore(
-        WORKSPACE, signer=FakeGate(lambda rid, via_safe: (rid, via_safe) in held)
-    )
+    store = GrantStore(WORKSPACE, held=lambda rid, via_safe: (rid, via_safe) in held)
     capped = store.mint(WORKSPACE, grant(max_value_per_session={"native": 10}))
     other = store.mint(WORKSPACE, grant(max_value_per_session={"native": 10}))
     store.authorize(capped, "safe_transaction", {"value": 6, "request_id": "r1"})
@@ -1549,7 +1541,7 @@ def test_a_held_request_id_is_drawn_only_past_this_token_s_own_draw() -> None:
 
 def test_a_retry_s_record_keeps_the_most_drawn_per_asset() -> None:
     """A retry declaring less, or leaving an asset out, lowers nothing on record."""
-    store = GrantStore(WORKSPACE, signer=FakeGate(lambda rid, via_safe: True))
+    store = GrantStore(WORKSPACE, held=lambda rid, via_safe: True)
     capped = store.mint(WORKSPACE, grant(max_value_per_session={"native": 20, USDC: 5}))
 
     def send(request_id: str, value: int, usdc: int = 0) -> None:
@@ -1576,7 +1568,7 @@ def test_a_forgotten_request_id_is_drawn_in_full(
 ) -> None:
     """Past the bound a draw is forgotten, which only ever draws again."""
     monkeypatch.setattr(auth_module, "MAX_DRAWN_REQUEST_IDS", 1)
-    store = GrantStore(WORKSPACE, signer=FakeGate(lambda rid, via_safe: True))
+    store = GrantStore(WORKSPACE, held=lambda rid, via_safe: True)
     capped = store.mint(WORKSPACE, grant(max_value_per_session={"native": 10}))
     store.authorize(capped, "safe_transaction", {"value": 4, "request_id": "r1"})
     store.authorize(capped, "safe_transaction", {"value": 4, "request_id": "r2"})
@@ -1614,6 +1606,58 @@ def test_mcp_a_replayed_request_id_draws_the_session_once(
     assert len(fake_w3.eth.sent) == 1
 
 
+MCP_HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
+@pytest.mark.parametrize(
+    ("unrun", "headers"),
+    [
+        ("no id", {}),
+        ("json only", {"Accept": "application/json"}),
+        ("not json", {"Content-Type": "text/plain"}),
+        ("json-seq", {"Content-Type": "application/json-seq"}),
+        ("old protocol", {"Mcp-Protocol-Version": "1999-01-01"}),
+    ],
+)
+def test_mcp_a_call_the_transport_does_not_run_draws_nothing(
+    client: TestClient, fake_w3: FakeW3, unrun: str, headers: dict[str, str]
+) -> None:
+    """The mount charges a call only when the transport will run it."""
+    token = _session_capped(client)
+    call: dict[str, t.Any] = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "safe_transaction",
+            "arguments": {
+                "chain": "testchain",
+                "target": RECIPIENT,
+                "value": 10,
+                "intent": pay(RECIPIENT, 10),
+            },
+        },
+    }
+    dropped = dict(call)
+    if unrun == "no id":
+        del dropped["id"]
+    sent = client.post(
+        "/mcp/",
+        content=json.dumps(dropped),
+        headers={**MCP_HEADERS, **_bearer(token), **headers},
+    )
+    assert sent.status_code != 200 or "tx_hash" not in sent.text, sent.text
+    assert fake_w3.eth.sent == []
+    whole = client.post(
+        "/mcp/", content=json.dumps(call), headers={**MCP_HEADERS, **_bearer(token)}
+    )
+    assert "tx_hash" in whole.text, whole.text
+    assert len(fake_w3.eth.sent) == 1
+
+
 def test_mcp_preflight_answers_with_the_token_s_cap_and_draws_nothing(
     client: TestClient, fake_w3: FakeW3, store_path: t.Any
 ) -> None:
@@ -1635,9 +1679,17 @@ def test_mcp_preflight_answers_with_the_token_s_cap_and_draws_nothing(
             arguments["intent"] = pay(RECIPIENT, value)
         return _mcp_call(client, capped, tool, arguments).text
 
-    over = call("preflight_transaction", 6)
-    assert '\\"permitted\\": false' in over
-    assert "token-cap-per-tx" in over
+    over = _mcp_call(
+        client,
+        capped,
+        "preflight_transaction",
+        {"chain": "testchain", "target": RECIPIENT, "value": 6},
+    )
+    assert _tool_answer(over) == {
+        "permitted": False,
+        "rule": "rule 'token-cap-per-tx': this token spends at most 5 of native "
+        "per transaction (the call declares 6)",
+    }
     for _ in range(2):  # a dry run draws nothing on the session budget
         assert '\\"permitted\\": true' in call("preflight_transaction", 5)
     assert "tx_hash" in call("safe_transaction", 5)
@@ -1658,14 +1710,17 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
     reader = client.post(
         "/tokens", json={"scopes": ["read"], **LIVE}, headers=_bearer(WORKSPACE)
     ).json()["token"]
-    answer = _mcp_call(
-        client,
-        reader,
-        "preflight_transaction",
-        {"chain": "testchain", "target": RECIPIENT},
-    ).text
-    assert '\\"permitted\\": false' in answer
-    assert "token-scope" in answer
+    answer = _tool_answer(
+        _mcp_call(
+            client,
+            reader,
+            "preflight_transaction",
+            {"chain": "testchain", "target": RECIPIENT},
+        )
+    )
+    assert answer.keys() == {"permitted", "rule"}
+    assert answer["permitted"] is False
+    assert answer["rule"].startswith("rule 'token-scope': ")
     (checked,) = [e for e in audit_entries(store_path) if e["kind"] == "checked"]
     assert "token-scope" in checked["reason"]
     assert not [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
@@ -1675,6 +1730,14 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
 def _mcp_call(client: TestClient, token: str, tool: str, arguments: dict) -> t.Any:
     """Call one MCP tool through the real mount; return the raw response."""
     return mcp_call(client, token, "tools/call", {"name": tool, "arguments": arguments})
+
+
+def _tool_answer(response: t.Any) -> dict:
+    """Return a tool's JSON answer from an `/mcp` SSE response."""
+    (data,) = [line for line in response.text.splitlines() if line.startswith("data: ")]
+    result = json.loads(data.removeprefix("data: "))["result"]
+    assert not result["isError"], result
+    return json.loads(result["content"][0]["text"])
 
 
 def _refused_rule(response: t.Any) -> str | None:

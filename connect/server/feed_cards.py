@@ -304,7 +304,7 @@ class FeedCards:
             self._settled(chain, fields(), tx_hash, result["status"] == "success")
 
     def _settled(
-        self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool
+        self, chain: str, fields: list[FeedEventField], tx_hash: str, succeeded: bool
     ) -> None:
         link: FeedEventField = {
             "label": TRANSACTION_LABEL,
@@ -317,7 +317,7 @@ class FeedCards:
             TITLE_SENT,
             [*fields, link],
             key=tx_key(tx_hash),
-            failure=None if mined else REVERTED,
+            failure=None if succeeded else REVERTED,
         )
 
     def _send_failed(self, fields: list[FeedEventField], reason: str) -> None:

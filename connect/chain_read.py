@@ -300,11 +300,11 @@ def known_contract(address: str, chain_id: int) -> KnownContract | None:
     return known
 
 
-def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]:
-    """Return (verified, signatures) for one address, without following proxies."""
+def _interfaces(w3: Web3, address: str, chain_id: int) -> list[str]:
+    """Return the signatures for one address, without following proxies."""
     known = known_contract(address, chain_id)
     if known is not None:
-        return True, list(known.signatures)
+        return list(known.signatures)
     signatures: list[str] = []
     if _supports(w3, address, "0xd9b67a26"):
         signatures += ERC1155_SIGNATURES
@@ -312,7 +312,7 @@ def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]
         signatures += ERC721_SIGNATURES
     elif _answers(w3, address, "decimals()"):
         signatures += ERC20_SIGNATURES
-    return False, signatures
+    return signatures
 
 
 def get_abi(w3: Web3, address: str, chain: str) -> dict:
@@ -334,7 +334,7 @@ def get_abi(w3: Web3, address: str, chain: str) -> dict:
     }
     if slot:
         implementation = to_checksum_address("0x" + hex(slot)[2:].rjust(40, "0")[-40:])
-        _, impl_signatures = _interfaces(w3, implementation, chain_id)
+        impl_signatures = _interfaces(w3, implementation, chain_id)
         report["implementation"] = str(implementation).lower()
         report["implementation_abi"] = [
             _abi_entry(s) for s in dict.fromkeys(impl_signatures)

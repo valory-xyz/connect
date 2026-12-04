@@ -140,7 +140,7 @@ other non-aea agent. It:
      failed). `safe_transaction` and `send_transaction` take the reference's
      arguments and no more (no `wait_for_receipt`, `timeout` or `action_id`;
      `send_transaction` takes no `intent`): each waits up to
-     `receipts.SEND_WAIT_SECONDS` (60) for its receipt and answers
+     `receipts.SEND_WAIT_SECONDS` for its receipt and answers
      `{tx_hash, status, request_id}`, `request_id` echoed as passed (`null`
      when absent), `status` `success` once mined, or `pending`, Connect's own
      third status, when it is not mined in time or its receipt cannot be read
@@ -532,7 +532,7 @@ balance trackers, the simulation reads `mapRequesterBalances(sender)` at each
 tracker before and after the call, in the same simulated block, and a fall is
 spent of the tracker's asset (`"native"`, or its payment token), counted in
 `native`/`tokens`, so it needs an intent whose
-`spend` covers it (with no intent, a capped token, or the `strict` setting, allows only the call's own value) and draws on the token's caps; a rise (a deposit) is no
+`spend` covers it (with no intent, it is held to the call's own value only for a capped token or under `strict`; an uncapped no-intent call is checked only for a revert, as above) and draws on the token's caps; a rise (a deposit) is no
 spend of its own, and a read that does not answer fails closed as
 `simulation-unavailable`. So does a tracker table mech-client cannot give
 (a malformed `MECHX_LEDGER_CHAIN_ID` or `MECHX_GAS_LIMIT` in Connect's
@@ -557,8 +557,9 @@ rules and simulates nothing (below).
 
 The gate holds **transactions**. `sign_message` signs a raw digest for the
 uncapped workspace token in the default mode, and a digest can be a safe
-transaction hash: that is the guardrail's restricted mode to turn off, not
-the gate's to check (a value-capped token cannot sign one at all).
+transaction hash: that is the guardrail's restricted mode to turn off while
+`guardrail_extra_rules` is on (`PRODUCTION`), not the gate's to check (a
+value-capped token cannot sign one at all).
 
 ## OCB
 
@@ -710,7 +711,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain
   (imported from the pinned mech-client) is whitelisted by default — the only
   contract the safe calls in the on-chain mech flow — so mech requests work out
-  of the box; the entry admits only the mech flow's own calls (above). Balance trackers and payment tokens are deliberately not
+  of the box; while `guardrail_extra_rules` is on (`PRODUCTION`), the entry
+  admits only the mech flow's own calls (above); off, it admits any call. Balance trackers and payment tokens are deliberately not
   whitelisted: the whitelist is address-level (any calldata), so a token entry
   would permit arbitrary transfers, and the safe only calls trackers for prepaid
   deposits, which restricted mode admits only through the one-shot capped
@@ -974,7 +976,10 @@ gate's `token-cap-positions`). Refusals name their rule (`token-scope`,
 when it sits in an intent), come back as the HTTP 403/401 detail or a JSON-RPC
 error, and are recorded as activity `refusal` entries. MCP calls are authorized
 in the mount's middleware, which reads each JSON-RPC `tools/call` before the
-MCP server does: it first runs the tool's own input check, so a malformed call
+MCP server does. It authorizes only a call the transport will run (a POST
+carrying an `id`, accepting JSON and SSE, sent as JSON, at a supported
+protocol version): a notification, or a call the transport answers 4xx,
+passes on unchecked and draws on no budget. For the rest it first runs the tool's own input check, so a malformed call
 (address, hex, amount, a missing required field) is
 answered as the tool's error, in its words (at most `texts.PROBLEM_LIMIT`
 problems named, the rest counted, and each name the caller chose cut to

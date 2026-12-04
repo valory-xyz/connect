@@ -59,6 +59,9 @@ class ToolBoundary(t.Protocol):
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
         """Raise `ToolError` on bad arguments; return them as the tool reads them."""
 
+    async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
+        """Whether the transport would run `message`, so a call it drops is not charged."""
+
 
 class AuthMiddleware:
     """Pure-ASGI equivalent of RequireAuth for mounted sub-apps (the MCP mount)."""
@@ -79,6 +82,7 @@ class AuthMiddleware:
         self._limiter = limiter
         self._tools = boundary.tool_names()
         self._check = boundary.check_call
+        self._will_dispatch = boundary.will_dispatch
 
     async def __call__(self, scope: t.Any, receive: t.Any, send: t.Any) -> None:
         """Enforce Origin locality + bearer token, then delegate."""
@@ -107,8 +111,11 @@ class AuthMiddleware:
             await _send_json(send, 401, {"error": "invalid or missing bearer token"})
             return
         body = await _read_body(receive)
+        call = _parsed(body)
         replays: set[tuple[str, str]] = set()
-        refusal = self._refusal(token, body, replays)
+        refusal = self._refused_body(call)
+        if refusal is None and await self._will_dispatch(scope, call):
+            refusal = self._refusal(token, call, replays)
         if refusal is not None:
             await _send_json(send, 200, refusal)
             return
@@ -117,13 +124,9 @@ class AuthMiddleware:
         await self._app(scope, _replay(body, receive), send)
 
     def _refusal(
-        self, token: str, body: bytes, replays: set[tuple[str, str]]
+        self, token: str, call: t.Any, replays: set[tuple[str, str]]
     ) -> dict | None:
         """Answer a tool call refused here; add a spared retry to `replays`."""
-        call = _parsed(body)
-        refused = self._refused_body(call)
-        if refused is not None:
-            return refused
         if not isinstance(call, dict) or call.get("method") != "tools/call":
             return None
         params = _object(call.get("params"))

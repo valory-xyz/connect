@@ -29,7 +29,7 @@ from connect.texts import ADDRESS_INVALID, AMOUNT_INEXACT, HEX_INVALID
 MAX_EXACT_FLOAT = 2**53
 
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}", re.ASCII)
-# the reference's hex rule, for every tool argument
+# the reference's hex rule, for `HEX_ARGUMENTS` and `chain_call`'s `data`
 _HEX = re.compile(r"(?:0x)?(?:[0-9a-fA-F]{2})*", re.ASCII)
 _TX_HASH = re.compile(r"(?:0x)?[0-9a-fA-F]{64}", re.ASCII)
 
@@ -71,9 +71,7 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
         if arguments.get(name) not in (None, ""):
             checked_address(name, arguments[name])
     for name in AMOUNT_ARGUMENTS:
-        value = arguments.get(name)
-        if isinstance(value, float) and not is_exact_float(value):
-            raise InputError(AMOUNT_INEXACT(value))
+        _check_amount(arguments.get(name))
     for name in HEX_ARGUMENTS:
         if arguments.get(name) not in (None, ""):
             checked_hex(name, arguments[name])
@@ -82,8 +80,13 @@ def check_arguments(arguments: t.Mapping[str, t.Any]) -> None:
 def check_intent_amounts(arguments: t.Mapping[str, t.Any]) -> None:
     """Refuse an inexact float among an intent's amounts, as `value`'s is refused."""
     for amount in _intent_amounts(arguments):
-        if isinstance(amount, float) and not is_exact_float(amount):
-            raise InputError(AMOUNT_INEXACT(amount))
+        _check_amount(amount)
+
+
+def _check_amount(value: object) -> None:
+    """Refuse a float amount a double may have rounded."""
+    if isinstance(value, float) and not is_exact_float(value):
+        raise InputError(AMOUNT_INEXACT(value))
 
 
 def _intent_amounts(arguments: t.Mapping[str, t.Any]) -> t.Iterator[object]:

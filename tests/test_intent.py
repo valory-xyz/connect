@@ -299,16 +299,7 @@ def test_weth_and_nft_moves_and_approvals() -> None:
             ],
             "data": "0x",
         },
-        {
-            "address": TOKEN,
-            "topics": [
-                intent.TRANSFER_SINGLE,
-                log_topic(SAFE),
-                log_topic(SAFE),
-                log_topic(EOA),
-            ],
-            "data": "0x" + abi_word(1) + abi_word(3),
-        },
+        position_out_log(SAFE, TOKEN, EOA, amount=3, token_id=1),
         {
             "address": TOKEN,
             "topics": [
@@ -519,7 +510,6 @@ def test_the_implied_intent_allows_the_call_s_own_value_and_target() -> None:
     assert intent.check_intent(diff, implied) == []
     assert implied["positions_locked"] is True
     moved = _diff(positions=[{"token": TOKEN, "id": "0x7", "delta": "-1"}])
-    # one report per position: a capped token's lock names it, not overspend
     assert rules(intent.check_intent(moved, implied)) == ["token-cap-positions"]
     (problem,) = intent.check_intent(moved, IMPLIED)
     assert problem == {
@@ -578,7 +568,7 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
     ],
 )
 def test_an_amount_is_read_as_the_reference_reads_it(raw: t.Any, amount: int) -> None:
-    """Any int, a decimal or 0x-hex string, or a whole float up to 2^53, exactly."""
+    """An int to 2^256 - 1, a decimal or 0x-hex string, a whole float to 2^53, None or ""."""
     assert intent.parse_amount(raw) == amount
 
 

@@ -111,7 +111,7 @@ def read_settlement(signer: Signer, chain: str, tx_hash: str) -> Pending | Recei
     try:
         receipt = signer.w3(chain).eth.get_transaction_receipt(HexBytes(tx_hash))
     except TransactionNotFound:
-        return {"tx_hash": tx_hash, "status": "pending"}
+        return _pending(tx_hash)
     return mined_result(tx_hash, receipt)
 
 
@@ -142,13 +142,13 @@ def settled(
         # either, so a malformed one is reported pending, not raised
         return mined_result(tx_hash, receipt)
     except TimeExhausted:
-        return pending(tx_hash)
+        return _pending(tx_hash)
     except Exception:  # pylint: disable=broad-exception-caught
         # the send already happened; a receipt-read hiccup must not lose the
         # hash. Its text is the RPC library's (an RPC URL may carry a key), so
         # it goes to the log, and the caller gets Connect's own words.
         logger.warning("could not read the receipt of %s", tx_hash, exc_info=True)
-        return {**pending(tx_hash), "receipt_error": RECEIPT_ERROR}
+        return {**_pending(tx_hash), "receipt_error": RECEIPT_ERROR}
 
 
 def send_answer(
@@ -250,29 +250,26 @@ def _status_of(info: dict) -> t.Literal["success", "reverted"]:
 
 
 def settlement(w3: Web3, tx_hash: str) -> Pending | Receipted | NotFound:
-    """Return how a hash settled: mined, held unmined (`pending`) or unknown.
-
-    A malformed hash can never resolve, so it is simply `not_found`.
-    """
+    """Return how a hash settled: mined, held unmined (`pending`) or unknown."""
     if not is_tx_hash(tx_hash):
-        return not_found(tx_hash)
+        return _not_found(tx_hash)
     try:
         receipt = w3.eth.get_transaction_receipt(HexBytes(tx_hash))
     except TransactionNotFound:
         try:
             w3.eth.get_transaction(HexBytes(tx_hash))
         except TransactionNotFound:
-            return not_found(tx_hash)
-        return pending(tx_hash)
+            return _not_found(tx_hash)
+        return _pending(tx_hash)
     return mined_result(tx_hash, receipt)
 
 
-def pending(tx_hash: str) -> Pending:
+def _pending(tx_hash: str) -> Pending:
     """Return the answer for a transaction sent but not yet mined."""
     return {"tx_hash": tx_hash, "status": "pending"}
 
 
-def not_found(tx_hash: str) -> NotFound:
+def _not_found(tx_hash: str) -> NotFound:
     """Return the answer for a hash the chain does not know, or a malformed one."""
     return {"tx_hash": tx_hash, "status": "not_found"}
 

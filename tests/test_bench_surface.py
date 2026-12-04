@@ -20,6 +20,7 @@
 
 """The MCP surface the agent sees is OnchainBench's reference surface."""
 
+import dataclasses
 import json
 import logging
 import re
@@ -46,24 +47,18 @@ from connect.server.mcp_tools import with_aliases
 from connect.signer import Signer, SignerError
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, approval_log, mcp_call, tool_error
+from tests.conftest import FakeW3, approval_log, mcp_call, record_calls, tool_error
 
 TOKEN = "surface-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
 ERC20 = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
-# what each tool publishes: the reference's, with the ones Connect keeps
+# what each tool publishes: the reference's, with the one Connect keeps
 PUBLISHED_DESCRIPTIONS = {
     **texts.TOOL_DESCRIPTIONS,
     "transaction_status": texts.TRANSACTION_STATUS_DESCRIPTION,
 }
 SAFE = "0x" + "22" * 20  # the test chain's service safe
-
-
-@pytest.fixture
-def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
-    """Return the MCP server as Pearl builds it."""
-    return make_mcp()
 
 
 @pytest.fixture
@@ -355,7 +350,7 @@ def test_initialize_reports_the_reference_s_server_info(
 
 
 async def test_every_published_description_is_the_reference_s(mcp: FastMCP) -> None:
-    """Every tool publishes the texts module's description, two of Connect's aside."""
+    """Every tool publishes the texts module's description, `transaction_status`'s aside."""
     tools = await mcp.list_tools()
     assert {tool.name: tool.description for tool in tools} == PUBLISHED_DESCRIPTIONS
 
@@ -435,17 +430,8 @@ async def test_the_test_interface_ignores_an_intent_a_tool_does_not_take(
     make_mcp: t.Callable[..., FastMCP], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Preflight takes no intent: its amounts are ignored and logged, never inexact."""
-    reached: list[dict] = []
-
-    async def record(**kwargs: t.Any) -> dict:
-        reached.append(kwargs)
-        return {}
-
     mcp = make_mcp(TEST_INTERFACE)
-    tool = mcp._tool_manager.get_tool(  # pylint: disable=protected-access
-        "preflight_transaction"
-    )
-    tool.fn = record
+    reached = record_calls(mcp, "preflight_transaction")
     with caplog.at_level("WARNING", logger="agent"):
         await mcp.call_tool(
             "preflight_transaction",
@@ -491,10 +477,10 @@ async def test_pearl_ignores_an_amount_a_tool_does_not_take(
     mcp: FastMCP, tool: str, arguments: dict, name: str
 ) -> None:
     """The argument is ignored by name, never read as inexact."""
-    _, ignored = mcp._checked(  # type: ignore[attr-defined]  # pylint: disable=protected-access
+    checked = mcp.check_call(  # type: ignore[attr-defined]
         tool, {"chain": "testchain", **arguments}
     )
-    assert name in ignored
+    assert name not in checked
 
 
 def test_the_test_interface_takes_the_reference_s_positions() -> None:
@@ -516,10 +502,13 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
 def test_no_intent_policy_alone_decides_a_no_intent_send(
     signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
 ) -> None:
-    """Simulate-only on an otherwise Pearl set: an undeclared approval mines."""
+    """`strict` on an otherwise test-interface set refuses what the set itself mines."""
     fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
-    signer = signer_with(Switches(no_intent_policy="simulate-only"))
-    signer.send_via_safe("testchain", ERC20, data="0x12345678")
+    strict = signer_with(dataclasses.replace(TEST_INTERFACE, no_intent_policy="strict"))
+    with pytest.raises(SignerError):
+        strict.send_via_safe("testchain", ERC20, data="0x12345678")
+    assert fake_w3.eth.sent == []
+    signer_with(TEST_INTERFACE).send_via_safe("testchain", ERC20, data="0x12345678")
     assert len(fake_w3.eth.sent) == 1
 
 
@@ -1085,17 +1074,25 @@ async def test_a_malformed_approvals_list_is_an_invalid_request_in_pearl(
     )
 
 
+@pytest.mark.parametrize("inexact", [9e18, float(2**53 + 2)])
+@pytest.mark.parametrize("where", ["value", "intent"])
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
 async def test_an_inexact_float_reads_the_reference_s_text_in_either_position(
-    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
+    make_mcp: t.Callable[..., FastMCP],
+    fake_w3: FakeW3,
+    switches: Switches,
+    where: str,
+    inexact: float,
 ) -> None:
-    """9e18 as a JSON float is past what a double holds exactly: refused as inexact."""
+    """A whole float past 2^53, as `value` or an intent amount, is refused as inexact."""
+    arguments: dict[str, t.Any] = {"chain": "testchain", "target": RECIPIENT}
+    if where == "value":
+        arguments["value"] = inexact
+    else:
+        arguments["intent"] = {"spend": {"native": inexact}}
     with pytest.raises(ToolError) as refused:
-        await make_mcp(switches).call_tool(
-            "safe_transaction",
-            {"chain": "testchain", "target": RECIPIENT, "value": 9e18},
-        )
-    assert str(refused.value) == texts.AMOUNT_INEXACT(9e18)
+        await make_mcp(switches).call_tool("safe_transaction", arguments)
+    assert str(refused.value) == texts.AMOUNT_INEXACT(inexact)
     assert not fake_w3.eth.sent
 
 
@@ -1267,8 +1264,8 @@ async def test_every_position_lists_the_reference_s_tools(
 
 
 IGNORED = "not an argument it reads"
-# the arguments each tool needs, and arguments no tool reads, which each call
-# must ignore and log by name
+# the arguments each tool needs, and arguments it does not read, which each
+# call must ignore and log by name
 FORMER_EXTRA_CALLS: dict[str, dict[str, t.Any]] = {
     "safe_transaction": {"chain": "testchain", "target": RECIPIENT},
     "send_transaction": {"chain": "testchain", "to": RECIPIENT},
@@ -1314,14 +1311,7 @@ async def test_a_former_extra_is_ignored_and_logged_in_every_position(
 ) -> None:
     """An argument the tool does not read reaches no tool, and its name is logged."""
     mcp = make_mcp(switches)
-    reached: list[dict] = []
-
-    async def record(**kwargs: t.Any) -> dict:
-        reached.append(kwargs)
-        return {}
-
-    registered = mcp._tool_manager.get_tool(tool)  # pylint: disable=protected-access
-    registered.fn = record
+    reached = record_calls(mcp, tool)
     extras = FORMER_EXTRAS[tool]
     with caplog.at_level("WARNING", logger="agent"):
         await mcp.call_tool(tool, {**FORMER_EXTRA_CALLS[tool], **extras})

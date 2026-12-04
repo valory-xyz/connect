@@ -63,7 +63,7 @@ from connect.signer_errors import (
     send_failure,
 )
 from connect.switches import PRODUCTION, Switches
-from connect.texts import GateRule, VALUE_REFUSED
+from connect.texts import GateRule, VALUE_REFUSED, bounded
 
 logger = logging.getLogger("agent")
 
@@ -542,7 +542,10 @@ class Signer:
         ignored = intent_module.ignored_keys(raw_intent)
         if ignored:  # a misspelled key declares nothing, so the operator is told
             logger.warning(
-                "ignored intent keys %s on a call to %s on %s", ignored, call.to, chain
+                "ignored intent keys %s on a call to %s on %s",
+                bounded(ignored, ", ", repr),
+                call.to,
+                chain,
             )
         held_to = parsed
         if parsed is None:
@@ -700,10 +703,7 @@ class Signer:
     def _refused_by_guard(
         self, chain: str, to: str, value: int, data: str
     ) -> str | None:
-        """Ask the guardrail about a composed transaction, consuming nothing.
-
-        With no guardrail attached the floor still answers, as on a send.
-        """
+        """Ask the guardrail, or the floor, about a composed transaction, consuming nothing."""
         try:
             self._guard_or_floor(chain, to, value, data, consume=False)
         except GuardError as e:

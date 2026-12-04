@@ -200,13 +200,12 @@ Check these before composing a prompt:
   whether it is verified; with no `operator`, who runs the mech is unknown
   unless `valory_operated`, so do not guess.
 - **`offchain_capable`.** The off-chain flow needs an endpoint published in
-  the mech's service metadata, and few mechs publish one; the rest serve
-  on-chain requests only, which `mech_request` does not make. When it is
+  the mech's service metadata, and few mechs publish one. When it is
   `false`, `offchain_note` says why — a mech with no endpoint cannot be asked
   here, an unreadable fetch is worth retrying first. Such a request is
   refused up front, not part-way through.
 
-- The request itself is signed off-chain: it signs a request digest and
+- The request signs a request digest and
   draws on the prepaid balance held by the mech BalanceTracker. With
   `auto_deposit=true` (the default) Connect may first send a deposit from the
   safe into the BalanceTracker, before the request when the balance would not
