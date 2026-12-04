@@ -38,6 +38,7 @@ from connect import chain_read
 from connect import guard as guard_module
 from connect import intent as intent_module
 from connect import signer as signer_module
+from connect import simulate as simulate_module
 from connect import tokens as tokens_module
 from connect.activity import ActivityLog
 from connect.config import AppConfig
@@ -68,9 +69,11 @@ from connect.texts import (
 from tests.conftest import (
     Erc20Fake,
     FakeW3,
+    abi_word,
     approval_log,
     audit_entries,
     erc20_contracts,
+    log_topic,
     on_fake_chain,
     pay,
     position_out_log,
@@ -123,6 +126,44 @@ def tools(
     mcp = make_mcp(STRICT)
     manager = mcp._tool_manager  # pylint: disable=protected-access
     return {tool.name: tool.fn for tool in manager.list_tools()}
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+def test_an_undeclared_permit2_grant_is_refused_only_in_pearl(
+    signer_with: t.Callable[[Switches], Signer],
+    fake_w3: FakeW3,
+    switches: Switches,
+) -> None:
+    """S6: the signer hands the gate its own position, so the send follows it.
+
+    Permit2 logs the grant rather than the token, so the reference's diff
+    carries no approval to declare and the send goes through.
+    """
+    signer = signer_with(switches)
+    fake_w3.eth.contracts.add(SPENDER)
+    fake_w3.provider.logs = [
+        {
+            "address": simulate_module.PERMIT2,
+            "topics": [
+                simulate_module.PERMIT2_APPROVAL,
+                log_topic(SAFE),
+                log_topic(TOKEN),
+                log_topic(SPENDER),
+            ],
+            "data": "0x" + abi_word(simulate_module.MAX_UINT160) + abi_word(99),
+        }
+    ]
+    declared: intent_module.Intent = {"spend": {}}
+
+    if switches.extra_approval_detection:
+        with pytest.raises(SignerError, match="rule 'undeclared-approval'"):
+            signer.send_via_safe("testchain", TOKEN, data=TOKEN_CALL, intent=declared)
+        assert not fake_w3.eth.sent
+        return
+    signer.send_via_safe("testchain", TOKEN, data=TOKEN_CALL, intent=declared)
+    assert len(fake_w3.eth.sent) == 1
 
 
 @pytest.fixture(name="usdc_on_chain")

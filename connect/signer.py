@@ -560,6 +560,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             get_code=get_code,
             prepaid=prepaid,
             source=self._switches.diff_source,
+            extra_approvals=self._switches.extra_approval_detection,
         )
 
     def token_by_symbol(self, chain: str, symbol: str) -> str | None:

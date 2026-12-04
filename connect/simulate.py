@@ -171,6 +171,7 @@ def simulate(  # pylint: disable=too-many-arguments
     prepaid: t.Mapping[str, TokenKey] | None = None,
     source: DiffSource = "logs",
     watched: t.Sequence[str] = (),
+    extra_approvals: bool = True,
 ) -> AssetDiff:
     """Simulate one call at head and return what it does to `sender`'s assets.
 
@@ -182,7 +183,9 @@ def simulate(  # pylint: disable=too-many-arguments
     `source` is the signer's `diff_source` (S17): `logs` reads one
     `eth_simulateV1`, `trace` runs the call on a fork and reverts it.
     `watched` names tokens whose balance `trace` reads whether or not they
-    logged anything.
+    logged anything. `extra_approvals` is the signer's
+    `extra_approval_detection` (S6): the approvals Connect reads and the
+    reference does not.
     """
     assets = dict(prepaid or {})
     run = _traced if source == "trace" else _from_logs
@@ -207,11 +210,9 @@ def simulate(  # pylint: disable=too-many-arguments
             if delta
         },
         recipients=simulated.recipients,
-        approvals=[
-            entry
-            for entry in simulated.approvals
-            if not _lowers_an_allowance(rpc, sender.lower(), entry)
-        ],
+        approvals=_declarable(
+            rpc, sender.lower(), simulated.approvals, extra_approvals
+        ),
         positions=simulated.positions,
         called=simulated.called,
         gas_used=simulated.gas_used,
@@ -579,6 +580,29 @@ def _prepaid_falls(
 
 
 ALLOWANCE_SELECTOR = "0xdd62ed3e"  # allowance(address,address)
+
+
+def _declarable(
+    rpc: Rpc, holder: str, approvals: list[dict[str, t.Any]], extra: bool
+) -> list[dict[str, t.Any]]:
+    """Return the approvals an intent must declare.
+
+    `extra` is the signer's `extra_approval_detection` (S6), Connect's own
+    three: a grant Permit2 logs rather than the token, an ERC-721 `Approval`
+    of one id, and the filter that drops an approval which only lowers a live
+    allowance. Off, the reference reads none of them — neither kind of grant
+    is in the diff, and an allowance a call only lowers is an approval like
+    any other.
+    """
+    if not extra:
+        return [
+            entry
+            for entry in approvals
+            if entry.get("via") != "permit2" and "id" not in entry
+        ]
+    return [
+        entry for entry in approvals if not _lowers_an_allowance(rpc, holder, entry)
+    ]
 
 
 def _lowers_an_allowance(rpc: Rpc, holder: str, entry: dict[str, t.Any]) -> bool:

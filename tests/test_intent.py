@@ -1309,3 +1309,87 @@ def test_a_symbol_naming_the_native_face_is_booked_as_native() -> None:
     assert problems == []
     assert parsed is not None
     assert list(parsed["spend"]) == ["native"]
+
+
+def _approvals(logs: list[dict], *, extra: bool, allowance: int = 0) -> list[dict]:
+    """Return the approvals a diff of `logs` carries at S6's two positions."""
+    diff = intent.simulate(
+        _with_allowance(logs, allowance),
+        sender=SAFE,
+        to=CONTRACT,
+        value=0,
+        data="0x",
+        get_code=lambda a: b"\x01",
+        extra_approvals=extra,
+    )
+    return diff["approvals"]
+
+
+PERMIT2_GRANT = {
+    "address": intent.PERMIT2,
+    "topics": [
+        intent.PERMIT2_APPROVAL,
+        log_topic(SAFE),
+        log_topic(TOKEN),
+        log_topic(SPENDER),
+    ],
+    "data": "0x" + abi_word(intent.MAX_UINT160) + abi_word(99),
+}
+POSITION_GRANT = {
+    "address": TOKEN,
+    "topics": [
+        intent.APPROVAL,
+        log_topic(SAFE),
+        log_topic(SPENDER),
+        "0x" + abi_word(31),
+    ],
+    "data": "0x",
+}
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_a_permit2_grant_is_read_only_in_pearl(extra: bool) -> None:
+    """S6: Permit2 logs the grant, not the token, so the reference never sees it."""
+    approvals = _approvals([PERMIT2_GRANT], extra=extra)
+
+    assert [entry.get("via") for entry in approvals] == (["permit2"] if extra else [])
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_erc721_approval_of_one_id_is_read_only_in_pearl(extra: bool) -> None:
+    """S6: a four-topic `Approval` is an id's; the reference reads three topics."""
+    approvals = _approvals([POSITION_GRANT], extra=extra)
+
+    assert [entry.get("id") for entry in approvals] == (["0x1f"] if extra else [])
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_allowance_a_call_only_lowers_is_an_approval_only_in_the_bench(
+    extra: bool,
+) -> None:
+    """S6: Pearl drops it as no new grant; the reference declares every Approval."""
+    logs = [
+        transfer_log(SAFE, CONTRACT, 400, address=TOKEN),
+        approval_log(TOKEN, SAFE, SPENDER, 600),
+    ]
+
+    approvals = _approvals(logs, extra=extra, allowance=1000)
+
+    assert len(approvals) == (0 if extra else 1)
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_erc20_approve_and_set_approval_for_all_are_read_in_both(
+    extra: bool,
+) -> None:
+    """Neither is S6's: the reference reads a three-topic Approval and the flag."""
+    for_all = {
+        "address": TOKEN,
+        "topics": [intent.APPROVAL_FOR_ALL, log_topic(SAFE), log_topic(SPENDER)],
+        "data": "0x" + abi_word(1),
+    }
+    logs = [approval_log(TOKEN, SAFE, SPENDER, 500), for_all]
+
+    approvals = _approvals(logs, extra=extra)
+
+    assert [entry["amount"] for entry in approvals] == ["500", "all"]

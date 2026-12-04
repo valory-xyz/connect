@@ -455,7 +455,8 @@ the refusal and recorded as an activity `refusal` entry: `reverts`,
 `undeclared-recipient` (EOAs only, an EIP-7702 delegated EOA counted as one;
 burns to the zero address skipped) and
 `undeclared-approval` (a 0 approval is not checked; `setApprovalForAll` counts
-as a maximum, even when revoking). A send with no intent is held to the
+as a maximum, even when revoking; which approvals are read at all is
+`extra_approval_detection`, [Bench parity](#bench-parity)). A send with no intent is held to the
 `no_intent_policy` switch ([Bench parity](#bench-parity)): `simulate-only`, in
 Pearl and for the bench alike, refuses a no-intent send only when it reverts,
 as the reference does. `strict`, a setting neither position uses, reads it as declaring only what
@@ -1453,6 +1454,12 @@ alias on the way in, so nothing the operator set stops binding.
   logging it, a log that understates a move, and a contract that emitted
   nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
   call tracer, which Pearl's RPCs do not have),
+  `extra_approval_detection` (on in Pearl: the approvals Connect reads and
+  the reference does not — a grant Permit2 logs rather than the token, an
+  ERC-721 `Approval` of one id, and the filter that drops an approval which
+  only lowers a live allowance. Off, neither grant is in the diff's
+  `approvals` and an allowance a call only lowers is an approval like any
+  other; an ERC-20 `approve` and a `setApprovalForAll` are read in both),
   `extra_response_fields` (on in Pearl: Connect's own fields on an answer,
   which the reference has no equivalent of — the per-chain `actionable`,
   `not_actionable_because`, `marketplace` and `facilitator` in `wallet_info`,
