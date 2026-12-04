@@ -1159,20 +1159,28 @@ def test_a_mech_request_is_paid_at_most_once_for_a_request_id(
     assert [record["kind"] for record in records] == ["mech_deposit", "mech_request"]
 
 
-def test_a_request_id_reused_for_another_ask_is_refused(
+def test_a_request_id_reused_for_another_ask_answers_the_first(
     paid: testing.ConnectApp,
 ) -> None:
-    """T24: the replay map answers one question per id."""
-    paid.call(
+    """T24, B19: one map holds every request id, and a repeat replays its answer.
+
+    Connect's own refusal of an id reused for a different call is
+    `replay_id_strict`, Pearl's position (S7); here one map holds them, as
+    the reference holds them, so the second ask is never run and nothing is
+    paid for it.
+    """
+    first = paid.call(
         "mech_request",
         {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "request_id": "r1"},
     )
-    refused = refusal(
-        paid,
+
+    again = paid.call(
         "mech_request",
         {"chain": CHAIN, "prompt": "other", "tool": "prediction", "request_id": "r1"},
     )
-    assert "already used for a different" in refused
+
+    assert again == first
+    assert paid.request_ids()["r1"] == first
 
 
 def test_a_scripted_chat_mech_is_recorded_as_a_mech_request(
@@ -1396,16 +1404,27 @@ def test_a_token_whose_symbol_cannot_be_read_is_named_by_address(
     assert refused == MECH_DEPOSIT_FAILED(script.payment_token)
 
 
-def test_a_request_id_another_call_holds_is_refused(paid: testing.ConnectApp) -> None:
-    """T24: one call at a time per id, so a retry cannot pay twice."""
+def test_a_request_id_another_call_holds_is_not_refused(
+    paid: testing.ConnectApp,
+) -> None:
+    """T24, B19: an id in flight is not a refusal in the reference's position.
+
+    One call at a time per id is the MCP boundary's here
+    (`idempotency.ReplayMap`, which a repeat waits on rather than being
+    refused by), so the scripted flow keeps no ledger of its own and a
+    reservation left in `MechService`'s refuses nothing. Pearl's position
+    keeps that ledger and its refusal (`replay_id_strict`).
+    """
     held = paid.server.state.mech._requests  # pylint: disable=protected-access
     held.reserve("r1")
-    refused = refusal(
-        paid,
+
+    answer = paid.call(
         "mech_request",
         {"chain": CHAIN, "prompt": "hi", "tool": "prediction", "request_id": "r1"},
     )
-    assert "already in flight" in refused
+
+    assert answer["request_ids"]
+    assert paid.request_ids()["r1"] == answer
 
 
 def test_the_prepaid_balance_needs_a_mech_script(app: testing.ConnectApp) -> None:

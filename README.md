@@ -1448,6 +1448,16 @@ alias on the way in, so nothing the operator set stops binding.
   logging it, a log that understates a move, and a contract that emitted
   nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
   call tracer, which Pearl's RPCs do not have),
+  `replay_id_strict` (on in Pearl: Connect's own request-id protections —
+  the per-path namespaces (`safe:{id}` for a safe send against `{id}` for an
+  EOA send), the refusal of an id reused for a different call, and the
+  in-flight refusal. Off, one map at the MCP boundary holds every tool's
+  request ids and a repeat answers what the first call answered, whatever the
+  second asked, with no `replayed` marker and no refusal for an id still in
+  flight: that repeat waits for the attempt running it and reads the one
+  answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
+  own rules in both positions; with the map in front, no id reaches them
+  twice),
   `mech_queue_reports` (on in Pearl: `GET /mech-queue`,
   `POST /mech-queue/hard-cancel` and the stalled note a refusal and a
   request's answer carry; off, neither route is registered and a stall

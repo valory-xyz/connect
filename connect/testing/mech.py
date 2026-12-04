@@ -37,10 +37,8 @@ from connect import wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
-from connect.idempotency import InFlightError, LedgerEntry
 from connect.mech import MechService, no_live_mechs
 from connect.mech_budget import DEFAULT_MAX_PAYMENT
-from connect.mech_stamp import request_stamp
 from connect.mech_types import MechError, MechNotSent, request_key
 from connect.safe import TRANSFER_SELECTOR
 from connect.signer import SERVER_BUILT, Signer, SignerError
@@ -160,69 +158,25 @@ class ScriptedMechs(MechService):
         The cap is checked before anything is spent, then the prepaid
         balance, which an auto-deposit tops up from the safe; the script is
         asked only once the answer is paid for.
+
+        At most one payment per caller-chosen `request_id` is the MCP
+        boundary's here, not this flow's: at `replay_id_strict` off, which is
+        the only position this class runs at, one map holds every tool's
+        request ids and a repeat answers the first call's answer, so a second
+        attempt never reaches a mech (B19, `idempotency.ReplayMap`). Pearl's
+        position keeps `MechService`'s own ledger, with its stamp and its
+        in-flight refusal.
         """
         del legacy_on_chain, timeout, min_wait, request_context, top_up_budget
-        resolved = self._resolve_chain(chain)
-        if request_id is None:
-            return self._paid(
-                resolved, prompt, tool, priority_mech, auto_deposit, max_payment
-            )
-        return self._once(
-            resolved, prompt, tool, priority_mech, auto_deposit, max_payment, request_id
-        )
-
-    def _once(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        self,
-        chain: str,
-        prompt: str,
-        tool: str,
-        priority_mech: str | None,
-        auto_deposit: bool,
-        max_payment: int | None,
-        request_id: str,
-    ) -> dict:
-        """Pay at most once for `request_id`, replaying what it already answered."""
-        stamp = request_stamp(
+        del request_id
+        return self._paid(
+            self._resolve_chain(chain),
             prompt,
             tool,
-            chain=chain,
-            priority_mech=priority_mech,
-            legacy_on_chain=False,
-            request_context=None,
+            priority_mech,
+            auto_deposit,
+            max_payment,
         )
-        try:
-            entry = self._requests.reserve(request_id)
-        except InFlightError:
-            self._refused(request_id, "in-flight", "another call holds this id")
-            raise MechError(
-                f"mech request '{request_id}' is already in flight; retry shortly"
-            ) from None
-        try:
-            if entry is not None:
-                return self._replayed(request_id, entry, stamp)
-            payload = self._paid(
-                chain, prompt, tool, priority_mech, auto_deposit, max_payment
-            )
-        except Exception:
-            # a scripted mech answers inside the call, so a failure here never
-            # leaves a payment in doubt: the id is free for another attempt
-            self._requests.release(request_id)
-            raise
-        self._requests.complete(request_id, payload, stamp)
-        return payload
-
-    def _replayed(self, request_id: str, entry: LedgerEntry, stamp: str) -> dict:
-        """Answer a repeated id from what it answered, refusing a different ask."""
-        if entry.stamp != stamp:
-            self._refused(request_id, "stamp-mismatch", "reused for a different ask")
-            raise MechError(
-                f"request id '{request_id}' was already used for a different "
-                "prompt, tool, chain, mech, flow or context; choose a new id "
-                "rather than replaying this one, which would answer the wrong "
-                "question"
-            )
-        self._requests.complete(request_id, entry.payload, stamp)
-        return entry.payload
 
     def _paid(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,

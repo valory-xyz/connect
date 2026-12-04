@@ -32,8 +32,12 @@ DiffSource = t.Literal["logs", "trace"]
 
 
 @dataclass(frozen=True)
-class Switches:
-    """One position per switch; the defaults are the production positions."""
+class Switches:  # pylint: disable=too-many-instance-attributes
+    """One position per switch; the defaults are the production positions.
+
+    One field per switch is the whole of it, so the count grows with the
+    switch list rather than with any behaviour of its own.
+    """
 
     # `strict` holds a no-intent call to its implied intent; neither position uses it
     no_intent_policy: NoIntentPolicy = "simulate-only"
@@ -52,6 +56,11 @@ class Switches:
     # where the asset diff comes from; `trace` needs an RPC with snapshot and
     # trace support, which is why it is the test interface's position
     diff_source: DiffSource = "logs"
+    # Connect's own request-id protections: the per-path namespaces, the
+    # refusal of an id reused for a different call, and the in-flight
+    # refusal. Off, one map holds every tool's request ids and a repeat
+    # answers what the first call answered, whatever the second asked (B19)
+    replay_id_strict: bool = True
     # what the operator's mech-queue surfaces report: GET /mech-queue,
     # POST /mech-queue/hard-cancel, and the stalled note a refusal and a
     # request's answer carry. The queue itself (one payer per safe) is not a
@@ -81,5 +90,6 @@ TEST_INTERFACE = Switches(
     scoped_tokens=False,
     auth_hardening=False,
     diff_source="trace",
+    replay_id_strict=False,
     mech_queue_reports=False,
 )

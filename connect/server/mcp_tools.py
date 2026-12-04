@@ -46,7 +46,7 @@ from connect import wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError
-from connect.idempotency import InFlightError
+from connect.idempotency import InFlightError, ReplayMap
 from connect.input_errors import (
     InputError,
     check_arguments,
@@ -418,6 +418,19 @@ class ConnectMCP(FastMCP):
         )
 
 
+def _replayed(
+    replays: ReplayMap | None, request_id: str | None, action: t.Callable[[], t.Any]
+) -> t.Any:
+    """Run `action`, at most once per `request_id` where one map holds them.
+
+    `replays` is None at `replay_id_strict` (connect/switches.py), Pearl's
+    position: each surface keeps its own request ids, and the signer and the
+    mech ledger refuse a reused one that asks something else. Off, one map
+    holds every tool's, and a repeat answers the first call's answer (B19).
+    """
+    return action() if replays is None else replays.run(request_id, action)
+
+
 def _published(tool: MCPTool) -> dict:
     """One tool as a listing carries it: what a client reads of it."""
     return {
@@ -458,6 +471,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     # the constant only changes with a rebuild, so the surfaces cannot
     # actually diverge in a running process.
     expose_mode = settings_config.EXPOSE_MODE_TO_AGENT
+    # one map for every tool's request ids, or none: `replay_id_strict`
+    replays = None if signer.switches.replay_id_strict else ReplayMap()
     # no instructions at initialize: the reference sends none
     mcp = ConnectMCP(
         name=SERVER_INFO["name"],
@@ -503,6 +518,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
             via_safe=True,
+            replays=replays,
             carding=Carding(cards, None),
         )
 
@@ -528,6 +544,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
             via_safe=False,
+            replays=replays,
         )
 
     @mcp.tool(
@@ -648,7 +665,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """Send a mech request and wait for its delivery."""
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
-        return await asyncio.to_thread(
+        send = functools.partial(
             cards.track_offchain_request,
             tool=tool,
             chain=chain,
@@ -668,6 +685,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 top_up_budget=_top_up_budget(grants, ctx),
             ),
         )
+        return await asyncio.to_thread(_replayed, replays, request_id, send)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
     async def mech_result(request_id: str) -> dict:
@@ -774,6 +792,7 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     request_id: str | None,
     replay_only: bool,
     via_safe: bool,
+    replays: ReplayMap | None,
     carding: Carding | None = None,
 ) -> dict:
     """Validate, run one signer method off the event loop, and answer its receipt."""
@@ -794,18 +813,11 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
         )
         return settled(signer, chain, tx_hash, True, SEND_WAIT_SECONDS)
 
-    sent = await asyncio.to_thread(
-        run_send,
-        carding,
-        _run,
-        chain=chain,
-        target=address,
-        value=amount,
-        data=data,
-    )
-
-    def _answer() -> dict:
+    def _work() -> dict:
+        sent = run_send(
+            carding, _run, chain=chain, target=address, value=amount, data=data
+        )
         call = signer.call_as_sent(chain, address, amount, data, via_safe=via_safe)
         return dict(send_answer(signer.w3(chain), sent, request_id, call))
 
-    return await asyncio.to_thread(_answer)
+    return await asyncio.to_thread(_replayed, replays, request_id, _work)

@@ -542,6 +542,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=False,
         auth_hardening=False,
         diff_source="trace",
+        replay_id_strict=False,
         mech_queue_reports=False,
     )
     assert PRODUCTION == Switches(
@@ -552,6 +553,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         scoped_tokens=True,
         auth_hardening=True,
         diff_source="logs",
+        replay_id_strict=True,
         mech_queue_reports=True,
     )
 
@@ -797,6 +799,60 @@ def test_the_mech_service_hands_its_queue_the_signer_s_position(
         assert held is switches.mech_queue_reports
     finally:
         service.queue.close()
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+async def test_one_request_id_across_the_send_paths_only_in_the_bench(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
+) -> None:
+    """S7, B19: off, one map holds every tool's ids; on, each path keeps its own.
+
+    The safe and EOA paths take the same id with different arguments. On, they
+    are two independent sends, as `safe:{id}` and `{id}`; off, the second
+    answers the first's answer and signs nothing.
+    """
+    mcp = make_mcp(switches)
+    safe_call = {"chain": "testchain", "target": RECIPIENT, "request_id": "r1"}
+    eoa_call = {"chain": "testchain", "to": "0x" + "bb" * 20, "request_id": "r1"}
+
+    first = await _answered(mcp, "safe_transaction", safe_call)
+    second = await _answered(mcp, "send_transaction", eoa_call)
+
+    if switches.replay_id_strict:
+        assert second["tx_hash"] != first["tx_hash"]
+        assert len(fake_w3.eth.sent) == 2
+    else:
+        assert second == first
+        assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+)
+async def test_an_id_reused_for_another_call_is_refused_only_in_pearl(
+    make_mcp: t.Callable[..., FastMCP], fake_w3: FakeW3, switches: Switches
+) -> None:
+    """On, the stamp refuses it in Connect's own words; off, it replays the first."""
+    mcp = make_mcp(switches)
+    call = {"chain": "testchain", "target": RECIPIENT, "request_id": "r2"}
+
+    first = await _answered(mcp, "safe_transaction", call)
+    repeat = {**call, "target": "0x" + "cc" * 20}
+
+    if switches.replay_id_strict:
+        with pytest.raises(ToolError, match="already used for a different call"):
+            await mcp.call_tool("safe_transaction", repeat)
+    else:
+        assert await _answered(mcp, "safe_transaction", repeat) == first
+    assert len(fake_w3.eth.sent) == 1
+
+
+async def _answered(mcp: FastMCP, tool: str, arguments: dict) -> dict:
+    """Return one tool's answer, as a client reads it over the transport."""
+    content = await mcp.call_tool(tool, arguments)
+    return json.loads(content[0].text)  # type: ignore[index]
 
 
 def _bearer(token: str) -> dict[str, str]:
