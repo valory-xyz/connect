@@ -36,7 +36,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-import safe_eth.eth as se
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_account import Account
@@ -2506,12 +2505,20 @@ def _admit_every_transaction(_chain: str, _to: str, _data: str) -> None:
 
 
 def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Shift the mech's clock by the returned offset, which the test advances."""
+    """Shift the mech's clock by the returned offset, which the test advances.
+
+    Each read also moves it on 1 µs: on an unmoved clock (Windows ticks in
+    milliseconds) a deadline minus now can round a hair over its bound.
+    """
     offset = [0.0]
+    reads = [0]
     real_monotonic = time.monotonic
-    monkeypatch.setattr(
-        mech_module.time, "monotonic", lambda: real_monotonic() + offset[0]
-    )
+
+    def clock() -> float:
+        reads[0] += 1
+        return real_monotonic() + offset[0] + reads[0] * 1e-6
+
+    monkeypatch.setattr(mech_module.time, "monotonic", clock)
     return offset
 
 
@@ -2636,7 +2643,6 @@ class TestMech:
             return fake
 
         monkeypatch.setattr(mech_module, "MarketplaceService", _construct)
-        monkeypatch.setattr(se, "EthereumClient", lambda uri: object())
         monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
         return fake
 
@@ -10680,7 +10686,6 @@ class TestMcpGuardrailTools:
         """
         fake = FakeMarketplaceService()
         monkeypatch.setattr(mech_module, "MarketplaceService", lambda **kwargs: fake)
-        monkeypatch.setattr(se, "EthereumClient", lambda uri: object())
         result = await tools["mech_request"](
             "q", "t", chain="testchain", legacy_on_chain=True, priority_mech=OTHER
         )
