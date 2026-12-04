@@ -36,6 +36,7 @@ from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.server import auth as auth_module
+from connect.server import mcp_dispatch
 from connect.server import mcp_tools as mcp_tools_module
 from connect.server import signer_routes as signer_routes_module
 from connect.server.auth import (
@@ -54,6 +55,7 @@ from connect.texts import AMOUNT_REFUSED, CAP_REFUSED
 from tests.conftest import (
     FakeBoundary,
     FakeW3,
+    MCP_HEADERS,
     TOKEN_EXPIRES_AT,
     advance_token_clock,
     audit_entries,
@@ -61,6 +63,8 @@ from tests.conftest import (
     mcp_call,
     pay,
     position_out_log,
+    rpc_message,
+    tool_answer,
     tool_error,
 )
 
@@ -1051,12 +1055,15 @@ def test_mcp_capped_token_may_not_move_a_position(
             },
         },
     }
-    headers = {"Accept": "application/json, text/event-stream"}
     capped = _mint_capped(client)
-    refused = client.post("/mcp/", json=call, headers={**headers, **_bearer(capped)})
+    refused = client.post(
+        "/mcp/", json=call, headers={**MCP_HEADERS, **_bearer(capped)}
+    )
     assert "token-cap-positions" in refused.text
     assert not fake_w3.eth.sent
-    allowed = client.post("/mcp/", json=call, headers={**headers, **_bearer(WORKSPACE)})
+    allowed = client.post(
+        "/mcp/", json=call, headers={**MCP_HEADERS, **_bearer(WORKSPACE)}
+    )
     assert "token-cap-positions" not in allowed.text
     assert len(fake_w3.eth.sent) == 1
 
@@ -1120,11 +1127,7 @@ def test_mcp_value_that_is_not_finite_is_a_bad_value_refusal(
     answer = client.post(
         "/mcp/",
         content=body,
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            **_bearer(capped),
-        },
+        headers={**MCP_HEADERS, **_bearer(capped)},
     )
     assert answer.status_code == 200
     assert tool_error(answer.json()) == texts.AMOUNT_INEXACT(float("inf"))
@@ -1454,7 +1457,7 @@ def test_a_spared_retry_never_sends_fresh_after_the_first_send_fails(  # pylint:
         "method": "tools/call",
         "params": {"name": tool, "arguments": arguments},
     }
-    headers = {"Accept": "application/json, text/event-stream", **_bearer(capped)}
+    headers = {**MCP_HEADERS, **_bearer(capped)}
 
     def post() -> t.Any:
         if surface == "http":
@@ -1596,8 +1599,7 @@ def test_mcp_a_replayed_request_id_draws_the_session_once(
             },
         },
     }
-    headers = {"Accept": "application/json, text/event-stream"}
-    headers.update(_bearer(_session_capped(client)))
+    headers = {**MCP_HEADERS, **_bearer(_session_capped(client))}
     first = client.post("/mcp/", json=call, headers=headers)
     assert "tx_hash" in first.text
     again = client.post("/mcp/", json=call, headers=headers)
@@ -1606,28 +1608,9 @@ def test_mcp_a_replayed_request_id_draws_the_session_once(
     assert len(fake_w3.eth.sent) == 1
 
 
-MCP_HEADERS = {
-    "Accept": "application/json, text/event-stream",
-    "Content-Type": "application/json",
-}
-
-
-@pytest.mark.parametrize(
-    ("unrun", "headers"),
-    [
-        ("no id", {}),
-        ("json only", {"Accept": "application/json"}),
-        ("not json", {"Content-Type": "text/plain"}),
-        ("json-seq", {"Content-Type": "application/json-seq"}),
-        ("old protocol", {"Mcp-Protocol-Version": "1999-01-01"}),
-    ],
-)
-def test_mcp_a_call_the_transport_does_not_run_draws_nothing(
-    client: TestClient, fake_w3: FakeW3, unrun: str, headers: dict[str, str]
-) -> None:
-    """The mount charges a call only when the transport will run it."""
-    token = _session_capped(client)
-    call: dict[str, t.Any] = {
+def _send_call(value: int = 10) -> dict:
+    """Return a `tools/call` body for a safe send of `value` wei."""
+    return {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
@@ -1636,25 +1619,119 @@ def test_mcp_a_call_the_transport_does_not_run_draws_nothing(
             "arguments": {
                 "chain": "testchain",
                 "target": RECIPIENT,
-                "value": 10,
-                "intent": pay(RECIPIENT, 10),
+                "value": value,
+                "intent": pay(RECIPIENT, value),
             },
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("unrun", "path", "headers"),
+    [
+        ("no id", "/mcp/", {}),
+        ("json only", "/mcp/", {"Accept": "application/json"}),
+        ("not json", "/mcp/", {"Content-Type": "text/plain"}),
+        ("json-seq", "/mcp/", {"Content-Type": "application/json-seq"}),
+        ("old protocol", "/mcp/", {"Mcp-Protocol-Version": "1999-01-01"}),
+        ("foreign host", "/mcp/", {"Host": "evil.example"}),
+        ("a sub-path of the mount", "/mcp/other", {}),
+    ],
+)
+def test_mcp_a_call_the_transport_does_not_run_draws_nothing(
+    client: TestClient,
+    fake_w3: FakeW3,
+    unrun: str,
+    path: str,
+    headers: dict[str, str],
+) -> None:
+    """The mount charges a call only when the transport will run it."""
+    token = _session_capped(client)
+    call = _send_call()
     dropped = dict(call)
     if unrun == "no id":
         del dropped["id"]
     sent = client.post(
-        "/mcp/",
+        path,
         content=json.dumps(dropped),
         headers={**MCP_HEADERS, **_bearer(token), **headers},
     )
     assert sent.status_code != 200 or "tx_hash" not in sent.text, sent.text
     assert fake_w3.eth.sent == []
+    # the whole session budget is still there, so the real call goes through
     whole = client.post(
         "/mcp/", content=json.dumps(call), headers={**MCP_HEADERS, **_bearer(token)}
     )
     assert "tx_hash" in whole.text, whole.text
+    assert len(fake_w3.eth.sent) == 1
+
+
+def test_mcp_a_call_forwarded_unauthorized_is_refused_not_spent(
+    client: TestClient,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    store_path: t.Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A transport reading the mount missed signs nothing: the tools fail closed."""
+
+    async def never(*_: t.Any, **__: t.Any) -> bool:
+        return False  # the transport runs the call the mount read as dropped
+
+    monkeypatch.setattr(mcp_dispatch, "will_dispatch", never)
+    token = _session_capped(client)
+    with caplog.at_level("WARNING", logger="agent"):
+        answer = client.post(
+            "/mcp/",
+            content=json.dumps(_send_call()),
+            headers={**MCP_HEADERS, **_bearer(token)},
+        )
+    assert tool_error(rpc_message(answer)) == texts.UNAUTHORIZED_CALL
+    assert fake_w3.eth.sent == []
+    assert "safe_transaction" in caplog.text
+    assert not [e for e in audit_entries(store_path) if e["kind"] == "checked"]
+    monkeypatch.undo()
+    # nothing was drawn, so the whole session budget is still there
+    whole = client.post(
+        "/mcp/",
+        content=json.dumps(_send_call()),
+        headers={**MCP_HEADERS, **_bearer(token)},
+    )
+    assert "tx_hash" in whole.text, whole.text
+    assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("form", "headers"),
+    [
+        ("bare", {}),
+        ("q-valued accept", {"Accept": "application/json;q=0.9, text/event-stream"}),
+        (
+            "content type with a charset",
+            {"Content-Type": "application/json; charset=utf-8"},
+        ),
+        ("a version header", {"Mcp-Protocol-Version": "2025-06-18"}),
+    ],
+)
+def test_mcp_every_header_form_the_transport_runs_is_charged(
+    client: TestClient, fake_w3: FakeW3, form: str, headers: dict[str, str]
+) -> None:
+    """A call the transport runs is authorized and drawn, whatever form its headers take."""
+    token = _session_capped(client)
+    sent = client.post(
+        "/mcp/",
+        content=json.dumps(_send_call()),
+        headers={**MCP_HEADERS, **_bearer(token), **headers},
+    )
+    assert "tx_hash" in sent.text, sent.text
+    assert len(fake_w3.eth.sent) == 1
+    # the whole budget was drawn by that one call, so the next wei is refused
+    again = client.post(
+        "/mcp/",
+        content=json.dumps(_send_call(1)),
+        headers={**MCP_HEADERS, **_bearer(token), **headers},
+    )
+    assert _refused_rule(again) == "token-cap-per-session", again.text
     assert len(fake_w3.eth.sent) == 1
 
 
@@ -1685,7 +1762,7 @@ def test_mcp_preflight_answers_with_the_token_s_cap_and_draws_nothing(
         "preflight_transaction",
         {"chain": "testchain", "target": RECIPIENT, "value": 6},
     )
-    assert _tool_answer(over) == {
+    assert tool_answer(over) == {
         "permitted": False,
         "rule": "rule 'token-cap-per-tx': this token spends at most 5 of native "
         "per transaction (the call declares 6)",
@@ -1710,7 +1787,7 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
     reader = client.post(
         "/tokens", json={"scopes": ["read"], **LIVE}, headers=_bearer(WORKSPACE)
     ).json()["token"]
-    answer = _tool_answer(
+    answer = tool_answer(
         _mcp_call(
             client,
             reader,
@@ -1730,14 +1807,6 @@ def test_mcp_preflight_answers_a_read_only_token_as_its_send_would(
 def _mcp_call(client: TestClient, token: str, tool: str, arguments: dict) -> t.Any:
     """Call one MCP tool through the real mount; return the raw response."""
     return mcp_call(client, token, "tools/call", {"name": tool, "arguments": arguments})
-
-
-def _tool_answer(response: t.Any) -> dict:
-    """Return a tool's JSON answer from an `/mcp` SSE response."""
-    (data,) = [line for line in response.text.splitlines() if line.startswith("data: ")]
-    result = json.loads(data.removeprefix("data: "))["result"]
-    assert not result["isError"], result
-    return json.loads(result["content"][0]["text"])
 
 
 def _refused_rule(response: t.Any) -> str | None:

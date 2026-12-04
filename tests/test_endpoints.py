@@ -48,7 +48,14 @@ from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
 from connect.wallet_value import WalletValuer
 
-from tests.conftest import FakeW3, audit_entries, audit_kinds, feed_on_disk, pay
+from tests.conftest import (
+    FakeW3,
+    MCP_HEADERS,
+    audit_entries,
+    audit_kinds,
+    feed_on_disk,
+    pay,
+)
 
 TOKEN = "unit-test-token"  # nosec B105
 
@@ -826,7 +833,7 @@ class TestAuth:
             answer = client.post(
                 "/mcp/",
                 json=call,
-                headers={"Accept": "application/json, text/event-stream", **auth()},
+                headers={**MCP_HEADERS, **auth()},
             )
         assert "SECRETKEY" not in answer.text
         assert "rpc.example" not in answer.text
@@ -886,7 +893,7 @@ class TestAuth:
             return client.post(
                 "/mcp/",
                 json=call,
-                headers={"Accept": "application/json, text/event-stream", **auth()},
+                headers={**MCP_HEADERS, **auth()},
             )
 
         first, retry = send(), send()

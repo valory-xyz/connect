@@ -280,6 +280,7 @@ CONNECT_OWN = [
         "not resend).",
     ),
     (texts.BODY_TOO_DEEP, "parse error: the request nests too deeply"),
+    (texts.UNAUTHORIZED_CALL, "unauthorized: this call was not authorized"),
     (texts.CHAIN_REQUIRED, "chain is required: this instance runs on no single chain"),
     (
         texts.BATCH_REFUSED,

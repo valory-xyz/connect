@@ -160,6 +160,8 @@ MAX_DRAWN_REQUEST_IDS = MAX_CACHED_RESULTS
 AUTH_TOKEN = "auth_token"  # nosec B105 - a state key, not a credential
 # and the (tool, request id) of each call it relieved as a retry: replay only
 REPLAYS = "replays"
+# and whether it authorized the call: a forwarded call without it is refused
+AUTHORIZED = "authorized"
 
 
 class GrantRefused(Exception):
@@ -631,6 +633,20 @@ def is_replay(request: t.Any, action: str, request_id: str | None) -> bool:
     """Whether the MCP mount relieved this call's draw as a retry of `request_id`."""
     replays = getattr(getattr(request, "state", None), REPLAYS, None) or set()
     return request_id is not None and (action, request_id) in replays
+
+
+def unauthorized_call(request: t.Any) -> bool:
+    """Whether the MCP mount forwarded this call without authorizing it.
+
+    The mount authorizes every call `server.mcp_dispatch` reads the transport
+    as running, and stamps AUTHORIZED on it. A call that reaches a tool
+    without the stamp was forwarded as one the transport would drop, so that
+    reading was wrong: it is refused rather than signed or spent under a
+    grant nothing checked. A call made in process carries no request and is
+    held to nothing here.
+    """
+    state = getattr(request, "state", None)
+    return state is not None and not getattr(state, AUTHORIZED, False)
 
 
 def request_token(request: t.Any) -> str | None:

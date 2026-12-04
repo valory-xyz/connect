@@ -100,16 +100,6 @@ def _approval_log(amount: int, owner: str = SAFE) -> dict:
 
 
 @pytest.fixture
-def market(monkeypatch: pytest.MonkeyPatch) -> str:
-    """Make one address the test chain's mech marketplace; return it."""
-    address = "0x" + "5b" * 20
-    monkeypatch.setattr(
-        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({address})}
-    )
-    return address
-
-
-@pytest.fixture
 def test_signer(
     account: LocalAccount, app_config: AppConfig, activity: ActivityLog, fake_w3: FakeW3
 ) -> Signer:

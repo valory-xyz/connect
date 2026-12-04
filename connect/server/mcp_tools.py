@@ -62,6 +62,7 @@ from connect.server.auth import (
     GrantStore,
     is_replay,
     request_token,
+    unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
 from connect.server.receipts import (
@@ -85,6 +86,7 @@ from connect.texts import (
     SERVER_INFO,
     TOOL_DESCRIPTIONS,
     TRANSACTION_STATUS_DESCRIPTION,
+    UNAUTHORIZED_CALL,
     UNKNOWN_TOOL,
     VALUE_REFUSED,
     WEI_DESCRIPTION,
@@ -126,8 +128,7 @@ Cap = t.Annotated[
 ]
 
 
-# Extra keys are kept so the gate can log them (`intent.ignored_keys`); these
-# types only declare the amounts.
+# Extra keys are kept for the gate's log (`intent.ignored_keys`); the amounts alone
 @with_config(ConfigDict(extra="allow"))
 class ToolApproval(TypedDict, total=False):
     """One approval an intent allows the call to grant."""
@@ -230,6 +231,7 @@ class ConnectMCP(FastMCP):
             message,
             security=self.settings.transport_security,
             json_response=self.settings.json_response,
+            route=self.settings.streamable_http_path,
         )
 
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -279,6 +281,9 @@ class ConnectMCP(FastMCP):
 
     async def call_tool(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
         """Call a tool, raising its own error text with no transport prefix."""
+        if unauthorized_call(_ctx_request(self.get_context())):
+            logger.warning("refused %s: it reached the tools unauthorized", cut(name))
+            raise ToolError(UNAUTHORIZED_CALL)
         arguments, ignored = self._checked(name, arguments)
         if ignored:  # logged here, once: the mount checks a call too
             logger.warning(
@@ -296,7 +301,7 @@ class ConnectMCP(FastMCP):
 
 
 def _unworded(name: str, cause: BaseException) -> ToolError:
-    """Log an error Connect did not word; return the fixed answer (decision 5)."""
+    """Log an error Connect did not word; return the fixed answer."""
     logger.error("tool %s failed: %s", name, logged_cause(cause))
     return ToolError(tool_failed(name))
 

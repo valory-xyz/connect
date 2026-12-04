@@ -634,7 +634,7 @@ async def test_an_ignored_intent_key_is_logged_once_with_the_call(
 async def test_the_ignored_intent_keys_log_names_at_most_the_problem_limit(
     mcp: FastMCP, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Thousands of unread keys write one bounded line, each name cut."""
+    """A thousand unread keys write one bounded line, each name cut."""
     keys = [f"{i:04d}" + "k" * 100 for i in range(1000)]
     intent = {"recipients": [RECIPIENT], **{key: 1 for key in keys}}
     with caplog.at_level("WARNING", logger="agent"):

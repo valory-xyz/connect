@@ -47,7 +47,14 @@ from connect.server.mcp_tools import with_aliases
 from connect.signer import Signer, SignerError
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
-from tests.conftest import FakeW3, approval_log, mcp_call, record_calls, tool_error
+from tests.conftest import (
+    FakeW3,
+    approval_log,
+    mcp_call,
+    record_calls,
+    rpc_message,
+    tool_error,
+)
 
 TOKEN = "surface-test-token"  # nosec B105
 RECIPIENT = "0x" + "aa" * 20
@@ -92,12 +99,7 @@ def any_client(
 
 def _rpc(client: TestClient, method: str, params: dict) -> dict:
     """Send one JSON-RPC request to the MCP mount and return its message."""
-    response = mcp_call(client, TOKEN, method, params)
-    assert response.status_code == 200
-    if response.headers["content-type"].startswith("application/json"):
-        return response.json()
-    data = [line for line in response.text.splitlines() if line.startswith("data:")]
-    return json.loads(data[-1].removeprefix("data:"))
+    return rpc_message(mcp_call(client, TOKEN, method, params))
 
 
 def _tool_error(client: TestClient, name: str, arguments: dict) -> str:
@@ -505,7 +507,7 @@ def test_no_intent_policy_alone_decides_a_no_intent_send(
     """`strict` on an otherwise test-interface set refuses what the set itself mines."""
     fake_w3.provider.logs = [approval_log(ERC20, SAFE, SPENDER, 10)]
     strict = signer_with(dataclasses.replace(TEST_INTERFACE, no_intent_policy="strict"))
-    with pytest.raises(SignerError):
+    with pytest.raises(SignerError, match="intent gate: rule 'undeclared-approval'"):
         strict.send_via_safe("testchain", ERC20, data="0x12345678")
     assert fake_w3.eth.sent == []
     signer_with(TEST_INTERFACE).send_via_safe("testchain", ERC20, data="0x12345678")

@@ -43,6 +43,7 @@ from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import guard as guard_module
 from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
@@ -464,16 +465,43 @@ class FakeMiddlewareOnion:
         self.injected.append((middleware, layer))
 
 
+# an address that stands in for the test chain's mech marketplace, which the
+# guard's floor rule refuses an agent-composed call to
+MARKETPLACE = "0x" + "5b" * 20
+
+
+@pytest.fixture
+def market(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make `MARKETPLACE` the test chain's mech marketplace; return it."""
+    monkeypatch.setattr(
+        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({MARKETPLACE})}
+    )
+    return MARKETPLACE
+
+
+# what the stateless streamable-HTTP transport takes on a tool call
+MCP_HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
 def mcp_call(client: TestClient, token: str, method: str, params: dict) -> t.Any:
     """Send one JSON-RPC request through the real `/mcp` mount; return the response."""
     return client.post(
         "/mcp/",
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Authorization": f"Bearer {token}",
-        },
+        headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"},
     )
+
+
+def rpc_message(response: t.Any) -> dict:
+    """Return the JSON-RPC message of an `/mcp` response, a JSON body or an SSE line."""
+    assert response.status_code == 200, response.text
+    if response.headers["content-type"].startswith("application/json"):
+        return response.json()
+    data = [line for line in response.text.splitlines() if line.startswith("data:")]
+    return json.loads(data[-1].removeprefix("data:"))
 
 
 def tool_error(message: dict) -> str:
@@ -481,6 +509,13 @@ def tool_error(message: dict) -> str:
     result = message["result"]
     assert result["isError"] is True, result
     return result["content"][0]["text"]
+
+
+def tool_answer(response: t.Any) -> dict:
+    """Return a tool's JSON answer from an `/mcp` response."""
+    result = rpc_message(response)["result"]
+    assert not result["isError"], result
+    return json.loads(result["content"][0]["text"])
 
 
 def abi_word(n: int) -> str:

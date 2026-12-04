@@ -24,6 +24,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -41,6 +42,8 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
     FAULT_CLIENT,
     FAULT_MECH,
@@ -168,6 +171,9 @@ from connect.signer_errors import (
 from tests.conftest import (
     EXEC_TRANSACTION_OVERFLOW,
     FakeW3,
+)
+from tests.conftest import MARKETPLACE as FLOOR_MARKETPLACE
+from tests.conftest import (
     TEST_PASSWORD,
     TOKEN_EXPIRES_AT,
     audit_entries,
@@ -181,7 +187,6 @@ from tests.conftest import (
 SAFE = "0x" + "22" * 20
 WHITELISTED = "0x" + "aa" * 20
 OTHER = "0x" + "bb" * 20
-FLOOR_MARKETPLACE = "0x" + "5b" * 20
 AGENT = "0x" + "Ab" * 20  # the agent EOA; mixed case, as a checksum address is
 # A mech's on-chain record as the marketplace indexer counts it. A fixed
 # creation time keeps everything but the age independent of the clock.
@@ -1456,6 +1461,7 @@ class TestGuard:
         self,
         store: SettingsStore,
         monkeypatch: pytest.MonkeyPatch,
+        market: str,
         rule: str,
         chain: str,
         to: str,
@@ -1463,11 +1469,7 @@ class TestGuard:
         data: str,
     ) -> None:
         """Each rule's whole refusal, so every call site's arguments are pinned."""
-        monkeypatch.setattr(
-            guard_module,
-            "MECH_MARKETPLACES",
-            {"testchain": frozenset({FLOOR_MARKETPLACE})},
-        )
+        del market  # the test chain's marketplace, which the floor rule refuses
         monkeypatch.setattr(
             guard_module,
             "token_approve_targets",
@@ -2275,6 +2277,12 @@ def request_plan(priced: PricedMech, **overrides: t.Any) -> RequestPlan:
 # a mech's on-chain price, and the tool a manifest prices
 ON_CHAIN_RATE = 10**16
 PRICED_TOOL = "tool"
+# off-chain mech-client signs twice the advertised cost (half MAX_DERIVED_CAP_FACTOR
+# of it is the limit it signs without an explicit max_cost)
+SIGNED_CAP = 2 * ON_CHAIN_RATE
+# a mech priced above the native default max_payment, and that default
+DEARER_PRICE = 10**18
+DEFAULT_CAP = 10**17
 
 
 def priced_manifest(expected_cost: dict | None) -> dict:
@@ -2756,6 +2764,32 @@ class TestMech:
                 armed=[],
                 prefunded=Prefunded(),
             )
+
+    async def test_b16_s_mech_texts_reach_a_tool_s_caller_as_they_stand(
+        self, mcp: FastMCP, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """Each text through the tool an agent calls, not through a stub that raises it."""
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(ON_CHAIN_RATE)}
+        )
+        cap = SIGNED_CAP - 1
+        with pytest.raises(ToolError) as over:
+            await mcp.call_tool(
+                "mech_request",
+                {
+                    "prompt": "q",
+                    "tool": PRICED_TOOL,
+                    "chain": "testchain",
+                    "priority_mech": OTHER,
+                    "max_payment": cap,
+                },
+            )
+        assert str(over.value) == texts.MECH_OVER_CAP(SIGNED_CAP, cap)
+        assert not patched_mech.calls
+        with pytest.raises(ToolError) as pending:
+            await mcp.call_tool("mech_result", {"request_id": "nothing-awaits-this"})
+        assert str(pending.value) == texts.MECH_NO_PENDING
 
     def test_mech_signer_signs_digests(self, test_signer: Signer) -> None:
         """sign_message returns the raw 65-byte signature."""
@@ -3242,7 +3276,7 @@ class TestMech:
         budget = 2 * ON_CHAIN_RATE - 1  # above the on-chain price, below the cap
         with pytest.raises(
             MechNotSent,
-            match=r"refused before payment: mech price \d+ exceeds max_payment",
+            match=f"^{re.escape(texts.MECH_OVER_CAP(SIGNED_CAP, budget))}$",
         ):
             mech_service.request(
                 "q",
@@ -4205,7 +4239,9 @@ class TestMech:
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
         """A refusal reached before any payment must not burn the id."""
-        with pytest.raises(MechNotSent, match="exceeds max_payment"):
+        with pytest.raises(
+            MechNotSent, match=f"^{re.escape(texts.MECH_OVER_CAP(ON_CHAIN_RATE, 0))}$"
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6472,8 +6508,11 @@ class TestMech:
         attempted, and the rules must be distinguishable from each other.
         """
         # 1. price cap
-        patched_mech.info = native_mech_info(10**18)
-        with pytest.raises(MechError, match="max_payment"):
+        patched_mech.info = native_mech_info(DEARER_PRICE)
+        with pytest.raises(
+            MechError,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6519,11 +6558,14 @@ class TestMech:
         send_request = patched_mech.send_request
 
         async def dearer(**kwargs: t.Any) -> dict:
-            patched_mech.info = native_mech_info(10**18)
+            patched_mech.info = native_mech_info(DEARER_PRICE)
             return await send_request(**kwargs)
 
         monkeypatch.setattr(patched_mech, "send_request", dearer)
-        with pytest.raises(MechNotSent, match="max_payment"):
+        with pytest.raises(
+            MechNotSent,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
@@ -7007,8 +7049,11 @@ class TestMech:
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
         """A mech pricing above max_payment is refused before any work."""
-        patched_mech.info = native_mech_info(10**18)
-        with pytest.raises(MechError, match="max_payment"):
+        patched_mech.info = native_mech_info(DEARER_PRICE)
+        with pytest.raises(
+            MechError,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q",
                 "t",

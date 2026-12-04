@@ -20,6 +20,7 @@
 """The MCP mount's auth: each JSON-RPC `tools/call` checked before the MCP app."""
 
 import json
+import logging
 import typing as t
 
 from mcp.server.fastmcp.exceptions import ToolError
@@ -28,6 +29,7 @@ from mcp.types import PARSE_ERROR as JSONRPC_PARSE_ERROR
 
 from connect.activity import ActivityLog
 from connect.server.auth import (
+    AUTHORIZED,
     AUTH_TOKEN,
     AuthFailureLimiter,
     GrantRefused,
@@ -36,7 +38,9 @@ from connect.server.auth import (
     REPLAYS,
     origin_is_local,
 )
-from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP
+from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP, cut
+
+logger = logging.getLogger("agent")
 
 _TOO_DEEP = object()  # a body nested past the JSON parser's recursion limit
 
@@ -114,13 +118,21 @@ class AuthMiddleware:
         call = _parsed(body)
         replays: set[tuple[str, str]] = set()
         refusal = self._refused_body(call)
-        if refusal is None and await self._will_dispatch(scope, call):
-            refusal = self._refusal(token, call, replays)
+        authorized = False
+        if refusal is None:
+            if await self._will_dispatch(scope, call):
+                refusal = self._refusal(token, call, replays)
+                authorized = True
+            else:
+                _unrun(call)
         if refusal is not None:
             await _send_json(send, 200, refusal)
             return
-        # read back by the send tools through the MCP request context
-        scope.setdefault("state", {}).update({AUTH_TOKEN: token, REPLAYS: replays})
+        # read back by the tools through the MCP request context; a call
+        # forwarded unauthorized is refused there rather than run
+        scope.setdefault("state", {}).update(
+            {AUTH_TOKEN: token, REPLAYS: replays, AUTHORIZED: authorized}
+        )
         await self._app(scope, _replay(body, receive), send)
 
     def _refusal(
@@ -165,6 +177,15 @@ class AuthMiddleware:
     def _fail(self, path: str, reason: str) -> None:
         self._activity.record("auth_failed", path=path, reason=reason)
         self._limiter.record_failure()
+
+
+def _unrun(call: t.Any) -> None:
+    """Warn that a tool call was forwarded as one the transport would drop."""
+    if isinstance(call, dict) and call.get("method") == "tools/call":
+        logger.warning(
+            "forwarded %s unauthorized: the transport was read as not running it",
+            cut(_object(call.get("params")).get("name")),
+        )
 
 
 def _parsed(body: bytes) -> t.Any:

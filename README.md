@@ -173,10 +173,9 @@ other non-aea agent. It:
      is otherwise ignored, like any other. A JSON integer of any size is taken
      as sent, in every position, as the reference takes it.
      `mech_request` refuses a mech priced above `max_payment` with the
-     reference's `texts.MECH_OVER_CAP` (`refused before payment: mech price
-     {price} exceeds max_payment {cap}`), and `mech_result` answers an id
+     reference's `texts.MECH_OVER_CAP`, and `mech_result` answers an id
      nothing is awaiting (never sent, delivered, or lost to a restart) with
-     `texts.MECH_NO_PENDING` (`no pending request with that id`).
+     `texts.MECH_NO_PENDING`.
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
 `POST /session`. A launch failure (harness not installed, deep link unhandled)
@@ -977,9 +976,12 @@ when it sits in an intent), come back as the HTTP 403/401 detail or a JSON-RPC
 error, and are recorded as activity `refusal` entries. MCP calls are authorized
 in the mount's middleware, which reads each JSON-RPC `tools/call` before the
 MCP server does. It authorizes only a call the transport will run (a POST
-carrying an `id`, accepting JSON and SSE, sent as JSON, at a supported
-protocol version): a notification, or a call the transport answers 4xx,
-passes on unchecked and draws on no budget. For the rest it first runs the tool's own input check, so a malformed call
+to the transport's own route carrying an `id`, accepting JSON and SSE, sent as
+JSON, at a supported protocol version): a notification, a call to another path
+under the mount, or one the transport answers 4xx, passes on unchecked and
+draws on no budget. Such a call is also marked unauthorized, and the tools
+refuse one that reaches them (`texts.UNAUTHORIZED_CALL`), so a reading of the
+transport that turns out wrong costs a refusal and never a spend. For the rest it first runs the tool's own input check, so a malformed call
 (address, hex, amount, a missing required field) is
 answered as the tool's error, in its words (at most `texts.PROBLEM_LIMIT`
 problems named, the rest counted, and each name the caller chose cut to
@@ -1360,7 +1362,7 @@ Connect. Two public modules carry that contract:
   `whitelist`), the `marketplace` floor among them, its gate and decode details
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
-  `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`,
+  `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
   `EXECUTION_REVERTED` and the one description it keeps,
   `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.

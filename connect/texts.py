@@ -311,6 +311,11 @@ def UNKNOWN_TOOL(tool: str) -> str:
 
 UNAUTHORIZED_BODY: t.Mapping[str, str] = MappingProxyType({"detail": "unauthorized"})
 
+# Connect's own: a tool call the MCP mount forwarded without authorizing it,
+# because `server.mcp_dispatch` read the transport as one that would drop it.
+# Nothing is signed or spent under a grant that was never checked.
+UNAUTHORIZED_CALL = "unauthorized: this call was not authorized"
+
 
 # the most of a caller's value a refusal echoes, as the reference cuts it
 ECHO_LIMIT = 60
