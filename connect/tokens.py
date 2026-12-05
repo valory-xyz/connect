@@ -84,7 +84,14 @@ def erc20_assets(config: AppConfig, chain: str) -> list[str]:
         for asset in role
     }
     assets.update(asset.lower() for asset in SKILL_TOKENS.get(chain, ()))
+    assets.update(_named(config, chain))
     return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
+
+
+def _named(config: AppConfig, chain: str) -> dict[str, str]:
+    """Return the tokens the caller named on `chain`, address to symbol."""
+    spec = config.chains.get(chain)
+    return {a.lower(): s for s, a in (spec.tokens if spec else {}).items()}
 
 
 def token_decimals(w3: Web3, asset: str, chain: str) -> int:
@@ -125,12 +132,16 @@ def known_tokens(w3: Web3, config: AppConfig, chain: str) -> dict[str, TokenEntr
 
     A symbol two known tokens answer to names neither, so nothing resolves it
     and nothing is listed under it: keeping one would make an intent's token
-    key depend on which was read first.
+    key depend on which was read first. A symbol the chain's `tokens` table
+    gives is the exception: it names that token, and a token whose own
+    `symbol()` answers the same is not known by it.
     """
     by_symbol: dict[str, list[TokenEntry]] = {}
+    named = _named(config, chain)
     for asset in erc20_assets(config, chain):
         try:
-            symbol = token_symbol(w3, asset, chain)
+            # a token the caller named is known by that name, not by its symbol()
+            symbol = named.get(asset) or token_symbol(w3, asset, chain)
             decimals = token_decimals(w3, asset, chain)
         except Exception:  # pylint: disable=broad-exception-caught
             # the RPC library's text may name the RPC URL and its key
@@ -139,6 +150,9 @@ def known_tokens(w3: Web3, config: AppConfig, chain: str) -> dict[str, TokenEntr
             continue
         entry = TokenEntry(address=asset.lower(), decimals=decimals)
         by_symbol.setdefault(symbol, []).append(entry)
+    for symbol in set(named.values()) & set(by_symbol):
+        # a name the caller gave is the caller's token, whatever else answers to it
+        by_symbol[symbol] = [e for e in by_symbol[symbol] if e["address"] in named]
     for symbol, shared in by_symbol.items():
         if len(shared) > 1:
             _ambiguous(symbol, len(shared), chain)

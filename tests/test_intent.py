@@ -60,6 +60,10 @@ def traced_rpc(**answers: t.Any) -> intent.Rpc:
     canned: dict[str, t.Any] = {
         "evm_snapshot": "0x1",
         "anvil_impersonateAccount": None,
+        "eth_getBalance": "0x0",
+        "eth_gasPrice": "0x1",
+        "anvil_setBalance": None,
+        "eth_getStorageAt": "0x" + "0" * 64,
         "eth_sendTransaction": TRACED_HASH,
         "eth_getTransactionReceipt": {
             "status": "0x1",

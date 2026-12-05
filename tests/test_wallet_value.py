@@ -1441,6 +1441,35 @@ def test_a_symbol_two_known_tokens_answer_to_names_neither(
     assert "USDC names 2 known tokens on polygon" in caplog.text
 
 
+def test_a_token_the_caller_names_is_known_by_that_name(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A chain's `tokens` table adds a token under the caller's own symbol.
+
+    The test interface hands Connect the bench's token table this way, so an
+    intent keys a token as the reference does, whatever its own symbol() says.
+    """
+    named = "0x" + "4e" * 20
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, named: 1}),
+            PUSD.lower(): Token("pUSD", 6, 0, held=held),
+            named: Token("USDC", 6, 0, held=held),  # its own symbol is not the name
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+    config.chains["polygon"].tokens = {"USDC.e": "0x" + "4E" * 20}
+
+    # the skill's own USDC.e answers to the same symbol: the caller's name wins
+    assert signer.token_by_symbol("polygon", "usdc.E") == named
+    assert signer.token_by_symbol("polygon", "USDC") is None  # not by its own
+    entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+    assert entry["tokens"]["USDC.e"] == {"address": named, "decimals": 6}
+    assert tokens_module.erc20_assets(config, "polygon").count(named) == 1
+
+
 def test_symbols_differing_only_in_case_resolve_to_neither(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -349,6 +349,49 @@ def _from_logs(  # pylint: disable=too-many-arguments,too-many-locals
 # and a reverting call still mines so the receipt says it reverted
 TRACE_GAS = 3_000_000
 
+# the storage slot a Safe proxy keeps its singleton in
+PROXY_SINGLETON_SLOT = "0x" + "0" * 64
+
+
+def _fund_gas(rpc: Rpc, sender: str, value: int) -> None:
+    """Give the impersonated sender the gas the traced call costs, inside the snapshot.
+
+    The real send is the owner's `execTransaction`, so the owner pays its gas
+    and the Safe holds no native for it; the traced call is the Safe's own, so
+    without this the node refuses it for want of gas money. Native moves are
+    read from the trace's frames, not from balances, so the grant moves no
+    figure the gate reads, and the snapshot's revert takes it back.
+    """
+    balance = int(str(rpc("eth_getBalance", [sender, "latest"])), 16)
+    price = int(str(rpc("eth_gasPrice", [])), 16)
+    need = value + 2 * TRACE_GAS * price
+    if balance < need:
+        rpc("anvil_setBalance", [sender, hex(need)])
+
+
+def _warm(
+    rpc: Rpc, sender: str, get_code: t.Callable[[str], bytes]
+) -> list[dict[str, t.Any]]:
+    """The access list that puts a Safe in the state its real send runs in.
+
+    In `execTransaction` the Safe's singleton slot and the singleton are warm
+    by the time the call runs. Called directly they are cold (EIP-2929), and a
+    native payment back to the Safe with a 2,300-gas stipend, as WETH's
+    `withdraw` makes, cannot pay for the proxy to load its singleton and
+    delegate to it, so an unwrap that lands for real reverts in simulation.
+    A sender with no code, or a slot that holds no address, needs nothing.
+    """
+    if not get_code(sender):
+        return []
+    word = str(rpc("eth_getStorageAt", [sender, PROXY_SINGLETON_SLOT, "latest"]))
+    body = word[2:].rjust(64, "0").lower() if word.startswith("0x") else ""
+    if len(body) != 64 or body[:24] != "0" * 24 or int(body, 16) == 0:
+        return []
+    return [
+        {"address": sender, "storageKeys": [PROXY_SINGLETON_SLOT]},
+        {"address": "0x" + body[24:], "storageKeys": []},
+    ]
+
 
 def _traced(  # pylint: disable=too-many-arguments,too-many-locals
     rpc: Rpc,
@@ -379,18 +422,17 @@ def _traced(  # pylint: disable=too-many-arguments,too-many-locals
     snapshot = rpc("evm_snapshot", [])
     try:
         rpc("anvil_impersonateAccount", [sender])
-        tx_hash = rpc(
-            "eth_sendTransaction",
-            [
-                {
-                    "from": sender,
-                    "to": to,
-                    "value": hex(value),
-                    "data": data or "0x",
-                    "gas": hex(TRACE_GAS),
-                }
-            ],
-        )
+        _fund_gas(rpc, sender, value)
+        sent: dict[str, t.Any] = {
+            "from": sender,
+            "to": to,
+            "value": hex(value),
+            "data": data or "0x",
+            "gas": hex(TRACE_GAS),
+        }
+        if warm := _warm(rpc, sender, get_code):
+            sent["accessList"] = warm
+        tx_hash = rpc("eth_sendTransaction", [sent])
         receipt = rpc("eth_getTransactionReceipt", [tx_hash])
         try:
             ok = str(receipt.get("status", "0x0")) in ("0x1", "1")
