@@ -645,6 +645,10 @@ class FakeProvider:  # pylint: disable=too-many-instance-attributes
         self.reverted: list[str] = []  # and every one reverted to
         self.impersonated: list[str] = []
         self.sent: list[dict] = []  # the traced calls mined on the fork
+        self.native: dict[str, int] = {}  # address -> its native balance
+        self.gas_price = 10**9
+        self.funded: list[tuple[str, int]] = []  # every anvil_setBalance
+        self.storage: dict[tuple[str, str], str] = {}  # (address, slot) -> word
 
     def make_request(self, method: str, params: list) -> dict:
         """Answer eth_simulateV1, the `trace` source's own calls, and symbol()."""
@@ -740,6 +744,22 @@ class FakeProvider:  # pylint: disable=too-many-instance-attributes
         self.impersonated.append(str(params[0]))
         return {"result": None}
 
+    def _balance(self, params: list) -> dict:
+        return {"result": hex(self.native.get(str(params[0]).lower(), 0))}
+
+    def _gas_price(self, _params: list) -> dict:
+        return {"result": hex(self.gas_price)}
+
+    def _set_balance(self, params: list) -> dict:
+        address, amount = str(params[0]).lower(), int(str(params[1]), 16)
+        self.funded.append((address, amount))
+        self.native[address] = amount
+        return {"result": None}
+
+    def _storage(self, params: list) -> dict:
+        key = (str(params[0]).lower(), str(params[1]))
+        return {"result": self.storage.get(key, "0x" + "0" * 64)}
+
     def _send(self, params: list) -> dict:
         """Mine the traced call, recording it as a simulation of the same shape."""
         call = dict(params[0])
@@ -796,6 +816,10 @@ _FORK_METHODS: dict[str, t.Callable[[FakeProvider, list], dict]] = {
     "evm_snapshot": FakeProvider._snapshot,
     "evm_revert": FakeProvider._revert,
     "anvil_impersonateAccount": FakeProvider._impersonate,
+    "eth_getBalance": FakeProvider._balance,
+    "eth_gasPrice": FakeProvider._gas_price,
+    "anvil_setBalance": FakeProvider._set_balance,
+    "eth_getStorageAt": FakeProvider._storage,
     "eth_sendTransaction": FakeProvider._send,
     "eth_getTransactionReceipt": FakeProvider._receipt,
     "debug_traceTransaction": FakeProvider._frames,

@@ -60,6 +60,10 @@ def traced_rpc(**answers: t.Any) -> intent.Rpc:
     canned: dict[str, t.Any] = {
         "evm_snapshot": "0x1",
         "anvil_impersonateAccount": None,
+        "eth_getBalance": "0x0",
+        "eth_gasPrice": "0x1",
+        "anvil_setBalance": None,
+        "eth_getStorageAt": "0x" + "0" * 64,
         "eth_sendTransaction": TRACED_HASH,
         "eth_getTransactionReceipt": {
             "status": "0x1",
@@ -1233,6 +1237,49 @@ def test_a_balance_the_trace_source_cannot_read_moved_nothing(answer: t.Any) -> 
     assert diff["tokens"] == {}
     assert diff["called"] == [TOKEN.lower()]
     assert diff["ok"] is True
+
+
+@pytest.mark.parametrize("kind", ["DELEGATECALL", "delegatecall"])
+def test_a_safe_paid_native_is_received_once_though_it_delegates_the_value(
+    kind: str,
+) -> None:
+    """An unwrap pays the Safe proxy, which forwards the call to its singleton.
+
+    The tracer reports that DELEGATECALL with its parent's value, but it moves
+    none: the Safe receives the payment once and the singleton is no recipient.
+    """
+    singleton, paid = "0x" + "5a" * 20, hex(10**18)
+    frames = {
+        "type": "CALL",
+        "from": SAFE,
+        "to": TOKEN,
+        "value": "0x0",
+        "calls": [
+            {
+                "type": "CALL",
+                "from": TOKEN,
+                "to": SAFE,
+                "value": paid,
+                "calls": [{"type": kind, "from": SAFE, "to": singleton, "value": paid}],
+            }
+        ],
+    }
+    diff = _traced(traced_rpc(debug_traceTransaction=frames))
+    assert diff["native"] == str(10**18)
+    assert diff["recipients"] == []
+    assert singleton in diff["called"]
+
+
+def test_a_native_payment_the_safe_makes_is_still_counted() -> None:
+    """Only a delegated frame is skipped: a CALL carrying value still moves it."""
+    frames = {
+        "type": "CALL",
+        "from": SAFE,
+        "to": TOKEN,
+        "value": hex(5),
+        "calls": [{"type": "DELEGATECALL", "from": TOKEN, "to": SAFE, "value": hex(5)}],
+    }
+    assert _traced(traced_rpc(debug_traceTransaction=frames))["native"] == "-5"
 
 
 USDC_SYMBOL = "USDC"

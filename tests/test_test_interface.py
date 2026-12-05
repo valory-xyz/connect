@@ -787,6 +787,9 @@ def test_every_rpc_call_goes_through_the_given_transport(
         # call is run on the fork and reverted before anything is signed
         "evm_snapshot",
         "anvil_impersonateAccount",
+        "eth_getBalance",  # whether the sender holds the gas the call costs
+        "eth_gasPrice",
+        "eth_getCode",  # whether the sender is a proxy to warm
         "eth_sendTransaction",
         "eth_getTransactionReceipt",
         "debug_traceTransaction",

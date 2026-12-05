@@ -40,7 +40,7 @@ from connect import wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chain_read import MAX_SYMBOL_CHARS
 from connect.chains import NATIVE_ERC20_FACES
-from connect.config import AppConfig, ChainConfig
+from connect.config import AppConfig, ChainConfig, FundRequirement
 from connect.feed import Counted, LifetimeCount
 from connect.signer import Signer, _ChainState
 from connect.wallet_value import (
@@ -1439,6 +1439,78 @@ def test_a_symbol_two_known_tokens_answer_to_names_neither(
     assert entry["tokens"] == {}
     assert resolved is None
     assert "USDC names 2 known tokens on polygon" in caplog.text
+
+
+GNOSIS_KNOWN = tokens_module.WELL_KNOWN_TOKENS["gnosis"]
+NO_RULE = FundRequirement(threshold=0, topup=0)
+
+
+def _gnosis(
+    account: LocalAccount, store_path: Path, funded: dict[str, t.Any]
+) -> tuple[Signer, AppConfig]:
+    """Return a Gnosis signer whose service funds `funded` (address -> fake, or None)."""
+    gnosis = ChainW3({a: tok for a, tok in funded.items() if tok is not None})
+    signer, config = make_signer(account, store_path, {"gnosis": gnosis})
+    config.fund_requirements = {"gnosis": {"safe": {a: NO_RULE for a in funded}}}
+    return signer, config
+
+
+def test_a_symbol_no_known_token_answers_is_looked_up_in_the_well_known_table(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """An agent can name a chain's common tokens without the service listing them."""
+    signer, _ = _gnosis(account, store_path, {})
+    assert signer.token_by_symbol("gnosis", "weth") == GNOSIS_KNOWN["WETH"].lower()
+    assert signer.token_by_symbol("gnosis", " USDC.E ") == (
+        GNOSIS_KNOWN["USDC.e"].lower()
+    )
+    assert signer.token_by_symbol("gnosis", "DOGE") is None  # in no table
+    assert signer.token_by_symbol("mainnet", "WETH") is None  # a chain it has none for
+
+
+def test_a_known_token_keeps_its_symbol_over_the_well_known_table(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """The table never changes what resolved before: the service's token wins."""
+    own = "0x" + "4e" * 20
+    signer, _ = _gnosis(account, store_path, {own: Token("OLAS", 18, 0)})
+    assert signer.token_by_symbol("gnosis", "OLAS") == own
+
+
+def test_a_symbol_two_known_tokens_share_stays_refused_though_the_table_names_it(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """An ambiguous symbol resolves to neither, as before; the table is no tiebreak."""
+    one, two = "0x" + "4e" * 20, "0x" + "4f" * 20
+    funded = {one: Token("USDC", 6, 0), two: Token("USDC", 6, 0)}
+    signer, _ = _gnosis(account, store_path, funded)
+    assert signer.token_by_symbol("gnosis", "USDC") is None
+
+
+def test_a_known_token_that_cannot_be_read_answers_to_nothing(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A service token with no readable symbol() does not hide a well-known one."""
+    signer, _ = _gnosis(account, store_path, {"0x" + "4e" * 20: None})
+    assert signer.token_by_symbol("gnosis", "GNO") == GNOSIS_KNOWN["GNO"].lower()
+
+
+def test_the_well_known_table_is_neither_listed_nor_valued(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """`wallet_info` and the wallet value read the known tokens only, as before."""
+    _, config = _gnosis(account, store_path, {})
+    assert tokens_module.erc20_assets(config, "gnosis") == []
+
+
+def test_every_chain_names_each_well_known_token_once() -> None:
+    """One address per name and one name per address, on every chain, OLAS among them."""
+    for chain, table in tokens_module.WELL_KNOWN_TOKENS.items():
+        assert "OLAS" in table, chain
+        addresses = [a.lower() for a in table.values()]
+        assert len(set(addresses)) == len(addresses), chain
+        assert len({s.casefold() for s in table}) == len(table), chain
+        assert all(re.fullmatch(r"0x[0-9a-fA-F]{40}", a) for a in addresses)
 
 
 def test_symbols_differing_only_in_case_resolve_to_neither(
