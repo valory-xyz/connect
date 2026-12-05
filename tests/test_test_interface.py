@@ -1436,25 +1436,6 @@ def test_the_prepaid_balance_needs_a_mech_script(app: testing.ConnectApp) -> Non
         app.prepaid(CHAIN)
 
 
-def test_a_chain_carries_the_tokens_its_caller_names(
-    fork: Fork, account: LocalAccount, script: Script
-) -> None:
-    """T1: the bench's token table reaches the chain's config, read-only."""
-    usdc = "0x" + "4e" * 20
-    given = spec(transport=fork, tokens={"USDC.e": usdc})
-    assert dict(given.tokens) == {"USDC.e": usdc}
-    assert dict(spec().tokens) == {}
-    with pytest.raises(TypeError):
-        given.tokens["X"] = usdc  # type: ignore[index]
-    app = testing.build([given], account=account, mech=script)
-    try:
-        assert app.signer._config.chains[CHAIN].tokens == {
-            "USDC.e": usdc
-        }  # pylint: disable=protected-access
-    finally:
-        app.stop()
-
-
 def test_a_chain_table_of_two_is_addressable_chain_by_chain(
     fork: Fork, account: LocalAccount, script: Script
 ) -> None:

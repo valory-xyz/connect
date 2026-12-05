@@ -66,6 +66,58 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Well-known ERC-20s by the symbol an agent names them by, per chain: the
+# wrapped native coin, the main stablecoins and OLAS. Read only to resolve an
+# intent's symbol that no known token answers to (`token_by_symbol`); they
+# are not listed by `wallet_info` nor valued. The name is the table's, not the
+# token's own symbol(), which is not unique: on Polygon both USDC contracts
+# answer "USDC", and USDT answers "USDT0".
+WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
+    "arbitrum": {
+        "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+    },
+    "base": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    },
+    "celo": {
+        "USDC": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
+    },
+    "ethereum": {
+        "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+        "USDC": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    },
+    "gnosis": {
+        "WXDAI": "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
+        "USDC": "0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83",
+        "USDC.e": "0x2a22f9c3b484c3629090FeED35F17Ff8F88f76F0",
+        "sDAI": "0xaf204776c7245bF4147c2612BF6e5972Ee483701",
+        "GNO": "0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb",
+        "WETH": "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1",
+        "OLAS": "0xcE11e14225575945b8E6Dc0D4F2dD4C570f79d9f",
+    },
+    "mode": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0xd988097fb8612cc24eeC14542bC03424c656005f",
+    },
+    "optimism": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+    },
+    "polygon": {
+        "WPOL": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+        "USDC": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+        "USDC.e": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+        "USDT": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+        "WETH": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
+        "OLAS": "0xFEF5d947472e72Efbb2E388c730B7428406F2F95",
+    },
+    "robinhood": {
+        "WETH": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+    },
+}
+
 _decimals_cache: dict[tuple[str, str], int] = {}
 _symbol_cache: dict[tuple[str, str], str] = {}
 
@@ -84,14 +136,7 @@ def erc20_assets(config: AppConfig, chain: str) -> list[str]:
         for asset in role
     }
     assets.update(asset.lower() for asset in SKILL_TOKENS.get(chain, ()))
-    assets.update(_named(config, chain))
     return sorted(a for a in assets if a not in (NATIVE_ASSET.lower(), face))
-
-
-def _named(config: AppConfig, chain: str) -> dict[str, str]:
-    """Return the tokens the caller named on `chain`, address to symbol."""
-    spec = config.chains.get(chain)
-    return {a.lower(): s for s, a in (spec.tokens if spec else {}).items()}
 
 
 def token_decimals(w3: Web3, asset: str, chain: str) -> int:
@@ -132,16 +177,12 @@ def known_tokens(w3: Web3, config: AppConfig, chain: str) -> dict[str, TokenEntr
 
     A symbol two known tokens answer to names neither, so nothing resolves it
     and nothing is listed under it: keeping one would make an intent's token
-    key depend on which was read first. A symbol the chain's `tokens` table
-    gives is the exception: it names that token, and a token whose own
-    `symbol()` answers the same is not known by it.
+    key depend on which was read first.
     """
     by_symbol: dict[str, list[TokenEntry]] = {}
-    named = _named(config, chain)
     for asset in erc20_assets(config, chain):
         try:
-            # a token the caller named is known by that name, not by its symbol()
-            symbol = named.get(asset) or token_symbol(w3, asset, chain)
+            symbol = token_symbol(w3, asset, chain)
             decimals = token_decimals(w3, asset, chain)
         except Exception:  # pylint: disable=broad-exception-caught
             # the RPC library's text may name the RPC URL and its key
@@ -150,9 +191,6 @@ def known_tokens(w3: Web3, config: AppConfig, chain: str) -> dict[str, TokenEntr
             continue
         entry = TokenEntry(address=asset.lower(), decimals=decimals)
         by_symbol.setdefault(symbol, []).append(entry)
-    for symbol in set(named.values()) & set(by_symbol):
-        # a name the caller gave is the caller's token, whatever else answers to it
-        by_symbol[symbol] = [e for e in by_symbol[symbol] if e["address"] in named]
     for symbol, shared in by_symbol.items():
         if len(shared) > 1:
             _ambiguous(symbol, len(shared), chain)
@@ -173,6 +211,11 @@ def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str
     chain, so a chain whose tokens have all been read costs nothing here. A
     symbol two known tokens answer to resolves to neither: the caller is told
     it is unknown and names an address instead.
+
+    A symbol no known token answers to at all is looked up in
+    `WELL_KNOWN_TOKENS`, so an agent can name a chain's common tokens without
+    the service listing them. Only that case reaches the table: a symbol a
+    known token answers to resolves, or is ambiguous, exactly as before.
     """
     wanted = symbol.strip().casefold()
     matched = [
@@ -183,5 +226,27 @@ def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str
     if len(matched) != 1:
         if matched:  # two symbols differing only in case: neither is meant
             _ambiguous(symbol, len(matched), chain)
-        return None
+            return None
+        if _answered(w3, config, chain, wanted):  # shared, so known_tokens left it out
+            return None
+        return _well_known(chain, wanted)
     return matched[0]
+
+
+def _answered(w3: Web3, config: AppConfig, chain: str, wanted: str) -> bool:
+    """Whether any known token's own symbol() is `wanted` (casefolded)."""
+    for asset in erc20_assets(config, chain):
+        try:
+            if token_symbol(w3, asset, chain).strip().casefold() == wanted:
+                return True
+        except Exception:  # pylint: disable=broad-exception-caught
+            continue  # unreadable: it answers to nothing, as known_tokens reads it
+    return False
+
+
+def _well_known(chain: str, wanted: str) -> str | None:
+    """Return the well-known token on `chain` called `wanted` (casefolded), or None."""
+    for name, address in WELL_KNOWN_TOKENS.get(chain, {}).items():
+        if name.casefold() == wanted:
+            return address.lower()
+    return None

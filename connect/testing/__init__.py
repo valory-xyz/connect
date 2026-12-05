@@ -128,9 +128,6 @@ class ChainSpec:  # pylint: disable=too-many-instance-attributes
     # a marketplace, so that is the default here
     marketplace: bool = True
     facilitator: bool = False
-    # the chain's tokens by the symbol the caller knows them by: an intent may
-    # key one by that symbol, and `wallet_info` lists it under it
-    tokens: t.Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def info(self) -> ChainInfo:
         """Return what `wallet_info` reports for this chain."""
@@ -153,7 +150,6 @@ def chain(  # pylint: disable=too-many-arguments
     transport: Transport | None = None,
     marketplace: bool = True,
     facilitator: bool = False,
-    tokens: t.Mapping[str, str] | None = None,
 ) -> ChainSpec:
     """One chain for `build`; see `ChainSpec`."""
     return ChainSpec(
@@ -166,7 +162,6 @@ def chain(  # pylint: disable=too-many-arguments
         transport=transport,
         marketplace=marketplace,
         facilitator=facilitator,
-        tokens=MappingProxyType(dict(tokens or {})),
     )
 
 
@@ -559,7 +554,6 @@ def _config(given: _Given, store: Path) -> AppConfig:
                 info=spec.info(),
                 published_rpc_url=spec.published_rpc_url,
                 transport=spec.transport,
-                tokens=dict(spec.tokens),
             )
             for spec in given.chains
         },

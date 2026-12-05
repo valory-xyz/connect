@@ -140,9 +140,6 @@ class ChainConfig:
     published_rpc_url: str | None = None
     # the caller's own transport; with one, Connect opens no connection here
     transport: Transport | None = None
-    # tokens the caller names, symbol to address: known on this chain under
-    # that symbol, so an intent may key them by it and `wallet_info` lists them
-    tokens: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
