@@ -555,7 +555,10 @@ def _frames(  # pylint: disable=too-many-arguments
         target = str(frame.get("to") or "").lower()
         if target and target not in called:
             called.append(target)
-        moved = int(str(frame.get("value") or "0x0"), 16)
+        # a DELEGATECALL reports its parent's value but moves none: a Safe
+        # proxy paid native forwards it to its singleton this way
+        delegated = str(frame.get("type") or "").upper() == "DELEGATECALL"
+        moved = 0 if delegated else int(str(frame.get("value") or "0x0"), 16)
         source = str(frame.get("from") or "").lower()
         if moved and source == holder:
             native -= moved
