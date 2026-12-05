@@ -372,7 +372,7 @@ def _fund_gas(rpc: Rpc, sender: str, value: int) -> None:
 def _warm(
     rpc: Rpc, sender: str, get_code: t.Callable[[str], bytes]
 ) -> list[dict[str, t.Any]]:
-    """The access list that puts a Safe in the state its real send runs in.
+    """Return the access list that puts a Safe in the state its real send runs in.
 
     In `execTransaction` the Safe's singleton slot and the singleton are warm
     by the time the call runs. Called directly they are cold (EIP-2929), and a

@@ -40,7 +40,7 @@ from connect import wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chain_read import MAX_SYMBOL_CHARS
 from connect.chains import NATIVE_ERC20_FACES
-from connect.config import AppConfig, ChainConfig
+from connect.config import AppConfig, ChainConfig, FundRequirement
 from connect.feed import Counted, LifetimeCount
 from connect.signer import Signer, _ChainState
 from connect.wallet_value import (
@@ -1442,13 +1442,13 @@ def test_a_symbol_two_known_tokens_answer_to_names_neither(
 
 
 GNOSIS_KNOWN = tokens_module.WELL_KNOWN_TOKENS["gnosis"]
-NO_RULE = {"threshold": 0, "topup": 0}
+NO_RULE = FundRequirement(threshold=0, topup=0)
 
 
 def _gnosis(
     account: LocalAccount, store_path: Path, funded: dict[str, t.Any]
 ) -> tuple[Signer, AppConfig]:
-    """A Gnosis signer whose service funds `funded` (address -> its fake, or None)."""
+    """Return a Gnosis signer whose service funds `funded` (address -> fake, or None)."""
     gnosis = ChainW3({a: tok for a, tok in funded.items() if tok is not None})
     signer, config = make_signer(account, store_path, {"gnosis": gnosis})
     config.fund_requirements = {"gnosis": {"safe": {a: NO_RULE for a in funded}}}

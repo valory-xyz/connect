@@ -1482,6 +1482,7 @@ class TestDiffSource:
     def test_a_sender_that_holds_its_gas_is_not_funded(
         self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
     ) -> None:
+        """Its balance is left as it is."""
         provider = fake_w3.provider
         provider.native[SAFE.lower()] = 10**30
         signer_with(TEST_INTERFACE).simulate("testchain", TOKEN, data=TOKEN_CALL)
@@ -1523,6 +1524,7 @@ class TestDiffSource:
         code: bool,
         word: str,
     ) -> None:
+        """With no access list, as before."""
         if code:
             fake_w3.eth.contracts.add(SAFE.lower())
         slot = simulate_module.PROXY_SINGLETON_SLOT

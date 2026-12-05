@@ -247,13 +247,16 @@ def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str
 
 
 def _answered(w3: Web3, config: AppConfig, chain: str, wanted: str) -> bool:
-    """Whether any known token's own symbol() is `wanted` (casefolded)."""
+    """Return whether any known token's own symbol() is `wanted` (casefolded)."""
     for asset in erc20_assets(config, chain):
         try:
-            if token_symbol(w3, asset, chain).strip().casefold() == wanted:
-                return True
+            symbol = token_symbol(w3, asset, chain)
         except Exception:  # pylint: disable=broad-exception-caught
-            continue  # unreadable: it answers to nothing, as known_tokens reads it
+            # unreadable: it answers to nothing, as known_tokens reads it
+            logger.debug("no symbol for %s on %s", asset, chain, exc_info=True)
+            symbol = ""
+        if symbol.strip().casefold() == wanted:
+            return True
     return False
 
 
