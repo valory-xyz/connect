@@ -37,10 +37,13 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils import to_checksum_address
+from fastapi.testclient import TestClient
 from hexbytes import HexBytes
+from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import guard as guard_module
 from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
@@ -48,12 +51,15 @@ from connect.chat import ChatAgent
 from connect.config import AppConfig, ChainConfig, MECH_NONCE_MODE_SEQUENTIAL
 from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.guard import Guard
+from connect.intent import APPROVAL, NATIVE_LOG_ADDRESS, TRANSFER, TRANSFER_SINGLE
 from connect.mech import MechService
+from connect.safe import EXEC_TRANSACTION_SELECTOR
 from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
 from connect.server.auth import GrantStore
 from connect.server.feed_cards import FeedCards
+from connect.server.mcp_tools import build_mcp
 from connect.settings import (
     MODE_RESTRICTED,
     MODE_UNRESTRICTED,
@@ -64,6 +70,8 @@ from connect.settings import (
     derive_mac_key,
 )
 from connect.signer import Signer, _ChainState
+from connect.simulate import BALANCE_OF_SELECTOR
+from connect.switches import PRODUCTION, Switches
 from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
@@ -356,6 +364,40 @@ def app_config(store_path: Path) -> AppConfig:
     )
 
 
+class _Answered(t.NamedTuple):
+    """One contract read, already answered."""
+
+    value: t.Any
+
+    def call(self) -> t.Any:
+        """Return the answer."""
+        return self.value
+
+
+class Erc20Fake:
+    """An ERC-20 the token reads can ask for its `symbol()` and `decimals()`."""
+
+    def __init__(self, symbol: str, decimals: int = 6) -> None:
+        """Initialize."""
+        self._symbol = symbol
+        self._decimals = decimals
+        self.functions = self
+
+    def symbol(self) -> _Answered:
+        """Answer the token's symbol."""
+        return _Answered(self._symbol)
+
+    def decimals(self) -> _Answered:
+        """Answer the token's decimals."""
+        return _Answered(self._decimals)
+
+
+def erc20_contracts(tokens: dict[str, Erc20Fake]) -> t.Callable[..., Erc20Fake]:
+    """Return a `w3.eth.contract` factory over `tokens`, keyed by address in any case."""
+    known = {address.lower(): token for address, token in tokens.items()}
+    return lambda address, abi: known[address.lower()]
+
+
 class FakeEth:
     """Minimal Web3.eth stand-in for signer tests."""
 
@@ -458,30 +500,131 @@ class FakeMiddlewareOnion:
         self.injected.append((middleware, layer))
 
 
-NATIVE_LOG = "0x" + "ee" * 20
-TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+# an address that stands in for the test chain's mech marketplace, which the
+# guard's floor rule refuses an agent-composed call to
+MARKETPLACE = "0x" + "5b" * 20
 
 
-def native_transfer_log(src: str, dst: str, amount: int) -> dict:
-    """Return the synthetic log eth_simulateV1's traceTransfers emits for value."""
+@pytest.fixture
+def market(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make `MARKETPLACE` the test chain's mech marketplace; return it."""
+    monkeypatch.setattr(
+        guard_module, "MECH_MARKETPLACES", {"testchain": frozenset({MARKETPLACE})}
+    )
+    return MARKETPLACE
+
+
+# what the stateless streamable-HTTP transport takes on a tool call
+MCP_HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
+def mcp_call(client: TestClient, token: str, method: str, params: dict) -> t.Any:
+    """Send one JSON-RPC request through the real `/mcp` mount; return the response."""
+    return client.post(
+        "/mcp/",
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"},
+    )
+
+
+def rpc_message(response: t.Any) -> dict:
+    """Return the JSON-RPC message of an `/mcp` response, a JSON body or an SSE line."""
+    assert response.status_code == 200, response.text
+    if response.headers["content-type"].startswith("application/json"):
+        return response.json()
+    data = [line for line in response.text.splitlines() if line.startswith("data:")]
+    return json.loads(data[-1].removeprefix("data:"))
+
+
+def tool_error(message: dict) -> str:
+    """Return the text of a JSON-RPC message's `isError` tool result."""
+    result = message["result"]
+    assert result["isError"] is True, result
+    return result["content"][0]["text"]
+
+
+def tool_answer(response: t.Any) -> dict:
+    """Return a tool's JSON answer from an `/mcp` response."""
+    result = rpc_message(response)["result"]
+    assert not result["isError"], result
+    return json.loads(result["content"][0]["text"])
+
+
+def abi_word(n: int) -> str:
+    """Return a number as one 32-byte ABI word, without 0x."""
+    return hex(n)[2:].rjust(64, "0")
+
+
+def log_topic(address: str) -> str:
+    """Return an address as a log topic."""
+    return "0x" + address.lower().removeprefix("0x").rjust(64, "0")
+
+
+# execTransaction calldata whose `bytes` length word overflows eth_abi's index
+EXEC_TRANSACTION_OVERFLOW = (
+    "0x"
+    + EXEC_TRANSACTION_SELECTOR
+    + "".join(abi_word(0x140 if i in (2, 9) else 0) for i in range(10))
+    + abi_word(2**255)
+)
+
+
+def approval_log(token: str, owner: str, spender: str, amount: int) -> dict:
+    """Return an ERC-20 Approval log: `owner` lets `spender` move `amount`."""
     return {
-        "address": NATIVE_LOG,
-        "topics": [
-            TRANSFER_TOPIC,
-            "0x" + src.lower().removeprefix("0x").rjust(64, "0"),
-            "0x" + dst.lower().removeprefix("0x").rjust(64, "0"),
-        ],
-        "data": "0x" + hex(amount)[2:].rjust(64, "0"),
+        "address": token,
+        "topics": [APPROVAL, log_topic(owner), log_topic(spender)],
+        "data": "0x" + abi_word(amount),
     }
 
 
-class FakeProvider:
+def transfer_log(
+    src: str, dst: str, amount: int, address: str = NATIVE_LOG_ADDRESS
+) -> dict:
+    """Return a Transfer log: the synthetic native one, or a token's at `address`."""
+    return {
+        "address": address,
+        "topics": [TRANSFER, log_topic(src), log_topic(dst)],
+        "data": "0x" + abi_word(amount),
+    }
+
+
+def position_out_log(
+    holder: str, contract: str, to: str, amount: int = 1, token_id: int = 7
+) -> dict:
+    """Return an ERC-1155 TransferSingle moving `amount` of `token_id` from `holder` to `to`."""
+    return {
+        "address": contract,
+        "topics": [
+            TRANSFER_SINGLE,
+            log_topic(holder),
+            log_topic(holder),
+            log_topic(to),
+        ],
+        "data": "0x" + abi_word(token_id) + abi_word(amount),
+    }
+
+
+class FakeProvider:  # pylint: disable=too-many-instance-attributes
     """eth_simulateV1 stand-in: the call succeeds, and native value is logged.
 
     `logs` adds logs to every simulation; `status` and `error` make it revert;
     `unavailable` makes the RPC refuse the method, as forno.celo.org does.
     `prepaid` answers the gate's prepaid balance reads: tracker -> (balance
     before the call, balance after it).
+
+    It answers the `trace` diff source too (S17), from the same fields, so a
+    test that arms a diff gets the same verdict at either switch position: a
+    snapshot, the call mined with those logs, call-tracer frames for the
+    native moves, `balanceOf` reads that fall back to the state the snapshot
+    holds once it is reverted, and the revert itself. `holdings` is what the
+    sender holds of a token before the call (its delta after it is the one
+    the logs describe), and `silent` names a token that moves without logging
+    it and a contract that is called without logging anything — the coverage
+    `trace` buys and `logs` cannot have.
     """
 
     def __init__(self) -> None:
@@ -494,11 +637,25 @@ class FakeProvider:
         self.traced = True  # False: an RPC that ignores traceTransfers
         self.symbols: dict[str, str] = {}  # token -> symbol() answer, 0x-hex
         self.prepaid: dict[str, tuple[int, int]] = {}
+        self.holdings: dict[str, int] = {}  # token -> what the sender held
+        self.silent: dict[str, int] = {}  # token -> a move it never logged
+        self.silent_calls: list[str] = []  # addresses reached, logging nothing
+        self.tracer = True  # False: a node with no debug_traceTransaction
+        self.snapshots: list[str] = []  # every snapshot taken, in order
+        self.reverted: list[str] = []  # and every one reverted to
+        self.impersonated: list[str] = []
+        self.sent: list[dict] = []  # the traced calls mined on the fork
 
     def make_request(self, method: str, params: list) -> dict:
-        """Answer eth_simulateV1, and a token's symbol() read with no answer."""
+        """Answer eth_simulateV1, the `trace` source's own calls, and symbol()."""
+        if method in _FORK_METHODS:
+            return _FORK_METHODS[method](self, params)
         if method == "eth_call":
-            return {"result": self.symbols.get(params[0]["to"], "0x")}
+            if self.error is not None and params[0].get("from"):
+                # the `trace` source replaying a reverted call for its reason,
+                # which a fork answers with the error itself
+                return {"error": self.error}
+            return {"result": self._read(params[0])}
         assert method == "eth_simulateV1"
         # what the gate's diff depends on: without traceTransfers a real node
         # emits no native Transfer logs, and a plain value send would look
@@ -517,7 +674,7 @@ class FakeProvider:
         logs = list(self.logs)
         value = int(call["value"], 16)
         if value and self.traced:
-            logs.insert(0, native_transfer_log(call["from"], call["to"], value))
+            logs.insert(0, transfer_log(call["from"], call["to"], value))
         result: dict[str, t.Any] = {
             "status": self.status,
             "returnData": "0x",
@@ -535,8 +692,141 @@ class FakeProvider:
     def _prepaid(self, read: dict, when: int) -> dict:
         """Answer one prepaid balance read, before (0) or after (1) the call."""
         balance = self.prepaid[read["to"]][when]
-        data = "0x" + hex(balance)[2:].rjust(64, "0")
+        data = "0x" + abi_word(balance)
         return {"status": "0x1", "returnData": data, "gasUsed": "0x5208", "logs": []}
+
+    def _read(self, call: dict) -> str:
+        """Answer one eth_call: a token's symbol, or the sender's balance of it."""
+        data = str(call.get("data", ""))
+        if data.startswith(BALANCE_OF_SELECTOR):
+            token = str(call["to"]).lower()
+            held = self.holdings.get(token, TRACED_HOLDING)
+            return "0x" + abi_word(
+                held if self._at_snapshot() else held + self._moved(token)
+            )
+        return self.symbols.get(call["to"], "0x")
+
+    def _at_snapshot(self) -> bool:
+        """Whether the fork is back at the state the last snapshot holds."""
+        return bool(self.reverted) and self.reverted[-1:] == self.snapshots[-1:]
+
+    def _moved(self, token: str) -> int:
+        """Return what the call moved of `token`: its logged sum, plus a silent move."""
+        moved = self.silent.get(token, 0)
+        for log in self.logs:
+            if str(log.get("address", "")).lower() != token:
+                continue
+            topics = [str(x).lower() for x in log.get("topics") or []]
+            if len(topics) != 3 or topics[0] != TRANSFER:
+                continue
+            amount = int(str(log.get("data", "0x0")), 16)
+            moved -= amount if _topic_is(topics[1], self._sender()) else 0
+            moved += amount if _topic_is(topics[2], self._sender()) else 0
+        return moved
+
+    def _sender(self) -> str:
+        """Return the sender of the call being traced."""
+        return str(self.sent[-1]["from"]).lower() if self.sent else ""
+
+    def _snapshot(self, _params: list) -> dict:
+        self.snapshots.append(hex(len(self.snapshots) + 1))
+        return {"result": self.snapshots[-1]}
+
+    def _revert(self, params: list) -> dict:
+        self.reverted.append(str(params[0]))
+        return {"result": True}
+
+    def _impersonate(self, params: list) -> dict:
+        self.impersonated.append(str(params[0]))
+        return {"result": None}
+
+    def _send(self, params: list) -> dict:
+        """Mine the traced call, recording it as a simulation of the same shape."""
+        call = dict(params[0])
+        if not str(call["data"]).startswith("0x"):
+            return {"error": {"code": -32602, "message": "invalid hex prefix"}}
+        self.sent.append(call)
+        self.simulated.append(call)
+        return {"result": TRACED_TX_HASH}
+
+    def _receipt(self, _params: list) -> dict:
+        """Return the traced call's receipt, with the logs the simulation has."""
+        call = self.sent[-1]
+        logs = list(self.logs)
+        value = int(str(call.get("value", "0x0")), 16)
+        if value:  # a fork needs no traceTransfers: the frames carry it
+            logs.insert(0, transfer_log(call["from"], call["to"], value))
+        return {
+            "result": {
+                "status": self.status,
+                "gasUsed": "0x5208",
+                "transactionHash": TRACED_TX_HASH,
+                "logs": [log for log in logs if not _is_native_log(log)],
+            }
+        }
+
+    def _frames(self, _params: list) -> dict:
+        """Return the call tracer's frames: the call, its native moves, silent calls."""
+        if not self.tracer:
+            return {"error": {"code": -32601, "message": "method not whitelisted"}}
+        call = self.sent[-1]
+        inner = [
+            {"from": src, "to": dst, "value": hex(amount)}
+            for src, dst, amount in _native_moves_of(self.logs)
+        ]
+        inner += [
+            {"from": call["from"], "to": address} for address in self.silent_calls
+        ]
+        return {
+            "result": {
+                "from": call["from"],
+                "to": call["to"],
+                "value": call.get("value", "0x0"),
+                "calls": inner,
+            }
+        }
+
+
+# the hash the fake fork mines every traced call under, and what the sender
+# holds of a token it says nothing about: enough that a balance read either
+# side of the call is a whole number whatever the call moved
+TRACED_TX_HASH = "0x" + "7a" * 32
+TRACED_HOLDING = 10**30
+_FORK_METHODS: dict[str, t.Callable[[FakeProvider, list], dict]] = {
+    "evm_snapshot": FakeProvider._snapshot,
+    "evm_revert": FakeProvider._revert,
+    "anvil_impersonateAccount": FakeProvider._impersonate,
+    "eth_sendTransaction": FakeProvider._send,
+    "eth_getTransactionReceipt": FakeProvider._receipt,
+    "debug_traceTransaction": FakeProvider._frames,
+}
+
+
+def _topic_is(topic: str, address: str) -> bool:
+    """Whether a 32-byte topic names `address`."""
+    return topic.removeprefix("0x")[-40:] == address.lower().removeprefix("0x")
+
+
+def _is_native_log(log: dict) -> bool:
+    """Whether a log is the synthetic native-move one `eth_simulateV1` adds."""
+    return str(log.get("address", "")).lower() == NATIVE_LOG_ADDRESS
+
+
+def _native_moves_of(logs: list[dict]) -> list[tuple[str, str, int]]:
+    """Read the synthetic native moves a test armed, as the fork's frames would."""
+    moves = []
+    for log in logs:
+        topics = [str(x).lower() for x in log.get("topics") or []]
+        if not _is_native_log(log) or len(topics) != 3 or topics[0] != TRANSFER:
+            continue
+        moves.append(
+            (
+                "0x" + topics[1].removeprefix("0x")[-40:],
+                "0x" + topics[2].removeprefix("0x")[-40:],
+                int(str(log.get("data", "0x0")), 16),
+            )
+        )
+    return moves
 
 
 def canary_result(block: dict, traced: bool = True) -> dict:
@@ -554,7 +844,7 @@ def canary_result(block: dict, traced: bool = True) -> dict:
     balance = int(overrides.get(canary["from"].lower(), {}).get("balance", "0x0"), 16)
     if not traced or balance < value:
         return {"status": "0x0", "returnData": "0x", "gasUsed": "0x5208", "logs": []}
-    logs = [native_transfer_log(canary["from"], canary["to"], value)]
+    logs = [transfer_log(canary["from"], canary["to"], value)]
     return {"status": "0x1", "returnData": "0x", "gasUsed": "0x5208", "logs": logs}
 
 
@@ -590,7 +880,13 @@ def test_signer(
     account: LocalAccount, app_config: AppConfig, activity: ActivityLog, fake_w3: FakeW3
 ) -> Signer:
     """Signer wired to the fake Web3 client."""
-    signer = Signer(account=account, config=app_config, activity=activity)
+    return on_fake_chain(
+        Signer(account=account, config=app_config, activity=activity), fake_w3
+    )
+
+
+def on_fake_chain(signer: Signer, fake_w3: FakeW3) -> Signer:
+    """Wire a signer's test chain to the fake Web3 client, and return it."""
     signer._chains._states["testchain"] = (  # pylint: disable=protected-access
         _ChainState(w3=t.cast(Web3, fake_w3), lock=threading.Lock(), chain_id=31337)
     )
@@ -661,17 +957,89 @@ def mech_service(
 
 
 @pytest.fixture
-def make_app(
-    guard: Guard, settings_store: SettingsStore, mech_service: MechService
-) -> t.Callable:
-    """Return an app factory threading the guard/settings/mech wiring."""
+def signer_with(
+    test_signer: Signer,
+    account: LocalAccount,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    fake_w3: FakeW3,
+) -> t.Callable[[Switches], Signer]:
+    """Return a factory for the test signer at a switch set, the set's one source."""
 
-    def _make(
+    def _with(switches: Switches) -> Signer:
+        if switches == test_signer.switches:
+            return test_signer
+        return on_fake_chain(
+            Signer(account, app_config, activity, switches=switches), fake_w3
+        )
+
+    return _with
+
+
+@pytest.fixture
+def make_mcp(  # pylint: disable=too-many-arguments
+    signer_with: t.Callable[[Switches], Signer],
+    app_config: AppConfig,
+    activity: ActivityLog,
+    guard: Guard,
+    mech_service: MechService,
+    settings_store: SettingsStore,
+) -> t.Callable[..., FastMCP]:
+    """Return a factory for the MCP server over the test wiring, per switch set."""
+
+    def _make(switches: Switches = PRODUCTION) -> FastMCP:
+        signer = signer_with(switches)
+        return build_mcp(
+            signer,
+            app_config,
+            activity,
+            guard=guard,
+            mech=mech_service,
+            settings_store=settings_store,
+            grants=grant_store("workspace-token"),
+            cards=feed_cards(app_config, signer),
+        )
+
+    return _make
+
+
+@pytest.fixture
+def mcp(make_mcp: t.Callable[..., FastMCP]) -> FastMCP:
+    """Return the MCP server as Pearl builds it."""
+    return make_mcp()
+
+
+def record_calls(mcp: FastMCP, tool: str) -> list[dict]:
+    """Replace a tool's body with one recording the arguments it is called with."""
+    reached: list[dict] = []
+
+    async def record(**kwargs: t.Any) -> dict:
+        reached.append(kwargs)
+        return {}
+
+    registered = mcp._tool_manager.get_tool(tool)  # pylint: disable=protected-access
+    registered.fn = record
+    return reached
+
+
+@pytest.fixture
+def make_app(
+    guard: Guard,
+    settings_store: SettingsStore,
+    mech_service: MechService,
+    signer_with: t.Callable[[Switches], Signer],
+) -> t.Callable:
+    """Return an app factory over the test wiring, the signer built at `switches`."""
+
+    def _make(  # pylint: disable=too-many-arguments
         signer: Signer,
         config: AppConfig,
         activity: ActivityLog,
         token: str = "tok",  # nosec B107
+        switches: Switches | None = None,
     ) -> t.Any:
+        if switches is not None and switches != signer.switches:
+            signer = signer_with(switches)
         # the app's signing endpoints must honor the same guard the app serves
         signer.set_guard(guard)
         return create_app(
@@ -845,6 +1213,33 @@ def _no_handed_token() -> t.Iterator[None]:
         yield
 
 
+class FakeBoundary:
+    """A stand-in MCP app boundary for the mount: named tools, an input check."""
+
+    def __init__(
+        self,
+        tools: t.Iterable[str],
+        check: t.Callable[[str, dict], None] | None = None,
+    ) -> None:
+        """Hold the tool names and the check (none passes every call)."""
+        self._tools = frozenset(tools)
+        self._check = check
+
+    def tool_names(self) -> frozenset[str]:
+        """Return the tool names."""
+        return self._tools
+
+    def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
+        """Run the check, which refuses by raising `ToolError`."""
+        if self._check is not None:
+            self._check(name, arguments)
+        return arguments
+
+    async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
+        """Run every message, as a transport given a well-formed request does."""
+        return True
+
+
 @pytest.fixture(autouse=True)
 def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
     """Build no real EthereumClient outside integration: its constructor dials the RPC."""
@@ -856,9 +1251,9 @@ def _no_mech_rpc_client(request: pytest.FixtureRequest) -> t.Iterator[None]:
         yield
 
 
-def grant_store(token: str) -> GrantStore:
+def grant_store(token: str, *, scoped: bool = True) -> GrantStore:
     """Return a GrantStore over a signer that holds no request id."""
-    return GrantStore(token, held=lambda request_id, via_safe: False)
+    return GrantStore(token, held=lambda request_id, via_safe: False, scoped=scoped)
 
 
 # a minted token's expiry, far enough out never to pass during a test

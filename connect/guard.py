@@ -31,10 +31,12 @@ restricted mode, which is the one thing an operator flipping that switch is
 relying on. For the safe's own configuration, unrestricted is meant to be a
 wider gate, not a one-way door.
 
-A third holds in every mode: a marketplace takes only the requests the
-server's mech flow composes (`check_transaction(server_built=True)`). The
+A third holds in every mode in Pearl: a marketplace takes only the requests
+the server's mech flow composes (`check_transaction(server_built=True)`). The
 marketplaces are Connect's own table (`chains.MECH_MARKETPLACES`), so the
-rule holds whether or not mech-client's configuration can be read.
+rule holds whether or not mech-client's configuration can be read. It, the
+payment-token approve rule and the restricted-mode raw-digest refusal below
+are the signer's `guardrail_extra_rules` (connect/switches.py, `extra_rules=`).
 
 That guarantee is scoped to the safe itself. State granted on *other*
 contracts while unrestricted — an ERC-20 allowance above all — persists until
@@ -42,11 +44,17 @@ explicitly revoked, and an unlimited approve lets its spender drain the safe
 with no further signing. The floor cannot see allowances; revoking them is
 part of flipping the switch back, not a consequence of it.
 
-Everything else is the mode. In restricted mode the agent EOA may only have the
-safe CALL a whitelisted address via execTransaction, and raw digest signing is
-disabled: a digest is an opaque hash this gate cannot inspect, and the EOA
-owns the safe at threshold 1, so an attacker-chosen digest could be the hash
-of a safe transaction — one signature over it and the whitelist is bypassed.
+Everything else is the mode. In restricted mode a call is admitted when the
+address it is aimed at is whitelisted, or, for an ERC-20 `transfer` or
+`approve`, when its counterparty is — the recipient or the spender
+(`safe.erc20_counterparty`). The address the match was tried against is the one
+the refusal names. The safe's call is held to that list through its
+execTransaction, and an EOA send to the same list as itself: it is one list and
+one rule, whoever sends, as the reference holds it. While the signer's
+`guardrail_extra_rules` is on, raw digest signing is disabled: a digest is an
+opaque hash this gate cannot inspect, and the EOA owns the safe at threshold 1,
+so an attacker-chosen digest could be the hash of a safe transaction — one
+signature over it and the whitelist is bypassed.
 The exceptions are allowances the server registers for itself, and the agent
 session can register neither. For signing, the mech flow wraps the request
 id mech-client derived locally and checked against getRequestId (handed to
@@ -84,25 +92,37 @@ from connect.chains import MECH_MARKETPLACES
 from connect.config import AppConfig
 from connect.safe import (
     CHECKPOINT_SELECTOR,
-    EXEC_TRANSACTION_SELECTOR,
     OPERATION_CALL,
     SafeExec,
     calldata_hex,
     decode_approve,
     decode_deposit,
+    decode_exec,
+    erc20_counterparty,
+    is_exec_transaction,
 )
 from connect.settings import MODE_RESTRICTED, SettingsStore, token_approve_targets
+from connect.texts import (
+    GUARD_NO_DELEGATECALL,
+    GUARD_NO_SELF_CALL,
+    GUARD_RAW_DIGEST,
+    GUARD_UNDECODABLE,
+    GuardText,
+    guard_marketplace,
+    guard_not_allowed,
+    guard_payment_token_approve,
+)
 
 logger = logging.getLogger("agent")
 
 
 class GuardError(Exception):
-    """A transaction or signing request denied by the guardrail."""
+    """A transaction or signing request denied by the guardrail (`texts.GuardText`)."""
 
+    def __init__(self, text: GuardText) -> None:
+        """Hold the refusal."""
+        super().__init__(text)
 
-# The escalation clause every operator-changeable refusal ends with; one
-# literal so the two call sites cannot drift apart.
-_ASK_OPERATOR = "ask the operator to change them via the agent UI if it is required"
 
 # How long a registered allowance stays consumable. Arming must happen before
 # the request leaves: mech-client swallows the 402 -> deposit -> retry cycle
@@ -133,6 +153,33 @@ class _DepositAllowance:
 
 # the handle allow_safe_deposit_once returns, for revoke_safe_deposit
 DepositGrant = _DepositAllowance
+
+
+def checked_exec(chain: str, to: str, data: str) -> SafeExec:
+    """Decode an execTransaction and enforce the floor's rules on it, or refuse it."""
+    try:
+        exec_call = decode_exec(data, chain=chain, to=to)
+    except ValueError as e:
+        raise GuardError(GUARD_UNDECODABLE) from e
+    if exec_call.operation != OPERATION_CALL:
+        raise GuardError(GUARD_NO_DELEGATECALL)
+    if exec_call.to.lower() == to.lower():
+        raise GuardError(GUARD_NO_SELF_CALL)
+    return exec_call
+
+
+def floor(
+    chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool
+) -> SafeExec | None:
+    """Enforce the floor; `extra_rules`: the signer's `guardrail_extra_rules`."""
+    chain = chain.lower()
+    exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
+    if extra_rules and not server_built:
+        called = {to.lower()} | ({exec_call.to.lower()} if exec_call else set())
+        marketplaces = sorted(called & MECH_MARKETPLACES.get(chain, frozenset()))
+        if marketplaces:
+            raise GuardError(guard_marketplace(marketplaces[0], chain))
+    return exec_call
 
 
 class Guard:
@@ -282,24 +329,22 @@ class Guard:
                 )
                 del self._checkpoint_allowances[(chain, contract)]
 
-    def check_sign_digest(self, digest: bytes) -> None:
+    def check_sign_digest(self, digest: bytes, *, extra_rules: bool) -> None:
         """Raise unless this digest may be signed; consumes its allowance.
 
-        Unrestricted mode signs anything. Restricted mode signs only a digest
-        previously registered via allow_digest_once, exactly once — the pop
-        makes a replayed request for the same signature a refusal, not a
-        second signature.
+        Unrestricted mode signs anything, and so does restricted mode without
+        `extra_rules` (connect/switches.py). With them, restricted mode signs
+        only a digest previously registered via allow_digest_once, exactly
+        once — the pop makes a replayed request for the same signature a
+        refusal, not a second signature.
         """
-        if self._store.load().protected.mode != MODE_RESTRICTED:
+        if not extra_rules or self._store.load().protected.mode != MODE_RESTRICTED:
             return
         with self._allowance_lock:
             self._purge_expired()
             if self._allowed_digests.pop(bytes(digest), None) is not None:
                 return
-        raise GuardError(
-            "raw digest signing is disabled by the operator's guardrail "
-            f"settings; {_ASK_OPERATOR}"
-        )
+        raise GuardError(GUARD_RAW_DIGEST)
 
     def check_transaction(  # pylint: disable=too-many-arguments
         self,
@@ -310,6 +355,8 @@ class Guard:
         *,
         consume: bool = True,
         server_built: bool = False,
+        extra_rules: bool,
+        via_safe: bool,
     ) -> None:
         """Raise unless the EOA transaction is allowed.
 
@@ -318,86 +365,49 @@ class Guard:
         `consume=False` answers without spending a single-use allowance, so
         asking whether a call would pass cannot break the call that follows.
         `server_built` marks a transaction the server composed itself (the
-        signer's SERVER_BUILT), the only kind that may call the marketplace.
+        signer's SERVER_BUILT), the only kind that may call the marketplace
+        while `extra_rules` is on.
+        `via_safe` marks the signer's own `send_via_safe` wrap. It and
+        `server_built` are the two the server composed itself, and the
+        whitelist is then about the safe's inner call; for any other EOA send
+        it is about this transaction itself, whose execTransaction, if any,
+        the agent composed and whose inner call therefore proves nothing.
+        `extra_rules`: the signer's `guardrail_extra_rules` (connect/switches.py).
         """
         chain = chain.lower()
-        safe = self._config.chain(chain).safe_address
         calldata = calldata_hex(data)
-        exec_call = None
-        if calldata.startswith(EXEC_TRANSACTION_SELECTOR):
-            # decode and floor-check every execTransaction, whatever it targets
-            # and whether or not a safe is configured here: the floor protects
-            # any safe the agent reaches, and "protected only if configured"
-            # would be a hole an unconfigured chain walks straight through.
-            try:
-                exec_call = SafeExec.decode(calldata)
-            except ValueError as e:
-                # calldata we cannot parse is calldata we cannot judge, so it
-                # is refused rather than waved through
-                raise GuardError(str(e)) from e
-            self._check_floor(to, exec_call)
-        if not server_built:
-            self._check_marketplace(chain, to, exec_call)
+        exec_call = floor(
+            chain, to, calldata, server_built=server_built, extra_rules=extra_rules
+        )
         if self._store.load().protected.mode == MODE_RESTRICTED:
             self._check_restricted(
                 chain,
-                safe=safe,
                 to=to,
-                value=value,
                 calldata=calldata,
-                exec_call=exec_call,
+                exec_call=exec_call if via_safe or server_built else None,
                 consume=consume,
                 server_built=server_built,
-            )
-
-    def _check_floor(self, target: str, exec_call: "SafeExec") -> None:
-        """Enforce the two rules no mode lifts; see the module docstring for why.
-
-        `target` is the contract the execTransaction is sent to — the safe
-        whose call this is. A safe calling itself is how it changes its own
-        owners, modules or guard.
-        """
-        if exec_call.operation != OPERATION_CALL:
-            raise GuardError(
-                "the safe may not delegatecall (got operation="
-                f"{exec_call.operation}) — the guardrail never allows it"
-            )
-        if exec_call.to.lower() == target.lower():
-            raise GuardError(
-                "the safe may not call itself (owner, module and guard changes "
-                "are made that way) — the guardrail never allows it"
-            )
-
-    @staticmethod
-    def _check_marketplace(chain: str, to: str, exec_call: "SafeExec | None") -> None:
-        """Refuse a call to a mech marketplace, by the EOA or by the safe.
-
-        In every mode: a marketplace takes only the requests the server's
-        mech flow composes; see the module docstring.
-        """
-        called = {to.lower()} | ({exec_call.to.lower()} if exec_call else set())
-        marketplaces = sorted(called & MECH_MARKETPLACES.get(chain, frozenset()))
-        if marketplaces:
-            raise GuardError(
-                f"the mech marketplace {marketplaces[0]} on {chain} takes only the "
-                "requests Connect composes; send a mech request with mech_request"
+                extra_rules=extra_rules,
+                value=value,
             )
 
     def _check_restricted(  # pylint: disable=too-many-arguments
         self,
         chain: str,
         *,
-        safe: str | None,
         to: str,
         value: int,
         calldata: str,
         exec_call: "SafeExec | None",
         consume: bool,
         server_built: bool,
+        extra_rules: bool,
     ) -> None:
-        """Restricted mode: the safe CALLs a whitelisted address, or nothing.
+        """Restricted mode: one whitelist, for the safe's call and the EOA's alike.
 
-        The exceptions are the server's own allowances, each its exact call.
+        `exec_call` is the safe's own call when the signer wrapped it, and
+        None for an EOA send, which is held to the list as itself. The
+        exceptions are the server's own allowances, each its exact call.
         """
         if (
             server_built
@@ -407,57 +417,31 @@ class Guard:
             )
         ):
             return
-        if safe is None:
-            raise GuardError(
-                f"the operator's guardrail settings allow no transactions on "
-                f"chain '{chain}' (no service safe is configured there)"
-            )
-        if to.lower() != safe.lower():
-            raise GuardError(
-                f"the operator's guardrail settings only allow transactions "
-                f"targeting the service safe {safe}, not {to}"
-            )
-        if exec_call is None:
-            raise GuardError(
-                "the guardrail requires calls to the safe to be execTransaction "
-                f"(selector 0x{EXEC_TRANSACTION_SELECTOR}), got 0x{calldata[:8]}"
-            )
-        if value != 0:
-            raise GuardError(
-                "the guardrail forbids native value on the outer transaction "
-                "of an execTransaction call"
-            )
-        # A non-zero gasPrice makes the safe pay a refund (in gasToken, to
-        # refundReceiver or tx.origin) — funds leaving the safe past the
-        # whitelist. The standard flow always zeroes all three fields.
-        if exec_call.pays_refund:
-            raise GuardError(
-                "the guardrail requires execTransaction refund fields to be "
-                "zero (gasPrice=0, gasToken=0x0, refundReceiver=0x0) — a gas "
-                "refund would pay out of the safe past the allowed targets"
-            )
-        tracker = token_approve_targets(chain).get(exec_call.to.lower())
+        target = exec_call.to if exec_call is not None else to
+        data = exec_call.data if exec_call is not None else calldata
+        tracker = (
+            token_approve_targets(chain).get(target.lower()) if extra_rules else None
+        )
         if tracker is not None:
             # a mech payment token: the safe may only approve it for the tracker,
             # never transfer or anything else (an address-level whitelist entry
             # would allow those; a token-paid mech needs just this approve)
-            spender = decode_approve(exec_call.data)
+            spender = decode_approve(data)
             if spender is None or spender.lower() != tracker:
-                raise GuardError(
-                    f"the guardrail only allows approve(spender={tracker}) on "
-                    f"the payment token {exec_call.to}"
-                )
+                raise GuardError(guard_payment_token_approve(tracker, target))
             return
-        whitelist = self._store.load().protected.whitelist
-        if exec_call.to.lower() not in whitelist.get(chain, ()):
-            if self._consume_deposit_allowance(chain, exec_call, consume=consume):
-                return
-            # the whitelist is not editable through the API yet, so pointing at
-            # it would send the operator down a path that does not exist
-            raise GuardError(
-                f"the operator's guardrail settings do not allow the safe to "
-                f"call {exec_call.to} on {chain}; {_ASK_OPERATOR}"
-            )
+        # the party the call is aimed at: an ERC-20 transfer's recipient or an
+        # approve's spender, else the target itself. Either side being listed
+        # admits the call, and the refusal names the one it was tried against.
+        matched = erc20_counterparty(data) or target
+        listed = self._store.load().protected.whitelist.get(chain, ())
+        if matched.lower() in listed or target.lower() in listed:
+            return
+        if exec_call is not None and self._consume_deposit_allowance(
+            chain, exec_call, consume=consume
+        ):
+            return
+        raise GuardError(guard_not_allowed(matched, chain))
 
     def _consume_checkpoint_allowance(  # pylint: disable=too-many-arguments
         self, chain: str, *, to: str, value: int, calldata: str, consume: bool

@@ -493,12 +493,11 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
             headers=headers,
         )
         assert blocked.status_code == 400
-        assert "only allow transactions targeting" in blocked.json()["detail"]
+        assert "do not allow the safe to call" in blocked.json()["detail"]
         assert "restricted" not in blocked.json()["detail"]
 
-        # even a bare transfer to the safe is refused: funding the safe is the
-        # operator's job, and a permission the agent never needed is one the
-        # gate should not carry
+        # the safe is on no whitelist, so a transfer to it is refused on the
+        # same rule: one list, one rule, whoever sends
         bare = client.post(
             "/sign-and-send",
             json={
@@ -509,7 +508,7 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
             headers=headers,
         )
         assert bare.status_code == 400
-        assert "to be execTransaction" in bare.json()["detail"]
+        assert "do not allow the safe to call" in bare.json()["detail"]
 
         # raw digest signing: off while restricted, refused without naming it
         digest_denied = client.post(

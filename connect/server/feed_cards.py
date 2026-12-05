@@ -256,8 +256,8 @@ class FeedCards:
         status: ReceiptStatus | None,
     ) -> None:
         """Card a broadcast transfer once it settles; `fields` runs where it is written."""
-        if status in ("mined", "reverted"):
-            self._settled(chain, fields(), tx_hash, status == "mined")
+        if status in ("success", "reverted"):
+            self._settled(chain, fields(), tx_hash, status == "success")
             return
 
         def dropped(watch: Future) -> None:
@@ -301,10 +301,10 @@ class FeedCards:
                 result,
             )
         else:
-            self._settled(chain, fields(), tx_hash, result["status"] == "mined")
+            self._settled(chain, fields(), tx_hash, result["status"] == "success")
 
     def _settled(
-        self, chain: str, fields: list[FeedEventField], tx_hash: str, mined: bool
+        self, chain: str, fields: list[FeedEventField], tx_hash: str, succeeded: bool
     ) -> None:
         link: FeedEventField = {
             "label": TRANSACTION_LABEL,
@@ -317,7 +317,7 @@ class FeedCards:
             TITLE_SENT,
             [*fields, link],
             key=tx_key(tx_hash),
-            failure=None if mined else REVERTED,
+            failure=None if succeeded else REVERTED,
         )
 
     def _send_failed(self, fields: list[FeedEventField], reason: str) -> None:

@@ -57,6 +57,7 @@ from connect.signer_errors import (
     cause_matches,
     logged_cause,
 )
+from connect.texts import tool_failed
 
 logger = logging.getLogger("agent")
 
@@ -260,22 +261,6 @@ class RequestPlan(t.NamedTuple):
         return not self.offchain
 
 
-def over_max_payment(
-    mech: str, price: int, max_payment: int, signed_cap: bool = False
-) -> str:
-    """Word the refusal of a mech whose price is above the request's budget.
-
-    Off-chain the figure is the cap the request would sign (`signed_cap`),
-    not a charge.
-    """
-    what = "would be signed a cap of" if signed_cap else "charges"
-    return (
-        f"mech {mech} {what} {price} per request (in its payment asset base "
-        f"units), which exceeds max_payment={max_payment}; pass a higher max_payment "
-        "to accept that"
-    )
-
-
 class PendingDelivery(t.NamedTuple):
     """Where to resume looking for a request whose delivery had not arrived.
 
@@ -427,7 +412,7 @@ def merge_outcomes(payload: dict, report: t.Mapping) -> None:
 
 # what a caller is told of a failure whose words are a library's, which may
 # name an RPC URL and its key; the cause goes to the log
-UNSAID = "mech-client failed (the cause is in Connect's log)"
+UNSAID = tool_failed("mech-client")
 
 
 def request_label(chain: str, mech: str, tool: str, request_id: str | None) -> str:

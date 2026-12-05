@@ -2314,7 +2314,7 @@ def test_a_failed_sell_shows_the_usdg_it_was_quoted(
     """Nothing arrived, so the failed card shows the quote, in USDG like the rest."""
     # the signer's own answer, as the real classifier reads it
     refusal = signer_client.SignerRequestError.answered(
-        400, "refused by the intent gate: spends more than the intent allows"
+        400, "intent gate: rule 'overspend' (USDG: spends 2, intent allows 1)"
     )
     monkeypatch.setattr(
         _FakeSigner,

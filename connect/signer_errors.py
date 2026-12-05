@@ -33,6 +33,8 @@ from mech_client.utils.redaction import redacted_cause
 from web3 import Web3
 from web3.exceptions import ContractLogicError, TransactionNotFound, Web3RPCError
 
+from connect.texts import EXECUTION_REVERTED
+
 logger = logging.getLogger("agent")
 
 # how many links of a failure's cause chain `cause_of` describes
@@ -52,12 +54,7 @@ class TopUpBudgetSpent(SignerError):
 
 
 class SendUnknown(SignerError):
-    """A broadcast that may have landed, as `tx_hash` (see `send_failure`).
-
-    The hash is the signed bytes', known before the broadcast, so the request
-    id it was sent under keeps it (`held`): a retry raises this again rather
-    than signing a second transaction at the next nonce.
-    """
+    """A broadcast that may have landed, as `tx_hash` (see `send_failure`)."""
 
     def __init__(self, tx_hash: str, held: bool) -> None:
         """Initialize."""
@@ -168,9 +165,9 @@ def send_failure(error: Exception, *, knows_hash: t.Callable[[], bool] | None) -
     `knows_hash` is None for a send that failed before broadcasting.
     """
     if isinstance(error, ContractLogicError):
-        reason = str(error.message or "execution reverted")
-        if "execution reverted" not in reason:
-            reason = f"execution reverted: {reason}"
+        reason = str(error.message or EXECUTION_REVERTED)
+        if EXECUTION_REVERTED not in reason:
+            reason = f"{EXECUTION_REVERTED}: {reason}"
         return f"send failed: {reason}"
     if knows_hash is not None and (
         not isinstance(error, (Web3RPCError, ValueError))

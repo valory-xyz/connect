@@ -20,14 +20,14 @@
 """Read-only chain tools: call a contract, find its ABI, decode calldata.
 
 Nothing here signs or spends. `get_abi` resolves only what Connect ships: a
-few well-known contracts by address, and the standard interfaces a contract
-answers to (ERC-20 by its `decimals()`, ERC-721/1155 by `supportsInterface`).
-It follows the EIP-1967 implementation slot, as the reference gate does, and
-makes no block-explorer call; `verified` says whether the ABI came from a
-contract Connect knows by address rather than from an interface it answers to.
+few well-known contracts by address, and, for a proxy's implementation, the
+standard interfaces it answers to.
+It follows the EIP-1967 implementation slot and makes no block-explorer call.
 """
 
 import typing as t
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from eth_abi import decode as abi_decode
 from eth_abi.exceptions import DecodingError
@@ -35,7 +35,9 @@ from eth_utils import keccak, to_checksum_address
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
+from connect.input_errors import InputError, checked_address, checked_hex
 from connect.safe import calldata_hex
+from connect.texts import ABI_UNVERIFIED, UNKNOWN_SELECTOR
 
 # EIP-1967: bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)
 IMPLEMENTATION_SLOT = int(
@@ -221,6 +223,27 @@ for _signature in dict.fromkeys(COMMON_SIGNATURES):
     SELECTORS.setdefault(selector_of(_signature), []).append(_signature)
 
 
+@dataclass(frozen=True)
+class Tables:
+    """Read tables a caller gives, consulted before the ones Connect ships.
+
+    Constructor-only, like every switch (D14): only `connect.testing` gives
+    one (T8, T9, T20), so Pearl answers from the shipped tables alone.
+    `abis` is address -> the JSON ABI to answer verbatim, `signatures` is
+    selector -> the signature it decodes as, and `notes` is address -> the
+    note the answer carries beside the ABI.
+    """
+
+    abis: t.Mapping[str, list] = field(default_factory=lambda: MappingProxyType({}))
+    signatures: t.Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    notes: t.Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+NO_TABLES = Tables()
+
+
 def _abi_entry(signature: str) -> dict:
     """Return a minimal JSON ABI entry for a function signature."""
     name, _, rest = signature.partition("(")
@@ -247,49 +270,30 @@ def _split_types(text: str) -> list[str]:
     return types
 
 
-def chain_call(w3: Web3, to: str, data: str, block: str = "latest") -> dict:
-    """Run an eth_call; return {result} or {reverted, reason}.
+def chain_call(w3: Web3, to: str, data: str) -> dict:
+    """Run an eth_call at the latest block; return {result} or {reverted, reason}.
 
     Only a revert is reported as one: an RPC that is down or times out raises,
     so an unreachable chain never reads as a contract that said no, and a
-    malformed argument raises ValueError naming it before anything is asked.
+    malformed argument raises InputError naming it before anything is asked.
     """
-    address = to_checksum_address(to)  # ValueError: not an address
-    data = data or "0x"
-    if not data.startswith("0x"):
-        raise ValueError(f"data must be 0x-hex, got '{data}'")
-    bytes.fromhex(data[2:])  # ValueError: not hex
+    address = to_checksum_address(checked_address("to", to))
+    data = checked_hex("data", data or "0x")
     try:
         raw = w3.eth.call(
             {"to": address, "data": t.cast(t.Any, data)},
-            block_identifier=_block(block),
+            block_identifier="latest",
         )
     except ContractLogicError as e:
         return {"reverted": True, "reason": e.message or str(e)}
     return {"result": "0x" + bytes(raw).hex()}
 
 
-BLOCK_TAGS = ("latest", "pending", "earliest", "safe", "finalized")
 # decode_calldata's bounds. ABI offsets may all point at one blob, so a small
 # input can decode to N copies of it: the input is capped before decoding, and
 # the decoded tree is measured before it is hex-encoded a second time.
 MAX_CALLDATA_BYTES = 64 * 1024
 MAX_DECODED_BYTES = 2 * MAX_CALLDATA_BYTES
-
-
-def _block(block: str) -> t.Any:
-    """Return a block tag or number for eth_call; ValueError for anything else."""
-    if block in BLOCK_TAGS:
-        return block
-    try:
-        number = int(block, 0)
-    except (TypeError, ValueError) as e:
-        raise ValueError(
-            f"block must be one of {', '.join(BLOCK_TAGS)} or a number, got '{block}'"
-        ) from e
-    if number < 0:
-        raise ValueError(f"block must be >= 0, got {number}")
-    return number
 
 
 def _answers(w3: Web3, address: str, signature: str, args: bytes = b"") -> bool:
@@ -319,11 +323,11 @@ def known_contract(address: str, chain_id: int) -> KnownContract | None:
     return known
 
 
-def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]:
-    """Return (verified, signatures) for one address, without following proxies."""
+def _interfaces(w3: Web3, address: str, chain_id: int) -> list[str]:
+    """Return the signatures for one address, without following proxies."""
     known = known_contract(address, chain_id)
     if known is not None:
-        return True, list(known.signatures)
+        return list(known.signatures)
     signatures: list[str] = []
     if _supports(w3, address, "0xd9b67a26"):
         signatures += ERC1155_SIGNATURES
@@ -331,45 +335,46 @@ def _interfaces(w3: Web3, address: str, chain_id: int) -> tuple[bool, list[str]]
         signatures += ERC721_SIGNATURES
     elif _answers(w3, address, "decimals()"):
         signatures += ERC20_SIGNATURES
-    return False, signatures
+    return signatures
 
 
-def get_abi(w3: Web3, address: str) -> dict:
-    """Return what Connect can say about a contract's ABI.
-
-    `verified` speaks for the queried address alone. A proxy's EIP-1967 slot
-    is storage the contract writes itself, so whatever it points at is
-    reported as `implementation_verified`, never as the contract's own.
-    """
-    address = to_checksum_address(address)
+def get_abi(w3: Web3, address: str, chain: str, tables: Tables = NO_TABLES) -> dict:
+    """Return the ABI Connect ships for a contract, and for its EIP-1967 implementation."""
+    checksummed = to_checksum_address(checked_address("address", address))
+    address = str(checksummed).lower()
     chain_id = int(w3.eth.chain_id)
-    verified, signatures = _interfaces(w3, address, chain_id)
+    known = known_contract(address, chain_id)
+    given = tables.abis.get(address)
+    slot = int.from_bytes(
+        bytes(w3.eth.get_storage_at(checksummed, IMPLEMENTATION_SLOT)), "big"
+    )
+    if known is None and given is None and not slot:
+        raise InputError(ABI_UNVERIFIED(address, chain))
+    signatures = list(known.signatures) if known is not None else []
     report: dict = {
         "address": address,
-        "verified": verified,
-        "abi": [_abi_entry(s) for s in dict.fromkeys(signatures)],
+        "verified": known is not None or given is not None,
+        "abi": (
+            list(given)
+            if given is not None
+            else [_abi_entry(s) for s in dict.fromkeys(signatures)]
+        ),
     }
-    slot = int.from_bytes(
-        bytes(w3.eth.get_storage_at(address, IMPLEMENTATION_SLOT)), "big"
-    )
+    note = tables.notes.get(address)
+    if note is not None:
+        report["notes"] = note
     if slot:
         implementation = to_checksum_address("0x" + hex(slot)[2:].rjust(40, "0")[-40:])
-        impl_verified, impl_signatures = _interfaces(w3, implementation, chain_id)
-        report["implementation"] = implementation
-        report["implementation_verified"] = impl_verified
+        impl_signatures = _interfaces(w3, implementation, chain_id)
+        report["implementation"] = str(implementation).lower()
         report["implementation_abi"] = [
             _abi_entry(s) for s in dict.fromkeys(impl_signatures)
         ]
-    if not report["abi"] and not report.get("implementation_abi"):
-        report["note"] = (
-            "no ABI Connect ships matches this contract; decode its calls with "
-            "decode_calldata or read it with chain_call"
-        )
     return report
 
 
-def decode_calldata(data: str) -> dict:
-    """Decode calldata against the signatures Connect ships."""
+def decode_calldata(data: str, tables: Tables = NO_TABLES) -> dict:
+    """Decode calldata against the signatures Connect ships, and the caller's."""
     raw = calldata_hex(data)  # the signer reads 0X... as these same bytes
     selector = "0x" + raw[:8]
     if len(raw) < 8:
@@ -379,9 +384,10 @@ def decode_calldata(data: str) -> dict:
             "selector": selector,
             "error": f"calldata longer than {MAX_CALLDATA_BYTES} bytes",
         }
-    candidates = SELECTORS.get(selector)
+    signature = tables.signatures.get(selector)
+    candidates = [signature] if signature is not None else SELECTORS.get(selector)
     if not candidates:
-        return {"selector": selector, "error": "unknown selector"}
+        raise InputError(UNKNOWN_SELECTOR(selector))
     try:
         args_raw = bytes.fromhex(raw[8:])
     except ValueError:
@@ -407,7 +413,8 @@ def _decode_args(signature: str, args_raw: bytes) -> tuple | None:
     types = _split_types(signature.partition("(")[2][:-1])
     try:
         return tuple(abi_decode(types, args_raw))
-    except DecodingError:  # the bytes do not fit; a bad signature still raises
+    # the bytes do not fit (a huge length is an ArithmeticError); a bad signature raises
+    except (DecodingError, ArithmeticError):
         return None
 
 

@@ -43,6 +43,7 @@ from connect.config import (
     configure_mech_indexers,
     load_config,
 )
+from connect.input_errors import InputError
 
 
 @pytest.fixture(autouse=True)
@@ -68,6 +69,29 @@ def test_rpc_discovery(tmp_path: Path) -> None:
     config = load_config(base_env(tmp_path))
     assert set(config.chains) == {"gnosis", "base"}
     assert config.chains["gnosis"].rpc_url == "http://rpc.gnosis"
+
+
+def test_the_middleware_s_own_chain_name_resolves_to_connect_s(tmp_path: Path) -> None:
+    """B25: Arbitrum One is `arbitrum`, whatever the operator's config calls it.
+
+    The ledger variables, the safes and the fund requirements are the
+    operator's, and the middleware names that chain `arbitrum_one`; what the
+    agent sees, and the key everything else is looked up by, is the
+    reference's `arbitrum`.
+    """
+    safe = "0x" + "11" * 20
+    env = base_env(tmp_path) | {
+        "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_ARBITRUM_ONE_ADDRESS": "http://rpc.arb",
+        SAFES_ENV: json.dumps({"arbitrum_one": safe}),
+        FUND_REQUIREMENTS_ENV: json.dumps(
+            {"arbitrum_one": {"safe": {"native": {"threshold": "1", "topup": "2"}}}}
+        ),
+    }
+    config = load_config(env)
+    assert "arbitrum_one" not in config.chains
+    assert config.chains["arbitrum"].rpc_url == "http://rpc.arb"
+    assert config.chains["arbitrum"].safe_address == safe
+    assert set(config.fund_requirements) == {"arbitrum"}
 
 
 def test_unrelated_env_ignored(tmp_path: Path) -> None:
@@ -264,7 +288,7 @@ def test_mech_nonce_mode_defaults_to_explicit(tmp_path: Path) -> None:
 def test_unknown_chain_lookup_raises(tmp_path: Path) -> None:
     """Test unknown chain lookup raises."""
     config = load_config(base_env(tmp_path))
-    with pytest.raises(ValueError, match="unknown chain"):
+    with pytest.raises(InputError, match="unknown chain 'solana'"):
         config.chain("solana")
 
 

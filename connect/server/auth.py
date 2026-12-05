@@ -41,6 +41,7 @@ import threading
 import time
 import typing as t
 from collections import OrderedDict, deque
+from functools import partial
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
@@ -50,8 +51,9 @@ from connect import intent as intent_module
 from connect.activity import ActivityLog
 from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
+from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
-from connect.signer import MAX_CACHED_RESULTS
+from connect.texts import UNAUTHORIZED_BODY
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -96,47 +98,8 @@ ACTION_SCOPES: dict[str, Scope] = {
 # `tx` actions that spend no value, so no value cap draws on them
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
 
-
-# the base-unit amounts each MCP tool takes, declared as strings in its schema
-# (`mcp_tools.Amount`) and read by `intent.parse_tool_amount` at the mount;
-# those inside an `intent` (`mcp_tools.ToolIntent`) are read the same way
-TOOL_AMOUNTS: dict[str, tuple[str, ...]] = {
-    "safe_transaction": ("value",),
-    "send_transaction": ("value",),
-    "preflight_transaction": ("value",),
-    "simulate_transaction": ("value",),
-}
-# the base-unit caps: a bound the mech's exact price is checked against, never
-# itself spent, so a JSON integer of any size is taken (`mcp_tools.Cap`,
-# `intent.parse_amount`); a float, a bool or a negative is still refused
-TOOL_CAPS: dict[str, tuple[str, ...]] = {
-    "mech_request": ("max_payment",),
-}
-
-
-def check_tool_amounts(tool: str, arguments: t.Mapping[str, t.Any]) -> None:
-    """Refuse a tool call whose amount a JSON number may already have rounded.
-
-    Every amount `TOOL_AMOUNTS` names, and every one inside the `intent`; a
-    cap `TOOL_CAPS` names need only be a whole number of base units.
-
-    :raises GrantRefused: `bad-value`, naming the argument, before any
-        budget is drawn on.
-    """
-    amounts = [(name, arguments.get(name)) for name in TOOL_AMOUNTS.get(tool, ())]
-    amounts += intent_module.intent_amounts(_intent_argument(arguments))
-    caps = [(name, arguments.get(name)) for name in TOOL_CAPS.get(tool, ())]
-    for reader, named in (
-        (intent_module.parse_tool_amount, amounts),
-        (intent_module.parse_amount, caps),
-    ):
-        for name, raw in named:
-            if raw is None:
-                continue
-            try:
-                reader(raw)
-            except (TypeError, ValueError) as e:
-                raise GrantRefused("bad-value", f"{name}: {e} (got {raw!r})") from e
+# resolves an intent's token symbol on one chain: `Signer.token_by_symbol` (B18)
+TokenResolver = t.Callable[[str, str], str | None]
 
 
 def _intent_argument(arguments: t.Mapping[str, t.Any]) -> t.Any:
@@ -202,6 +165,8 @@ MAX_DRAWN_REQUEST_IDS = MAX_CACHED_RESULTS
 AUTH_TOKEN = "auth_token"  # nosec B105 - a state key, not a credential
 # and the (tool, request id) of each call it relieved as a retry: replay only
 REPLAYS = "replays"
+# and whether it authorized the call: a forwarded call without it is refused
+AUTHORIZED = "authorized"
 
 
 class GrantRefused(Exception):
@@ -266,20 +231,30 @@ def _key(token: str) -> str:
 
 def _declared(
     arguments: t.Mapping[str, t.Any],
+    tokens: TokenResolver | None = None,
 ) -> tuple[dict[str, int], list[intent_module.IntentApproval]]:
     """Return what a call may spend, and the approvals its intent allows.
 
     The spend is the intent's `spend` and the call's native value.
 
     The intent is read exactly as the tool will read it: a JSON string is
-    decoded first (FastMCP does the same before validating), and the intent
+    decoded first (FastMCP does the same before validating), the same
+    resolver turns a token symbol into an address (B18), and the intent
     gate's own parser decides what it declares, so the cap and the gate can
     never read two different intents.
 
     :raises GrantRefused: a malformed intent or a value that is not a whole
         number >= 0, before any budget is drawn on.
     """
-    parsed, problems = intent_module.parse_intent(_intent_argument(arguments))
+    chain = arguments.get("chain")
+    lookup = (
+        partial(tokens, chain)
+        if tokens is not None and isinstance(chain, str)
+        else None
+    )
+    parsed, problems = intent_module.parse_intent(
+        _intent_argument(arguments), tokens=lookup
+    )
     if problems:
         raise GrantRefused("bad-intent", problems[0]["detail"])
     declared = dict((parsed or {}).get("spend", {}))
@@ -308,15 +283,28 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
     """
 
     def __init__(
-        self, workspace_token: str, *, held: t.Callable[[str, bool], bool]
+        self,
+        workspace_token: str,
+        *,
+        held: t.Callable[[str, bool], bool],
+        tokens: TokenResolver | None = None,
+        scoped: bool = True,
     ) -> None:
-        """Hold the workspace token, the root every other token is minted from.
+        """Hold the workspace token; `held`: whether the signer holds a request id.
 
-        `held(request_id, via_safe)` says whether the signer holds that request
-        id, completed or still sending (`Signer.holds_request`): a call
-        repeating it then sends nothing new.
+        `tokens` is the signer's own `token_by_symbol`, so a cap reads an
+        intent's token symbols exactly as the gate does (B18). Without it a
+        symbol is unknown, which refuses the call rather than capping it
+        under a key the gate would read differently.
+
+        `scoped` is the signer's `scoped_tokens` (connect/switches.py). Off,
+        no scope, cap or expiry is enforced and no call is read as capped: the
+        reference has no scoped tokens, so there is nothing for it to answer.
+        The token itself is still required, as the reference requires one.
         """
         self._held = held
+        self._tokens = tokens
+        self._scoped = scoped
         # what each (token, action, request_id) has drawn, so a retry of a
         # request this token already paid for is not drawn again; forgotten
         # past the bound, which only draws again
@@ -443,11 +431,10 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         arguments: t.Mapping[str, t.Any],
         *,
         draw: bool = True,
-    ) -> bool:
-        """Refuse what `token` may not do; return whether a retry's draw was spared.
-
-        The rules are the README's ("Scoped tokens"); `draw=False` is a dry run.
-        """
+    ) -> str | None:
+        """Refuse what `token` may not do; return the request id a retry's draw spared."""
+        if not self._scoped:  # no scopes, no caps, nothing to draw on
+            return None
         grant = self._live(token)
         scope = ACTION_SCOPES.get(action)
         if scope is None or scope not in grant.scopes:
@@ -468,7 +455,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
             return self._check_value(
                 _key(token), grant, action=action, arguments=arguments, draw=draw
             )
-        return False
+        return None
 
     def intent_for(
         self, token: str | None, intent: dict | None
@@ -478,7 +465,10 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         A value-capped token's intent is `intent.Capped`, so the gate refuses
         any position the call moves out. The one rule for both surfaces, and
         it fails closed: a call with no known token is treated as capped.
+        With `scoped_tokens` off no token carries a cap, so none is read as one.
         """
+        if not self._scoped:
+            return intent
         with self._lock:
             grant = self._grants.get(_key(token)) if token else None
         if grant is None or grant.value_capped():
@@ -530,6 +520,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
 
         :raises GrantRefused: `token-mech-session-cap`, before it is sent.
         """
+        if not self._scoped:  # no session cap to draw on
+            return
         with self._lock:
             self._draw_mech(_key(token), amount, "top-up deposits", draw=True)
 
@@ -569,9 +561,10 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         action: str,
         arguments: t.Mapping[str, t.Any],
         draw: bool,
-    ) -> bool:
-        """Hold a send to the caps; return whether a retry's draw was relieved."""
-        declared, approvals = _declared(arguments)  # refuses malformed first
+    ) -> str | None:
+        """Hold a send to the caps; return the request id whose draw was relieved."""
+        # refuses a malformed intent first
+        declared, approvals = _declared(arguments, self._tokens)
         self._check_approvals(grant, approvals)
         per_tx = grant.max_value_per_tx
         if per_tx is not None:
@@ -604,6 +597,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 with self._lock:
                     paid = self._drawn.get(id_key, {})
         owed = {asset: max(0, n - paid.get(asset, 0)) for asset, n in drawn.items()}
+        spared = t.cast(str, request_id) if paid else None
         with self._lock:
             # this token and every ancestor it was minted from: minting more
             # children must not multiply a parent's session budget
@@ -625,14 +619,14 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                             f"{amount} (spend and approvals)",
                         )
             if not draw:
-                return bool(paid)
+                return spared
             for holder, _ in capped:
                 spent = self._spent.setdefault(holder, {})
                 for asset, amount in owed.items():
                     spent[asset] = spent.get(asset, 0) + amount
             if id_key is not None and capped:
                 self._remember(id_key, paid, drawn)
-        return bool(paid)
+        return spared
 
     def _remember(
         self, key: tuple[str, str, str], paid: dict[str, int], drawn: dict[str, int]
@@ -679,6 +673,20 @@ def is_replay(request: t.Any, action: str, request_id: str | None) -> bool:
     return request_id is not None and (action, request_id) in replays
 
 
+def unauthorized_call(request: t.Any) -> bool:
+    """Whether the MCP mount forwarded this call without authorizing it.
+
+    The mount authorizes every call `server.mcp_dispatch` reads the transport
+    as running, and stamps AUTHORIZED on it. A call that reaches a tool
+    without the stamp was forwarded as one the transport would drop, so that
+    reading was wrong: it is refused rather than signed or spent under a
+    grant nothing checked. A call made in process carries no request and is
+    held to nothing here.
+    """
+    state = getattr(request, "state", None)
+    return state is not None and not getattr(state, AUTHORIZED, False)
+
+
 def request_token(request: t.Any) -> str | None:
     """Return the bearer token the auth layer stamped on a request, if any.
 
@@ -696,7 +704,7 @@ ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
 MAX_AUTH_FAILURES = 10
 AUTH_FAILURE_WINDOW_SECONDS = 60.0
-_RATE_LIMIT_MESSAGE = "too many failed authentication attempts; retry later"
+RATE_LIMIT_MESSAGE = "too many failed authentication attempts; retry later"
 
 
 class AuthFailureLimiter:
@@ -715,10 +723,17 @@ class AuthFailureLimiter:
         self,
         max_failures: int = MAX_AUTH_FAILURES,
         window_seconds: float = AUTH_FAILURE_WINDOW_SECONDS,
+        *,
+        hardening: bool = True,
     ) -> None:
-        """Initialize."""
+        """Initialize; `hardening` is the signer's `auth_hardening` switch.
+
+        Off, failures are still audited and counted but nothing is ever
+        blocked: the reference answers each failed authentication 401.
+        """
         self._max_failures = max_failures
         self._window = window_seconds
+        self._hardening = hardening
         self._lock = threading.Lock()
         self._failures: deque[float] = deque()
 
@@ -728,7 +743,9 @@ class AuthFailureLimiter:
             self._failures.popleft()
 
     def blocked(self) -> bool:
-        """Whether the brake is currently engaged."""
+        """Whether the brake is currently engaged; never, without `hardening`."""
+        if not self._hardening:
+            return False
         with self._lock:
             self._prune()
             return len(self._failures) >= self._max_failures
@@ -760,15 +777,18 @@ class RequireAuth:
         grants: GrantStore,
         activity: ActivityLog,
         limiter: AuthFailureLimiter,
+        *,
+        hardening: bool = True,
     ) -> None:
-        """Initialize."""
+        """Initialize; `hardening` is the signer's `auth_hardening` switch."""
         self._grants = grants
         self._activity = activity
         self._limiter = limiter
+        self._hardening = hardening
 
     def __call__(self, request: Request) -> None:
         """Call."""
-        if not origin_is_local(request.headers.get("origin")):
+        if self._hardening and not origin_is_local(request.headers.get("origin")):
             # audited, never brake-counted: a webpage's simple request needs
             # no secret to arrive with a foreign Origin, while a bad token
             # cannot be sent cross-origin at all (the Authorization header
@@ -780,103 +800,12 @@ class RequireAuth:
                 status_code=403, detail="cross-origin requests are not allowed"
             )
         if self._limiter.blocked():
-            raise HTTPException(status_code=429, detail=_RATE_LIMIT_MESSAGE)
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
         token = self._grants.lookup(request.headers.get("authorization"))
         if token is None:
             self._fail(request.url.path, "bad token")
-            raise HTTPException(
-                status_code=401, detail="invalid or missing bearer token"
-            )
+            raise HTTPException(status_code=401, detail=UNAUTHORIZED_BODY["detail"])
         setattr(request.state, AUTH_TOKEN, token)
-
-    def _fail(self, path: str, reason: str) -> None:
-        self._activity.record("auth_failed", path=path, reason=reason)
-        self._limiter.record_failure()
-
-
-class AuthMiddleware:
-    """Pure-ASGI equivalent of RequireAuth for mounted sub-apps (the MCP mount)."""
-
-    def __init__(
-        self,
-        app: t.Callable,
-        grants: GrantStore,
-        activity: ActivityLog,
-        limiter: AuthFailureLimiter,
-    ) -> None:
-        """Initialize."""
-        self._app = app
-        self._grants = grants
-        self._activity = activity
-        self._limiter = limiter
-
-    async def __call__(self, scope: t.Any, receive: t.Any, send: t.Any) -> None:
-        """Enforce Origin locality + bearer token, then delegate."""
-        if scope["type"] == "lifespan":
-            await self._app(scope, receive, send)
-            return
-        if scope["type"] != "http":
-            if scope["type"] == "websocket":
-                await send({"type": "websocket.close"})
-            return  # nothing serves non-http scopes
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-        path = scope.get("path", "")
-        if not origin_is_local(headers.get("origin")):
-            # audited, never brake-counted — see RequireAuth for the rationale
-            self._activity.record("auth_failed", path=path, reason="cross-origin")
-            await _reject(send, 403, "cross-origin requests are not allowed")
-            return
-        if self._limiter.blocked():
-            await _reject(send, 429, _RATE_LIMIT_MESSAGE)
-            return
-        token = self._grants.lookup(headers.get("authorization"))
-        if token is None:
-            self._fail(path, "bad token")
-            await _reject(send, 401, "invalid or missing bearer token")
-            return
-        body = await _read_body(receive)
-        replays: set[tuple[str, str]] = set()
-        refusal = self._refusal(token, body, replays)
-        if refusal is not None:
-            await _send_json(send, 200, refusal)
-            return
-        # read back by the send tools through the MCP request context
-        scope.setdefault("state", {}).update({AUTH_TOKEN: token, REPLAYS: replays})
-        await self._app(scope, _replay(body, receive), send)
-
-    def _refusal(
-        self, token: str, body: bytes, replays: set[tuple[str, str]]
-    ) -> dict | None:
-        """Return a JSON-RPC error for the first tool call this token may not make.
-
-        Each call relieved as a retry is added to `replays` as (tool, request id).
-        """
-        try:
-            message = json.loads(body or b"null")
-        except ValueError:
-            return None  # the MCP server answers a malformed body itself
-        for call in message if isinstance(message, list) else [message]:
-            if not isinstance(call, dict) or call.get("method") != "tools/call":
-                continue
-            params = call.get("params")
-            params = params if isinstance(params, dict) else {}
-            arguments = params.get("arguments")
-            arguments = arguments if isinstance(arguments, dict) else {}
-            name = str(params.get("name"))
-            try:
-                check_tool_amounts(name, arguments)
-                if self._grants.authorize(token, name, arguments):
-                    replays.add((name, str(arguments["request_id"])))
-            except GrantRefused as e:
-                self._activity.record(
-                    "refusal", rule=e.rule, tool=params.get("name"), reason=str(e)
-                )
-                return {
-                    "jsonrpc": "2.0",
-                    "id": call.get("id"),
-                    "error": {"code": -32001, "message": e.message},
-                }
-        return None
 
     def _fail(self, path: str, reason: str) -> None:
         self._activity.record("auth_failed", path=path, reason=reason)
@@ -891,46 +820,14 @@ def require_local_origin(request: Request) -> None:
         )
 
 
-async def _reject(send: t.Any, status: int, message: str) -> None:
-    await _send_json(send, status, {"error": message})
+def _serve_any_origin(request: Request) -> None:
+    """Router dependency with `auth_hardening` off: the reference serves any."""
+    del request
 
 
-async def _send_json(send: t.Any, status: int, payload: t.Any) -> None:
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [(b"content-type", b"application/json")],
-        }
-    )
-    await send({"type": "http.response.body", "body": json.dumps(payload).encode()})
-
-
-async def _read_body(receive: t.Any) -> bytes:
-    """Read the whole request body, so its tool calls can be authorized."""
-    chunks = []
-    while True:
-        message = await receive()
-        if message["type"] != "http.request":
-            break
-        chunks.append(message.get("body", b""))
-        if not message.get("more_body"):
-            break
-    return b"".join(chunks)
-
-
-def _replay(body: bytes, receive: t.Any) -> t.Callable[[], t.Awaitable[dict]]:
-    """Return a receive that yields the read body, then the real stream."""
-    sent = False
-
-    async def replay() -> dict:
-        nonlocal sent
-        if not sent:
-            sent = True
-            return {"type": "http.request", "body": body, "more_body": False}
-        return await receive()
-
-    return replay
+def local_origin_gate(hardening: bool) -> t.Callable[[Request], None]:
+    """Return the cross-origin dependency for the signer's `auth_hardening`."""
+    return require_local_origin if hardening else _serve_any_origin
 
 
 def authorize_route(
@@ -944,9 +841,10 @@ def authorize_route(
     """
     grants: GrantStore = request.app.state.grants
     try:
-        return grants.authorize(getattr(request.state, AUTH_TOKEN), action, arguments)
+        spared = grants.authorize(getattr(request.state, AUTH_TOKEN), action, arguments)
     except GrantRefused as e:
         raise refused_route(request, activity, e) from e
+    return spared is not None
 
 
 def refused_route(

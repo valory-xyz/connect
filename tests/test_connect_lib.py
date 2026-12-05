@@ -268,9 +268,7 @@ def test_send_calls_names_a_send_that_failed() -> None:
 def test_send_calls_marks_a_refused_send_inert() -> None:
     """A send the signer refused before signing moved nothing."""
     signer = _Signer(
-        error=signer_client.SignerRequestError.answered(
-            401, "invalid or missing bearer token"
-        )
+        error=signer_client.SignerRequestError.answered(401, "unauthorized")
     )
     with pytest.raises(evm.SendError, match="nothing was broadcast") as caught:
         evm.send_calls(_ReceiptW3(), signer, [evm.weth_deposit_call(WETH, 1)])
@@ -317,7 +315,7 @@ MAY = "may still"
         (400, "nope", MAY),
         (400, "safe may not call itself", MAY),
         (401, "cross-origin requests are not allowed", MAY),
-        (409, "invalid or missing bearer token", MAY),
+        (409, "unauthorized", MAY),
         (500, "execution reverted", MAY),
         (500, "Internal Server Error", MAY),
     ],
@@ -346,9 +344,9 @@ class _Answered(Exception):
             "send not confirmed after 3 attempts (timed out)"
         ),
         # read by its status, never its words
-        RuntimeError("signer returned HTTP 400: refused by the intent gate: x"),
+        RuntimeError("signer returned HTTP 400: intent gate: rule 'overspend' (x)"),
         # a status and detail on another error are not the signer's answer
-        _Answered(400, "refused by the intent gate: x"),
+        _Answered(400, "intent gate: rule 'overspend' (x)"),
     ],
 )
 def test_an_error_the_signer_did_not_answer_may_have_broadcast(

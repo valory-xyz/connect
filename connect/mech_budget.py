@@ -131,22 +131,21 @@ def payment_report(payment_type: PaymentType, chain: str) -> dict[str, t.Any]:
     default = DEFAULT_MAX_PAYMENT.get(payment_type)
     return {
         "payment_token": _payment_token(payment_type, chain),
-        "default_max_payment": None if default is None else str(default),
+        "default_max_payment": default,
     }
 
 
-def charged(terms: dict, rate: int, result: dict) -> dict:
-    """Return the fields a request's answer carries about the mech and its charge.
-
-    `terms` is mech-client's mech report (or the terms alone). It labels the
-    mech's payment asset under `payment`; in the answer that key is the charge
-    the request accepted, `rate` for each request id the mech took, in base
-    units of the asset (settlement charges at most this), so the label moves
-    to `payment_info`.
-    """
-    fields = dict(terms)
+def payment_labelled(report: dict) -> dict:
+    """Return mech-client's mech report with its `payment` label as `payment_info`."""
+    fields = dict(report)
     if "payment" in fields:
         fields["payment_info"] = fields.pop("payment")
+    return fields
+
+
+def charged(terms: dict, rate: int, result: dict) -> dict:
+    """Return the mech's fields and the charge: `rate` per request id taken."""
+    fields = payment_labelled(terms)
     fields["payment"] = rate * len(result.get("request_ids") or [])
     return fields
 

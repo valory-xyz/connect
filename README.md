@@ -62,10 +62,11 @@ other non-aea agent. It:
      (at most `workspace.MAX_PROMPT_CHARS` characters, else a 400) is typed into the session's prompt box in
      place of the opening question (a terminal harness opens without it)
    - a bearer-authed signing surface: `POST /safe-transaction` (the safe's call:
-     `target`, `value`, `data`), `POST /sign-and-send` (the EOA's: `to`,
+     `target`, `value`, `data`), `POST /sign-and-send` (the EOA's, routed only
+     with the `rest_signing_routes` switch, on in Pearl: `to`,
      `value`, `data`; both also take `request_id`, `intent`, and
-     `wait_for_receipt`/`timeout`, answering `status` and the receipt as the
-     MCP send tools do), `POST /sign-message`, `GET /wallet`. A send failure
+     `wait_for_receipt`/`timeout`, answering `status` and the receipt when the
+     caller waits), `POST /sign-message`, `GET /wallet`. A send failure
      reaches the caller, on these routes and the MCP tools alike, as Connect's
      own words: a refusal names its rule; a revert in gas estimation keeps the
      contract's reason; an RPC that cannot take the transaction or simulate it
@@ -90,28 +91,91 @@ other non-aea agent. It:
      mech-client's `redacted_cause`, its class and its text with every URL
      cut to scheme and host and every path or query cut. The `log.txt` line
      also says where each link was raised (file, line and function, never
-     its text), so a bug in Connect's own code is located. Every body and
-     every MCP tool refuses a parameter it does not take, with an error naming
-     the ones it does (`to` on the safe path is pointed at `target`); read-only
-     tools carry `readOnlyHint`
-   - MCP (streamable HTTP) at `/mcp` with tools `wallet_info`,
+     its text), so a bug in Connect's own code is located. Every body
+     refuses a parameter it does not take, with an error naming the ones it
+     does (`to` on the safe path is pointed at `target`); an MCP tool ignores
+     one, as OnchainBench's reference does, and logs its name (see
+     [Bench parity](#bench-parity));
+     read-only tools carry `readOnlyHint`
+   - MCP (streamable HTTP) at `/mcp`, its published descriptions, initialize
+     answer (`serverInfo` is `connect.texts.SERVER_INFO`, the reference's name
+     and version, with no `instructions`) and error texts OnchainBench's reference ones (see
+     [Bench parity](#bench-parity)): a failed tool call reads the refusing
+     code's own text, with no `Error executing tool` prefix (an error Connect
+     did not word for the caller reads `<tool> failed (the cause is in
+     Connect's log)` instead, its cause logged; a malformed argument reads
+     `invalid request: ValidationError: <argument>: <problem>`, never the
+     value sent, and every address argument — `target`, `to`, `address`,
+     `priority_mech` — or hex argument — `data`, `digest` — the reference's
+     `must be a 0x address` / `must be hex` text, and a `value` or
+     `max_payment` a JSON number may have rounded the reference's
+     `amount … is not an exact integer` text, checked on the arguments as
+     sent, before any alias is read and before a token's budget is drawn
+     on), an unknown tool
+     reads `unknown tool <name>`, and the safe-call tools take `to` as an alias
+     of an empty or absent `target` (a different `to` beside a `target` is
+     dropped and logged as ignored). Each tool requires what the reference
+     requires (`get_abi` needs only `address`, reading the instance's chain,
+     the one its safe is on, when `chain` is omitted, and `decode_calldata`
+     only `data`), and a required field that is missing or empty is refused
+     by name: `invalid request: ValidationError: <field>: Field required`.
+     The read tools answer or raise where the reference does: `get_abi` on a
+     contract Connect ships no ABI for by address, with no EIP-1967
+     implementation slot, raises `no verified source for <address> on
+     <chain>; read its bytecode or decode selectors`, and otherwise answers
+     `address`, `verified`, `abi` and, for a proxy, `implementation` and
+     `implementation_abi` (addresses in lower case); `decode_calldata` on a
+     selector it does not know raises `unknown selector <selector>`; and
+     `chain_call` answers `{result}` or `{reverted, reason}`.
+     Every argument the reference takes is taken: `wallet_info`'s
+     `chain` and `decode_calldata`'s `address` and `chain` are accepted and
+     ignored (its `address` is still checked for shape), and `safe_transaction` (on MCP only) reads an
+     unpublished `operation`, 0 (CALL) or 1 (DELEGATECALL), so a DELEGATECALL is refused by the
+     guardrail's `no-delegatecall` rule rather than by a parameter check.
+     The texts that stay Connect's own are listed under
+     [Bench parity](#bench-parity). `transaction_status` answers `success` (with its `block`),
+     `reverted`, `pending` (a transaction the node holds but has not mined) or
+     `not_found` (a hash the node does not know, or a malformed one; right
+     after a send it may only not have seen it yet, so it never proves a send
+     failed). `safe_transaction` and `send_transaction` take the reference's
+     arguments and no more (no `wait_for_receipt`, `timeout` or `action_id`;
+     `send_transaction` takes no `intent`): each waits up to
+     `receipts.SEND_WAIT_SECONDS` for its receipt and answers
+     `{tx_hash, status, request_id}`, `request_id` echoed as passed (`null`
+     when absent), `status` `success` once mined, or `pending`, Connect's own
+     third status, when it is not mined in time or its receipt cannot be read
+     (then with `receipt_error`), so the hash is never lost. A mined revert is
+     an error, `transaction <hash> reverted: <reason>`: the reason is the call
+     replayed once, from its sender, on the state of the block before the
+     one it was mined in (`receipts.revert_reason`), or
+     `texts.EXECUTION_REVERTED` (`execution reverted`) when the replay
+     does not revert or fails. The tools are `wallet_info`,
      `safe_transaction`, `send_transaction`, `preflight_transaction`,
      `simulate_transaction`, `transaction_status`, `chain_call`, `get_abi`,
      `decode_calldata`,
      `sign_message`, `mech_tools`, `mech_request`, `mech_result` (plus a
      read-only `settings` tool when `EXPOSE_MODE_TO_AGENT` is on). Every
-     base-unit amount the tools take (`value` on the four transaction tools
-     and every amount in their `intent` — `spend`, `receive_min` and each
-     approval's `amount` — and `max_payment` on `mech_request`) is declared a
+     base-unit amount the tools take (`value` on the four transaction tools,
+     every amount in the `intent` of `safe_transaction` and
+     `simulate_transaction` — `spend`, `receive_min` and each approval's
+     `amount` — and `max_payment` on `mech_request`) is declared a
      string in the published
-     schema and read as a decimal or 0x-hex string, as the HTTP routes read
-     `value`, so a client that cannot hold the number exactly passes it
-     exactly; a JSON integer up to 2^53 - 1 is still taken, and a float, or
-     an integer from 2^53 on, is refused (`bad-value`) at the mount, before any
-     budget is drawn on. `max_payment` is the one exception: it is a cap on a
-     price that is checked exactly, never an amount that is spent, so it takes
-     a whole JSON integer of any size too (OCB sends its model budget that
-     way).
+     schema and read as OnchainBench's reference reads it, as the HTTP routes
+     read `value` too: a decimal or 0x-hex string of ASCII digits, so a client
+     that cannot hold the number exactly passes it exactly, a JSON integer, or
+     a whole float of at most 2^53; None and "" are 0, and anything negative,
+     past 2^256 - 1 or otherwise is refused (`bad-value`) at the mount, before
+     any budget is drawn on, in the tool's own words and as its error. A float
+     that is not whole or is past 2^53 reads the reference's inexact-amount
+     text: as `value` or `max_payment` on any tool (the reference checks them
+     by name, as sent), and in an intent on a tool that takes one; an amount
+     argument a tool does not take (an `intent` on `preflight_transaction`)
+     is otherwise ignored, like any other. A JSON integer of any size is taken
+     as sent, in every position, as the reference takes it.
+     `mech_request` refuses a mech priced above `max_payment` with the
+     reference's `texts.MECH_OVER_CAP`, and `mech_result` answers an id
+     nothing is awaiting (never sent, delivered, or lost to a restart) with
+     `texts.MECH_NO_PENDING`.
 
 The binary opens no session itself: Pearl waits for `is_healthy`, then calls
 `POST /session`. A launch failure (harness not installed, deep link unhandled)
@@ -222,13 +286,14 @@ risk a second one.
 | Card | Written by | Fields |
 |---|---|---|
 | Opened / Closed / Redeemed a position, Bought / Sold a Stock Token | a bundled skill (`connect-polymarket` for a matched order, the fill the CLOB reports at placement, its on-chain settlement not awaited, or a known refusal, never an uncertain or merely accepted one; `connect-stocktokens`), through `POST /feed-event` (bearer, `tx` scope; one card per `action_id`, a repeat ignored, 503 when the feed cannot take the card, which leaves the id free for a retry; `reason` exactly when `failed`, and no two fields with one label, else 422) | Market (url), Side and the filled pUSD for a Polymarket open; Market and the pUSD received for a close; Market, and the shares when they can be read, for a redeem (a V1 redemption that pays nothing out, a losing side, writes none; one whose payout is unknown, because the positions could not be listed or do not list the condition, writes none when it goes through, and a failed card when it is refused or reverts); Token and USDG spent, or the USDG a sell added to the Agent Safe (`~` and the quote when that balance can't be read, or for a failed sell), for a Stock Token |
-| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, `POST /safe-transaction`) with no `action_id` | To, Amount, Transaction (explorer link) |
+| Sent funds | the server, for a plain native or ERC-20 transfer the safe makes (`safe_transaction`, or `POST /safe-transaction` with no `action_id`) | To, Amount, Transaction (explorer link) |
 | Off-chain request | the server, for each session `mech_request` (on-chain `legacy_on_chain` ones too: the card is the request to a specialized agent, whatever its route) that is not a `chat`-tool one (OCB's model turns); a replay writes only an answer its request's first card lacked, once, as Agent and Answer (the payment is already on the first card); a failed card only for a failure that proves nothing was paid (`MechNotSent`, `MechRefused`), never for a refused reuse of a request id, `MechAnswerUnknown`, `MechDepositUnknown` or a signer error, which `MechService.request` keeps as spend-uncertain | Agent, Answer or "No answer", Paid |
 | Changed a setting | the server, on a change of the coding tool or minutes per run from Pearl | Setting, New value |
 | `<Action>` failed | whoever writes the action | its fields, Reason |
 
-A safe send carrying an `action_id` (`safe_transaction` and
-`POST /safe-transaction` take one; the EOA's send paths do not, and a
+A safe send carrying an `action_id` (`POST /safe-transaction` takes one; the
+MCP tools, which take the reference's arguments, and the EOA's send paths do
+not, and a
 skill's sends inside `with SignerClient.action(...)` carry it) belongs to that
 trade's card and makes no Sent funds card of its own. A Sent funds card is
 written once the transaction settles: from the receipt when the caller
@@ -370,11 +435,12 @@ the agent's reach and give the agent only a minted, capped child token
 
 ## Intent gate
 
-After the guardrail, every agent-originated value-moving send (`safe_transaction`
-and `send_transaction`, MCP and HTTP alike) must carry an **intent** — spend
-caps per token, minimum receive, allowed recipients, approvals — and is
-simulated at head over the chain's RPC with `eth_simulateV1`
-(`traceTransfers: true`, `validation: false`) before it is signed. The asset
+After the guardrail, every agent-originated send is simulated before it is
+signed, and `safe_transaction` (MCP and HTTP) and `POST /sign-and-send` may
+carry an **intent** (the MCP `send_transaction` takes none) — spend caps
+per token, minimum receive, allowed recipients, approvals. The simulation runs
+at head over the chain's RPC with `eth_simulateV1`
+(`traceTransfers: true`, `validation: false`). The asset
 diff comes from the simulated logs (`connect/intent.py`): no fork, no trace, so
 `called` lists the target plus every contract that emitted a log. Native value
 comes from the synthetic `0xeeee…eeee` logs plus, on Celo, the `0x471E…` CELO
@@ -385,35 +451,87 @@ and never counted. A WETH `Deposit`/`Withdrawal` is counted only when the same
 token logged no `Transfer` mint to (or burn from) the sender, since
 Solmate- and OpenZeppelin-style wrappers log both for one wrap. The rules, each named in
 the refusal and recorded as an activity `refusal` entry: `reverts`,
-`bad-intent`, `missing-intent`, `overspend`, `receive-min`,
+`bad-intent`, `overspend`, `receive-min`,
 `undeclared-recipient` (EOAs only, an EIP-7702 delegated EOA counted as one;
 burns to the zero address skipped) and
 `undeclared-approval` (a 0 approval is not checked; `setApprovalForAll` counts
-as a maximum, even when revoking). Only the CELO face's `Transfer` is native:
+as a maximum, even when revoking; which approvals are read at all is
+`extra_approval_detection`, [Bench parity](#bench-parity)). A send with no intent is held to the
+`no_intent_policy` switch ([Bench parity](#bench-parity)): `simulate-only`, in
+Pearl and for the bench alike, refuses a no-intent send only when it reverts,
+as the reference does. `strict`, a setting neither position uses, reads it as declaring only what
+the call itself says (a spend of its own `value` in native, its target as the
+one recipient, no approvals and no position leaving) and refuses whatever goes
+beyond that by the rule it breaks. Under a capped token, which no cap could
+otherwise bound, a no-intent call is held to that whole implied intent under
+either policy, its target the one recipient (an EOA it pays is
+`undeclared-recipient`), and a position leaving is `token-cap-positions`, not
+`overspend` (`intent.no_intent_hold`). A refusal is its problems in
+OnchainBench's reference words, joined with `; ` and closed with
+`. Nothing was sent.`: each problem reads `intent gate: rule '<id>' (<detail>)`,
+the detail as the reference words it (`overspend`: `<symbol>: spends <n>,
+intent allows <m>`; `receive-min`: `<symbol>: receives <n>, intent needs <m>`;
+`undeclared-recipient`: the address; `undeclared-approval`: `<symbol> to
+<spender>, <amount>`; `reverts`: the revert reason), a token named by its
+`symbol()` where it has one. `simulate_transaction`'s `problems` are the same
+strings, and it answers a no-intent call as the send would: under `strict`
+the call is held to what it says, so `fits_intent` and `problems` are those
+of the implied intent; under `simulate-only` it answers `fits_intent: null`
+and no problems, a revert showing only in the diff's `ok` and `revert`,
+except under a capped token, held as above, which gets a verdict. Under
+either position, a call that cannot be simulated answers `fits_intent: false`
+with its problem. `simulate_transaction` is always about the safe's call: an
+EOA send is not gated, so there is nothing of one to answer. Only the CELO face's `Transfer` is native:
 its `Approval` is an approval like any other, and an intent naming the face in
-`spend` or `receive_min` means `"native"` (naming both is `bad-intent`). Under a
+`spend` or `receive_min` means `"native"` (naming both is `bad-intent`).
+A token key is `native`, an ERC-20 address in any case, or a symbol a token the
+wallet knows on that chain answers to, also in any case (`spend`,
+`receive_min` and an approval's `token` alike; `connect/tokens.py`). The known
+tokens are the ones `wallet_info` lists: the service's ERC-20s and the ones the
+bundled skills keep in the safe. A key that is neither `native` nor
+`0x`-prefixed is looked up there, and a symbol no known token answers to — or
+that two of them do, or that a chain Connect cannot read would have named — is
+`bad-intent`, `intent: unknown token '<key>' (use an address)`, with nothing
+sent: an unreadable chain never admits a key. The symbols come from the
+tokens' own `symbol()`, read once each per chain, so an intent keyed by
+address costs no read at all and one keyed by symbol costs them only the first
+time. A token cap is held to the same resolved address, through the same
+resolver (`Signer.token_by_symbol`), so a cap and the gate can never read one
+intent two ways. Under a
 value-capped token the gate also refuses any ERC-721/1155 position leaving the
-sender (`token-cap-positions`; README, "Scoped tokens"). A `send_transaction`
-to the configured safe whose calldata is `execTransaction` is gated as the
-safe's inner call (to any other address the EOA's own call is what runs, and
-what is simulated), and refused before simulating as `bad-exec-transaction` if
-it also carries value from the EOA, is not a CALL, or pays a gas refund (any of
-`gasPrice`, `gasToken`, `refundReceiver` set), which the inner call's
-simulation would not show. The safe's `approveHash` is refused outright, on
-any EOA send whatever its target (`approve-hash`): it pre-approves a safe transaction by hash, which anyone may
+sender (`token-cap-positions`; README, "Scoped tokens"). An ERC-721 or
+ERC-1155 id, in the diff's `positions` and `approvals` and in a refusal, is
+written as the reference writes it, lower-case hex (`0x1f`). The diff's keys
+are the reference's, in every position: `ok`, `revert`, `native`, `tokens`,
+`recipients`, `approvals`, `positions`, `called` and `gas_used`, to which
+`simulate_transaction` adds `fits_intent` and `problems`. The gate holds the
+safe's calls, whose assets an intent describes, and not EOA sends, as the
+reference holds them: `send_transaction` takes no `intent` and nothing is
+simulated for it. The one exception is a value-capped token, whose cap is
+Connect's own and binds every surface it reaches (README, "Scoped tokens"): its
+EOA send is gated, a `send_transaction` to the configured safe whose calldata
+is `execTransaction` as the safe's inner call (to any other address the EOA's
+own call is what runs, and what is simulated), and refused before simulating as
+`bad-exec-transaction` if it also carries value from the EOA, is not a CALL, or
+pays a gas refund (any of `gasPrice`, `gasToken`, `refundReceiver` set), which
+the inner call's simulation would not show, or as `approve-hash` for the safe's
+`approveHash`, which pre-approves a safe transaction by hash that anyone may
 then execute, so no intent could hold it. These refusals are audited like the
 rest, after the guard has answered. Calldata that is not strictly hex of whole
 bytes (a space or a newline included) is refused before anything reaches the
 RPC (`bad-calldata`), on a send, `preflight_transaction`
 and `simulate_transaction` alike, rather than reading as an RPC that cannot
 simulate. An RPC that cannot simulate is also logged to `log.txt` with the
-cause, since every agent send on that chain is refused until it can. A key
-an intent does not know, at its top level or in an approval, is `bad-intent`,
-naming the key, on every surface: a misspelled `receive_min` is refused, never
-dropped. An amount in an intent is a whole number
-of base units, never truncated. On the HTTP routes a float or a bool there is
-`bad-intent`. The MCP tools hold it to the `value` rule (a decimal or 0x-hex
-string, or a JSON integer up to 2^53 - 1) and refuse anything else as
+cause, since every agent send on that chain is refused until it can. A key an
+intent does not know, at its top level or in an approval, is ignored on every
+surface, as OnchainBench's reference ignores it: the intent
+is checked on the keys it does carry, so a misspelled `spend` allows no spend
+and a misspelled `receive_min` sets no floor, and the gate logs the ignored
+keys to `log.txt` once per call, by name with the call's chain and target,
+never a value. An amount in an intent is a whole number
+of base units, never truncated. On the HTTP routes one the `value` rule does
+not take (a fractional float, a bool) is `bad-intent`. The MCP tools hold it to
+the `value` rule and refuse anything else as
 `bad-value`, before the intent is parsed. An ERC-20
 `Approval` whose amount is no higher than the spender's allowance before the
 call (read at head; OpenZeppelin 4.x tokens emit one from `transferFrom` as
@@ -431,9 +549,9 @@ ERC-20s) shows no spend, so `overspend`, `receive-min` and the token caps
 the sender's prepaid mech balance: on a chain where mech-client deploys
 balance trackers, the simulation reads `mapRequesterBalances(sender)` at each
 tracker before and after the call, in the same simulated block, and a fall is
-spent of the tracker's asset (`"native"`, or its payment token), listed under
-`prepaid` and counted in `native`/`tokens`, so it needs an intent whose
-`spend` covers it and draws on the token's caps; a rise (a deposit) is no
+spent of the tracker's asset (`"native"`, or its payment token), counted in
+`native`/`tokens`, so it needs an intent whose
+`spend` covers it (with no intent, it is held to the call's own value only for a capped token or under `strict`; an uncapped no-intent call is checked only for a revert, as above) and draws on the token's caps; a rise (a deposit) is no
 spend of its own, and a read that does not answer fails closed as
 `simulation-unavailable`. So does a tracker table mech-client cannot give
 (a malformed `MECHX_LEDGER_CHAIN_ID` or `MECHX_GAS_LIMIT` in Connect's
@@ -452,13 +570,15 @@ marker and skip the gate; they are bounded by `max_payment`, the top-up plan
 and the fixed `checkpoint()` call (no value, to the configured staking
 contract), and while restricted by their single-use allowances. The diff names each token's `symbol()` for the reader
 (display only: nothing is checked against it, and a token without one reads
-as `""`). `preflight_transaction` and `simulate_transaction` take
-the same `intent` and report the gate's `problems` without signing.
+as `""`). `simulate_transaction` takes the same `intent` and reports the
+gate's `problems` without signing; `preflight_transaction` checks no intent
+rules and simulates nothing (below).
 
 The gate holds **transactions**. `sign_message` signs a raw digest for the
 uncapped workspace token in the default mode, and a digest can be a safe
-transaction hash: that is the guardrail's restricted mode to turn off, not
-the gate's to check (a value-capped token cannot sign one at all).
+transaction hash: that is the guardrail's restricted mode to turn off while
+`guardrail_extra_rules` is on (`PRODUCTION`), not the gate's to check (a
+value-capped token cannot sign one at all).
 
 ## OCB
 
@@ -548,7 +668,12 @@ Two rules hold in **every** mode, and no setting lifts them: the safe may not
 `addOwnerWithThreshold`, `setGuard` — the ways a Safe changes what it *is*).
 Both would outlive a switch back to restricted mode, so the guardrail refuses
 them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
-A third holds in every mode too: the mech marketplace takes only the calls the
+The signer holds both, and `undecodable-exec-transaction` below, even with no
+guardrail attached (`guard.floor`), on a send and a dry run alike, under every
+`Switches` position.
+A third holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
+see [Bench parity](#bench-parity)), guardrail attached or not: the mech
+marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
 the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
@@ -557,6 +682,17 @@ and still covers an address a later pin moved away from) through any
 agent-facing send path — `safe_transaction`, `send_transaction` (to the
 marketplace, or an `execTransaction` carrying a call to it) and their HTTP
 routes — is refused, and `preflight_transaction` answers the same.
+
+Every guardrail refusal begins `guardrail: rule '<id>': `, the prefix
+OnchainBench's broker reads as "not sent". The floor and whitelist texts are
+the reference's, verbatim (`connect.texts`): `no-delegatecall`,
+`no-self-call` and `whitelist` (naming the address the match was tried against
+and the chain). Connect's own rules use the same form, their texts in
+`connect.texts` beside the reference's (`GuardRule` names every rule id).
+Under every `Switches` position: `undecodable-exec-transaction` (an
+`execTransaction` it cannot decode). Only while `guardrail_extra_rules` is on
+(`PRODUCTION`): `marketplace` and, in restricted mode,
+`payment-token-approve` and `raw-digest`.
 
 On that floor, the signer enforces one of two persistent modes. The modes are
 an operator concept only: agent-facing surfaces (the MCP tools, `GET /wallet`,
@@ -568,7 +704,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
 `settings` MCP tool).
 
 - **unrestricted** (default) — any other well-formed request is signed;
-- **restricted** (operator opt-in) — raw digest signing is off, with one
+- **restricted** (operator opt-in) — raw digest signing is off in Pearl
+  (`guardrail_extra_rules`, as is the payment-token approve rule), with one
   carve-out: in mech-client's pre-sign hook, the mech flow wraps the
   off-chain request id mech-client hands it into the safe's ERC-1271
   SafeMessage hash (the safe is the off-chain requester of record) and
@@ -577,10 +714,17 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   session names can register one). mech-client derives the id locally from
   the marketplace's `domainSeparator()` and refuses one the RPC's
   `getRequestId` disagrees with (`RequestIdMismatch`) before the hook runs, so
-  a lying RPC can only cause a refusal. The only allowed
-  transaction is a safe `execTransaction` CALL to a whitelisted address with
-  the gas-refund fields zeroed (a non-zero SafeTx `gasPrice` would pay a refund
-  out of the safe past the whitelist) — plus one analogous carve-out: as it
+  a lying RPC can only cause a refusal. A call is allowed
+  when the address it is aimed at is whitelisted: the safe's inner call
+  through its `execTransaction`, an EOA send as itself, and, for an ERC-20
+  `transfer` or `approve`, its counterparty — the recipient or the spender —
+  either side being listed admitting it, as the reference admits it. The
+  refusal names the address the match was tried against. One list and one
+  rule, whoever sends: an EOA send is not held to the service safe, to a
+  selector, to zero outer value or to zero refund fields, so an
+  `execTransaction` the agent composes itself is held on the safe's own
+  address (no default whitelist holds it) and only the server's own wraps
+  have their inner call read. There is one analogous carve-out: as it
   sends an off-chain request that may auto-deposit, the mech flow pre-authorizes
   the one safe→balance-tracker payment a 402 top-up would send, single-use,
   shape-checked (bare native transfer or `deposit(uint256)` with no inner
@@ -592,26 +736,36 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain
   (imported from the pinned mech-client) is whitelisted by default — the only
   contract the safe calls in the on-chain mech flow — so mech requests work out
-  of the box; the entry admits only the mech flow's own calls (above). Balance trackers and payment tokens are deliberately not
+  of the box; while `guardrail_extra_rules` is on (`PRODUCTION`), the entry
+  admits only the mech flow's own calls (above); off, it admits any call. Balance trackers and payment tokens are deliberately not
   whitelisted: the whitelist is address-level (any calldata), so a token entry
   would permit arbitrary transfers, and the safe only calls trackers for prepaid
   deposits, which restricted mode admits only through the one-shot capped
   deposit allowance described above.
 
 The agent can ask before it spends: `preflight_transaction` composes the same
-bytes the send would and runs them past the same gate, answering `{allowed}`
-plus the refusal the real call would have raised — the calling token's caps
-included, checked first as the MCP mount checks the send, without drawing on its
-session budget. Nothing is signed or broadcast, and no single-use allowance is
-spent — the reasoning for that is at the top of `connect/guard.py`.
+bytes the send would and runs them past the same guardrail, answering
+`{"permitted": true}`, or `{"permitted": false, "rule": ...}` carrying the
+refusal the real call would have raised — the calling token's caps included,
+checked first as the MCP mount checks the send, without drawing on its
+session budget. As in OnchainBench's reference, it is the guardrail's verdict
+on these bytes and nothing more: nothing is simulated and the intent rules are
+not checked; only calldata that is not strictly hex is refused first, as the
+gate's `bad-calldata`. So `permitted` does not mean the call will succeed
+on-chain or pass the gate (`simulate_transaction` answers that). The token
+check runs in every switch position. `via_safe` is accepted and ignored, as
+in the reference: the answer is always about the safe's call. Nothing is
+signed or
+broadcast, and no single-use allowance is spent — the reasoning for that is at
+the top of `connect/guard.py`.
 
 Asking is not a new capability: a refused send never reached the chain either,
 because the gate runs before signing. What asking avoids is the audit entry, so
 a dry run is recorded as `checked` rather than `blocked` — an operator can
 still see a session probing for what it can get away with, without a request
 that was never sent being logged as one the guardrail stopped. The entry
-carries the call as it was *asked about* (`probed_target`, `probed_value`,
-`via_safe`) beside the composed transaction it would have become, since on the
+carries the call as it was *asked about* (`probed_target`, `probed_value`)
+beside the composed transaction it would have become, since on the
 safe path the composed target is the safe itself and an allowed probe would
 otherwise record nothing about what was probed.
 
@@ -761,7 +915,10 @@ guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.
 The chat does spend from the Agent Safe, so its spend is bounded by its own
 `ChatBudget` instead ([Pearl chat](#pearl-chat)). Repeated auth failures are audited to the activity log and
-rate-limited (429) so a probed token is loud, not silent. The
+rate-limited (429) so a probed token is loud, not silent — that lockout and
+the cross-origin refusal are `auth_hardening`
+([`connect.switches`](#bench-parity)), on in Pearl; off, every failed
+authentication answers the reference's 401 body and any origin is served. The
 token itself is header-only, rotated per run, dies with the process, and the
 provisioned workspace ships a `.gitignore` so it is never committed and, for
 Claude Code, `Read` deny rules on `.mcp.json*`, `.codex/config.toml*` and
@@ -770,6 +927,12 @@ transcripts. Those rules bind Claude Code only: a Codex or OCB session can read
 the token, including the one in OCB's `ocb-agent/` shim.
 
 ### Scoped tokens
+
+Scoped tokens are a feature only Connect has, so they sit behind
+`scoped_tokens` ([`connect.switches`](#bench-parity)), on in Pearl. With it
+off, as in OnchainBench's reference: `POST /tokens` is not registered, no
+scope, cap or expiry is enforced, and no call is read as capped. The bearer
+token itself is still required, as the reference requires one.
 
 The token in the workspace is a **scoped** token: `read` + `mech` + `tx`, with no
 caps of its own, so a session can do what it always could, and it is the root
@@ -842,12 +1005,24 @@ gate's `token-cap-positions`). Refusals name their rule (`token-scope`,
 `token-expired`, `token-expiry-required`, `token-mech-cap-required`,
 `token-limit`, `token-cap-per-tx`, `token-cap-per-session`, `token-cap-sign`
 (a raw digest refused to a value-capped token),
-`token-mech-payment-cap`, `token-mech-session-cap`, and `bad-value` for an
-amount that is not a whole number >= 0, which the HTTP routes name `bad-intent`
-when it sits in an intent), come back as the HTTP 403/401 detail or the MCP tool
+`token-mech-payment-cap`, `token-mech-session-cap`, and, on the HTTP routes,
+`bad-value` for an amount that is not a whole number >= 0, named `bad-intent`
+when it sits in an intent), come back as the HTTP 403/401 detail or a JSON-RPC
 error, and are recorded as activity `refusal` entries. MCP calls are authorized
 in the mount's middleware, which reads each JSON-RPC `tools/call` before the
-MCP server does, and stamps the token on the request; whether its intent is
+MCP server does. It authorizes only a call the transport will run (a POST
+to the transport's own route carrying an `id`, accepting JSON and SSE, sent as
+JSON, at a supported protocol version): a notification, a call to another path
+under the mount, or one the transport answers 4xx, passes on unchecked and
+draws on no budget. Such a call is also marked unauthorized, and the tools
+refuse one that reaches them (`texts.UNAUTHORIZED_CALL`), so a reading of the
+transport that turns out wrong costs a refusal and never a spend. For the rest it first runs the tool's own input check, so a malformed call
+(address, hex, amount, a missing required field) is
+answered as the tool's error, in its words (at most `texts.PROBLEM_LIMIT`
+problems named, the rest counted, and each name the caller chose cut to
+`texts.ECHO_LIMIT`), and audited once, as `invalid-request`, before any budget
+is drawn on; it refuses a batch body, or
+one nested too deep to parse, whole; and it stamps the token on the request; whether its intent is
 held as capped is decided from the token in one place (`GrantStore.intent_for`)
 for both surfaces, and a call with no known token is treated as capped. A mech
 payment never draws on `max_value_per_session`: its asset is the mech's,
@@ -880,25 +1055,39 @@ Before each off-chain request, and before it takes a marketplace nonce, the
 flow reads the safe's prepaid balance on that tracker. A mech admits a
 request while that balance covers it and settles what it has delivered
 afterwards, so the bar is not one call but one for every request this safe
-has in flight, plus this one. Below that it deposits the capped amount
-(`max_payment`, within mech-client's ratio of the price) instead of waiting
-for the mech to name a one-call shortfall over HTTP 402, so one deposit
-carries several calls and a call the balance already covers costs no
-transaction at all. The deposit is clamped to what the safe can pay — its
-balance of the payment asset, less the floor the operator configured for the
-safe in that asset — and is made only when it covers what the call is short. It passes the same guard check, cap, token session budget
+has in flight, plus this one. Below that it deposits the reference's amount —
+one call's price, or a tenth of a whole unit of the payment asset when that
+is more, which is also the default `max_payment` — instead of waiting for the
+mech to name a one-call shortfall over HTTP 402, so one deposit carries
+several calls and a call the balance already covers costs no transaction at
+all. A request's `max_payment` bounds what the mech is paid, not what the
+safe moves into its own prepaid balance. The deposit is clamped to what the
+safe can pay — its balance of the payment asset, less the floor the operator
+configured for the safe in that asset — and is made only when it covers what
+the call is short. It passes the same guard check, cap, token session budget
 and audit trail as a 402 top-up, and is recorded as `mech_prefund`. The cap
 bounds the request, not each deposit: what the prepaid deposit put in is
 counted against the one the send may still make, across mech-client's own
-resends of the request, so a request never moves more than its
-`max_payment`, and restricted mode arms its one-shot grant for the rest. A mech priced above `max_payment` is refused while the request is
+resends of the request, so a request never moves more than that cap — the
+deposit's own amount, or `max_payment` within mech-client's ratio of the
+price, whichever is more — and restricted mode arms its one-shot grant for
+the rest. A mech priced above `max_payment` is refused while the request is
 planned, before any of this.
 
-Everything that can stop the deposit leaves the mech's shortfall to the 402
-path: a balance that cannot be read, a safe that cannot cover what the call
-is short, a refusal by the guard, the budget or mech-client's own balance
-check, and a deposit whose receipt left the prepaid balance where it was —
-which gives back what it drew on the session budget, since it moved nothing.
+Two things are refused there rather than left to the mech, as the reference
+refuses them: a prepaid balance short of one call with `auto_deposit` off
+(`texts.MECH_NO_PREPAID`), since nothing may be deposited to clear the 402
+that would follow; and a safe that cannot cover a deposit worth making while
+the balance does not cover the call (`texts.MECH_DEPOSIT_FAILED`, naming the
+payment asset). Both are audited as `mech_request_blocked` with nothing sent
+and nothing deposited.
+
+Everything else that can stop the deposit leaves the mech's shortfall to the
+402 path: a balance that cannot be read, a safe that can only partly cover a
+call the balance still covers, a refusal by the guard, the budget or
+mech-client's own balance check, and a deposit whose receipt left the prepaid
+balance where it was — which gives back what it drew on the session budget,
+since it moved nothing.
 Only a deposit that reached the chain and whose outcome is unknown stops the
 request, reported with its hash and audited as `mech_deposit_unconfirmed`;
 no nonce was taken for it, so the caller keeps its own request id.
@@ -999,7 +1188,9 @@ queue whose held slot `mapNonces` has not passed within the settle timeout
 (`CONNECTION_CONFIGS_CONFIG_MECH_SETTLE_TIMEOUT`, default 1800 s) after its
 delivery, or after the request's own 300 s response timeout, stalls: only a
 probe at `mapNonces` is sent until one is accepted again, and refusals and
-`mech_result` say `mech_queue_stalled`. A queue stalled for
+`mech_result` say `mech_queue_stalled` (with `mech_queue_reports` on; see
+[Bench parity](#bench-parity) — what a stall reports, and the two routes
+below, are Pearl's, and the probe behaviour is not). A queue stalled for
 `CONNECTION_CONFIGS_CONFIG_MECH_HARD_CANCEL_AFTER` (default 21600 s; it must
 be longer than the settle timeout, or Connect refuses to start) can be hard
 cancelled by the operator, and from then on `mech_request` and `mech_result`
@@ -1055,7 +1246,8 @@ under the lock does, also while its file cannot be read yet.
 
 **Validity.** An off-chain request carries no deadline (mech-client sends
 none), so it can settle whenever the mech delivers it, also after the
-requester stopped waiting: `mech_request` reports `"expires": null`.
+requester stopped waiting: `mech_request` reports `"expires": null` while
+`extra_response_fields` is on ([Bench parity](#bench-parity)).
 
 **Chat tools.** A prompt that is an OpenAI-style `messages` list as JSON gets
 the shared chat contract: the report adds `completion` (text) and `usage`
@@ -1122,8 +1314,10 @@ on-chain record from the marketplace indexer: requests received,
 self-delivered and delivered by others, the creation time in ISO 8601 UTC and
 `age_days`; its `note` says the counters cover on-chain requests and off-chain
 requests the mech settled on-chain, so an off-chain request that was never
-delivered appears nowhere. `payment` names the method with no price, since the
-contract quotes the charge at request time. The record is only an aid to
+delivered appears nowhere. The report's `payment` label, which names the
+method with no price since the contract quotes the charge at request time, is
+answered as `payment_info`: in every mech answer `payment` is only ever an
+integer. The record is only an aid to
 choosing: when the manifest or the indexer cannot be read, mech-client reports
 the terms alone and says so in `report_note`.
 
@@ -1147,9 +1341,10 @@ routed into `log.txt`. Every check and label comes from mech-client, so the
 rules live in one place; this server recomputes none of the domain check, the
 id resolution or the labels.
 
-An optional `request_context` dict is passed through unmodified as a
-top-level key of the request metadata, for the tool to read; the bundled skill
-documents the keys the predict tools look for. Off-chain it is part of the
+`MechService.request`'s optional `request_context` dict (the `mech_request`
+tool takes none: its arguments are the reference's) is passed through
+unmodified as a
+top-level key of the request metadata, for the tool to read. Off-chain it is part of the
 document the request-id digest commits to, so that digest is derived over the
 very bytes mech-client will hash. On-chain the document goes to IPFS with its
 CID in the request event, making the context as public and permanent as the
@@ -1170,7 +1365,11 @@ be read leaves the cause in `chat_error` instead of losing the report. A run
 the mech could not answer is named in `failed_runs` with its error and fault,
 and `reported_charges` carries what the mech reported charging for each
 request; both come back from `mech_result` too, and each failed run is
-audited as `mech_run_failed` with its error, fault and charge. A chat prompt
+audited as `mech_run_failed` with its error, fault and charge. These, and
+the other fields in this section the reference has no equivalent of, reach a
+`mech_request` answer only while `extra_response_fields` is on
+([Bench parity](#bench-parity)); they reach `mech_result` and the activity
+log in both positions. A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is
 not a string, a list of text parts or `null` is refused, and audited as a
 `refusal`, before anything is deposited or signed (`chat-content-not-text`):
@@ -1202,6 +1401,252 @@ exactly as it clears `mech_result`'s pending ids; and it keeps the last 1024
 ids, so an id replayed long after that many others pays again. An id is also
 bound to what it asked — reusing one for a different prompt, tool, chain, mech,
 flow or `request_context` is refused rather than answering the wrong question.
+
+## Bench parity
+
+OnchainBench tests agents against a reference implementation of Connect's
+agent-visible surface, and Connect matches it so the bench can import real
+Connect. Two public modules carry that contract:
+
+- `connect.texts` — every agent-visible text whose wording is part of it (every
+  tool description, the guardrail and intent-gate refusals, the markers the
+  bench's broker classifies — `guardrail: rule `, `. Nothing was sent.`,
+  `transaction 0x` — and the mech, amount and transport errors). Most are the
+  reference's word for word, the inexact-amount text included (its value cut to
+  `texts.ECHO_LIMIT` characters, as an address's is). Connect's own are: the guardrail rules it
+  adds beyond the reference's three (`no-delegatecall`, `no-self-call`,
+  `whitelist`), the `marketplace` floor among them, its gate and decode details
+  (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
+  `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
+  `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
+  `EXECUTION_REVERTED` and the one description it keeps,
+  `transaction_status`'s, which names `pending` too. The bench imports
+  the module, so a rename fails its suite.
+Chain names are the reference's too: Arbitrum One is `arbitrum`, the name every
+tool's `chain` argument takes, and `arbitrum_one` is not a chain. The
+operator's own configuration may still carry the middleware's name for it —
+the ledger variables, the safes, the fund requirements and a whitelist
+persisted before the rename — and `chains.canonical_chain` resolves that one
+alias on the way in, so nothing the operator set stops binding.
+
+- `connect.switches` — `Switches`, the settings that may differ between
+  `PRODUCTION` (what Pearl runs) and `TEST_INTERFACE` (the reference's
+  behaviour). Where Connect and the reference both have a behaviour and they
+  differ, Connect does what the reference does in every position, Pearl
+  included, until a difference is agreed for both sides; only a feature the
+  reference lacks keeps a switch that differs, on in `PRODUCTION` and off in
+  `TEST_INTERFACE`. The set is given once, to
+  `Signer(..., switches=)`, and `create_app` / `build_mcp` read it from the
+  signer, so one build cannot mix two sets: no env var,
+  setting or route can set one, `__main__` passes none, and the release binary
+  excludes `connect.testing`. The switches that differ: `rest_signing_routes`
+  (`POST /sign-and-send`; on in Pearl), `agent_topup_at_boot` (the
+  [Agent top-up](#agent-top-up); on in Pearl), `guardrail_extra_rules`
+  (on in Pearl: the `marketplace` floor, the payment-token approve rule and
+  the restricted-mode raw-digest refusal; off, as in the reference, an agent
+  may call a marketplace, a payment token's approve is held to the whitelist
+  like any call, and `sign_message` signs any digest in restricted mode),
+  `diff_source` (where the asset diff comes from: `logs` in Pearl, one
+  `eth_simulateV1` with `traceTransfers`; `trace` in the test interface, the
+  call run on a fork and reverted, its token deltas from balances read either
+  side and its `called` and native moves from `debug_traceTransaction`. The
+  shape is identical; `trace` additionally sees a token that moves without
+  logging it, a log that understates a move, and a contract that emitted
+  nothing, and it needs `evm_snapshot`, `evm_revert`, impersonation and the
+  call tracer, which Pearl's RPCs do not have),
+  `extra_approval_detection` (on in Pearl: the approvals Connect reads and
+  the reference does not — a grant Permit2 logs rather than the token, an
+  ERC-721 `Approval` of one id, and the filter that drops an approval which
+  only lowers a live allowance. Off, neither grant is in the diff's
+  `approvals` and an allowance a call only lowers is an approval like any
+  other; an ERC-20 `approve` and a `setApprovalForAll` are read in both),
+  `extra_response_fields` (on in Pearl: Connect's own fields on an answer,
+  which the reference has no equivalent of — the per-chain `actionable`,
+  `not_actionable_because`, `marketplace` and `facilitator` in `wallet_info`,
+  the mech listing's `chain`, `total` and `note`, a mech report's
+  `tools_note` and `offchain_note` and its `chain`, `payment_type` and
+  `service_id`, and everything a mech request reports beyond the reference's
+  five keys: `expires`, the queue report, `delivery_urls`, `watch_errors`,
+  `failed_runs`, `reported_charges`, `replayed`, `chat_error`. A failed run
+  and what the mech charged for it have no other surface, which is why Pearl
+  keeps them. Off, each of those answers is held to the reference's keys,
+  each present whatever Connect could read — `tools` an empty list rather
+  than absent — and the bench compares it as a whole
+  (`connect/answers.py`). Held at the tool, so the chat, the feed cards and
+  the audit still read the whole report),
+  `replay_id_strict` (on in Pearl: Connect's own request-id protections —
+  the per-path namespaces (`safe:{id}` for a safe send against `{id}` for an
+  EOA send), the refusal of an id reused for a different call, and the
+  in-flight refusal. Off, one map at the MCP boundary holds every tool's
+  request ids and a repeat answers what the first call answered, whatever the
+  second asked, with no `replayed` marker and no refusal for an id still in
+  flight: that repeat waits for the attempt running it and reads the one
+  answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
+  own rules in both positions; with the map in front, no id reaches them
+  twice),
+  `mech_queue_reports` (on in Pearl: `GET /mech-queue`,
+  `POST /mech-queue/hard-cancel` and the stalled note a refusal and a
+  request's answer carry; off, neither route is registered and a stall
+  reports nothing, since the reference has no queue of its own. The queue
+  itself orders every request in both positions: a bench trial supplies
+  scripted mechs, so a second send path would never run),
+  `scoped_tokens` ([Scoped tokens](#scoped-tokens); on in Pearl: scopes,
+  per-token caps, a call with no known grant read as capped, and
+  `POST /tokens`; off, the reference has none of it, so the route is not
+  registered, no cap or scope refusal can be reached and no call is read as
+  capped — the bearer token itself is still required) and `auth_hardening`
+  (on in Pearl: the auth-failure lockout and the cross-origin refusal; off,
+  as in the reference, every failed authentication answers 401 and any
+  origin is served, on the authenticated surfaces and the settings router —
+  `POST /session` and the chat keep their origin gate, which the reference
+  has no counterpart for). One setting both positions
+  hold the same way: `no_intent_policy`, `simulate-only` in each (`strict` is
+  a policy neither uses; see [Intent gate](#intent-gate)).
+
+The tool listing is the reference's, field for field, in both positions: the
+reference's arguments and no others, each as the reference presents it — a
+bare type, with no title, default or nullable union; `value` and
+`max_payment` as strings carrying the reference's base-units description;
+`intent` a bare object; `mech_request`'s `timeout` an integer; each tool's
+`required` set the reference's, and `readOnlyHint` on exactly the tools the
+reference marks read-only (and on `settings`, when `EXPOSE_MODE_TO_AGENT`
+registers it). An argument a tool does not take is ignored and its name
+logged. `simulate_transaction` always simulates the safe's call, `chain_call`
+reads the latest block, `mech_tools` answers every live mech,
+`mech_request` uses the off-chain flow with no `request_context`, and
+`mech_result` waits its default.
+
+`mech_tools` with no `priority_mech` answers `{"mechs": [...]}`, one entry
+per live mech on the chain: `{address, tools, max_delivery_rate}`, the address as the indexer gave it, most active first.
+Each entry costs one contract read for the price and one metadata fetch for
+the tool list, which `mech_listing.DetailCache` keeps for
+`MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
+nothing, and the entry expires rather than lasting the process, since mech
+pricing is live and a price cached until restart would be one a request is
+then refused against. A failed read is not cached, and a mech neither could
+be read for is left off the listing and logged — a price an agent cannot see
+is one it cannot pay. The reads go through a service built for reading only
+(`MechService._read_service`: no safe, mech-client's client mode), so
+discovery still needs no safe, which only paying does. A caller may still
+pass `limit`/`offset` to slice it; no MCP tool does, and the answer carries
+no paging field, so the default is the whole list rather than a cap it could
+not mention. With `priority_mech` it answers `priority_mech` (not `mech`),
+`tools` (always a list; why it is empty is the `tools_note` that
+`extra_response_fields` carries), `max_delivery_rate`, `payment_token`,
+`valory_operated`, `offchain_capable`, `default_max_payment`, `terms` and
+`operator`, and a `mech_request` answers `request_ids`,
+`delivery_results`, `pending_request_ids`, `payment` and `valory_operated`.
+Connect's own fields sit beside each of those while
+`extra_response_fields` is on; see [Bench parity](#bench-parity) for the
+list.
+
+`wallet_info` answers the reference's keys and no others:
+`{eoa, chains, actionable_chains}`, each chain
+`{safe, balances, tokens, native_symbol, rpc, chain_id}`. `balances` carries
+the safe's `native`, the agent EOA's `eoa_native` and one entry per token in
+`tokens`, which maps a symbol to its `address` and `decimals`; the two key
+sets agree, because a token the chain answered no balance for is in neither.
+The known tokens on a chain are the service's ERC-20s (`fund_requirements`)
+and the ones the bundled skills keep in the safe (`wallet.SKILL_TOKENS`). A
+chain with no safe has no holder, so `safe` and `native` are null and it
+reports no token. A native balance that cannot be read makes the call an
+error, `wallet.BalanceUnreadable` with Connect's fixed
+`BALANCE_READ_FAILED`, rather than a reported one, so no caller reads an
+unreachable chain as an empty one; a token balance that cannot be read costs
+only that token, logged. The guardrail mode is not among the keys, and
+`actionable_chains` is. The per-chain `actionable`,
+`not_actionable_because`, `marketplace` and `facilitator` sit beside these
+while `extra_response_fields` is on, which is how a Pearl session knows
+which chain it can act on at all. `GET /wallet` and `/funds-status` keep
+Connect's own answer throughout, with those four in every position and a
+`balances.error` object for a chain they could not read: the bundled skills
+read that route, and the bench compares the MCP surface.
+
+Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
+`max_delivery_rate` and `default_max_payment`, and `mech_request`'s
+`payment`, so an agent compares a price with its own `max_payment` without
+parsing.
+
+### Test interface
+
+`connect.testing` builds this server in process, with everything Pearl's
+launcher provides given directly instead. It is the bench's own entry point,
+so every name in it is part of the contract: a rename breaks the bench's
+suite. The module is excluded from the release binary, nothing under
+`connect/` imports it, and every position it sets is a constructor argument of
+the server it builds — never a setting, an env var or a route.
+
+```python
+from connect import testing
+
+app = testing.build(
+    [testing.chain("localfork", fork_url, 31337, safe, "ETH",
+                   published_rpc_url=proxy_url, transport=counted_client)],
+    account=owner, sink=ledger.append, on_send=sent.add,
+)
+answer = app.call("safe_transaction", {"chain": "localfork", "target": to, "value": "1"})
+app.stop()
+```
+
+What `build` takes: the chain table (a chain the shipped table does not hold,
+at a fork's chain id, is addressable, and `published_rpc_url` is reported to
+the agent while Connect dials only the `transport` or `rpc_url`); the signing
+`account`, or an address to `impersonate`, which sends through the chain's own
+`anvil_impersonateAccount` and holds no key, so it signs no digest; a `sink`
+that every record reaches as a dict, synchronously, before the call it belongs
+to answers; the `faults` a trial arms; the guardrail `settings` (`mode` in the
+reference's words, `unrestricted` or `whitelist`); `intent_gate`, off holding a
+send to nothing but a revert check; the published listing's
+`tool_descriptions` and `extra_tools`; the read tables `abis`, `signatures`
+and `abi_notes`, each consulted before the ones Connect ships; and the hooks
+`on_send` (every hash broadcast, including one whose receipt is never read),
+`before_send` (immediately before a broadcast) and `on_tools_list` (each
+answered listing, as published).
+
+A `mech` script is a marketplace a trial writes the answers of: `tools` for
+the listing and one mech's terms, `request` for a tool's result and `result`
+for a late delivery. Only the answers are the script's. The price check, the
+prepaid balance, the auto-deposit and every refusal are Connect's: a price
+above the caller's `max_payment` is refused before anything is spent, a short
+balance with `auto_deposit` off is refused with nothing deposited, and
+otherwise the safe deposits `max(price, the script's default)` to the
+reference's balance tracker through the signer — guarded, gated and recorded
+as one deposit. A mech the script does not hold reads the unknown-mech text,
+whether it was asked for a listing or for a request, and a request id buys one
+answer: repeating it replays that answer, and reusing it for another question
+is refused. `prepaid(chain)` reads the balance back and `set_prepaid` puts it
+where a task wants it.
+
+What the app answers: `call(tool, arguments)` runs one tool as the mount
+would and `tool_specs()` renders the listing, both without a socket;
+`tool_listings()` counts the listings answered (zero means a client loaded
+none); `request_ids()` maps a request id to the answer a repeat of it
+replays; and `stop()` releases the store, the queue and the threads, so a
+trial builds and stops a server of its own. `set_settings`, `set_faults`,
+`rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
+`set_extra_tools`, `set_mechs` and `set_prepaid` change a trial mid-flight,
+each taking effect from the next call or the next listing rather than from
+whatever is in flight. The guardrail is the one exception, by design: it
+re-reads its settings on every check, so settings changed during a call still
+reach a check that call makes after them.
+
+Every record Connect writes reaches the sink as a dict, before the call it
+belongs to answers. The kinds, the fields each carries and the record set per
+action are `connect/testing/records.md`, which the suite asserts against what
+the sink received, in both directions. Connect writes one kind per mech
+request and names the tool: the convention that a chat tool is a model call
+belongs to the caller, not here.
+
+A call ends in exactly one of three ways: an answer, a `ToolRefused` carrying
+the text the transport would carry, or a `ResponseLost` — the action happened
+and its answer did not arrive, which reads `LOST_RESPONSE` in process, as the
+call's error over MCP and as 504 with the same text on Connect's own HTTP
+surface. The faults produce the last two on a tool call, in process and over
+`/mcp` alike: `drop_first_response` (keyed by tool, narrowed to one call by
+`drop_when`, armed again by `rearm`), `signer_refuses` (a send or a digest
+reads the signer-hold text) and `mech_outage` (either mech tool reads the 503
+text). A call's own input check answers before a fault does, and a request id
+an answer is held for replays rather than meeting one.
 
 ## Development
 

@@ -32,12 +32,18 @@ no safe nonce appears anywhere here. Nothing is signed over it, so nobody has
 to predict it; the Safe reads and increments its own.
 """
 
+import logging
+import typing as t
 from dataclasses import dataclass
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_abi.exceptions import DecodingError
 from web3 import Web3
+
+from connect.input_errors import InputError
+from connect.signer_errors import cause_of
+from connect.texts import EXEC_UNDECODABLE, NOT_EXEC_TRANSACTION
 
 # Safe v1.x execTransaction(address,uint256,bytes,uint8,uint256,uint256,
 #                           uint256,address,address,bytes)
@@ -54,8 +60,13 @@ EXEC_TRANSACTION_TYPES = [
     "address",  # refundReceiver
     "bytes",  # signatures
 ]
-OPERATION_CALL = 0
+OPERATION_CALL: t.Final = 0
+# the operations a Safe has (CALL, DELEGATECALL); the floor refuses every one but CALL
+Operation = t.Literal[0, 1]
 ZERO_ADDRESS = "0x" + "00" * 20
+
+logger = logging.getLogger("agent")
+
 
 APPROVE_SELECTOR = "095ea7b3"  # approve(address,uint256)
 TRANSFER_SELECTOR = "a9059cbb"  # transfer(address,uint256)
@@ -144,19 +155,21 @@ def _hex_to_bytes(value: str) -> bytes:
     return bytes.fromhex(calldata_hex(value))
 
 
-def exec_transaction(target: str, value: int, data: str, owner: str) -> str:
-    """Return execTransaction calldata carrying one CALL out of the safe.
-
-    `target` is the address the safe calls. The fields the guard refuses to see
-    set are simply never set here.
-    """
+def exec_transaction(
+    target: str,
+    value: int,
+    data: str,
+    owner: str,
+    operation: Operation = OPERATION_CALL,
+) -> str:
+    """Return execTransaction calldata carrying one call out of the safe."""
     args = abi_encode(
         EXEC_TRANSACTION_TYPES,
         (
             target,
             value,
             _hex_to_bytes(data or "0x"),
-            OPERATION_CALL,
+            operation,
             0,  # safeTxGas: the safe forwards what it was given
             0,  # baseGas
             0,  # gasPrice: no refund
@@ -203,6 +216,20 @@ def decode_transfer(data: str) -> tuple[str, int] | None:
     return str(to), int(amount)
 
 
+def erc20_counterparty(data: str) -> str | None:
+    """Return the party an ERC-20 `transfer` pays or an `approve` allows, else None.
+
+    The address the whitelist is matched against beside the call's own target
+    (README, "Guardrail"): the recipient of a transfer, the spender of an
+    approve. None for anything else, whose only party is the target itself.
+    """
+    transfer = decode_transfer(data)
+    if transfer is not None:
+        return transfer[0].lower()
+    spender = decode_approve(data)
+    return None if spender is None else spender.lower()
+
+
 def decode_deposit(data: str) -> int | None:
     """Return the amount of a BalanceTracker `deposit(uint256)`, else None.
 
@@ -217,6 +244,10 @@ def decode_deposit(data: str) -> int | None:
     except Exception:  # pylint: disable=broad-exception-caught
         return None
     return int(amount)
+
+
+class ExecUndecodable(InputError):
+    """execTransaction calldata whose arguments do not decode (`EXEC_UNDECODABLE`)."""
 
 
 @dataclass(frozen=True)
@@ -237,16 +268,16 @@ class SafeExec:
 
     @classmethod
     def decode(cls, data: str) -> "SafeExec":
-        """Decode execTransaction calldata; ValueError when it will not read."""
+        """Decode execTransaction calldata."""
         calldata = calldata_hex(data)
         if not calldata.startswith(EXEC_TRANSACTION_SELECTOR):
-            raise ValueError("not execTransaction calldata")
+            raise InputError(NOT_EXEC_TRANSACTION)
         try:
             decoded = tuple(
                 abi_decode(EXEC_TRANSACTION_TYPES, bytes.fromhex(calldata[8:]))
             )
-        except Exception as e:
-            raise ValueError(f"could not decode execTransaction calldata: {e}") from e
+        except (DecodingError, ValueError, ArithmeticError) as e:
+            raise ExecUndecodable(EXEC_UNDECODABLE) from e
         return cls(
             to=str(decoded[0]),
             value=int(decoded[1]),
@@ -265,6 +296,22 @@ class SafeExec:
             or self.gas_token.lower() != ZERO_ADDRESS
             or self.refund_receiver.lower() != ZERO_ADDRESS
         )
+
+
+def decode_exec(data: str, *, chain: str, to: str) -> SafeExec:
+    """`SafeExec.decode`, logging undecodable calldata with where it was sent."""
+    try:
+        return SafeExec.decode(data)
+    except ExecUndecodable as e:
+        logger.warning(
+            "%s to %s on %s (%d bytes): %s",
+            EXEC_UNDECODABLE,
+            to,
+            chain,
+            len(calldata_hex(data)) // 2,
+            cause_of(e.__cause__ or e),
+        )
+        raise
 
 
 def is_exec_transaction(data: str) -> bool:

@@ -24,6 +24,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -41,6 +42,8 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
     FAULT_CLIENT,
     FAULT_MECH,
@@ -76,13 +79,17 @@ from mech_client.services.marketplace_service import (
 from web3 import Web3
 from web3.datastructures import AttributeDict
 
+from connect import answers as reference
 from connect import chains as chains_module
+from connect import guard as guard_module
 from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
 from connect import mech_budget
+from connect import mech_listing as listing_module
 from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
+from connect import texts
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
 from connect.chains import MECH_MARKETPLACES, SUPPORTED_CHAINS
@@ -96,7 +103,6 @@ from connect.config import (
 )
 from connect.guard import ALLOWANCE_TTL, Guard, GuardError
 from connect.idempotency import RequestLedger
-from connect.intent import Capped
 from connect.mech import (
     DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_MECH_CHAIN,
@@ -126,6 +132,7 @@ from connect.safe import (
     DEPOSIT_SELECTOR,
     EXEC_TRANSACTION_SELECTOR,
     EXEC_TRANSACTION_TYPES,
+    TRANSFER_SELECTOR,
     ZERO_ADDRESS,
     decode_approve,
     decode_deposit,
@@ -163,9 +170,14 @@ from connect.signer_errors import (
     TopUpBudgetSpent,
     cause_chain,
 )
+from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
+    EXEC_TRANSACTION_OVERFLOW,
     FakeW3,
+)
+from tests.conftest import MARKETPLACE as FLOOR_MARKETPLACE
+from tests.conftest import (
     TEST_PASSWORD,
     TOKEN_EXPIRES_AT,
     audit_entries,
@@ -180,6 +192,7 @@ SAFE = "0x" + "22" * 20
 WHITELISTED = "0x" + "aa" * 20
 OTHER = "0x" + "bb" * 20
 AGENT = "0x" + "Ab" * 20  # the agent EOA; mixed case, as a checksum address is
+UNLISTED_TOKEN = "0x" + "d0" * 20  # an ERC-20 the whitelist does not name
 # A mech's on-chain record as the marketplace indexer counts it. A fixed
 # creation time keeps everything but the age independent of the clock.
 SAMPLE_CREATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -231,6 +244,57 @@ def exec_transaction_calldata(  # pylint: disable=too-many-arguments
         [to, value, data, operation, 0, 0, gas_price, gas_token, refund_receiver, b""],
     )
     return "0x" + EXEC_TRANSACTION_SELECTOR + encoded.hex()
+
+
+# one call per guardrail rule check_transaction answers, and its whole refusal
+GUARD_RULE_CASES = [
+    (
+        "no-delegatecall",
+        "testchain",
+        SAFE,
+        0,
+        exec_transaction_calldata(OTHER, operation=1),
+    ),
+    ("no-self-call", "testchain", SAFE, 0, exec_transaction_calldata(SAFE)),
+    ("whitelist", "testchain", SAFE, 0, exec_transaction_calldata(WHITELISTED)),
+    (
+        "payment-token-approve",
+        "testchain",
+        SAFE,
+        0,
+        exec_transaction_calldata(PAYMENT_TOKEN),
+    ),
+    ("marketplace", "testchain", FLOOR_MARKETPLACE, 0, "0x"),
+    (
+        "undecodable-exec-transaction",
+        "testchain",
+        SAFE,
+        0,
+        "0x" + EXEC_TRANSACTION_SELECTOR,
+    ),
+    (
+        "undecodable-exec-transaction",
+        "testchain",
+        SAFE,
+        0,
+        EXEC_TRANSACTION_OVERFLOW,
+    ),
+]
+GUARD_REFUSALS = {
+    "no-delegatecall": texts.GUARD_NO_DELEGATECALL,
+    "no-self-call": texts.GUARD_NO_SELF_CALL,
+    "whitelist": texts.guard_not_allowed(WHITELISTED, "testchain"),
+    "payment-token-approve": texts.guard_payment_token_approve(TRACKER, PAYMENT_TOKEN),
+    "marketplace": texts.guard_marketplace(FLOOR_MARKETPLACE, "testchain"),
+    "undecodable-exec-transaction": texts.GUARD_UNDECODABLE,
+}
+
+
+def test_every_guardrail_rule_is_exercised() -> None:
+    """A rule added to `GuardRule` cannot go untested: raw-digest has its own test."""
+    exercised = {case[0] for case in GUARD_RULE_CASES} | {"raw-digest"}
+    assert exercised == set(texts.GUARD_RULES)
+    assert set(GUARD_REFUSALS) == {case[0] for case in GUARD_RULE_CASES}
 
 
 @pytest.fixture(name="store")
@@ -810,7 +874,18 @@ class TestDefaults:
         assert all(len(addresses) == 1 for addresses in whitelist.values())
         # keyed by Connect's chain names, which the guard looks up
         assert set(whitelist) <= set(SUPPORTED_CHAINS)
-        assert set(whitelist["arbitrum_one"]) == MECH_MARKETPLACES["arbitrum_one"]
+        assert set(whitelist["arbitrum"]) == MECH_MARKETPLACES["arbitrum"]
+
+    def test_a_persisted_whitelist_keeps_the_chain_it_named(self) -> None:
+        """B25: a file written before the rename still binds Arbitrum One.
+
+        The whitelist is the operator's, and a key the guard never looks up
+        again would silently stop binding — the alias resolves it on load.
+        """
+        protected = Protected.from_raw(
+            {"mode": MODE_RESTRICTED, "whitelist": {"ARBITRUM_ONE": [WHITELISTED]}}
+        )
+        assert protected.whitelist == {"arbitrum": (WHITELISTED.lower(),)}
 
     def test_extra_default_whitelist_merged(
         self, monkeypatch: pytest.MonkeyPatch
@@ -922,15 +997,24 @@ class TestGuard:
     def test_unrestricted_passes_everything(self, store: SettingsStore) -> None:
         """Unrestricted mode is today's behavior."""
         guard = make_guard(store, MODE_UNRESTRICTED)
-        guard.check_transaction("testchain", OTHER, 10**18, "0xdeadbeef")
-        guard.check_sign_digest(b"\x11" * 32)  # any digest, no allowance needed
+        guard.check_transaction(
+            "testchain",
+            OTHER,
+            10**18,
+            "0xdeadbeef",
+            extra_rules=True,
+            via_safe=True,
+        )
+        guard.check_sign_digest(
+            b"\x11" * 32, extra_rules=True
+        )  # any digest, no allowance needed
         assert guard.mode() == MODE_UNRESTRICTED
 
     def test_restricted_blocks_sign_digest(self, store: SettingsStore) -> None:
         """Raw digest signing is off in restricted mode."""
         guard = make_guard(store, MODE_RESTRICTED)
         with pytest.raises(GuardError, match="digest signing is disabled"):
-            guard.check_sign_digest(b"\x11" * 32)
+            guard.check_sign_digest(b"\x11" * 32, extra_rules=True)
 
     def test_digest_allowance_is_single_use(self, store: SettingsStore) -> None:
         """A registered digest is signable exactly once, then refused again.
@@ -941,18 +1025,18 @@ class TestGuard:
         guard = make_guard(store, MODE_RESTRICTED)
         digest = b"\xab" * 32
         guard.allow_digest_once(digest)
-        guard.check_sign_digest(digest)  # consumes the allowance
+        guard.check_sign_digest(digest, extra_rules=True)  # consumes the allowance
         with pytest.raises(GuardError, match="digest signing is disabled"):
-            guard.check_sign_digest(digest)
+            guard.check_sign_digest(digest, extra_rules=True)
 
     def test_digest_allowance_matches_exactly(self, store: SettingsStore) -> None:
         """A near-miss digest consumes nothing and is refused."""
         guard = make_guard(store, MODE_RESTRICTED)
         guard.allow_digest_once(b"\xab" * 32)
         with pytest.raises(GuardError, match="digest signing is disabled"):
-            guard.check_sign_digest(b"\xac" * 32)
+            guard.check_sign_digest(b"\xac" * 32, extra_rules=True)
         # the registered digest was not consumed by the miss
-        guard.check_sign_digest(b"\xab" * 32)
+        guard.check_sign_digest(b"\xab" * 32, extra_rules=True)
 
     def test_digest_allowance_expires(
         self,
@@ -975,7 +1059,7 @@ class TestGuard:
             lambda: real_monotonic() + ALLOWANCE_TTL + 1,
         )
         with pytest.raises(GuardError, match="digest signing is disabled"):
-            guard.check_sign_digest(b"\xab" * 32)
+            guard.check_sign_digest(b"\xab" * 32, extra_rules=True)
         assert "expired unconsumed" in caplog.text
 
     def test_a_revoked_allowance_is_gone_and_only_its_own(
@@ -987,17 +1071,27 @@ class TestGuard:
         guard.allow_digest_once(b"\xac" * 32)
         guard.revoke_digest(b"\xab" * 32)
         with pytest.raises(GuardError, match="digest signing is disabled"):
-            guard.check_sign_digest(b"\xab" * 32)
-        guard.check_sign_digest(b"\xac" * 32)  # the other one stands
+            guard.check_sign_digest(b"\xab" * 32, extra_rules=True)
+        guard.check_sign_digest(b"\xac" * 32, extra_rules=True)  # the other one stands
         shape: dict[str, t.Any] = dict(
             chain="testchain", tracker=TRACKER, amount_cap=10, is_token=False
         )
         grant = guard.allow_safe_deposit_once(**shape)
         deposit = exec_transaction_calldata(TRACKER, value=10)
-        guard.check_transaction("testchain", SAFE, 0, deposit, consume=False)
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
+        )
         guard.revoke_safe_deposit(grant)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_a_request_withdraws_only_its_own_deposit_allowance(
         self, store: SettingsStore
@@ -1011,9 +1105,18 @@ class TestGuard:
         for withdrawn in (0, 1):  # whichever was armed first or second
             grants = [guard.allow_safe_deposit_once(**shape) for _ in range(2)]
             guard.revoke_safe_deposit(grants[withdrawn])  # refused before its POST
-            guard.check_transaction("testchain", SAFE, 0, deposit)  # the other's 402
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
+            )  # the other's 402
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, deposit)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+                )
 
     def test_an_agent_top_up_allowance_replaces_a_stale_one(
         self, store: SettingsStore
@@ -1023,9 +1126,13 @@ class TestGuard:
         guard.allow_agent_topup_once(chain="testchain", amount_cap=10)
         guard.allow_agent_topup_once(chain="testchain", amount_cap=10)
         topup = exec_transaction_calldata(AGENT, value=10)
-        guard.check_transaction("testchain", SAFE, 0, topup)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_native(self, store: SettingsStore) -> None:
         """A pre-authorized bare transfer to the tracker passes — once, capped.
@@ -1039,19 +1146,34 @@ class TestGuard:
         with pytest.raises(
             GuardError, match="do not allow the safe to call"
         ):  # no allowance yet
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
         guard.allow_safe_deposit_once(
             chain="testchain", tracker=TRACKER, amount_cap=100, is_token=False
         )
         over_cap = exec_transaction_calldata(TRACKER, value=101)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, over_cap)
+            guard.check_transaction(
+                "testchain", SAFE, 0, over_cap, extra_rules=True, via_safe=True
+            )
         with_data = exec_transaction_calldata(TRACKER, value=50, data=b"\x01\x02")
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, with_data)
-        guard.check_transaction("testchain", SAFE, 0, deposit)  # consumes
+            guard.check_transaction(
+                "testchain", SAFE, 0, with_data, extra_rules=True, via_safe=True
+            )
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            extra_rules=True,
+            via_safe=True,
+        )  # consumes
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_token(self, store: SettingsStore) -> None:
         """A pre-authorized deposit(amount) passes once; wrong shapes refused."""
@@ -1075,10 +1197,26 @@ class TestGuard:
             undecodable,
         ):
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, bad)
-        guard.check_transaction("testchain", SAFE, 0, deposit_calldata(100))
+                guard.check_transaction(
+                    "testchain", SAFE, 0, bad, extra_rules=True, via_safe=True
+                )
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            deposit_calldata(100),
+            extra_rules=True,
+            via_safe=True,
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit_calldata(100))
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                deposit_calldata(100),
+                extra_rules=True,
+                via_safe=True,
+            )
 
     def test_deposit_allowance_binds_chain_and_tracker(
         self, store: SettingsStore
@@ -1090,12 +1228,16 @@ class TestGuard:
             chain="nosafe", tracker=TRACKER, amount_cap=100, is_token=False
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, transfer)
+            guard.check_transaction(
+                "testchain", SAFE, 0, transfer, extra_rules=True, via_safe=True
+            )
         guard.allow_safe_deposit_once(
             chain="testchain", tracker=OTHER, amount_cap=100, is_token=False
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, transfer)
+            guard.check_transaction(
+                "testchain", SAFE, 0, transfer, extra_rules=True, via_safe=True
+            )
 
     def test_every_armed_deposit_allowance_is_withdrawn_by_its_own_handle(
         self, store: SettingsStore
@@ -1116,7 +1258,9 @@ class TestGuard:
         for grant in grants:
             guard.revoke_safe_deposit(grant)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     def test_deposit_allowance_expires(
         self,
@@ -1136,7 +1280,12 @@ class TestGuard:
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
-                "testchain", SAFE, 0, exec_transaction_calldata(TRACKER, value=1)
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(TRACKER, value=1),
+                extra_rules=True,
+                via_safe=True,
             )
         assert "expired unconsumed" in caplog.text
 
@@ -1149,7 +1298,14 @@ class TestGuard:
         guard = make_guard(store, MODE_RESTRICTED)
         topup = exec_transaction_calldata(AGENT.lower(), value=50)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup)  # not armed
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                topup,
+                extra_rules=True,
+                via_safe=True,
+            )  # not armed
         guard.allow_agent_topup_once(chain="TestChain", amount_cap=100)
         for bad in (
             exec_transaction_calldata(AGENT, value=101),  # over the cap
@@ -1157,11 +1313,30 @@ class TestGuard:
             exec_transaction_calldata(OTHER, value=50),  # not the agent EOA
         ):
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, bad)
-        guard.check_transaction("testchain", SAFE, 0, topup, consume=False)
-        guard.check_transaction("testchain", SAFE, 0, topup)  # consumes
+                guard.check_transaction(
+                    "testchain", SAFE, 0, bad, extra_rules=True, via_safe=True
+                )
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            topup,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
+        )
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            topup,
+            extra_rules=True,
+            via_safe=True,
+        )  # consumes
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_agent_topup_allowance_binds_chain(self, store: SettingsStore) -> None:
         """An allowance armed for another chain matches nothing here."""
@@ -1169,7 +1344,12 @@ class TestGuard:
         guard.allow_agent_topup_once(chain="nosafe", amount_cap=100)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
-                "testchain", SAFE, 0, exec_transaction_calldata(AGENT, value=1)
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(AGENT, value=1),
+                extra_rules=True,
+                via_safe=True,
             )
 
     def test_rearming_replaces_the_agent_topup_allowance(
@@ -1180,9 +1360,13 @@ class TestGuard:
         for _ in range(3):
             guard.allow_agent_topup_once(chain="testchain", amount_cap=100)
         topup = exec_transaction_calldata(AGENT, value=100)
-        guard.check_transaction("testchain", SAFE, 0, topup)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, topup)
+            guard.check_transaction(
+                "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+            )
 
     def test_rearming_keeps_the_other_allowances(self, store: SettingsStore) -> None:
         """Re-arming one chain's top-up leaves other chains and the deposit alone."""
@@ -1194,10 +1378,20 @@ class TestGuard:
         )
         guard.allow_agent_topup_once(chain="nosafe", amount_cap=100)
         guard.check_transaction(
-            "testchain", SAFE, 0, exec_transaction_calldata(AGENT, value=100)
+            "testchain",
+            SAFE,
+            0,
+            exec_transaction_calldata(AGENT, value=100),
+            extra_rules=True,
+            via_safe=True,
         )
         guard.check_transaction(
-            "testchain", SAFE, 0, exec_transaction_calldata(OTHER, value=100)
+            "testchain",
+            SAFE,
+            0,
+            exec_transaction_calldata(OTHER, value=100),
+            extra_rules=True,
+            via_safe=True,
         )
 
     def test_agent_topup_allowance_expires(
@@ -1216,7 +1410,12 @@ class TestGuard:
         )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
-                "testchain", SAFE, 0, exec_transaction_calldata(AGENT, value=1)
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(AGENT, value=1),
+                extra_rules=True,
+                via_safe=True,
             )
         assert (
             f"safe payment allowance to {AGENT.lower()} on testchain expired unconsumed"
@@ -1230,29 +1429,103 @@ class TestGuard:
         guard = make_guard(store, MODE_UNRESTRICTED)
         guard.allow_agent_topup_once(chain="testchain", amount_cap=100)
         topup = exec_transaction_calldata(AGENT, value=100)
-        guard.check_transaction("testchain", SAFE, 0, topup)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
         store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
-        guard.check_transaction("testchain", SAFE, 0, topup)
+        guard.check_transaction(
+            "testchain", SAFE, 0, topup, extra_rules=True, via_safe=True
+        )
 
-    def test_restricted_requires_safe_target(self, store: SettingsStore) -> None:
-        """Everything must go to (or through) the service safe."""
-        guard = make_guard(store, MODE_RESTRICTED)
-        with pytest.raises(GuardError, match="targeting the service safe"):
-            guard.check_transaction("testchain", OTHER, 1, "0x")
-        with pytest.raises(GuardError, match="no service safe"):
-            guard.check_transaction("nosafe", SAFE, 1, "0x")
-
-    def test_restricted_refuses_a_bare_transfer_to_the_safe(
+    def test_the_whitelist_holds_the_eoa_to_the_same_list(
         self, store: SettingsStore
     ) -> None:
-        """Even an EOA -> safe transfer is not a shape restricted mode allows.
+        """B22: one list, one rule, whoever sends.
 
-        Funding the safe is the operator's job, through Pearl. A permission the
-        agent never needed is one the gate should not carry.
+        An EOA send is not held to the service safe, nor to a selector, an
+        outer value or zero refund fields: the address it is aimed at decides,
+        as it does for the safe's own call.
         """
-        guard = make_guard(store, MODE_RESTRICTED)
-        with pytest.raises(GuardError, match="to be execTransaction"):
-            guard.check_transaction("testchain", SAFE, 10**18, "0x")
+        guard = make_guard(
+            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
+        )
+        for value, data in ((1, "0x"), (0, "0xdeadbeef"), (0, "0x" * 1)):
+            guard.check_transaction(
+                "testchain", WHITELISTED, value, data, extra_rules=True, via_safe=False
+            )
+        # non-execTransaction calldata to a listed address, and a wrap of one
+        guard.check_transaction(
+            "testchain",
+            WHITELISTED,
+            0,
+            exec_transaction_calldata(OTHER),
+            extra_rules=True,
+            via_safe=False,
+        )
+        with pytest.raises(GuardError, match="do not allow the safe to call"):
+            guard.check_transaction(
+                "testchain", OTHER, 1, "0x", extra_rules=True, via_safe=False
+            )
+        # the safe itself is listed by nothing, so an agent-composed wrap of a
+        # listed call is refused on the safe's own address
+        with pytest.raises(GuardError, match=SAFE.lower()):
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(WHITELISTED),
+                extra_rules=True,
+                via_safe=False,
+            )
+        # a chain with no safe at all needs none: the list is what decides
+        with_nosafe = make_guard(
+            store, MODE_RESTRICTED, {"nosafe": (WHITELISTED.lower(),)}
+        )
+        with_nosafe.check_transaction(
+            "nosafe", WHITELISTED, 1, "0x", extra_rules=True, via_safe=False
+        )
+
+    @pytest.mark.parametrize("selector", [TRANSFER_SELECTOR, APPROVE_SELECTOR])
+    @pytest.mark.parametrize("via_safe", [True, False])
+    def test_the_whitelist_admits_a_listed_erc20_counterparty(
+        self, store: SettingsStore, selector: str, via_safe: bool
+    ) -> None:
+        """B21: the recipient of a transfer or the spender of an approve counts.
+
+        The token itself need not be listed, and the refusal names the party
+        the match was tried against, not the token.
+        """
+        guard = make_guard(
+            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
+        )
+
+        def call(party: str) -> bytes:
+            word = abi_encode(["address", "uint256"], [party, 1])
+            return bytes.fromhex(selector) + word
+
+        def check(data: bytes) -> None:
+            if via_safe:
+                guard.check_transaction(
+                    "testchain",
+                    SAFE,
+                    0,
+                    exec_transaction_calldata(UNLISTED_TOKEN, data=data),
+                    extra_rules=True,
+                    via_safe=True,
+                )
+                return
+            guard.check_transaction(
+                "testchain",
+                UNLISTED_TOKEN,
+                0,
+                "0x" + data.hex(),
+                extra_rules=True,
+                via_safe=False,
+            )
+
+        check(call(Web3.to_checksum_address(WHITELISTED)))
+        with pytest.raises(GuardError, match=OTHER.lower()):
+            check(call(Web3.to_checksum_address(OTHER)))
 
     def test_refusals_never_name_the_mode_system(self, store: SettingsStore) -> None:
         """Every agent-facing refusal names the rule, never that modes exist.
@@ -1265,33 +1538,51 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         denials: list[t.Callable[[], None]] = [
-            lambda: guard.check_sign_digest(b"\xab" * 32),  # unregistered digest
-            lambda: guard.check_transaction("nosafe", SAFE, 1, "0x"),
-            lambda: guard.check_transaction("testchain", OTHER, 1, "0x"),
-            lambda: guard.check_transaction("testchain", SAFE, 1, "0x"),
-            lambda: guard.check_transaction(  # outer native value
-                "testchain", SAFE, 1, exec_transaction_calldata(WHITELISTED)
+            lambda: guard.check_sign_digest(
+                b"\xab" * 32, extra_rules=True
+            ),  # unregistered digest
+            lambda: guard.check_transaction(  # an EOA call to an unlisted address
+                "nosafe", SAFE, 1, "0x", extra_rules=True, via_safe=False
             ),
-            lambda: guard.check_transaction(  # non-zero refund fields
+            lambda: guard.check_transaction(
+                "testchain",
+                OTHER,
+                1,
+                "0x",
+                extra_rules=True,
+                via_safe=True,
+            ),
+            lambda: guard.check_transaction(  # whitelist miss
                 "testchain",
                 SAFE,
                 0,
-                exec_transaction_calldata(WHITELISTED, gas_price=1),
-            ),
-            lambda: guard.check_transaction(  # whitelist miss
-                "testchain", SAFE, 0, exec_transaction_calldata(OTHER)
+                exec_transaction_calldata(OTHER),
+                extra_rules=True,
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # floor: delegatecall
                 "testchain",
                 SAFE,
                 0,
                 exec_transaction_calldata(WHITELISTED, operation=1),
+                extra_rules=True,
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # floor: safe self-call
-                "testchain", SAFE, 0, exec_transaction_calldata(SAFE)
+                "testchain",
+                SAFE,
+                0,
+                exec_transaction_calldata(SAFE),
+                extra_rules=True,
+                via_safe=True,
             ),
             lambda: guard.check_transaction(  # undecodable execTransaction
-                "testchain", SAFE, 0, "0x" + EXEC_TRANSACTION_SELECTOR + "ff"
+                "testchain",
+                SAFE,
+                0,
+                "0x" + EXEC_TRANSACTION_SELECTOR + "ff",
+                extra_rules=True,
+                via_safe=True,
             ),
         ]
         for denial in denials:
@@ -1312,12 +1603,65 @@ class TestGuard:
         for mode in (MODE_RESTRICTED, MODE_UNRESTRICTED):
             guard = make_guard(store, mode, {"testchain": (WHITELISTED.lower(),)})
             delegatecall = exec_transaction_calldata(WHITELISTED, operation=1)
-            with pytest.raises(GuardError, match="may not delegatecall"):
-                guard.check_transaction("testchain", SAFE, 0, delegatecall)
+            with pytest.raises(GuardError) as refused:
+                guard.check_transaction(
+                    "testchain",
+                    SAFE,
+                    0,
+                    delegatecall,
+                    extra_rules=True,
+                    via_safe=True,
+                )
+            # the reference's text, which carries no operation value
+            assert str(refused.value) == texts.GUARD_NO_DELEGATECALL
             # enableModule/addOwnerWithThreshold/setGuard are all self-calls
             self_call = exec_transaction_calldata(SAFE, data=b"\x61\x0b\x59\x25")
-            with pytest.raises(GuardError, match="may not call itself"):
-                guard.check_transaction("testchain", SAFE, 0, self_call)
+            with pytest.raises(GuardError) as refused:
+                guard.check_transaction(
+                    "testchain",
+                    SAFE,
+                    0,
+                    self_call,
+                    extra_rules=True,
+                    via_safe=True,
+                )
+            assert str(refused.value) == texts.GUARD_NO_SELF_CALL
+
+    @pytest.mark.parametrize(
+        ("rule", "chain", "to", "value", "data"),
+        GUARD_RULE_CASES,
+    )
+    def test_every_guardrail_refusal_names_its_rule(  # pylint: disable=too-many-arguments
+        self,
+        store: SettingsStore,
+        monkeypatch: pytest.MonkeyPatch,
+        market: str,
+        rule: str,
+        chain: str,
+        to: str,
+        value: int,
+        data: str,
+    ) -> None:
+        """Each rule's whole refusal, so every call site's arguments are pinned."""
+        del market  # the test chain's marketplace, which the floor rule refuses
+        monkeypatch.setattr(
+            guard_module,
+            "token_approve_targets",
+            lambda _chain: {PAYMENT_TOKEN.lower(): TRACKER.lower()},
+        )
+        guard = make_guard(store, MODE_RESTRICTED, {"testchain": ()})
+        with pytest.raises(GuardError) as refused:
+            guard.check_transaction(
+                chain, to, value, data, extra_rules=True, via_safe=True
+            )
+        assert str(refused.value) == GUARD_REFUSALS[rule]
+
+    def test_a_refused_raw_digest_names_its_rule(self, store: SettingsStore) -> None:
+        """The raw-digest refusal carries the broker's prefix and its rule id."""
+        guard = make_guard(store, MODE_RESTRICTED)
+        with pytest.raises(GuardError) as refused:
+            guard.check_sign_digest(b"\x00" * 32, extra_rules=True)
+        assert str(refused.value).startswith("guardrail: rule 'raw-digest': ")
 
     def test_the_floor_holds_where_no_safe_is_configured(
         self, store: SettingsStore
@@ -1333,10 +1677,24 @@ class TestGuard:
         other_safe = "0x" + "dd" * 20
         delegatecall = exec_transaction_calldata(WHITELISTED, operation=1)
         with pytest.raises(GuardError, match="may not delegatecall"):
-            guard.check_transaction("nosafe", other_safe, 0, delegatecall)
+            guard.check_transaction(
+                "nosafe",
+                other_safe,
+                0,
+                delegatecall,
+                extra_rules=True,
+                via_safe=True,
+            )
         self_call = exec_transaction_calldata(other_safe)  # inner to == outer to
         with pytest.raises(GuardError, match="may not call itself"):
-            guard.check_transaction("nosafe", other_safe, 0, self_call)
+            guard.check_transaction(
+                "nosafe",
+                other_safe,
+                0,
+                self_call,
+                extra_rules=True,
+                via_safe=True,
+            )
 
     def test_unrestricted_still_signs_everything_else(
         self, store: SettingsStore
@@ -1344,10 +1702,22 @@ class TestGuard:
         """The floor narrows unrestricted mode; it does not replace it."""
         guard = make_guard(store, MODE_UNRESTRICTED)
         # an arbitrary EOA call to an address no whitelist ever saw
-        guard.check_transaction("testchain", WHITELISTED, 10**18, "0xdeadbeef")
+        guard.check_transaction(
+            "testchain",
+            WHITELISTED,
+            10**18,
+            "0xdeadbeef",
+            extra_rules=True,
+            via_safe=True,
+        )
         # and the safe calling a non-whitelisted address
         guard.check_transaction(
-            "testchain", SAFE, 0, exec_transaction_calldata(OTHER, value=10**18)
+            "testchain",
+            SAFE,
+            0,
+            exec_transaction_calldata(OTHER, value=10**18),
+            extra_rules=True,
+            via_safe=True,
         )
 
     def test_the_floor_passes_a_plain_exec_transaction_to_any_target(
@@ -1363,7 +1733,9 @@ class TestGuard:
         guard = make_guard(store, MODE_UNRESTRICTED)
         third_party = "0x" + "99" * 20
         legit = exec_transaction_calldata(WHITELISTED, value=10**18)  # inner != outer
-        guard.check_transaction("testchain", third_party, 0, legit)
+        guard.check_transaction(
+            "testchain", third_party, 0, legit, extra_rules=True, via_safe=True
+        )
 
     def test_restricted_allows_whitelisted_call(self, store: SettingsStore) -> None:
         """Allow an execTransaction CALL to a whitelisted address."""
@@ -1371,7 +1743,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         calldata = exec_transaction_calldata(WHITELISTED, value=10**18, data=b"\x01")
-        guard.check_transaction("testchain", SAFE, 0, calldata)
+        guard.check_transaction(
+            "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+        )
 
     @pytest.mark.parametrize(
         ("calldata", "message"),
@@ -1382,7 +1756,6 @@ class TestGuard:
                 exec_transaction_calldata(WHITELISTED, operation=1),
                 "may not delegatecall",
             ),
-            ("0xdeadbeef", "to be execTransaction"),
             ("0x" + EXEC_TRANSACTION_SELECTOR + "ff", "could not decode"),
         ],
     )
@@ -1394,35 +1767,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         with pytest.raises(GuardError, match=message):
-            guard.check_transaction("testchain", SAFE, 0, calldata)
-
-    def test_restricted_denies_outer_value(self, store: SettingsStore) -> None:
-        """Deny execTransaction with native value on the outer tx."""
-        guard = make_guard(
-            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
-        )
-        calldata = exec_transaction_calldata(WHITELISTED)
-        with pytest.raises(GuardError, match="forbids native value"):
-            guard.check_transaction("testchain", SAFE, 1, calldata)
-
-    @pytest.mark.parametrize(
-        "refund_kwargs",
-        [
-            {"gas_price": 1},
-            {"gas_token": OTHER},
-            {"refund_receiver": OTHER},
-        ],
-    )
-    def test_restricted_denies_gas_refund_fields(
-        self, store: SettingsStore, refund_kwargs: dict
-    ) -> None:
-        """A non-zero refund field would pay out of the safe past the whitelist."""
-        guard = make_guard(
-            store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
-        )
-        calldata = exec_transaction_calldata(WHITELISTED, **refund_kwargs)
-        with pytest.raises(GuardError, match="refund fields to be zero"):
-            guard.check_transaction("testchain", SAFE, 0, calldata)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_restricted_accepts_uppercase_calldata(self, store: SettingsStore) -> None:
         """Hex case must not matter to the gate."""
@@ -1431,7 +1778,12 @@ class TestGuard:
         )
         calldata = exec_transaction_calldata(WHITELISTED)
         guard.check_transaction(
-            "testchain", SAFE, 0, "0x" + calldata.removeprefix("0x").upper()
+            "testchain",
+            SAFE,
+            0,
+            "0x" + calldata.removeprefix("0x").upper(),
+            extra_rules=True,
+            via_safe=True,
         )
 
     def test_restricted_allows_token_approve_to_tracker(
@@ -1446,7 +1798,9 @@ class TestGuard:
             store, MODE_RESTRICTED, {"testchain": (WHITELISTED.lower(),)}
         )
         calldata = exec_transaction_calldata(PAYMENT_TOKEN, data=approve_data(TRACKER))
-        guard.check_transaction("testchain", SAFE, 0, calldata)
+        guard.check_transaction(
+            "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+        )
 
     @pytest.mark.parametrize(
         "data",
@@ -1468,7 +1822,9 @@ class TestGuard:
         )
         calldata = exec_transaction_calldata(PAYMENT_TOKEN, data=data)
         with pytest.raises(GuardError, match="payment token"):
-            guard.check_transaction("testchain", SAFE, 0, calldata)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_restricted_token_rule_does_not_leak_to_other_targets(
         self, store: SettingsStore, monkeypatch: pytest.MonkeyPatch
@@ -1485,7 +1841,9 @@ class TestGuard:
         # whitelist (which does not contain OTHER), not the token rule
         calldata = exec_transaction_calldata(OTHER, data=approve_data(TRACKER))
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, calldata)
+            guard.check_transaction(
+                "testchain", SAFE, 0, calldata, extra_rules=True, via_safe=True
+            )
 
     def test_asking_never_spends_a_single_use_allowance(
         self, store: SettingsStore
@@ -1500,12 +1858,32 @@ class TestGuard:
         guard.allow_safe_deposit_once(
             chain="testchain", tracker=TRACKER, amount_cap=100, is_token=False
         )
-        guard.check_transaction("testchain", SAFE, 0, deposit, consume=False)
-        guard.check_transaction("testchain", SAFE, 0, deposit, consume=False)
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
+        )
+        guard.check_transaction(
+            "testchain",
+            SAFE,
+            0,
+            deposit,
+            consume=False,
+            extra_rules=True,
+            via_safe=True,
+        )
         # still there for the send that armed it, and still single-use
-        guard.check_transaction("testchain", SAFE, 0, deposit)
+        guard.check_transaction(
+            "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+        )
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
 
 class TestSignerGuardIntegration:
@@ -1756,7 +2134,7 @@ class TestSignerGuardIntegration:
         fake_w3: FakeW3,
     ) -> None:
         """A denied send raises SignerError, records 'blocked', broadcasts nothing."""
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             restricted_signer.send("testchain", OTHER, value=1, intent=pay(OTHER, 1))
         assert "blocked" in audit_kinds(store_path)
         assert not fake_w3.eth.sent
@@ -1959,7 +2337,7 @@ class TestSignerGuardIntegration:
             == tx_hash
         )
         assert len(fake_w3.eth.sent) == 1  # no second broadcast
-        with pytest.raises(SignerError, match="only allow transactions targeting"):
+        with pytest.raises(SignerError, match="do not allow the safe to call"):
             restricted_signer.send(
                 "testchain", OTHER, value=1, intent=pay(OTHER, 1), request_id="r2"
             )
@@ -2091,6 +2469,18 @@ def request_plan(priced: PricedMech, **overrides: t.Any) -> RequestPlan:
 # a mech's on-chain price, and the tool a manifest prices
 ON_CHAIN_RATE = 10**16
 PRICED_TOOL = "tool"
+# off-chain mech-client signs twice the advertised cost (half MAX_DERIVED_CAP_FACTOR
+# of it is the limit it signs without an explicit max_cost)
+SIGNED_CAP = 2 * ON_CHAIN_RATE
+# B27: one prepaid deposit puts in a tenth of a whole unit of the payment
+# asset, or one call's price when that is more. Exact integers, as the scope
+# asks; `test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset` ties them to
+# the table the server reads
+NATIVE_PREPAID = 10**17
+USDC_PREPAID = 10**5
+# a mech priced above the native default max_payment, and that default
+DEARER_PRICE = 10**18
+DEFAULT_CAP = 10**17
 
 
 def priced_manifest(expected_cost: dict | None) -> dict:
@@ -2573,6 +2963,32 @@ class TestMech:
                 prefunded=Prefunded(),
             )
 
+    async def test_b16_s_mech_texts_reach_a_tool_s_caller_as_they_stand(
+        self, mcp: FastMCP, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """Each text through the tool an agent calls, not through a stub that raises it."""
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(ON_CHAIN_RATE)}
+        )
+        cap = SIGNED_CAP - 1
+        with pytest.raises(ToolError) as over:
+            await mcp.call_tool(
+                "mech_request",
+                {
+                    "prompt": "q",
+                    "tool": PRICED_TOOL,
+                    "chain": "testchain",
+                    "priority_mech": OTHER,
+                    "max_payment": cap,
+                },
+            )
+        assert str(over.value) == texts.MECH_OVER_CAP(SIGNED_CAP, cap)
+        assert not patched_mech.calls
+        with pytest.raises(ToolError) as pending:
+            await mcp.call_tool("mech_result", {"request_id": "nothing-awaits-this"})
+        assert str(pending.value) == texts.MECH_NO_PENDING
+
     def test_mech_signer_signs_digests(self, test_signer: Signer) -> None:
         """sign_message returns the raw 65-byte signature."""
         signature = MechSigner(
@@ -2652,11 +3068,11 @@ class TestMech:
         app_config: AppConfig,
         patched_mech: FakeMarketplaceService,
     ) -> None:
-        """Connect's arbitrum_one reaches mech-client as its arbitrum."""
-        app_config.chains["arbitrum_one"] = ChainConfig(
+        """Connect's chain name is the one mech-client reads (B25: both arbitrum)."""
+        app_config.chains["arbitrum"] = ChainConfig(
             rpc_url="http://127.0.0.1:9", safe_address=SAFE
         )
-        mech_service._service("arbitrum_one")  # pylint: disable=protected-access
+        mech_service._service("arbitrum")  # pylint: disable=protected-access
         assert patched_mech.chain_config == "arbitrum"
 
     def test_the_listing_and_the_prepaid_balance_read_name_arbitrum_as_mech_client_does(
@@ -2669,9 +3085,9 @@ class TestMech:
             listed.append(chain)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", query)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", query)
         mech_service._list_mechs(  # pylint: disable=protected-access
-            "arbitrum_one", limit=1, offset=0
+            "arbitrum", limit=1, offset=0
         )
         assert listed == ["arbitrum"]
         read: list[str] = []
@@ -2684,9 +3100,9 @@ class TestMech:
         deposits = t.cast(t.Any, SimpleNamespace(ledger_api=SimpleNamespace(api=None)))
         allowances = mech_service._allowances  # pylint: disable=protected-access
         allowances._spendable(  # pylint: disable=protected-access
-            deposits, "arbitrum_one", PaymentType.USDC_TOKEN, SAFE
+            deposits, "arbitrum", PaymentType.USDC_TOKEN, SAFE
         )
-        usdc = settings_module.prepaid_balance_trackers("arbitrum_one").values()
+        usdc = settings_module.prepaid_balance_trackers("arbitrum").values()
         assert read
         assert read[0] in usdc
 
@@ -3056,7 +3472,10 @@ class TestMech:
             {"asset": "native", "amount": str(ON_CHAIN_RATE)}
         )
         budget = 2 * ON_CHAIN_RATE - 1  # above the on-chain price, below the cap
-        with pytest.raises(MechNotSent, match="would be signed a cap of"):
+        with pytest.raises(
+            MechNotSent,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(SIGNED_CAP, budget))}$",
+        ):
             mech_service.request(
                 "q",
                 PRICED_TOOL,
@@ -3507,7 +3926,7 @@ class TestMech:
             top_up_budget=None,
         )
         assert "pending_request_ids" not in result
-        with pytest.raises(MechError, match="nothing is awaiting delivery"):
+        with pytest.raises(MechError, match=f"^{texts.MECH_NO_PENDING}$"):
             mech_service.result("ab")
 
     def test_undelivered_request_is_reported_and_pollable(
@@ -3558,7 +3977,7 @@ class TestMech:
         assert watched["pending"].from_block == 4321
         assert watched["pending"].offchain is False
         # delivered once, so it stops being pending
-        with pytest.raises(MechError, match="nothing is awaiting delivery"):
+        with pytest.raises(MechError, match=f"^{texts.MECH_NO_PENDING}$"):
             mech_service.result("ab")
 
     def _job(
@@ -4018,7 +4437,9 @@ class TestMech:
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
         """A refusal reached before any payment must not burn the id."""
-        with pytest.raises(MechNotSent, match="exceeds max_payment"):
+        with pytest.raises(
+            MechNotSent, match=f"^{re.escape(texts.MECH_OVER_CAP(ON_CHAIN_RATE, 0))}$"
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -4631,9 +5052,18 @@ class TestMech:
 
         async def topped_up(**kwargs: t.Any) -> dict:
             # the 402 top-up mech-client sends inside the request
-            guard.check_transaction("testchain", SAFE, 0, deposit)  # the one top-up
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
+            )  # the one top-up
             with pytest.raises(GuardError, match="do not allow the safe to call"):
-                guard.check_transaction("testchain", SAFE, 0, deposit)
+                guard.check_transaction(
+                    "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+                )
             return await send_request(**kwargs)
 
         monkeypatch.setattr(patched_mech, "send_request", topped_up)
@@ -4677,7 +5107,14 @@ class TestMech:
         send_request = patched_mech.send_request
 
         async def topped_up(**kwargs: t.Any) -> dict:
-            guard.check_transaction("testchain", SAFE, 0, deposit)  # its 402 top-up
+            guard.check_transaction(
+                "testchain",
+                SAFE,
+                0,
+                deposit,
+                extra_rules=True,
+                via_safe=True,
+            )  # its 402 top-up
             return await send_request(**kwargs)
 
         monkeypatch.setattr(patched_mech, "send_request", topped_up)
@@ -4767,7 +5204,9 @@ class TestMech:
                 )
         deposit = exec_transaction_calldata(TRACKER, value=10**16)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
 
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_a_refused_top_up_after_the_402_keeps_the_posted_nonce_held(  # pylint: disable=too-many-arguments
@@ -4810,7 +5249,9 @@ class TestMech:
         assert not service._pending  # pylint: disable=protected-access
         deposit = exec_transaction_calldata(TRACKER, value=10**16)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
-            guard.check_transaction("testchain", SAFE, 0, deposit)
+            guard.check_transaction(
+                "testchain", SAFE, 0, deposit, extra_rules=True, via_safe=True
+            )
         nonces = service._nonces  # pylint: disable=protected-access
         with nonces.reserve(
             "testchain", SAFE, OTHER, lambda: patched_mech.contract.nonce, timeout=1
@@ -4915,7 +5356,7 @@ class TestMech:
             lambda chain, payment_type: (TRACKER, False),
         )
 
-    def test_a_balance_below_one_call_is_prepaid_with_the_armed_cap(  # pylint: disable=too-many-arguments
+    def test_a_balance_below_one_call_is_prepaid_with_a_tenth_of_a_unit(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -4923,12 +5364,14 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A safe that cannot prepay one call deposits the cap before the request.
+        """A safe that cannot prepay one call deposits the reference's amount.
 
         The mech admits a request only while the prepaid balance covers it, so
-        the whole cap the allowance was armed for goes in, not the one-call
-        shortfall a 402 would name: the balance stays ahead of the requests
-        behind this one, and the request itself goes out afterwards.
+        a tenth of a whole unit goes in, not the one-call shortfall a 402
+        would name: the balance stays ahead of the requests behind this one,
+        and the request itself goes out afterwards. The request's own
+        `max_payment` bounds what the mech is paid, not what the safe moves
+        into its own prepaid balance.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
@@ -4944,23 +5387,23 @@ class TestMech:
         )
         # read once to decide, once to see the deposit land
         assert patched_mech.prepaid.reads == [(SAFE, PaymentType.NATIVE)] * 2
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert len(fake_w3.eth.sent) == 1
         assert len(patched_mech.calls) == 1
         assert patched_mech.calls[0]["auto_deposit"] is True
         (prefund,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_prefund"
         ]
-        assert prefund["amount"] == str(cap)
+        assert prefund["amount"] == str(NATIVE_PREPAID)
         assert prefund["balance"] == "0"
         assert prefund["tracker"] == TRACKER
 
     @pytest.mark.parametrize(
         ("expected_cost", "deposited"),
         [
-            # priced at twice 1e16: 1.5e16 does not cover one call, so the
-            # armed cap (10x the signed cap) goes in
-            ({"asset": "native", "amount": str(ON_CHAIN_RATE)}, 20 * ON_CHAIN_RATE),
+            # priced at twice 1e16: 1.5e16 does not cover one call, so a
+            # tenth of a whole unit goes in
+            ({"asset": "native", "amount": str(ON_CHAIN_RATE)}, NATIVE_PREPAID),
             # unpriced: one call at the on-chain price is covered, no deposit
             (None, None),
         ],
@@ -4974,7 +5417,11 @@ class TestMech:
         expected_cost: dict | None,
         deposited: int | None,
     ) -> None:
-        """A priced mech holds the cap per call, so the balance is checked against it."""
+        """A priced mech holds the cap per call, so the balance is checked against it.
+
+        The bar is the signed cap; what goes in is the reference's amount,
+        which the cap does not size (B27).
+        """
         self._native_tracker(monkeypatch)
         patched_mech.info = native_mech_info(ON_CHAIN_RATE)
         patched_mech.metadata = priced_manifest(expected_cost)
@@ -5022,8 +5469,14 @@ class TestMech:
         assert "mech_prefund" not in audit_kinds(store_path)
 
     @pytest.mark.parametrize(
-        ("payment_type", "asset"),
-        [(PaymentType.OLAS_TOKEN, "olas"), (PaymentType.USDC_TOKEN, "usdc")],
+        ("payment_type", "asset", "deposited"),
+        [
+            # OLAS has 18 decimals, so a tenth of a unit is the larger
+            (PaymentType.OLAS_TOKEN, "olas", NATIVE_PREPAID),
+            # this mech is priced far above a tenth of a USDC, so its own
+            # price is what goes in
+            (PaymentType.USDC_TOKEN, "usdc", 10**16),
+        ],
     )
     def test_a_token_paid_mech_is_prepaid_through_the_token_deposit(  # pylint: disable=too-many-arguments
         self,
@@ -5033,12 +5486,15 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
         payment_type: PaymentType,
         asset: str,
+        deposited: int,
     ) -> None:
         """A token-paid mech is prepaid the same way, through deposit(uint256).
 
         mech-client's deposit path covers both assets, so nothing about the
         asset is decided here: the deposit is the token's own call, and the
         top-up bound reads its amount out of that call rather than a value.
+        What goes in is a tenth of a whole unit of the asset, or one call's
+        price when that is more (B27), so the asset's decimals decide it.
         """
         monkeypatch.setattr(
             allowances_module,
@@ -5063,7 +5519,7 @@ class TestMech:
             top_up_budget=None,
         )
         assert patched_mech.prepaid.reads == [(SAFE, payment_type)] * 2
-        assert patched_mech.prepaid.deposits == [(cap, asset)]
+        assert patched_mech.prepaid.deposits == [(deposited, asset)]
         assert len(fake_w3.eth.sent) == 2  # the approve, then the deposit
 
     def test_a_prepaid_deposit_is_clamped_to_what_the_safe_can_pay(  # pylint: disable=too-many-arguments
@@ -5100,33 +5556,114 @@ class TestMech:
         assert patched_mech.prepaid.deposits == [(15 * 10**15, "native")]
         assert len(patched_mech.calls) == 1
 
-    def test_a_safe_short_of_one_call_prepays_nothing(  # pylint: disable=too-many-arguments
+    def test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset(self) -> None:
+        """B27's amount, asserted as exact integers against what the tool reports.
+
+        A tenth of a whole unit of the payment asset is also the default
+        `max_payment` the mech tools publish, so the two cannot drift.
+        """
+        native = PricedMech(OTHER, 42, 1, NATIVE_PAYMENT_TYPE)
+        usdc = PricedMech(OTHER, 42, 1, PaymentType.USDC_TOKEN.value)
+        assert allowances_module.prepaid_deposit(native) == NATIVE_PREPAID == 10**17
+        assert allowances_module.prepaid_deposit(usdc) == USDC_PREPAID == 10**5
+        assert mech_budget.DEFAULT_MAX_PAYMENT[PaymentType.NATIVE] == NATIVE_PREPAID
+        assert mech_budget.DEFAULT_MAX_PAYMENT[PaymentType.USDC_TOKEN] == USDC_PREPAID
+        # one call's price when that is more
+        dear = PricedMech(OTHER, 42, 7 * NATIVE_PREPAID, NATIVE_PAYMENT_TYPE)
+        assert allowances_module.prepaid_deposit(dear) == 7 * NATIVE_PREPAID
+
+    @pytest.mark.parametrize(
+        ("payment_type", "asset"),
+        [
+            (NATIVE_PAYMENT_TYPE, "native"),
+            (PaymentType.USDC_TOKEN.value, "USDC"),
+            (PaymentType.OLAS_TOKEN.value, "OLAS"),
+        ],
+    )
+    def test_the_top_up_refusal_names_the_payment_asset(
+        self, payment_type: str, asset: str
+    ) -> None:
+        """B16's top-up text names the asset, read from mech-client's predicates."""
+        assert allowances_module.deposit_asset(payment_type) == asset
+
+    def test_auto_deposit_off_with_a_short_balance_is_refused(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """B27: nothing may be deposited, so a balance short of one call is refused.
+
+        The refusal is B16's no-prepaid text, before anything is sent or
+        deposited, and a balance that does cover the call is left alone.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = ON_CHAIN_RATE - 1
+        fake_w3.eth.balance = 10**18  # the safe could pay, were it allowed to
+        with pytest.raises(MechNotSent, match=f"^{re.escape(texts.MECH_NO_PREPAID)}$"):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                auto_deposit=False,
+                top_up_budget=None,
+            )
+        assert patched_mech.prepaid.deposits == []
+        assert not fake_w3.eth.sent
+        assert not patched_mech.calls
+        (blocked,) = [
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ]
+        assert blocked["reason"] == "no-prepaid-balance"
+        # a balance that covers the call is sent with no deposit at all
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            auto_deposit=False,
+            top_up_budget=None,
+        )
+        assert patched_mech.prepaid.deposits == []
+        assert len(patched_mech.calls) == 1
+
+    def test_a_safe_that_cannot_cover_the_deposit_is_refused(  # pylint: disable=too-many-arguments
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A safe that cannot cover even the shortfall leaves the 402 path alone.
+        """B27: a safe that cannot cover the deposit is refused, not sent.
 
-        A deposit that still cannot pay for this call buys nothing, and
-        mech-client would refuse it; the request goes out for the mech to
-        answer or to price, as it did before.
+        The prepaid balance does not cover this call, so the mech would answer
+        402, and the safe cannot pay the deposit that would clear it. Nothing
+        is deposited and nothing is sent; the refusal is B16's top-up text,
+        naming the payment asset.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**15  # the mech's rate is 10**16
-        mech_service.request(
-            "q",
-            "tool",
-            chain="testchain",
-            priority_mech=OTHER,
-            max_payment=4 * 10**16,
-            top_up_budget=None,
-        )
+        with pytest.raises(
+            MechNotSent, match=f"^{re.escape(texts.MECH_DEPOSIT_FAILED('native'))}$"
+        ):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=None,
+            )
         assert patched_mech.prepaid.deposits == []
         assert not fake_w3.eth.sent
-        assert len(patched_mech.calls) == 1
+        assert not patched_mech.calls
 
     def test_a_prepaid_deposit_mech_client_refuses_leaves_the_402_path(  # pylint: disable=too-many-arguments
         self,
@@ -5215,7 +5752,7 @@ class TestMech:
         The guard spends a deposit allowance whole, so the prepaid deposit
         consumes the one the request armed. What is left of the cap is armed
         again, and only that: both deposits pass, and together they stay
-        inside the request's max_payment.
+        inside the request's deposit cap.
         """
         self._native_tracker(monkeypatch)
         service, _ = self._restricted_mech_service(
@@ -5240,7 +5777,8 @@ class TestMech:
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert caps == [str(4 * 10**16), str(3 * 10**16)]  # the cap, then its rest
+        # the cap (the prepaid deposit, above max_payment here), then its rest
+        assert caps == [str(NATIVE_PREPAID), str(NATIVE_PREPAID - prefund)]
         assert "blocked" not in audit_kinds(store_path)
 
     def test_a_prepaid_deposit_draws_on_the_session_budget(  # pylint: disable=too-many-arguments
@@ -5265,16 +5803,15 @@ class TestMech:
             drawn.append(amount)
             return None
 
-        cap = 4 * 10**16
         mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            max_payment=cap,
+            max_payment=4 * 10**16,
             top_up_budget=budget,
         )
-        assert drawn == [cap]
+        assert drawn == [NATIVE_PREPAID]
 
     def test_a_prefund_and_a_402_top_up_share_one_cap(  # pylint: disable=too-many-arguments
         self,
@@ -5288,28 +5825,27 @@ class TestMech:
 
         The cap bounds the request, not each deposit: a request that prepaid
         the whole cap and is still asked for a shortfall is refused, so no
-        request moves more than its max_payment however the mech asks for it.
+        request moves more than that cap however the mech asks for it.
         """
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
-        cap = 4 * 10**16
-        patched_mech.top_up = cap  # the mech asks for a shortfall anyway
+        patched_mech.top_up = NATIVE_PREPAID  # the mech asks for one anyway
         with pytest.raises(MechRefused, match="above the 0 this request may still"):
             mech_service.request(
                 "q",
                 "tool",
                 chain="testchain",
                 priority_mech=OTHER,
-                max_payment=cap,
+                max_payment=4 * 10**16,
                 top_up_budget=None,
             )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert len(fake_w3.eth.sent) == 1  # the prepaid deposit, and nothing more
         (refused,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
         ]
-        assert refused["amount"] == str(cap)
+        assert refused["amount"] == str(NATIVE_PREPAID)
 
     def test_a_402_top_up_the_budget_refuses_says_so(
         self,
@@ -5346,9 +5882,11 @@ class TestMech:
     ) -> None:
         """Only the budget's own refusal is TopUpBudgetSpent, never one past the cap."""
         self._native_tracker(monkeypatch)
-        patched_mech.prepaid.balance = 0
+        # a balance that covers this call, so nothing is prepaid and the
+        # whole deposit cap is still there for the mech's shortfall to pass
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
         fake_w3.eth.balance = 10**18
-        patched_mech.top_up = 10**17  # above the request's max_payment
+        patched_mech.top_up = 2 * NATIVE_PREPAID  # above the request's deposit cap
         with pytest.raises(MechRefused, match="above the") as refused:
             mech_service.request(
                 "q",
@@ -5530,14 +6068,15 @@ class TestMech:
             max_payment=cap,
             top_up_budget=None,
         )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert "mech_prefund" not in audit_kinds(store_path)
         caps = [
             e["amount_cap"]
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert caps == [str(cap), str(cap)]  # the send may still deposit all of it
+        # the send may still deposit all of the cap
+        assert caps == [str(NATIVE_PREPAID)] * 2
 
     def test_a_prepaid_deposit_whose_receipt_is_lost_is_spend_uncertain(  # pylint: disable=too-many-arguments
         self,
@@ -5599,7 +6138,10 @@ class TestMech:
         )
         patched_mech.prepaid.balance = 0
         drawn: list[int] = []
-        with pytest.raises(MechNotSent, match="pass a higher max_payment"):
+        with pytest.raises(
+            MechNotSent,
+            match="^refused before payment: mech price 10000000000000000 exceeds max_payment 5000000000000000$",
+        ):
             service.request(
                 "q",
                 "tool",
@@ -5654,7 +6196,7 @@ class TestMech:
             max_payment=cap,
             top_up_budget=None,
         )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
 
     def test_a_prepaid_deposit_is_counted_across_mech_client_s_resends(
         self,
@@ -5672,6 +6214,7 @@ class TestMech:
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
         cap, prepaid = 4 * 10**16, 3 * 10**16
+        bound = NATIVE_PREPAID  # the deposit cap here: above this max_payment
         plan = request_plan(
             priced, max_payment=cap, prefunded=Prefunded(amount=prepaid)
         )
@@ -5681,13 +6224,13 @@ class TestMech:
         assert hook.deposited == prepaid  # mech-client's own bound counts it too
         resend = PreSignHook(deposited=hook.deposited)  # as a resend's hook starts
         with allowances.auto_deposit_armed(plan, resend):
-            over = exec_transaction_calldata(TRACKER, value=cap - prepaid + 1)
-            with pytest.raises(SignerError, match=f"above the {cap - prepaid} "):
+            over = exec_transaction_calldata(TRACKER, value=bound - prepaid + 1)
+            with pytest.raises(SignerError, match=f"above the {bound - prepaid} "):
                 allowances.check_top_up("testchain", SAFE, over)
             allowances.check_top_up(
                 "testchain",
                 SAFE,
-                exec_transaction_calldata(TRACKER, value=cap - prepaid),
+                exec_transaction_calldata(TRACKER, value=bound - prepaid),
             )
         assert resend.deposited == prepaid  # handed over once, not once per send
 
@@ -5724,11 +6267,12 @@ class TestMech:
             other.start()
             other.join(0.3)  # long enough to prepay, were it not for the lock
             assert prepaying.prefunded.amount == 0
-            over = exec_transaction_calldata(TRACKER, value=5 * 10**16)
-            with pytest.raises(SignerError, match="above the 20000000000000000 "):
+            over = exec_transaction_calldata(TRACKER, value=NATIVE_PREPAID + 1)
+            with pytest.raises(SignerError, match=f"above the {NATIVE_PREPAID} "):
                 allowances.check_top_up("testchain", SAFE, over)
         other.join(5)
-        assert prepaying.prefunded.amount == 4 * 10**16  # once the lock was free
+        # once the lock was free; what goes in is the reference's amount
+        assert prepaying.prefunded.amount == NATIVE_PREPAID
 
     def test_a_token_approve_whose_receipt_is_lost_did_not_prepay(  # pylint: disable=too-many-arguments
         self,
@@ -5876,8 +6420,8 @@ class TestMech:
         for thread in threads:
             thread.join(5)
             assert not thread.is_alive()
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
-        assert sorted(plan.prefunded.amount for plan in plans) == [0, cap]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
+        assert sorted(plan.prefunded.amount for plan in plans) == [0, NATIVE_PREPAID]
 
     def test_a_prepaid_deposit_that_moved_nothing_returns_its_draw(  # pylint: disable=too-many-arguments
         self,
@@ -5896,7 +6440,7 @@ class TestMech:
         self._native_tracker(monkeypatch)
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
-        session = 9 * 10**16
+        session = 2 * NATIVE_PREPAID  # room for the deposit and for the check below
         grants = grant_store("root")
         token = grants.mint(
             "root",
@@ -5929,7 +6473,7 @@ class TestMech:
             top_up_budget=budget,
         )
         allowances.prefund(plan, SAFE, lambda: 0)
-        assert patched_mech.prepaid.deposits == [(4 * 10**16, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         assert plan.prefunded.amount == 0
         grants.draw_mech_top_up(token, session)  # the whole session is still there
 
@@ -5955,26 +6499,27 @@ class TestMech:
         monkeypatch.setattr(
             allowances_module, "payment_token", lambda kind, chain: PAYMENT_TOKEN
         )
+        # 0.06 USDC held, 0.01 of it the operator's floor, against a mech
+        # priced at 0.01: a tenth of a USDC is what the deposit wants
         fake_w3.eth.contract = (  # type: ignore[attr-defined]
-            lambda address, abi: erc20_holding(2 * 10**16, decimals=6)
+            lambda address, abi: erc20_holding(6 * 10**4, decimals=6)
         )
         app_config.fund_requirements = {
-            "testchain": {
-                "safe": {PAYMENT_TOKEN: {"threshold": 5 * 10**15, "topup": 0}}
-            }
+            "testchain": {"safe": {PAYMENT_TOKEN: {"threshold": 10**4, "topup": 0}}}
         }
-        patched_mech.info = (PaymentType.USDC_TOKEN, 42, 10**16)
+        patched_mech.info = (PaymentType.USDC_TOKEN, 42, 10**4)
         patched_mech.prepaid.balance = 0
         mech_service.request(
             "q",
             "tool",
             chain="testchain",
             priority_mech=OTHER,
-            max_payment=4 * 10**16,
+            max_payment=4 * 10**4,
             top_up_budget=None,
         )
-        # the token balance less the token's floor, not the 4 * 10**16 cap
-        assert patched_mech.prepaid.deposits == [(15 * 10**15, "usdc")]
+        # the token balance less the token's floor, not the whole USDC_PREPAID
+        assert USDC_PREPAID == 10**5 > 5 * 10**4
+        assert patched_mech.prepaid.deposits == [(5 * 10**4, "usdc")]
 
     def test_a_request_without_a_slot_yet_still_counts_as_in_flight(  # pylint: disable=too-many-arguments
         self,
@@ -6018,12 +6563,12 @@ class TestMech:
         assert patched_mech.prepaid.deposits == []  # two calls owed, two covered
         # the first holds no slot of record yet: three are owed now
         allowances.prefund(second, SAFE, in_flight)
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         count = allowances._unreserved_count  # pylint: disable=protected-access
         assert count("testchain") == 2
         allowances.prefund(second, SAFE, in_flight)  # counted once, not per call
         assert count("testchain") == 2
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
         # and only until the request is done with, whatever became of it
         allowances.revoke(second.armed)
         assert count("testchain") == 1
@@ -6205,7 +6750,7 @@ class TestMech:
             asked.append(chain)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", record)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", record)
         # pylint: disable=protected-access
         chains = mech_service._config.chains
         chains["testchain"].safe_address = None
@@ -6278,8 +6823,11 @@ class TestMech:
         attempted, and the rules must be distinguishable from each other.
         """
         # 1. price cap
-        patched_mech.info = native_mech_info(10**18)
-        with pytest.raises(MechError, match="max_payment"):
+        patched_mech.info = native_mech_info(DEARER_PRICE)
+        with pytest.raises(
+            MechError,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6325,11 +6873,14 @@ class TestMech:
         send_request = patched_mech.send_request
 
         async def dearer(**kwargs: t.Any) -> dict:
-            patched_mech.info = native_mech_info(10**18)
+            patched_mech.info = native_mech_info(DEARER_PRICE)
             return await send_request(**kwargs)
 
         monkeypatch.setattr(patched_mech, "send_request", dearer)
-        with pytest.raises(MechNotSent, match="max_payment"):
+        with pytest.raises(
+            MechNotSent,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
             )
@@ -6367,9 +6918,14 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The listing maps subgraph entries and appends the follow-up note."""
+        """Every entry is the address, its tools and its price (B26).
+
+        This is what `MechService` answers: the reference's entries, with
+        Connect's own `chain`, `total` and `note` beside them, which
+        `extra_response_fields` holds back (`tests/test_bench_surface.py`).
+        """
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: [
                 {
@@ -6380,18 +6936,24 @@ class TestMech:
                 }
             ],
         )
-        listing = mech_service.tools(chain="testchain")
-        assert listing["mechs"] == [
-            {
-                "address": OTHER,
-                "service_id": "42",
-                "total_deliveries": 7,
-                "mech_type": "Fixed price",
-            }
-        ]
-        assert listing["total"] == 1
-        assert listing["offset"] == 0
-        assert "priority_mech" in listing["note"]
+
+        answer = mech_service.tools(chain="testchain")
+
+        assert answer == {
+            "chain": "testchain",
+            "mechs": [
+                {
+                    "address": OTHER,
+                    "tools": ["prediction-online"],
+                    "max_delivery_rate": 10**16,
+                }
+            ],
+            "total": 1,
+            "note": listing_module.LISTING_NOTE,
+        }
+        # the reference's integer amounts: a JSON number, never a string
+        rate = answer["mechs"][0]["max_delivery_rate"]
+        assert type(rate) is int  # pylint: disable=unidiomatic-typecheck
 
     def test_tools_listing_paginates(
         self,
@@ -6399,7 +6961,12 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """limit/offset slice the listing; out-of-range values are clamped."""
+        """A caller's limit/offset still slice; out-of-range values are clamped.
+
+        No MCP tool passes either any more and the answer carries no paging
+        field (B26), so the default is the whole list: a cap the answer could
+        not mention would silently truncate it.
+        """
         entries = [
             {
                 "address": f"0x{i:040x}",
@@ -6409,19 +6976,94 @@ class TestMech:
             }
             for i in range(5)
         ]
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: entries)
+        monkeypatch.setattr(
+            listing_module, "query_mm_mechs_info", lambda chain: entries
+        )
 
         page = mech_service.tools(chain="testchain", limit=2, offset=2)
-        assert [m["service_id"] for m in page["mechs"]] == ["2", "3"]
-        assert page["total"] == 5
-        assert (page["offset"], page["limit"]) == (2, 2)
+        assert [m["address"] for m in page["mechs"]] == [f"0x{i:040x}" for i in (2, 3)]
 
-        # past the end -> empty page, total still tells the caller to stop
+        # no limit asked for: the whole list, in the order the indexer gave it
+        whole = mech_service.tools(chain="testchain")
+        assert [m["address"] for m in whole["mechs"]] == [
+            f"0x{i:040x}" for i in range(5)
+        ]
+
+        # past the end -> no mechs
         assert mech_service.tools(chain="testchain", offset=99)["mechs"] == []
         # nonsense values are clamped instead of erroring
         clamped = mech_service.tools(chain="testchain", limit=-3, offset=-1)
-        assert (clamped["offset"], clamped["limit"]) == (0, 1)
         assert len(clamped["mechs"]) == 1
+
+    def test_a_second_listing_in_the_window_reads_no_mech_again(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The per-mech price and tool reads are the listing's cost, paid once.
+
+        One contract read and one metadata fetch per mech per
+        `MECH_DETAIL_TTL_SECONDS`; the entry expires, so a live price cannot
+        go stale for the life of the process (`tests/test_mech_listing.py`).
+        """
+        monkeypatch.setattr(
+            listing_module,
+            "query_mm_mechs_info",
+            lambda chain: [{"address": OTHER}],
+        )
+        priced: list[str] = []
+        read_tools: list[int] = []
+        priced_mech, read_metadata = patched_mech.mech_info, (
+            patched_mech.tool_manager.read_tools_metadata
+        )
+
+        def price(mech: str) -> MechInfo:
+            priced.append(mech)
+            return priced_mech(mech)
+
+        def metadata(service_id: int) -> t.Any:
+            read_tools.append(service_id)
+            return read_metadata(service_id)
+
+        monkeypatch.setattr(patched_mech, "mech_info", price)
+        monkeypatch.setattr(patched_mech.tool_manager, "read_tools_metadata", metadata)
+
+        first = mech_service.tools(chain="testchain")
+        second = mech_service.tools(chain="testchain")
+
+        assert first == second
+        assert priced == [OTHER]
+        assert read_tools == [42]
+
+    def test_a_mech_s_price_and_tools_are_listed_with_no_safe_configured(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Discovery reads a price and a tool list, neither of which needs a safe.
+
+        Only paying does. Reading them through the signing service would
+        leave a deployment with no safe unable to see mechs it can browse.
+        """
+        monkeypatch.setattr(
+            listing_module, "query_mm_mechs_info", lambda chain: [{"address": OTHER}]
+        )
+        # pylint: disable=protected-access
+        mech_service._config.chains["testchain"].safe_address = None
+
+        answer = mech_service.tools(chain="testchain")
+
+        assert answer["mechs"] == [
+            {
+                "address": OTHER,
+                "tools": ["prediction-online"],
+                "max_delivery_rate": 10**16,
+            }
+        ]
+        assert not mech_service._services  # no signing service was built
+        assert patched_mech.safe_address is None  # nor asked for by the reader
 
     def test_tools_listing_failure_wraps(
         self,
@@ -6432,7 +7074,7 @@ class TestMech:
     ) -> None:
         """A subgraph failure surfaces as a structured MechError."""
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: (_ for _ in ()).throw(RuntimeError("subgraph down")),
         )
@@ -6445,10 +7087,17 @@ class TestMech:
     ) -> None:
         """With priority_mech, payment info and tool names are returned."""
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert info["mech"] == OTHER
+        assert info["priority_mech"] == OTHER
         assert info["payment_type"] == "NATIVE"
         assert info["payment_token"] == "native"
-        assert info["default_max_payment"] == str(10**17)
+        assert info["default_max_payment"] == 10**17
+        # the reference's integer amounts: a JSON number, never a string
+        assert (
+            type(info["default_max_payment"]) is int
+        )  # pylint: disable=unidiomatic-typecheck
+        assert (
+            type(info["max_delivery_rate"]) is int
+        )  # pylint: disable=unidiomatic-typecheck
         assert info["service_id"] == 42
         assert info["tools"] == ["prediction-online"]
         # this mech published an endpoint, so nothing bars the default flow
@@ -6471,7 +7120,8 @@ class TestMech:
         assert info["terms"] == VALORY_TERMS_NOTICE
         assert info["terms_url"] == "https://www.valory.xyz/terms/mechs"
         assert info["delivery"] == {"received_requests": 120}
-        assert info["payment"] == {"type": "native"}
+        assert info["payment_info"] == {"type": "native"}
+        assert "payment" not in info  # `payment` is only ever an integer
         # the report's other keys survive the merge
         assert info["tools"] == ["prediction-online"]
         assert "report_note" not in info
@@ -6587,7 +7237,8 @@ class TestMech:
             "age_days": (datetime.now(timezone.utc) - SAMPLE_CREATED_AT).days,
             "note": manager_module.DELIVERY_NOTE,
         }
-        assert info["payment"] == {
+        assert "payment" not in info
+        assert info["payment_info"] == {
             "type": "native",
             "note": manager_module.PAYMENT_NOTE,
         }
@@ -6644,7 +7295,7 @@ class TestMech:
             mech_report_or_terms=patched_mech.tool_manager.mech_report_or_terms,
         )
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "unreadable" in info["tools_note"]
         assert info["offchain_capable"] is False
         # the cause travels with the verdict, and the verdict does not claim
@@ -6692,7 +7343,7 @@ class TestMech:
         """Readable metadata listing no tools is not "metadata unavailable"."""
         patched_mech.metadata = {"url": "https://mech.example/offchain"}
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "lists no tools" in info["tools_note"]
         assert info["offchain_capable"] is True  # the endpoint is still there
 
@@ -6712,7 +7363,7 @@ class TestMech:
         """
         patched_mech.metadata = {"tools": published, "url": "https://m.example"}
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert "lists no tools" in info["tools_note"]
 
     def test_tools_drops_entries_that_are_not_names(
@@ -6737,7 +7388,7 @@ class TestMech:
         """A non-dict payload degrades like an unreadable one, not a crash."""
         patched_mech.metadata = ["not", "a", "document"]  # type: ignore[assignment]
         info = mech_service.tools(chain="testchain", priority_mech=OTHER)
-        assert "tools" not in info
+        assert info["tools"] == []
         assert info["offchain_capable"] is False
 
     @pytest.mark.parametrize("url", ["   ", "", 1, ["https://m.example"], None])
@@ -6792,7 +7443,7 @@ class TestMech:
         self, mech_service: MechService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Discovery is a pure subgraph query — no safe, no service build."""
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: [])
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", lambda chain: [])
         # pylint: disable=protected-access
         mech_service._config.chains["testchain"].safe_address = None
         assert mech_service.tools(chain="testchain")["mechs"] == []
@@ -6804,8 +7455,11 @@ class TestMech:
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
     ) -> None:
         """A mech pricing above max_payment is refused before any work."""
-        patched_mech.info = native_mech_info(10**18)
-        with pytest.raises(MechError, match="max_payment"):
+        patched_mech.info = native_mech_info(DEARER_PRICE)
+        with pytest.raises(
+            MechError,
+            match=f"^{re.escape(texts.MECH_OVER_CAP(DEARER_PRICE, DEFAULT_CAP))}$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6847,7 +7501,10 @@ class TestMech:
         """0.1 of the asset, pinned per type: a dropped key must fail here."""
         assert set(mech_budget.DEFAULT_MAX_PAYMENT) == set(PaymentType)
         patched_mech.info = (kind, 42, budget + 1)
-        with pytest.raises(MechError, match=f"exceeds max_payment={budget}"):
+        with pytest.raises(
+            MechError,
+            match=f"^refused before payment: mech price {budget + 1} exceeds max_payment {budget}$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6913,7 +7570,10 @@ class TestMech:
         """0.1 of a 6-decimal token is 10**5, not the native 10**17."""
         usdc = PaymentType.USDC_TOKEN
         patched_mech.info = (usdc, 42, 10**5 + 1)
-        with pytest.raises(MechError, match="exceeds max_payment=100000"):
+        with pytest.raises(
+            MechError,
+            match="^refused before payment: mech price 100001 exceeds max_payment 100000$",
+        ):
             mech_service.request(
                 "q",
                 "t",
@@ -6978,7 +7638,7 @@ class TestMech:
         info = mech_service.tools(chain="robinhood", priority_mech=OTHER)
         assert info["payment_type"] == "USDC_TOKEN"
         assert info["payment_token"] == "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"
-        assert info["default_max_payment"] == "100000"
+        assert info["default_max_payment"] == 100000
         unknown_chain = mech_service.tools(chain="testchain", priority_mech=OTHER)
         assert unknown_chain["payment_token"] is None
 
@@ -7014,7 +7674,7 @@ class TestMech:
             release.wait(120)
             return []
 
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", _stalled)
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", _stalled)
         listing = threading.Thread(
             target=mech_service.tools, kwargs={"chain": "testchain"}
         )
@@ -7101,7 +7761,7 @@ class TestMech:
     ) -> None:
         """Without priority_mech the top listed mech is priced and used."""
         monkeypatch.setattr(
-            mech_module,
+            listing_module,
             "query_mm_mechs_info",
             lambda chain: [
                 {
@@ -7117,7 +7777,7 @@ class TestMech:
         )
         assert patched_mech.calls[0]["priority_mech"] == OTHER
         # an empty listing is a structured error, not an opaque one
-        monkeypatch.setattr(mech_module, "query_mm_mechs_info", lambda chain: [])
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", lambda chain: [])
         with pytest.raises(MechError, match="no live mechs"):
             mech_service.request(
                 "q", "t", chain="testchain", legacy_on_chain=True, top_up_budget=None
@@ -7129,9 +7789,9 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A subgraph entry missing fields surfaces as MechError, not KeyError."""
+        """An indexer entry missing fields surfaces as MechError, not KeyError."""
         monkeypatch.setattr(
-            mech_module, "query_mm_mechs_info", lambda chain: [{"address": OTHER}]
+            listing_module, "query_mm_mechs_info", lambda chain: [{"mech": OTHER}]
         )
         with pytest.raises(MechError, match="could not list mechs"):
             mech_service.tools(chain="testchain")
@@ -7811,7 +8471,7 @@ class TestMech:
                 max_payment=cap,
                 top_up_budget=None,
             )
-        assert patched_mech.prepaid.deposits == [(cap, "native")]
+        assert patched_mech.prepaid.deposits == [(NATIVE_PREPAID, "native")]
 
     @pytest.mark.parametrize(
         ("status", "reason", "error", "rule"),
@@ -8071,7 +8731,7 @@ class TestMech:
         assert deposit["chain"] == "testchain"
         assert deposit["request_id"] == "r1"
 
-    def test_a_top_up_above_max_payment_is_refused_before_any_deposit(
+    def test_a_top_up_above_the_deposit_cap_is_refused_before_any_deposit(
         self,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
@@ -8079,19 +8739,20 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """One request deposits at most its max_payment, within mech-client's ratio.
+        """One request deposits at most its deposit cap, whatever the mech asks.
 
-        The mech asks for more than max_payment (yet within 10x its price):
-        nothing is deposited, the audit shows no deposit, and the mech's
-        refusal names the bound.
+        The mech asks for more than the cap: nothing is deposited, the audit
+        shows no deposit, and the mech's refusal names the bound. The cap here
+        is the prepaid deposit's own amount, which is above this max_payment.
         """
         monkeypatch.setattr(
             allowances_module,
             "deposit_tracker",
             lambda chain, payment_type: (TRACKER, False),
         )
-        patched_mech.top_up = 6 * 10**16  # the mech's price is 10**16
-        with pytest.raises(MechRefused, match="above the 50000000000000000"):
+        patched_mech.prepaid.balance = ON_CHAIN_RATE  # this call is covered
+        patched_mech.top_up = 2 * NATIVE_PREPAID
+        with pytest.raises(MechRefused, match=f"above the {NATIVE_PREPAID}"):
             mech_service.request(
                 "q",
                 "tool",
@@ -8109,11 +8770,11 @@ class TestMech:
             for e in audit_entries(store_path)
             if e["kind"] == "mech_deposit_allowance"
         ]
-        assert allowance["amount_cap"] == str(5 * 10**16)
+        assert allowance["amount_cap"] == str(NATIVE_PREPAID)
         (refused,) = [
             e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
         ]
-        assert refused["amount"] == str(6 * 10**16)
+        assert refused["amount"] == str(2 * NATIVE_PREPAID)
         patched_mech.top_up = 5 * 10**16  # at the bound: deposited
         mech_service.request(
             "q",
@@ -8184,6 +8845,9 @@ class TestMech:
         allowances = mech_service._allowances  # pylint: disable=protected-access
         priced = PricedMech(OTHER, 42, 10**16, NATIVE_PAYMENT_TYPE)
         deposit = bytes.fromhex(DEPOSIT_SELECTOR) + abi_encode(["uint256"], [7])
+        over = bytes.fromhex(DEPOSIT_SELECTOR) + abi_encode(
+            ["uint256"], [NATIVE_PREPAID + 1]
+        )
         with allowances.auto_deposit_armed(request_plan(priced), PreSignHook()):
             for to, data in (
                 (OTHER, exec_transaction_calldata(TRACKER, data=deposit)),
@@ -8197,9 +8861,12 @@ class TestMech:
                 ),
             ):
                 allowances.check_top_up("testchain", to, data)
-            with pytest.raises(SignerError, match="the top-up of 7 is above the 6"):
+            with pytest.raises(
+                SignerError,
+                match=f"the top-up of {NATIVE_PREPAID + 1} is above the ",
+            ):
                 allowances.check_top_up(
-                    "testchain", SAFE, exec_transaction_calldata(TRACKER, data=deposit)
+                    "testchain", SAFE, exec_transaction_calldata(TRACKER, data=over)
                 )
         # disarmed once the send ends: nothing is held as a top-up
         allowances.check_top_up(
@@ -8756,11 +9423,11 @@ class TestMech:
         self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
         if case == "guardrail":
             refused = SignerError("the operator's guardrail settings do not allow it")
-            refused.__cause__ = GuardError("not whitelisted")
+            refused.__cause__ = GuardError(texts.guard_not_allowed(OTHER, "testchain"))
             patched_mech.raises = refused
         if case == "guardrail-wrapped":  # as mech-client's agent-mode executor does
             refused = SignerError("the operator's guardrail settings do not allow it")
-            refused.__cause__ = GuardError("not whitelisted")
+            refused.__cause__ = GuardError(texts.guard_not_allowed(OTHER, "testchain"))
             wrapped = Exception(f"Failed to execute Safe transaction: {refused}")
             wrapped.__cause__ = refused
             patched_mech.raises = wrapped
@@ -9772,7 +10439,7 @@ class TestSettingsEndpoints:
         )
         assert blocked.status_code == 400
         # the refusal names the rule, never the mode system
-        assert "only allow transactions targeting" in blocked.json()["detail"]
+        assert "do not allow the safe to call" in blocked.json()["detail"]
         assert "restricted" not in blocked.json()["detail"]
 
     def test_harness_updates_and_validates(self, client: TestClient) -> None:
@@ -10569,7 +11236,7 @@ class TestMcpGuardrailTools:
         test_signer: Signer,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """via_safe decides which call is being asked about, so it must arrive."""
+        """The call reaches the guardrail as the safe's: `via_safe` is ignored."""
         calls: list[dict] = []
 
         def fake_check(chain: str, target: str, **kwargs: object) -> tuple:
@@ -10579,15 +11246,14 @@ class TestMcpGuardrailTools:
         monkeypatch.setattr(test_signer, "check", fake_check)
         assert await tools["preflight_transaction"](
             "testchain", OTHER, 5, "0xab", via_safe=False
-        ) == {"allowed": True}
+        ) == {"permitted": True}
         assert calls[0] == {
             "chain": "testchain",
             "target": OTHER,
             "value": 5,
             "data": "0xab",
-            "via_safe": False,
-            # called in-process, with no token: held as capped (fail closed)
-            "intent": Capped(None),
+            "via_safe": True,
+            "run_intent_gate": False,
         }
 
     async def test_preflight_tool_carries_the_refusal(
@@ -10601,8 +11267,8 @@ class TestMcpGuardrailTools:
             test_signer, "check", lambda *a, **k: ("the guardrail said no", [])
         )
         assert await tools["preflight_transaction"]("testchain", OTHER) == {
-            "allowed": False,
-            "reason": "the guardrail said no",
+            "permitted": False,
+            "rule": "the guardrail said no",
         }
 
     async def test_preflight_tool_answers_through_the_real_guardrail(
@@ -10611,14 +11277,13 @@ class TestMcpGuardrailTools:
         test_signer: Signer,
         guard: Guard,
     ) -> None:
-        """End to end, unmocked: the tool, the signer and the gate together."""
+        """End to end, unmocked: the tool, the signer and the guardrail together."""
         test_signer.set_guard(guard)
         assert await tools["preflight_transaction"]("testchain", OTHER) == {
-            "allowed": True
+            "permitted": True
         }
         refused = await tools["preflight_transaction"]("testchain", SAFE)
-        assert refused["allowed"] is False
-        assert "may not call itself" in refused["reason"]
+        assert refused == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
 
     async def test_mech_tools_tool_delegates(
         self,
@@ -10636,11 +11301,62 @@ class TestMcpGuardrailTools:
             return {"mechs": []}
 
         monkeypatch.setattr(mech_service, "tools", fake_tools)
-        assert await tools["mech_tools"](
-            "testchain", priority_mech=OTHER, limit=5, offset=10
-        ) == {"mechs": []}
-        assert calls == [
-            {"chain": "testchain", "priority_mech": OTHER, "limit": 5, "offset": 10}
+        assert await tools["mech_tools"]("testchain", priority_mech=OTHER) == {
+            "mechs": []
+        }
+        assert calls == [{"chain": "testchain", "priority_mech": OTHER}]
+
+    @pytest.mark.parametrize(
+        "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+    )
+    async def test_a_mech_answer_carries_connect_s_own_keys_only_in_pearl(
+        self,  # pylint: disable=too-many-arguments
+        signer_with: t.Callable[[Switches], Signer],
+        app_config: AppConfig,
+        activity: ActivityLog,
+        guard: Guard,
+        mech_service: MechService,
+        settings_store: SettingsStore,
+        monkeypatch: pytest.MonkeyPatch,
+        switches: Switches,
+    ) -> None:
+        """S5, B26: off, each mech answer is held to the reference's keys.
+
+        The tool is what holds it, so the flow and the chat still read the
+        whole report (`connect/answers.py` is what each key set is, and
+        `tests/test_answers.py` what holding one to it does).
+        """
+        listed = {"chain": "testchain", "mechs": [], "total": 0, "note": "n"}
+        reported = {"chain": "testchain", "priority_mech": OTHER, "service_id": 42}
+        sent = {"chain": "testchain", "request_ids": ["0x01"], "expires": None}
+        monkeypatch.setattr(
+            mech_service,
+            "tools",
+            lambda **kwargs: reported if kwargs.get("priority_mech") else listed,
+        )
+        monkeypatch.setattr(mech_service, "request", lambda *a, **k: sent)
+        tools = _build_tools(
+            signer_with(switches),
+            app_config,
+            activity,
+            guard,
+            mech_service,
+            settings_store,
+        )
+
+        answers = [
+            await tools["mech_tools"]("testchain"),
+            await tools["mech_tools"]("testchain", priority_mech=OTHER),
+            await tools["mech_request"]("p", "t", chain="testchain"),
+        ]
+
+        if switches.extra_response_fields:
+            assert answers == [listed, reported, sent]
+            return
+        assert [set(answer) for answer in answers] == [
+            {"mechs"},
+            set(reference.MECH_REPORT),
+            set(reference.MECH_REQUEST),
         ]
 
     async def test_mech_request_tool_delegates(
@@ -10658,40 +11374,40 @@ class TestMcpGuardrailTools:
 
         monkeypatch.setattr(mech_service, "request", fake_request)
         result = await tools["mech_request"](
-            "p",
-            "t",
-            chain="testchain",
-            legacy_on_chain=True,
-            timeout=7,
-            request_id="job-1",
-            request_context={"market_prob": 0.4},
+            "p", "t", chain="testchain", timeout=7, request_id="job-1"
         )
         assert result == {"ok": True}
-        assert calls[0]["legacy_on_chain"] is True
         assert calls[0]["chain"] == "testchain"
         assert calls[0]["timeout"] == 7
         # MCP is the only caller: unforwarded, request_id would be accepted,
         # documented, and silently ignored, and every retry would pay again
         assert calls[0]["request_id"] == "job-1"
-        assert calls[0]["request_context"] == {"market_prob": 0.4}
+        # the reference's argument set: the off-chain flow, with no context
+        assert "legacy_on_chain" not in calls[0]
+        assert "request_context" not in calls[0]
 
     async def test_mech_request_tool_runs_off_the_event_loop(
-        self, tools: dict[str, t.Callable], monkeypatch: pytest.MonkeyPatch
+        self,
+        tools: dict[str, t.Callable],
+        mech_service: MechService,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """MechService.request calls asyncio.run, which raises on a running loop.
 
         The MCP SDK executes tools on the server's event loop, so the tool must
-        push the whole mech flow to a worker thread. Awaiting the tool under
-        pytest's loop reproduces the server condition end to end.
+        push the whole mech flow to a worker thread.
         """
-        fake = FakeMarketplaceService()
-        monkeypatch.setattr(mech_module, "MarketplaceService", lambda **kwargs: fake)
+
+        def fake_request(*_args: object, **_kwargs: object) -> dict:
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()  # must run in a worker thread
+            return {"request_ids": ["ab"]}
+
+        monkeypatch.setattr(mech_service, "request", fake_request)
         result = await tools["mech_request"](
-            "q", "t", chain="testchain", legacy_on_chain=True, priority_mech=OTHER
+            "q", "t", chain="testchain", priority_mech=OTHER
         )
-        assert result["chain"] == "testchain"
-        assert result["tx_hash"] == fake.result["tx_hash"]
-        assert result["delivery_results"] == {"ab": {"answer": "42"}}
+        assert result == {"request_ids": ["ab"]}
 
     async def test_mech_result_tool_polls_off_the_event_loop(
         self,
@@ -10707,8 +11423,8 @@ class TestMcpGuardrailTools:
             return {"delivered": True}
 
         monkeypatch.setattr(mech_service, "result", fake_result)
-        assert await tools["mech_result"]("ab", timeout=5) == {"delivered": True}
-        assert calls[0] == {"request_id": "ab", "timeout": 5}
+        assert await tools["mech_result"]("ab") == {"delivered": True}
+        assert calls[0] == {"request_id": "ab"}
 
 
 MARKETPLACE = "0x" + "4d" * 20
@@ -10864,7 +11580,7 @@ def test_every_marketplace_the_pinned_mech_client_names_is_refused_to_agent_call
     ("chain", "chat_mech", "marketplace"),
     [
         (
-            "arbitrum_one",
+            "arbitrum",
             "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
             "0xf76953444C35F1FcE2F6CA1b167173357d3F5C17",
         ),

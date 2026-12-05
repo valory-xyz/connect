@@ -54,7 +54,7 @@ from connect.config import AGENT_HTTP_PORT, BIND_HOST, ChainConfig
 from connect.server.auth import MAX_AUTH_FAILURES
 from connect.settings import MODE_RESTRICTED, Protected, Settings
 
-from tests.conftest import TOKEN_EXPIRES_AT, advance_token_clock, evm
+from tests.conftest import TOKEN_EXPIRES_AT, advance_token_clock, approval_log, evm
 
 # The skill ships as bundled assets, not an installed package; put its scripts
 # dir on the path so we can import the client under test.
@@ -428,7 +428,12 @@ def test_send_outcome_knows_every_refusal_the_signer_raises_before_signing(
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
         send(chain="mystery")
         send(chain="nosafe")
-        send(value=1)  # moves value with no intent: the intent gate refuses
+        # grants an approval its intent does not declare: the intent gate refuses
+        fake_w3.provider.logs = [
+            approval_log("0x" + "70" * 20, safe, "0x" + "5e" * 20, 1)
+        ]
+        send(to="0x" + "70" * 20, data="0x12345678", intent={"approvals": []})
+        fake_w3.provider.logs = []
         capped = client.post(
             "/tokens",
             json={

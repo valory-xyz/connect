@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time as time_module
@@ -35,6 +36,7 @@ from aea_ledger_ethereum import rpc_rotation
 from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
+from mcp.server.fastmcp import FastMCP
 from mech_client import NonceAllocator
 from mech_client.utils import logger as mech_client_logger
 from web3 import Web3
@@ -42,10 +44,9 @@ from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
 from connect import activity as activity_module
-from connect import ocb
+from connect import chain_pool, ocb
 from connect import settings as settings_module
-from connect import signer as signer_module
-from connect import wallet
+from connect import texts, wallet
 from connect import workspace
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog, MAX_LOG_BYTES, MINUTES_CHANGED_KIND, Metric
@@ -60,7 +61,7 @@ from connect.config import (
     load_config,
 )
 from connect.feed import TITLE_SENT
-from connect.guard import Guard
+from connect.input_errors import InputError
 from connect.keystore import KeystoreError, load_account
 from connect.mech import MechError, MechService
 from connect.mech_types import (
@@ -69,19 +70,20 @@ from connect.mech_types import (
     MechNotSent,
 )
 from connect.run_goal import RunGoal
-from connect.server import receipts
-from connect.server.auth import AuthFailureLimiter, AuthMiddleware
-from connect.server.mcp_tools import build_mcp
-from connect.settings import SettingsStore
-from connect.signer import Signer, SignerError, _IdempotencyCache
+from connect.send_cache import IdempotencyCache
+from connect.server.auth import ACTION_SCOPES, AuthFailureLimiter
+from connect.server.mcp_auth import AuthMiddleware
+from connect.server.receipts import SEND_WAIT_SECONDS
+from connect.signer import Signer, SignerError
 from connect.signer_errors import ReplayRefused
+from connect.switches import PRODUCTION, Switches
 
 from tests.conftest import (
+    FakeBoundary,
     FakeW3,
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
-    feed_cards,
     feed_on_disk,
     grant_store,
     pay,
@@ -395,6 +397,44 @@ class TestMain:
             ("Transactions", "4"),
             ("Agent Wallet", "$1.00"),
         ]
+
+    def test_main_builds_the_production_switch_positions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        served: list[StubServer],
+    ) -> None:
+        """Pearl's entrypoint passes no switches, so it serves PRODUCTION."""
+        monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
+        assert main_module.main(["--password-stdin"]) == 0
+        app = served[0].config.app
+        assert app.state.signer.switches == PRODUCTION
+        assert PRODUCTION == Switches()
+
+    def test_the_binary_excludes_the_test_interface(self) -> None:
+        """The PyInstaller build leaves connect.testing out of Pearl's binary."""
+        spec = Path(__file__).parent.parent / "packaging" / "pyinstaller.spec"
+        assert 'excludes=["connect.testing"]' in spec.read_text(encoding="utf-8")
+
+    def test_the_server_imports_nothing_from_the_test_interface(self) -> None:
+        """Excluding it is enough: no module the binary ships reaches for it.
+
+        The exclude only drops a module PyInstaller would otherwise follow an
+        import to, so an import of `connect.testing` from the server would
+        break the binary rather than slim it.
+        """
+        served = Path(__file__).parent.parent / "connect"
+        importers = []
+        for path in served.rglob("*.py"):
+            if "testing" in path.parts:
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if any(
+                line.startswith(("import ", "from ")) and "connect.testing" in line
+                for line in lines
+            ):
+                importers.append(path.relative_to(served.parent).as_posix())
+        assert importers == []
 
     @pytest.mark.usefixtures("tty_stdin")
     def test_main_password_tty_happy_path(
@@ -1174,6 +1214,17 @@ def test_keystore_valid_json_but_not_keystore(tmp_path: Path) -> None:
 class TestAuthMiddlewareASGI:
     """Direct ASGI-level tests of the MCP mount auth."""
 
+    @pytest.fixture
+    def middleware(self, activity: ActivityLog) -> AuthMiddleware:
+        """Return the mount's auth over a store holding the workspace token "tok"."""
+        return AuthMiddleware(
+            lambda *a: None,
+            grant_store("tok"),
+            activity,
+            AuthFailureLimiter(),
+            boundary=FakeBoundary(ACTION_SCOPES),
+        )
+
     @staticmethod
     async def _run(
         middleware: AuthMiddleware, scope: dict
@@ -1196,19 +1247,13 @@ class TestAuthMiddlewareASGI:
         await middleware(scope, receive, send)
         return sent, passed
 
-    async def test_non_http_passthrough(self, activity: ActivityLog) -> None:
+    async def test_non_http_passthrough(self, middleware: AuthMiddleware) -> None:
         """Lifespan scopes bypass auth."""
-        middleware = AuthMiddleware(
-            lambda *a: None, grant_store("tok"), activity, AuthFailureLimiter()
-        )
         _, passed = await self._run(middleware, {"type": "lifespan"})
         assert passed == ["lifespan"]
 
-    async def test_bad_origin_rejected(self, activity: ActivityLog) -> None:
+    async def test_bad_origin_rejected(self, middleware: AuthMiddleware) -> None:
         """Cross-origin requests get 403."""
-        middleware = AuthMiddleware(
-            lambda *a: None, grant_store("tok"), activity, AuthFailureLimiter()
-        )
         scope = {
             "type": "http",
             "headers": [(b"origin", b"https://evil.example")],
@@ -1217,29 +1262,22 @@ class TestAuthMiddlewareASGI:
         assert sent[0]["status"] == 403
         assert not passed
 
-    async def test_bad_token_rejected(self, activity: ActivityLog) -> None:
+    async def test_bad_token_rejected(self, middleware: AuthMiddleware) -> None:
         """Missing token gets 401."""
-        middleware = AuthMiddleware(
-            lambda *a: None, grant_store("tok"), activity, AuthFailureLimiter()
-        )
         sent, passed = await self._run(middleware, {"type": "http", "headers": []})
         assert sent[0]["status"] == 401
         assert not passed
 
-    async def test_websocket_scope_refused_cleanly(self, activity: ActivityLog) -> None:
+    async def test_websocket_scope_refused_cleanly(
+        self, middleware: AuthMiddleware
+    ) -> None:
         """Websocket scopes never reach the inner app; the handshake is closed."""
-        middleware = AuthMiddleware(
-            lambda *a: None, grant_store("tok"), activity, AuthFailureLimiter()
-        )
         sent, passed = await self._run(middleware, {"type": "websocket", "headers": []})
         assert not passed
         assert sent == [{"type": "websocket.close"}]
 
-    async def test_valid_request_passes(self, activity: ActivityLog) -> None:
+    async def test_valid_request_passes(self, middleware: AuthMiddleware) -> None:
         """Correct token reaches the inner app."""
-        middleware = AuthMiddleware(
-            lambda *a: None, grant_store("tok"), activity, AuthFailureLimiter()
-        )
         scope = {"type": "http", "headers": [(b"authorization", b"Bearer tok")]}
         _, passed = await self._run(middleware, scope)
         assert passed == ["http"]
@@ -1249,40 +1287,40 @@ class TestMcpTools:
     """MCP tool behavior via the registered tool functions."""
 
     @pytest.fixture
-    def tools(  # pylint: disable=too-many-arguments
-        self,
-        test_signer: Signer,
-        app_config: AppConfig,
-        activity: ActivityLog,
-        guard: Guard,
-        mech_service: MechService,
-        settings_store: SettingsStore,
-    ) -> dict[str, t.Callable]:
+    def tools(self, make_mcp: t.Callable[..., FastMCP]) -> dict[str, t.Callable]:
         """Return the registered tool functions keyed by name."""
-        mcp = build_mcp(
-            test_signer,
-            app_config,
-            activity,
-            guard=guard,
-            mech=mech_service,
-            settings_store=settings_store,
-            grants=grant_store("workspace-token"),
-            cards=feed_cards(app_config, test_signer),
-        )
+        mcp = make_mcp()
         manager = mcp._tool_manager  # pylint: disable=protected-access
         return {tool.name: tool.fn for tool in manager.list_tools()}
 
-    async def test_wallet_info(
+    async def test_wallet_info_answers_the_reference_s_keys_and_connect_s(
         self, tools: dict[str, t.Callable], test_signer: Signer
     ) -> None:
-        """wallet_info reports the agent EOA, balances and what is actionable."""
+        """B24's keys at both levels, with Connect's own per-chain ones beside them.
+
+        This is Pearl's answer; `extra_response_fields` off holds it to the
+        reference's keys alone (`tests/test_bench_surface.py`).
+        """
         info = await tools["wallet_info"]()
-        assert info["agent_eoa"] == test_signer.address
-        assert info["chains"]["testchain"]["balances"]["agent_eoa"] == "12345"
-        # the verdict is stated, not left to be inferred from the other keys
+        assert set(info) == {"eoa", "chains", "actionable_chains"}
+        assert info["eoa"] == test_signer.address
         assert info["actionable_chains"] == ["testchain"]
-        assert info["chains"]["testchain"]["actionable"] is True
-        assert "not_actionable_because" not in info["chains"]["testchain"]
+        entry = info["chains"]["testchain"]
+        assert set(entry) == {
+            "safe",
+            "balances",
+            "tokens",
+            "native_symbol",
+            "rpc",
+            "chain_id",
+            "actionable",
+        }
+        assert entry["balances"]["eoa_native"] == "12345"
+        assert entry["actionable"] is True
+        assert "not_actionable_because" not in entry
+        # `marketplace` and `facilitator` come from the chain table, which
+        # holds no entry for this fake chain, so neither is reported
+        assert entry["chain_id"] is None
 
     async def test_send_transaction_request_id_idempotency(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
@@ -1297,13 +1335,22 @@ class TestMcpTools:
         assert first["tx_hash"] == retry["tx_hash"]
         assert len(fake_w3.eth.sent) == 1
 
-    async def test_send_transaction_no_wait(
+    async def test_send_transaction_answers_the_reference_s_three_keys(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """send_transaction returns the hash immediately."""
+        """A send waits for its receipt and answers tx_hash, status, request_id."""
+        fake_w3.eth.receipt = {
+            "status": 1,
+            "blockNumber": 7,
+            "gasUsed": 21000,
+            "logs": [],
+        }
         result = await tools["send_transaction"]("testchain", "0x" + "aa" * 20)
+        assert set(result) == {"tx_hash", "status", "request_id"}
         assert result["tx_hash"].startswith("0x")
-        assert len(fake_w3.eth.sent) == 1
+        assert result["status"] == "success"
+        assert result["request_id"] is None  # echoed as passed, absent included
+        assert fake_w3.eth.receipt_waits == [SEND_WAIT_SECONDS]
 
     async def test_safe_transaction_spends_from_the_safe(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
@@ -1321,7 +1368,7 @@ class TestMcpTools:
     async def test_safe_transaction_settles_like_any_other_send(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """Receipt when it mines, 'pending' when it does not."""
+        """`success` with no receipt when it mines; `pending` past the wait."""
         fake_w3.eth.receipt = {
             "status": 1,
             "blockNumber": 7,
@@ -1329,31 +1376,98 @@ class TestMcpTools:
             "logs": [],
         }
         mined = await tools["safe_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=5
+            "testchain", "0x" + "aa" * 20, request_id="r1"
         )
-        assert mined["receipt"]["status"] == 1
-
+        assert mined == {
+            "tx_hash": mined["tx_hash"],
+            "status": "success",
+            "request_id": "r1",
+        }
         fake_w3.eth.receipt = None
-        pending = await tools["safe_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=0
-        )
-        assert pending["status"] == "pending"
+        pending = await tools["safe_transaction"]("testchain", "0x" + "bb" * 20)
+        assert pending == {
+            "tx_hash": pending["tx_hash"],
+            "status": "pending",
+            "request_id": None,
+        }
 
-    async def test_a_reverted_tx_is_not_reported_as_success(
-        self, tools: dict[str, t.Callable], fake_w3: FakeW3
+    @pytest.mark.parametrize("tool", ["safe_transaction", "send_transaction"])
+    async def test_a_mined_revert_raises_with_the_replayed_reason(
+        self,
+        tools: dict[str, t.Callable],
+        fake_w3: FakeW3,
+        test_signer: Signer,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        tool: str,
     ) -> None:
-        """status==0 surfaces as top-level 'reverted', not a success-shaped dict."""
+        """A mined revert raises with the call replayed once at the parent block."""
         fake_w3.eth.receipt = {
             "status": 0,
             "blockNumber": 7,
             "gasUsed": 21000,
             "logs": [],
         }
-        result = await tools["safe_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=5
+        replays: list[tuple[dict, t.Any]] = []
+
+        def replay(call: dict, block_identifier: t.Any = None) -> bytes:
+            replays.append((call, block_identifier))
+            raise ContractLogicError("execution reverted: STF", data="0x")
+
+        monkeypatch.setattr(fake_w3.eth, "call", replay)
+        target = "0x" + "aa" * 20  # lower case and bare hex: both taken as sent
+        with pytest.raises(SignerError) as raised:
+            await tools[tool]("testchain", target, value=3, data="ABCD")
+        assert re.fullmatch(
+            r"transaction 0x[0-9a-f]{64} reverted: execution reverted: STF",
+            str(raised.value),
         )
-        assert result["status"] == "reverted"
-        assert result["tx_hash"].startswith("0x")
+        assert str(raised.value).startswith(texts.MINED_PREFIX)
+        safe = app_config.chain("testchain").safe_address
+        sender = safe if tool == "safe_transaction" else test_signer.address
+        # web3 refuses an address that is not checksummed before asking the RPC
+        replayed = {
+            "from": Web3.to_checksum_address(t.cast(str, sender)),
+            "to": Web3.to_checksum_address(target),
+            "value": 3,
+            "data": "0xabcd",
+        }
+        assert replays == [(replayed, 6)]
+
+    @pytest.mark.parametrize("replayed", ["succeeds", "fails", "says-nothing"])
+    async def test_a_revert_whose_replay_gives_no_reason_reads_the_fixed_text(
+        self,
+        tools: dict[str, t.Callable],
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        replayed: str,
+    ) -> None:
+        """A replay that does not revert, or fails, never leaves the reason empty."""
+        fake_w3.eth.receipt = {
+            "status": 0,
+            "blockNumber": 7,
+            "gasUsed": 21000,
+            "logs": [],
+        }
+
+        def replay(call: dict, block_identifier: t.Any = None) -> bytes:
+            if replayed == "fails":
+                raise ConnectionError("https://rpc.example/v2/" + "SECRET" + "KEY")
+            if replayed == "says-nothing":
+                raise ContractLogicError("", data="0x")
+            return b""
+
+        monkeypatch.setattr(fake_w3.eth, "call", replay)
+        with caplog.at_level("WARNING", logger="agent"):
+            with pytest.raises(SignerError) as raised:
+                await tools["safe_transaction"]("testchain", "0x" + "aa" * 20)
+        assert str(raised.value).endswith(f" reverted: {texts.EXECUTION_REVERTED}")
+        logged = "could not replay 0x" in caplog.text
+        unknown = "did not revert; its reason is unknown" in caplog.text
+        assert unknown is (replayed == "succeeds")
+        assert logged is (replayed == "fails")
+        assert "SECRETKEY" not in caplog.text
 
     async def test_a_post_broadcast_receipt_error_keeps_the_hash(
         self,
@@ -1372,45 +1486,32 @@ class TestMcpTools:
 
         monkeypatch.setattr(fake_w3.eth, "wait_for_transaction_receipt", boom)
         result = await tools["safe_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=5
+            "testchain", "0x" + "aa" * 20, request_id="r1"
         )
         assert fake_w3.eth.sent  # the premise: it really was broadcast first
         assert result["status"] == "pending"
         assert result["tx_hash"].startswith("0x")
-        assert result["receipt_error"] == receipts.RECEIPT_ERROR  # not the RPC's text
+        assert result["request_id"] == "r1"
+        assert result["receipt_error"] == (  # not the RPC's text, and the replay advice
+            "the transaction was sent, but its receipt could not be read (the cause "
+            "is in Connect's log); check it with transaction_status: not_found does "
+            "not prove it was not sent, so resend only under the same request_id"
+        )
 
-    async def test_a_plain_transfer_lands_in_the_feed_unless_under_an_action(
+    async def test_a_plain_transfer_lands_in_the_feed(
         self,
         tools: dict[str, t.Callable],
         fake_w3: FakeW3,
         store_path: Path,
     ) -> None:
-        """Sent funds for a session's transfer; none for a skill's own fund move."""
+        """Sent funds for a session's safe transfer; none for an EOA send."""
         fake_w3.eth.receipt = {"status": 1, "blockNumber": 7, "gasUsed": 1, "logs": []}
         recipient = "0x" + "aa" * 20
         await tools["safe_transaction"](
-            "testchain",
-            recipient,
-            value=10**18,
-            intent=pay(recipient, 10**18),
-            wait_for_receipt=True,
+            "testchain", recipient, value=10**18, intent=pay(recipient, 10**18)
         )
-        await tools["safe_transaction"](
-            "testchain",
-            recipient,
-            value=10**18,
-            intent=pay(recipient, 10**18),
-            action_id="trade-1",
-            wait_for_receipt=True,
-        )
-        eoa = await tools["send_transaction"](
-            "testchain",
-            recipient,
-            value=10**18,
-            intent=pay(recipient, 10**18),
-            wait_for_receipt=True,
-        )
-        assert eoa["status"] == "mined"  # sent, and still no card
+        eoa = await tools["send_transaction"]("testchain", recipient, value=10**18)
+        assert eoa["status"] == "success"  # sent, and still no card
         (card,) = feed_on_disk(store_path)
         assert card["title"] == "Sent funds"
         assert card["fields"][1] == {"label": "Amount", "value": "1.00 native"}
@@ -1483,63 +1584,33 @@ class TestMcpTools:
             await tools["safe_transaction"]("testchain", "0x1234")
         assert not fake_w3.eth.sent
 
-    async def test_send_transaction_wait_mined(
+    async def test_send_transaction_waits_for_its_receipt(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """send_transaction with wait returns the receipt when mined."""
+        """No argument is needed for the status: success when mined, else pending."""
         fake_w3.eth.receipt = {
             "status": 1,
             "blockNumber": 7,
             "gasUsed": 21000,
             "logs": [],
         }
-        result = await tools["send_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=5
-        )
-        assert result["receipt"]["status"] == 1
-
-    async def test_send_transaction_wait_pending(
-        self, tools: dict[str, t.Callable], fake_w3: FakeW3
-    ) -> None:
-        """send_transaction with wait times out to pending."""
-        result = await tools["send_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=0
-        )
-        assert result["status"] == "pending"
-
-    async def test_send_transaction_wait_caps_timeout(
-        self, tools: dict[str, t.Callable], fake_w3: FakeW3
-    ) -> None:
-        """The wait timeout is capped at MAX_RECEIPT_TIMEOUT."""
-        waits: list[float] = []
-
-        def recording_wait(
-            tx_hash: object, timeout: float = 120, poll_latency: float = 0.1
-        ) -> dict:
-            waits.append(timeout)
-            return {"status": 1, "blockNumber": 9, "gasUsed": 21000, "logs": []}
-
-        fake_w3.eth.wait_for_transaction_receipt = (  # type: ignore[method-assign]
-            recording_wait
-        )
-        result = await tools["send_transaction"](
-            "testchain", "0x" + "aa" * 20, wait_for_receipt=True, timeout=10**9
-        )
-        assert result["receipt"]["block_number"] == 9
-        assert waits == [300]
+        mined = await tools["send_transaction"]("testchain", "0x" + "aa" * 20)
+        assert mined["status"] == "success"
+        fake_w3.eth.receipt = None
+        pending = await tools["send_transaction"]("testchain", "0x" + "bb" * 20)
+        assert pending["status"] == "pending"
+        assert fake_w3.eth.receipt_waits == [SEND_WAIT_SECONDS, SEND_WAIT_SECONDS]
 
     async def test_transaction_status(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """transaction_status reports pending, then mined, then reverted.
-
-        It speaks the same top-level status the send tools do, so a tx polled
-        here after a pending send is read the same way — a revert is not a
-        success-shaped dict a caller reads past.
-        """
+        """transaction_status reports not_found, pending, success, then reverted."""
         tx_hash = "0x" + "11" * 32
-        pending = await tools["transaction_status"]("testchain", tx_hash)
-        assert pending["status"] == "pending"
+        unknown = await tools["transaction_status"]("testchain", tx_hash)
+        assert unknown == {"tx_hash": tx_hash, "status": "not_found"}
+        fake_w3.eth.held.add(bytes.fromhex("11" * 32))
+        unmined = await tools["transaction_status"]("testchain", tx_hash)
+        assert unmined == {"tx_hash": tx_hash, "status": "pending"}
         fake_w3.eth.receipt = {
             "status": 1,
             "blockNumber": 7,
@@ -1547,20 +1618,34 @@ class TestMcpTools:
             "logs": [],
         }
         mined = await tools["transaction_status"]("testchain", tx_hash)
-        assert mined["status"] == "mined"
-        assert mined["receipt"]["block_number"] == 7
+        assert mined["status"] == "success"
+        assert mined["block"] == 7
         fake_w3.eth.receipt = {**fake_w3.eth.receipt, "status": 0}
         reverted = await tools["transaction_status"]("testchain", tx_hash)
         assert reverted["status"] == "reverted"
 
     async def test_transaction_status_rejects_malformed_hash(
-        self, tools: dict[str, t.Callable]
+        self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
-        """A hash that can never resolve raises instead of polling as pending."""
-        with pytest.raises(ValueError, match="32-byte"):
-            await tools["transaction_status"]("testchain", "0xzz")
-        with pytest.raises(ValueError, match="32-byte"):
-            await tools["transaction_status"]("testchain", "0x1234")
+        """A malformed hash is not_found, as the reference answers, with no RPC."""
+
+        def no_rpc(_hash: object) -> dict:
+            raise AssertionError("a malformed hash must not reach the RPC")
+
+        fake_w3.eth.get_transaction_receipt = no_rpc  # type: ignore[method-assign,assignment]
+        fake_w3.eth.get_transaction = no_rpc  # type: ignore[method-assign,assignment]
+        for malformed in (
+            "0xzz",
+            "0x1234",
+            "0x" + "11" * 31,
+            "0x" + "11" * 33,
+            "0x" + "11" * 16 + " " + "11" * 16,
+            "0x" + "11" * 32 + "\n",
+        ):
+            assert await tools["transaction_status"]("testchain", malformed) == {
+                "tx_hash": malformed,
+                "status": "not_found",
+            }
 
     async def test_transaction_status_surfaces_rpc_errors(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
@@ -1584,15 +1669,18 @@ class TestMcpTools:
     async def test_sign_message_rejects_bad_hex(
         self, tools: dict[str, t.Callable]
     ) -> None:
-        """Malformed digests get a clean error, matching the HTTP route."""
-        with pytest.raises(ValueError, match="0x-hex"):
+        """A malformed digest is refused in the reference's words."""
+        with pytest.raises(InputError) as refused:
             await tools["sign_message"]("0xzz")
+        assert (
+            str(refused.value) == "digest must be hex (0x and whole bytes), got '0xzz'"
+        )
 
     async def test_send_transaction_rejects_negative_value(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
     ) -> None:
         """Negative amounts fail fast, before reaching the signer."""
-        with pytest.raises(ValueError, match="non-negative"):
+        with pytest.raises(InputError, match="non-negative"):
             await tools["send_transaction"]("testchain", "0x" + "aa" * 20, value=-1)
         assert not fake_w3.eth.sent
 
@@ -1617,7 +1705,7 @@ class TestSignerExtras:
                 """Return the fake w3."""
                 return fake_w3
 
-        monkeypatch.setattr(signer_module, "Web3", FakeWeb3Factory)
+        monkeypatch.setattr(chain_pool, "Web3", FakeWeb3Factory)
         assert test_signer.w3("otherchain") is fake_w3
         assert test_signer.w3("otherchain") is fake_w3  # cached
 
@@ -1661,7 +1749,7 @@ class TestSignerExtras:
             return fake_w3
 
         monkeypatch.setattr(rpc_rotation, "enrich_rpc_urls", fake_enrich)
-        monkeypatch.setattr(signer_module, "Web3", fake_web3)
+        monkeypatch.setattr(chain_pool, "Web3", fake_web3)
         test_signer.w3("enriched")
 
         assert seen_chain_ids == [None]
@@ -1669,6 +1757,27 @@ class TestSignerExtras:
         assert isinstance(provider, RotatingHTTPProvider)
         assert provider.rpc_count == 1
         assert provider.current_rpc_url == "https://rpc.example.test"
+
+    def test_a_given_transport_answers_a_batch_call_by_call(self) -> None:
+        """A chain given a transport is reached through it for a batch too."""
+        asked: list[str] = []
+
+        def transport(method: str, params: list) -> dict:
+            """Record the method and answer it."""
+            asked.append(method)
+            return {"result": params[0]}
+
+        provider = chain_pool._GivenTransport(  # pylint: disable=protected-access
+            transport
+        )
+        answers = provider.make_batch_request(
+            [
+                (t.cast(t.Any, "eth_getBalance"), ["0x1"]),
+                (t.cast(t.Any, "eth_call"), ["0x2"]),
+            ]
+        )
+        assert asked == ["eth_getBalance", "eth_call"]
+        assert [answer["result"] for answer in answers] == ["0x1", "0x2"]
 
     def test_broadcast_failure(
         self,
@@ -1751,13 +1860,13 @@ class TestSignerExtras:
 
     def test_idempotency_cache_returns_cached_inside_run(self) -> None:
         """run() itself replays a completed key (guards the racing-caller path)."""
-        cache = _IdempotencyCache()
+        cache = IdempotencyCache()
         assert cache.run("k", "s", lambda: "0xaaa") == "0xaaa"
         assert cache.run("k", "s", lambda: "0xbbb") == "0xaaa"  # action not re-run
 
     def test_idempotency_cache_evicts_oldest(self) -> None:
         """The result cache is bounded; the oldest replays are dropped first."""
-        cache = _IdempotencyCache(max_results=2)
+        cache = IdempotencyCache(max_results=2)
         cache.run("a", "s", lambda: "0xa")
         cache.run("b", "s", lambda: "0xb")
         cache.run("c", "s", lambda: "0xc")

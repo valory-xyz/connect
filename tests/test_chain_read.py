@@ -25,7 +25,10 @@ import pytest
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
-from connect import chain_read
+from connect import chain_read, texts
+from connect.input_errors import InputError
+
+from tests.conftest import EXEC_TRANSACTION_OVERFLOW
 
 TOKEN = "0x" + "70" * 20
 PROXY = "0x" + "71" * 20
@@ -98,6 +101,7 @@ def test_chain_call_reports_result_or_revert() -> None:
     assert chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x313ce567") == {
         "result": "0x" + "00" * 31 + "12"
     }
+    assert w3.eth.blocks == ["latest"]  # the reference reads the latest block
     w3.eth.raise_for.add(TOKEN)
     reverted = chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x313ce567")
     assert reverted == {"reverted": True, "reason": "execution reverted"}
@@ -107,37 +111,59 @@ def test_chain_call_reports_result_or_revert() -> None:
 
 
 @pytest.mark.parametrize(
-    ("to", "data", "block", "match"),
+    ("to", "data", "match"),
     [
-        ("0x1234", "0x", "latest", None),
-        (TOKEN, "313ce567", "latest", "0x-hex"),
-        (TOKEN, "0xzz", "latest", None),
-        (TOKEN, "0x", "yesterday", "block must be"),
-        (TOKEN, "0x", "-1", "block must be >= 0"),
+        (
+            "0x1234",
+            "0x",
+            r"^to must be a 0x address \(40 hex digits\), got '0x1234'$",
+        ),
+        (
+            "7070707070707070707070707070707070707070",
+            "0x",
+            "^to must be a 0x address",
+        ),
+        (
+            TOKEN,
+            "0xzz",
+            r"^data must be hex \(0x and whole bytes\), got '0xzz'$",
+        ),
+        (TOKEN, "0x31 3c", "^data must be hex"),
     ],
 )
 def test_chain_call_refuses_a_malformed_argument_rather_than_reverting(
-    to: str, data: str, block: str, match: str | None
+    to: str, data: str, match: str
 ) -> None:
     """A typo is the caller's mistake: it raises, it never reads as a revert."""
     w3 = _w3()
-    with pytest.raises(ValueError, match=match):
-        chain_read.chain_call(t.cast(Web3, w3), to, data, block)
+    with pytest.raises(InputError, match=match):
+        chain_read.chain_call(t.cast(Web3, w3), to, data)
 
 
-def test_chain_call_takes_a_block_tag_or_number() -> None:
-    """Named tags pass through; a number in decimal or hex is read at that block."""
+def test_chain_call_takes_data_with_or_without_0x() -> None:
+    """As the reference's hex check does, a bare hex string is the same bytes."""
     w3 = _w3()
-    for block in ("finalized", "123", "0x7b"):
-        assert "result" in chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x", block)
-    assert w3.eth.blocks == ["finalized", 123, 123]
+    assert chain_read.chain_call(
+        t.cast(Web3, w3), TOKEN, "313ce567"
+    ) == chain_read.chain_call(t.cast(Web3, w3), TOKEN, "0x313ce567")
+
+
+def test_get_abi_refuses_a_malformed_address_by_name() -> None:
+    """get_abi's address is checked as chain_call's is, in the reference's words."""
+    with pytest.raises(InputError) as refused:
+        chain_read.get_abi(t.cast(Web3, _w3()), "0x12", "polygon")
+    assert (
+        str(refused.value) == "address must be a 0x address (40 hex digits), got '0x12'"
+    )
 
 
 def test_an_erc721_is_not_read_as_an_erc1155() -> None:
     """An encoded false from supportsInterface is a no, not an answer."""
-    abi = chain_read.get_abi(t.cast(Web3, _w3()), NFT)
-    assert "ownerOf" in _names(abi["abi"])
-    assert "safeBatchTransferFrom" not in _names(abi["abi"])
+    w3 = _w3()
+    w3.eth.slots[PROXY] = int(NFT, 16)
+    abi = chain_read.get_abi(t.cast(Web3, w3), PROXY, "polygon")["implementation_abi"]
+    assert "ownerOf" in _names(abi)
+    assert "safeBatchTransferFrom" not in _names(abi)
 
 
 def test_an_implementation_address_with_leading_zeros_is_followed() -> None:
@@ -145,19 +171,22 @@ def test_an_implementation_address_with_leading_zeros_is_followed() -> None:
     w3 = _w3()
     low = "0x00" + "72" * 19
     w3.eth.slots[PROXY] = int(low, 16)
-    proxy = chain_read.get_abi(t.cast(Web3, w3), PROXY)
-    assert proxy["implementation"] == Web3.to_checksum_address(low)
+    proxy = chain_read.get_abi(t.cast(Web3, w3), PROXY, "polygon")
+    assert proxy["implementation"] == low
 
 
-def test_get_abi_by_interface_and_known_address() -> None:
+def test_get_abi_reads_a_proxy_s_implementation_by_its_interfaces() -> None:
     """ERC-20 by decimals(), 721/1155 by ERC-165, Multicall3 by address."""
-    w3 = t.cast(Web3, _w3())
-    erc20 = chain_read.get_abi(w3, TOKEN)
-    assert erc20["verified"] is False
-    assert "transfer" in _names(erc20["abi"])
-    assert "ownerOf" in _names(chain_read.get_abi(w3, NFT)["abi"])
-    assert "safeBatchTransferFrom" in _names(chain_read.get_abi(w3, MULTI)["abi"])
-    known = chain_read.get_abi(w3, MULTICALL3)
+    w3 = _w3()
+    for target, name in (
+        (TOKEN, "transfer"),
+        (NFT, "ownerOf"),
+        (MULTI, "safeBatchTransferFrom"),
+    ):
+        w3.eth.slots[PROXY] = int(target, 16)
+        proxy = chain_read.get_abi(t.cast(Web3, w3), PROXY, "polygon")
+        assert name in _names(proxy["implementation_abi"]), target
+    known = chain_read.get_abi(t.cast(Web3, w3), MULTICALL3, "polygon")
     assert known["verified"] is True
     assert _names(known["abi"]) == {"aggregate3"}
     assert known["abi"][0]["inputs"] == [
@@ -165,16 +194,37 @@ def test_get_abi_by_interface_and_known_address() -> None:
     ]
 
 
-def test_get_abi_follows_the_eip1967_slot_and_says_when_it_knows_nothing() -> None:
-    """A proxy reports its implementation's ABI; an unknown contract says so."""
-    w3 = t.cast(Web3, _w3())
-    proxy = chain_read.get_abi(w3, PROXY)
-    assert proxy["implementation"] == Web3.to_checksum_address(IMPL)
+def test_get_abi_answers_the_reference_s_keys_in_lower_case() -> None:
+    """A proxy answers address, verified, abi, implementation, implementation_abi."""
+    proxy_address, impl = "0x" + "ab" * 20, "0x" + "cd" * 20
+    w3 = _w3()
+    w3.eth.slots[proxy_address] = int(impl, 16)
+    w3.eth.answers[(impl, chain_read.selector_of("decimals()"))] = (1).to_bytes(
+        32, "big"
+    )
+    checksummed = Web3.to_checksum_address(proxy_address)
+    assert checksummed != proxy_address  # mixed case, so the lower-casing is seen
+    proxy = chain_read.get_abi(t.cast(Web3, w3), checksummed, "polygon")
+    assert set(proxy) == {
+        "address",
+        "verified",
+        "abi",
+        "implementation",
+        "implementation_abi",
+    }
+    assert proxy["address"] == proxy_address
+    assert proxy["implementation"] == impl
     assert "approve" in _names(proxy["implementation_abi"])
-    assert "note" not in proxy
-    unknown = chain_read.get_abi(w3, "0x" + "99" * 20)
-    assert unknown["abi"] == []
-    assert "no ABI Connect ships" in unknown["note"]
+
+
+@pytest.mark.parametrize("address", [TOKEN, "0x" + "99" * 20])
+def test_get_abi_on_an_unverified_contract_with_no_slot_raises(address: str) -> None:
+    """The reference's error, even for a contract that answers decimals(), before any probe."""
+    w3 = _w3()
+    with pytest.raises(InputError) as raised:
+        chain_read.get_abi(t.cast(Web3, w3), address, "polygon")
+    assert str(raised.value) == texts.ABI_UNVERIFIED(address.lower(), "polygon")
+    assert w3.eth.blocks == []  # no eth_call was made
 
 
 def test_decode_calldata_refuses_an_oversized_input() -> None:
@@ -216,7 +266,9 @@ def test_decode_calldata() -> None:
     )
     assert chain_read.decode_calldata(shouted) == decoded
     assert chain_read.decode_calldata("0x12")["error"].startswith("calldata shorter")
-    assert chain_read.decode_calldata("0x12345678")["error"] == "unknown selector"
+    with pytest.raises(InputError) as unknown:
+        chain_read.decode_calldata("0x12345678")
+    assert str(unknown.value) == texts.UNKNOWN_SELECTOR("0x12345678")
     truncated = chain_read.decode_calldata("0xa9059cbb" + "00" * 4)
     assert truncated["error"] == "the arguments do not decode as this signature"
     nested = chain_read.decode_calldata(
@@ -296,7 +348,7 @@ def test_every_universal_router_is_shipped() -> None:
 def test_a_skill_contract_is_verified_with_its_calls() -> None:
     """The CTF comes back verified, with the calls the Polymarket skill makes."""
     ctf = chain_read.get_abi(
-        t.cast(Web3, _w3()), "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+        t.cast(Web3, _w3()), "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045", "polygon"
     )
     assert ctf["verified"] is True
     assert {"redeemPositions", "setApprovalForAll"} <= _names(ctf["abi"])
@@ -306,9 +358,9 @@ def test_a_proxy_pointing_at_a_known_contract_is_not_verified_itself() -> None:
     """The EIP-1967 slot is the contract's own storage: it can claim anything."""
     w3 = _w3()
     w3.eth.slots[PROXY] = int(MULTICALL3, 16)
-    proxy = chain_read.get_abi(t.cast(Web3, w3), PROXY)
+    proxy = chain_read.get_abi(t.cast(Web3, w3), PROXY, "polygon")
     assert proxy["verified"] is False
-    assert proxy["implementation_verified"] is True
+    assert "implementation_verified" not in proxy
     assert "aggregate3" in _names(proxy["implementation_abi"])
 
 
@@ -316,10 +368,11 @@ def test_a_known_address_is_known_only_on_its_own_chain() -> None:
     """Polygon's CTF address on Gnosis may hold anything: it is not verified there."""
     w3 = _w3()
     ctf = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
-    assert chain_read.get_abi(t.cast(Web3, w3), ctf)["verified"] is True
+    assert chain_read.get_abi(t.cast(Web3, w3), ctf, "polygon")["verified"] is True
     w3.eth.chain_id = 100
-    assert chain_read.get_abi(t.cast(Web3, w3), ctf)["verified"] is False
-    multicall = chain_read.get_abi(t.cast(Web3, w3), MULTICALL3)
+    with pytest.raises(InputError):  # unknown on Gnosis, and no proxy slot
+        chain_read.get_abi(t.cast(Web3, w3), ctf, "gnosis")
+    multicall = chain_read.get_abi(t.cast(Web3, w3), MULTICALL3, "polygon")
     assert multicall["verified"] is True  # the same address on every chain
 
 
@@ -338,3 +391,9 @@ def test_a_bad_signature_in_the_tables_is_not_blamed_on_the_calldata(
     monkeypatch.setitem(chain_read.SELECTORS, "0xdeadbeef", ["broken(uintx)"])
     with pytest.raises(Exception, match="uintx"):  # noqa: PT011
         chain_read.decode_calldata("0xdeadbeef" + "00" * 32)
+
+
+def test_a_length_past_the_index_range_does_not_decode() -> None:
+    """eth_abi's OverflowError on a huge `bytes` length is bad input, not a fault."""
+    decoded = chain_read.decode_calldata(EXEC_TRANSACTION_OVERFLOW)
+    assert decoded["error"] == "the arguments do not decode as this signature"

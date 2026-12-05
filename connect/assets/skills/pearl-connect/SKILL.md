@@ -22,11 +22,16 @@ removes it; never edit or delete it yourself.
   EOA pays gas.
 - Call `wallet_info` first: **act only on `actionable_chains`** — usually a
   single chain. The launcher configures an RPC for every chain it supports,
-  so the rest are listed with no safe or no gas. That is the normal shape,
-  not something to fix; `not_actionable_because` says which state each is in.
-  Each supported chain's entry also carries `chain_id`, `native_symbol` and
-  `marketplace`: with `marketplace: false` there is no mech marketplace on
-  that chain, so `mech_request` cannot be used there.
+  so the rest are listed with no safe (`safe: null`, and `native: null` with
+  it, since there is no holder) or with no gas. That is the normal shape, not
+  something to fix; `not_actionable_because` says which state each is in.
+- Each chain's entry carries `safe`, `balances`, `tokens`, `native_symbol`,
+  `rpc` and `chain_id`. `balances` holds the safe's `native`, the EOA's
+  `eoa_native`, and one entry per token in `tokens`, which maps a symbol to
+  its `address` and `decimals`. Amounts are base units, as decimal strings.
+  A supported chain's entry also carries `marketplace`: with
+  `marketplace: false` there is no mech marketplace on that chain, so
+  `mech_request` cannot be used there.
 
 Minutes per run (Auto-run turns): see "Minutes per run" in `CLAUDE.md`.
 
@@ -42,10 +47,16 @@ cannot tell you is which to reach for:
   address.
 - `send_transaction` — the same call made by the **EOA**, whose funds are for
   gas. Rarely what you want.
+- Either waits for its receipt and answers `{tx_hash, status, request_id}`:
+  `status` is `success` once it is mined, or `pending` if it is not mined in
+  time (check it later with `transaction_status`; do not resend). A call that
+  is mined and reverts is an error, `transaction <hash> reverted: <reason>`:
+  it was sent, so do not resend it blindly.
 - Amounts in base units — `value`, every amount in an `intent`, and
-  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string** (`"1000000000000000001"`): a JSON number
-  is exact only up to 2^53 - 1, so a float, or a number past that, is refused
-  (`bad-value`).
+  `max_payment` on `mech_request` — go as a decimal or 0x-hex **string**
+  (`"1000000000000000001"`): your JSON library may already have rounded a
+  large number before Connect sees it. A float that is not a whole number, or
+  is past 2^53, is refused as not exact.
 - For either — and for `mech_request` — **choose a `request_id` before you
   send**: it is what lets you retry safely if you never learn whether the call
   landed, and it cannot be added afterwards. Invent it; it is not one of the
@@ -55,7 +66,9 @@ cannot tell you is which to reach for:
 - `preflight_transaction` — ask whether a call would be permitted before you
   build on it. Reach for it when a plan depends on a call being allowed: a
   refusal here costs nothing, one discovered mid-flow can leave a
-  half-finished position.
+  half-finished position. It checks your token and the guardrail and
+  simulates nothing, so `permitted: true` does not mean the send passes the
+  intent gate or succeeds; `simulate_transaction` tells you what the call would do.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.
@@ -69,9 +82,10 @@ take `to`.
 
 ## Intents
 
-Every `safe_transaction` or `send_transaction` that **moves value** — spends
-or sends anything (native coin, a token, an NFT position) or grants an
-approval — needs an `intent`, saying what it may do:
+A `safe_transaction` that does more than send its own `value` to its own
+target — spends a token or an NFT position, pays anyone else, or grants an
+approval — should carry an `intent`, saying what it may do
+(`send_transaction` takes none):
 
 ```json
 {"spend": {"native": "10000", "0xtoken...": "500"},
@@ -84,13 +98,19 @@ The call is simulated before signing and refused, naming the rule, if it does
 more than that. What a refusal won't tell you:
 
 - `recipients` lists accounts only; contracts the call pays need no entry.
+- A token key is `native`, the token's address, or a symbol one of the tokens
+  in `wallet_info`'s `tokens` answers to (`{"spend": {"USDC": "500"}}`). A
+  symbol nothing there answers to is refused: use the address.
 - A revoke to 0 needs no declaring; `setApprovalForAll` counts as a maximum.
 - A Permit2 grant (`approve` on Permit2, or a permit the router carries) is
   always declared as an approval of the token to its spender, even within an
   existing allowance.
-- A call that moves nothing (a claim, a vote) needs no intent.
+- A call with no intent is simulated and refused only if it reverts: nothing
+  checks what it spends, pays or approves, so attach an intent to any call
+  that moves value. Under a capped token it may spend only its own `value`,
+  pay only its target, grant no approval and move no position out.
 - `simulation-unavailable` means Connect cannot simulate on that chain: no
-  value-moving call can be sent there.
+  call can be sent there until it can.
 
 The bundled skills attach the intents of the calls they build.
 
@@ -156,8 +176,12 @@ password. Never ask for the password in chat — point them at the UI.
 [Mechs](https://olas.network/services/ai-mechs) are on-chain-paid AI services.
 `mech_request` drives the whole flow through the signer: metadata to IPFS,
 payment via the service safe, request, and delivery watching. Start with
-`mech_tools()` to pick a mech, then call it again with that `priority_mech`
-to see the tools it serves and whether it can be reached off-chain.
+`mech_tools()`: every live mech on the chain with its `tools` and its price
+(`max_delivery_rate`), most active first. Then call it again with that
+`priority_mech` for the rest — whose terms apply, the payment asset, and
+whether it can be reached off-chain, the only flow `mech_request` uses.
+A mech whose price or tool list could not be read is not listed at all, so
+the list is what you can actually pay.
 
 - **One safe, one payer.** Do not use the mech facilitator's `/mech/chat`
   route and `mech_request` from the same safe at once: both sign marketplace
@@ -171,8 +195,7 @@ to see the tools it serves and whether it can be reached off-chain.
   `usage`. A tool call the model made comes back as a fenced bash block in
   `completion` — read it, never run it unseen.
 
-Two things decide which flow you can use, and both are worth checking before
-composing a prompt:
+Check these before composing a prompt:
 
 - **Payment asset.** `mech_tools(priority_mech=...)` reports it as
   `payment_token`: `native`, or the token's address on that chain. Go by the
@@ -188,18 +211,18 @@ composing a prompt:
   whether it is verified; with no `operator`, who runs the mech is unknown
   unless `valory_operated`, so do not guess.
 - **`offchain_capable`.** The off-chain flow needs an endpoint published in
-  the mech's service metadata, and few mechs publish one; the rest serve
-  on-chain requests only. When it is `false`, `offchain_note` says why — a
-  mech with no endpoint must go on-chain, an unreadable fetch is worth
-  retrying first. Such a request is refused up front, not part-way through.
+  the mech's service metadata, and few mechs publish one. When it is
+  `false`, `offchain_note` says why — a mech with no endpoint cannot be asked
+  here, an unreadable fetch is worth retrying first. Such a request is
+  refused up front, not part-way through.
 
-- `legacy_on_chain=false` (default): no transaction; it signs a request
-  digest and draws on prepaid balance held by the mech BalanceTracker. With
-  `auto_deposit=true` (the default) an insufficient balance is topped up from
-  the safe once, by at most `max_payment`, and the request retried; the
-  top-up counts against your token's mech session budget like the price.
-- `legacy_on_chain=true`: classic on-chain request through the MechMarketplace
-  via the service safe.
+- The request signs a request digest and
+  draws on the prepaid balance held by the mech BalanceTracker. With
+  `auto_deposit=true` (the default) Connect may first send a deposit from the
+  safe into the BalanceTracker, before the request when the balance would not
+  cover it, or on a 402 retry; one request's deposits together stay within
+  `max_payment`, and count against your token's mech session budget like the
+  price.
 - `timeout` (seconds, default 300, max 900) bounds each phase of the wait —
   the marketplace naming a delivering mech, then reading that mech's logs —
   so the call itself can take up to twice it. A timeout does not lose the
@@ -207,12 +230,6 @@ composing a prompt:
   (`"expires": null`), and the ids come back as `pending_request_ids`.
   Poll them with `mech_result(request_id)`, which resumes the watch and never
   resends.
-- `request_context` (the keys `mech_request` documents) is worth choosing
-  deliberately rather than filling in. A tool that gets none of it answers
-  without market context — usually worse; but sending `description` and
-  `market_close_at` without `market_prob` is a useful shape in its own right:
-  the tool sees the resolution rules while its estimate stays free of the
-  market's own price, which is what you want when you mean to compare the two.
 - `max_payment` (base units of the mech's payment asset; defaults to 0.1 of
   that asset, reported as `default_max_payment` — `null` when there is no
   default, and the request then needs an explicit one) caps what one
@@ -283,10 +300,9 @@ tx_hash = signer.send_transaction(                              # sent by the sa
 )
 ```
 
-A call that moves value needs an intent, and only `signer.send_transaction`
-carries one. `.transact()` and `w3.eth.send_transaction` send the bare call,
-so they work only for calls that move nothing of the safe's; anything else is
-refused as `missing-intent`.
+Only `signer.send_transaction` carries an intent; `.transact()` and
+`w3.eth.send_transaction` send the bare call, which is checked only as a call
+with no intent is (see "Intents" above).
 
 Two things `connect()` handles that hand-rolled web3 code gets wrong: PoA
 chains (Polygon above all) pad `extraData` past 32 bytes and break every block

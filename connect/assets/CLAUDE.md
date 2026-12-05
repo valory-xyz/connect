@@ -153,7 +153,7 @@ Robinhood Chain also hosts **Pons**, a memecoin launchpad, via the
 - **Launch a token** — name, symbol, logo and an optional first buy, then
   claim the creator fees it earns.
 
-**`arbitrum_one`** and **`celo`** — no chain-specific recipe yet: report
+**`arbitrum`** and **`celo`** — no chain-specific recipe yet: report
 balances, put the safe's funds to work with `safe_transaction`, and read or
 decode contracts with `chain_call`, `get_abi` and `decode_calldata`. Each
 chain's `wallet_info` entry says whether a mech marketplace is there

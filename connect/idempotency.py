@@ -23,6 +23,13 @@ import threading
 import typing as t
 
 MAX_CACHED_REQUESTS = 1024
+# how long a repeat waits for the attempt already running its id. Longer than
+# any action one can stand for (a send waits 60 s for its receipt, a mech
+# request at most its clamped timeout), so the wait ends because the first
+# attempt answered, not because it ran out
+REPLAY_WAIT_SECONDS = 600.0
+
+_MISSING = object()
 
 
 class InFlightError(Exception):
@@ -79,3 +86,105 @@ class RequestLedger:
         """Release a claim whose attempt never got far enough to spend."""
         with self._lock:
             self._in_flight.discard(key)
+
+
+class ReplayMap:
+    """One answer per caller-chosen request id, across every tool that takes one.
+
+    `replay_id_strict` off (connect/switches.py, S7): the reference holds one
+    map for safe sends, EOA sends and mech requests, and a repeat of an id
+    answers what the first call answered, whatever the second asked (B19).
+    It sits at the MCP call boundary, so Connect's own protections — the
+    per-path namespaces, the refusal of an id reused for a different call and
+    the in-flight refusal — stay in force at the signer and the mech ledger in
+    both positions; with the map in front, no id reaches them twice.
+
+    A repeat while the first attempt is still running waits for it rather than
+    refusing, so at-most-once holds here too: the id is claimed before the
+    action runs, and every waiter reads the one answer. An attempt that raised
+    releases its claim, so the next repeat runs rather than inheriting a
+    failure, and the stores further in refuse a second spend if both are
+    somehow in flight.
+    """
+
+    def __init__(
+        self,
+        max_results: int = MAX_CACHED_REQUESTS,
+        wait: float = REPLAY_WAIT_SECONDS,
+    ) -> None:
+        """Initialize."""
+        self._lock = threading.Lock()
+        self._max_results = max_results
+        self._wait = wait
+        self._answers: dict[str, t.Any] = {}
+        self._running: dict[str, threading.Event] = {}
+
+    def run(self, request_id: str | None, action: t.Callable[[], t.Any]) -> t.Any:
+        """Run `action` at most once for `request_id`, or answer what it answered.
+
+        A call with no request id stands for nothing and is simply run.
+        """
+        if not request_id:
+            return action()
+        held, running = self._claim(request_id)
+        if held is not _MISSING:
+            return held
+        if running is not None:
+            running.wait(self._wait)
+            answered = self._held(request_id)
+            if answered is not _MISSING:
+                return answered
+            # that attempt failed, or outlasted the wait: run it here, where
+            # the signer's and the mech ledger's own rules still apply
+            return action()
+        return self._execute(request_id, action)
+
+    def answers(self) -> dict[str, t.Any]:
+        """Return each request id's answer, which a repeat of it replays."""
+        with self._lock:
+            return dict(self._answers)
+
+    def _claim(self, request_id: str) -> tuple[t.Any, threading.Event | None]:
+        """Return the answer held, or the event of the attempt already running.
+
+        Claims the id, answering `(_MISSING, None)`, when neither holds.
+        """
+        with self._lock:
+            if request_id in self._answers:
+                return self._answers[request_id], None
+            running = self._running.get(request_id)
+            if running is not None:
+                return _MISSING, running
+            self._running[request_id] = threading.Event()
+            return _MISSING, None
+
+    def _held(self, request_id: str) -> t.Any:
+        """Return the answer held for `request_id`, or `_MISSING`."""
+        with self._lock:
+            return self._answers.get(request_id, _MISSING)
+
+    def _execute(self, request_id: str, action: t.Callable[[], t.Any]) -> t.Any:
+        """Run the claimed action, storing its answer or releasing the claim."""
+        try:
+            answer = action()
+        except BaseException:
+            self._release(request_id)
+            raise
+        self._store(request_id, answer)
+        return answer
+
+    def _release(self, request_id: str) -> None:
+        with self._lock:
+            event = self._running.pop(request_id, None)
+        if event is not None:
+            event.set()
+
+    def _store(self, request_id: str, answer: t.Any) -> None:
+        with self._lock:
+            self._answers[request_id] = answer
+            event = self._running.pop(request_id, None)
+            # bounded: repeats cluster within seconds of the first attempt
+            while len(self._answers) > self._max_results:
+                del self._answers[next(iter(self._answers))]
+        if event is not None:
+            event.set()

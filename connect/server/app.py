@@ -54,17 +54,18 @@ from connect.server import (
 from connect.server.auth import (
     ALLOWED_HOSTS,
     AuthFailureLimiter,
-    AuthMiddleware,
     GrantStore,
     RequireAuth,
-    require_local_origin,
+    local_origin_gate,
 )
 from connect.server.feed_cards import FeedCards
-from connect.server.mcp_tools import build_mcp
+from connect.server.mcp_auth import AuthMiddleware
+from connect.server.mcp_tools import NO_OVERRIDES, Overrides, build_mcp
 from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
 from connect.signer_errors import logged_cause
+from connect.switches import Switches
 from connect.wallet_value import FIGURES_REFRESH_SECONDS, WalletValuer
 from connect.workspace import UI_INDEX, Workspace, load_ui_bundle
 
@@ -254,6 +255,23 @@ async def checkpoint_staking(
     )
 
 
+def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> None:
+    """Route the HTTP surface; the signing routes behind `auth`, at `switches`."""
+    app.include_router(pearl_routes.router)
+    app.include_router(chat_routes.chat_router)
+    origin_gate = [Depends(local_origin_gate(switches.auth_hardening))]
+    app.include_router(settings_routes.router, dependencies=origin_gate)
+    if switches.mech_queue_reports:
+        app.include_router(settings_routes.queue_router, dependencies=origin_gate)
+    signing_auth = [Depends(auth)]
+    app.include_router(signer_routes.router, dependencies=signing_auth)
+    if switches.rest_signing_routes:
+        app.include_router(signer_routes.eoa_router, dependencies=signing_auth)
+    if switches.scoped_tokens:
+        app.include_router(signer_routes.tokens_router, dependencies=signing_auth)
+    app.include_router(chat_routes.feed_router, dependencies=signing_auth)
+
+
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     signer: Signer,
     config: AppConfig,
@@ -267,11 +285,22 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     feed: Feed,
     valuer: WalletValuer,
     chat: ChatAgent,
+    overrides: Overrides = NO_OVERRIDES,
 ) -> FastAPI:
-    """Create app."""
+    """Create app, at the signer's switch positions (`connect.switches`).
+
+    `overrides` is the test interface's tool surface (`Overrides`); Pearl
+    passes none, so the shipped server publishes and answers its own.
+    """
+    switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
     # narrower ones are minted from it through POST /tokens
-    grants = GrantStore(token, held=signer.holds_request)
+    grants = GrantStore(
+        token,
+        held=signer.holds_request,
+        tokens=signer.token_by_symbol,
+        scoped=switches.scoped_tokens,
+    )
     cards = FeedCards(feed, signer)
     mcp = build_mcp(
         signer,
@@ -282,11 +311,12 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         settings_store=settings_store,
         grants=grants,
         cards=cards,
+        overrides=overrides,
     )
 
     @asynccontextmanager
     async def lifespan(running: FastAPI) -> t.AsyncIterator[None]:
-        tasks = (
+        tasks = [
             asyncio.create_task(refresh_performance(activity)),
             # on its own cadence: a slow RPC must not hold back the run window
             asyncio.create_task(
@@ -301,12 +331,17 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
                 )
             ),
             asyncio.create_task(
-                top_up_agent(config, signer, guard, activity, running.state.topped_up)
-            ),
-            asyncio.create_task(
                 checkpoint_staking(config, signer, guard, activity, workspace)
             ),
-        )
+        ]
+        if switches.agent_topup_at_boot:
+            tasks.append(
+                asyncio.create_task(
+                    top_up_agent(
+                        config, signer, guard, activity, running.state.topped_up
+                    )
+                )
+            )
         try:
             async with mcp.session_manager.run():
                 yield
@@ -323,8 +358,11 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     # DNS-rebinding defense: a rebound hostname reaches the socket with the
     # attacker's Host header — refuse anything that isn't a loopback name
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
-    limiter = AuthFailureLimiter()
+    limiter = AuthFailureLimiter(hardening=switches.auth_hardening)
     app.state.grants = grants
+    # the one MCP server this app serves: `/mcp` mounts it and an in-process
+    # caller runs it, so a listing is counted once however it was asked for
+    app.state.mcp = mcp
     app.state.signer = signer
     app.state.config = config
     app.state.activity = activity
@@ -337,6 +375,9 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.cards = cards
     app.state.valuer = valuer
     app.state.chat = chat
+    # read by the signing routes after an action, so a dropped answer reads
+    # the same on the HTTP surface as on the MCP one
+    app.state.after_action = overrides.after_call
     # stale from the start: the monotonic clock can begin near 0 after a boot
     app.state.funds_cache = {
         "at": float("-inf"),
@@ -352,22 +393,21 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         strict.audit_unknown_parameters(activity, request.url.path, exc.errors())
         return await request_validation_exception_handler(request, exc)
 
-    app.include_router(pearl_routes.router)
-    app.include_router(chat_routes.chat_router)
-    app.include_router(
-        settings_routes.router, dependencies=[Depends(require_local_origin)]
-    )
-    app.include_router(
-        signer_routes.router,
-        dependencies=[Depends(RequireAuth(grants, activity, limiter))],
-    )
-    app.include_router(
-        chat_routes.feed_router,
-        dependencies=[Depends(RequireAuth(grants, activity, limiter))],
+    _include_routers(
+        app,
+        RequireAuth(grants, activity, limiter, hardening=switches.auth_hardening),
+        switches,
     )
     app.mount(
         "/mcp",
-        AuthMiddleware(mcp.streamable_http_app(), grants, activity, limiter),
+        AuthMiddleware(
+            mcp.streamable_http_app(),
+            grants,
+            activity,
+            limiter,
+            boundary=mcp,
+            hardening=switches.auth_hardening,
+        ),
     )
 
     # the agent UI last, so it can own / without shadowing an endpoint: routes

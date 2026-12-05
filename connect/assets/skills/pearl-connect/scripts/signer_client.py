@@ -31,8 +31,9 @@ Usage:
         intent={"spend": {"native": 10**16}, "recipients": ["0x..."]},
     )
 
-A call that moves value needs an intent, which only signer.send_transaction
-carries: w3.eth.send_transaction and .transact() suit calls that move nothing.
+Only signer.send_transaction carries an intent; w3.eth.send_transaction and
+.transact() send the bare call, held to what a call with no intent may do
+("Intents" in SKILL.md).
 
 To run another script under a narrower token, mint one and hand it over in
 the environment; every .mcp.json reader here picks it up (see _signing_token):
@@ -133,19 +134,18 @@ REVERTED_BEFORE_SIGNING: t.Final[SendOutcome] = (
 )
 
 
-# the signer's refusals raised before signing; pinned to the server by a test
+# the refusals raised before signing, by status; pinned to the server by a test
 SIGNER_REFUSALS: dict[int, tuple[str, ...]] = {
     400: (
         "unknown chain '",
         "no service safe is configured for chain '",
         "cannot compose the safe call: ",
-        "the safe may not call itself ",
-        "the operator's guardrail settings do not allow the safe to call ",
-        "the guardrail only allows approve(spender=",
-        "refused by the intent gate: ",
+        # every guardrail and intent-gate refusal, whichever rule it names
+        "guardrail: rule ",
+        "intent gate: rule ",
     ),
     # a scoped token's refusal names its rule: an expired token is a 401
-    401: ("invalid or missing bearer token", "rule 'token-expired': "),
+    401: ("unauthorized", "rule 'token-expired': "),
     403: ("cross-origin requests are not allowed", "rule '"),
     429: ("too many failed authentication attempts",),
 }
@@ -301,8 +301,7 @@ class SignerClient:
         }
         if self.action_id is not None:
             payload["action_id"] = self.action_id
-        # what the call may do; the server refuses a value-moving call without
-        # one, after simulating it (see "Intents" in SKILL.md)
+        # what the call may do; see "Intents" in SKILL.md for a call with none
         intent = intent if intent is not None else tx.get("intent")
         if intent is not None:
             payload["intent"] = _exact_amounts(intent)

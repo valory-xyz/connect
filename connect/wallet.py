@@ -31,36 +31,30 @@ from decimal import Decimal
 from eth_abi import encode as abi_encode
 from web3 import Web3
 
-from connect.chain_read import (
-    MULTICALL3,
-    SYMBOL_SELECTOR,
-    decode_symbol,
-    selector_bytes,
-)
+from connect.chain_read import MULTICALL3, selector_bytes
 from connect.chains import chain_info
-from connect.config import AppConfig, FundRequirement, NATIVE_ASSET
+from connect.config import AppConfig, ChainConfig, FundRequirement, NATIVE_ASSET
 from connect.signer import Signer
+
+# the token metadata this module shares with the signer (`connect/tokens.py`),
+# re-exported so `wallet.token_symbol` and the rest still resolve
+from connect.tokens import (  # noqa: F401  pylint: disable=unused-import
+    ERC20_ABI,
+    SKILL_TOKENS,
+    SymbolUnreadable,
+    TokenEntry,
+    erc20,
+    erc20_assets,
+    known_tokens,
+    token_by_symbol,
+    token_decimals,
+    token_symbol,
+)
 
 logger = logging.getLogger("agent")
 # what a failed balance read reports; the RPC library's text goes to the log
 BALANCE_READ_FAILED = "balance read failed (the cause is in Connect's log)"
 
-ERC20_ABI = [
-    {
-        "name": "balanceOf",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [{"name": "account", "type": "address"}],
-        "outputs": [{"name": "", "type": "uint256"}],
-    },
-    {
-        "name": "decimals",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [],
-        "outputs": [{"name": "", "type": "uint8"}],
-    },
-]
 SAFE_NONCE_ABI = [
     {
         "name": "nonce",
@@ -105,43 +99,10 @@ MULTICALL3_ABI = [
     }
 ]
 
-_decimals_cache: dict[tuple[str, str], int] = {}
-_symbol_cache: dict[tuple[str, str], str] = {}
-
-
-def _token(w3: Web3, asset: str) -> t.Any:
-    return w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
-
 
 def scaled(amount: int, decimals: int) -> Decimal:
     """Return base units as whole tokens."""
     return Decimal(amount).scaleb(-decimals)
-
-
-def token_decimals(w3: Web3, asset: str, chain: str) -> int:
-    """Return an ERC-20's decimals, read once per chain and token."""
-    key = (chain, asset.lower())
-    if key not in _decimals_cache:
-        _decimals_cache[key] = int(_token(w3, asset).functions.decimals().call())
-    return _decimals_cache[key]
-
-
-class SymbolUnreadable(ValueError):
-    """A token answered no usable symbol(); names the token and chain."""
-
-
-def token_symbol(w3: Web3, asset: str, chain: str) -> str:
-    """Return an ERC-20's symbol, capped, read once per chain and token; or SymbolUnreadable."""
-    key = (chain, asset.lower())
-    if key not in _symbol_cache:
-        raw = w3.eth.call(
-            {"to": Web3.to_checksum_address(asset), "data": SYMBOL_SELECTOR}
-        )
-        symbol = decode_symbol(bytes(raw))
-        if not symbol.strip():  # not cached: a bad read must not stick for the run
-            raise SymbolUnreadable(f"the symbol() of {asset} on {chain}")
-        _symbol_cache[key] = symbol
-    return _symbol_cache[key]
 
 
 def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, int]:
@@ -150,7 +111,7 @@ def asset_balance(w3: Web3, asset: str, address: str, chain: str) -> tuple[int, 
     if asset.lower() == NATIVE_ASSET:
         return w3.eth.get_balance(address), NATIVE_DECIMALS
     decimals = token_decimals(w3, asset, chain)
-    return _token(w3, asset).functions.balanceOf(address).call(), decimals
+    return erc20(w3, asset).functions.balanceOf(address).call(), decimals
 
 
 def _uint_calls(w3: Web3, tokens: t.Sequence[str], data: bytes) -> dict[str, int]:
@@ -193,6 +154,126 @@ def safe_nonce(w3: Web3, safe: str) -> int:
         address=Web3.to_checksum_address(safe), abi=SAFE_NONCE_ABI
     )
     return int(contract.functions.nonce().call())
+
+
+class BalanceUnreadable(Exception):
+    """A balance `wallet_info` must report could not be read (`BALANCE_READ_FAILED`)."""
+
+
+def _held(
+    w3: Web3, config: AppConfig, chain: str, safe: str | None
+) -> tuple[dict[str, TokenEntry], dict[str, str]]:
+    """Return the safe's known tokens and its balance of each, in base units.
+
+    A token the balance read did not answer for is left out of both, so a
+    known token always carries a balance and the two key sets agree. With no
+    safe on the chain there is no holder, so neither has an entry, and a chain
+    with no known token is not read for one. A chain with no Multicall3
+    reports no known token rather than failing the call: only the native
+    balances, which every chain answers, are an error when they cannot be
+    read.
+    """
+    if not safe:
+        return {}, {}
+    tokens = known_tokens(w3, config, chain)
+    if not tokens:  # no Multicall3 read for a chain with no known token
+        return {}, {}
+    try:
+        held = token_balances(w3, [e["address"] for e in tokens.values()], safe)
+    except Exception:  # pylint: disable=broad-exception-caught
+        # the RPC library's text may name the RPC URL and its key
+        logger.warning("token balance read on %s failed", chain)
+        logger.debug("token balance read on %s failed", chain, exc_info=True)
+        return {}, {}
+    return (
+        {s: e for s, e in tokens.items() if e["address"] in held},
+        {s: str(held[e["address"]]) for s, e in tokens.items() if e["address"] in held},
+    )
+
+
+def _chain_answer(  # pylint: disable=too-many-arguments
+    config: AppConfig,
+    signer: Signer,
+    chain: str,
+    chain_config: ChainConfig,
+    *,
+    extras: bool,
+) -> dict:
+    """Return one chain's entry of the `wallet_info` answer (B24).
+
+    `extras` is `extra_response_fields` (S5): with it, Connect's own verdict
+    for this chain and what it offers sit beside the reference's keys.
+    """
+    safe = chain_config.safe_address
+    try:
+        w3 = signer.w3(chain)
+        tokens, held = _held(w3, config, chain, safe)
+        balances: dict[str, str | None] = {
+            "native": (
+                str(w3.eth.get_balance(Web3.to_checksum_address(safe)))
+                if safe
+                else None
+            ),
+            "eoa_native": str(
+                w3.eth.get_balance(Web3.to_checksum_address(signer.address))
+            ),
+        }
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        # the RPC library's text may name the RPC URL and its key
+        logger.warning("balance read on %s failed", chain, exc_info=True)
+        raise BalanceUnreadable(BALANCE_READ_FAILED) from e
+    balances.update(held)
+    # the caller's own table first, as `wallet_overview` reads it (T1)
+    info = chain_config.info or chain_info(chain)
+    entry = {
+        "safe": safe,
+        "balances": balances,
+        "tokens": tokens,
+        "native_symbol": info["native_symbol"] if info else None,
+        "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
+        "chain_id": info["chain_id"] if info else None,
+    }
+    if not extras:
+        return entry
+    reason = _not_actionable_because(safe, balances["eoa_native"])
+    entry["actionable"] = reason is None
+    if reason is not None:
+        entry["not_actionable_because"] = reason
+    if info is not None:
+        # whether a mech marketplace (or the facilitator) is there, so "none
+        # here" is known before a request
+        entry["marketplace"] = info["marketplace"]
+        entry["facilitator"] = info["facilitator"]
+    return entry
+
+
+def tool_overview(config: AppConfig, signer: Signer, *, extras: bool = True) -> dict:
+    """Return what the `wallet_info` tool answers: the reference's keys (B24).
+
+    `wallet_overview` is Pearl's, for `GET /wallet` and `/funds-status`, whose
+    shape is Connect's own throughout; this answer carries the reference's
+    keys, and Connect's own per-chain ones beside them only while `extras`
+    (`extra_response_fields`, S5) is on, so the bench compares it as a whole.
+    A balance it cannot read is an error rather than a reported one, as the
+    reference reads it, so no caller mistakes an unreadable chain for an empty
+    one.
+    """
+    chains = {
+        chain: _chain_answer(config, signer, chain, chain_config, extras=extras)
+        for chain, chain_config in config.chains.items()
+    }
+    return {
+        "eoa": signer.address,
+        "chains": chains,
+        "actionable_chains": [
+            chain
+            for chain, chain_config in config.chains.items()
+            if _not_actionable_because(
+                chain_config.safe_address, chains[chain]["balances"]["eoa_native"]
+            )
+            is None
+        ],
+    }
 
 
 @dataclass(frozen=True)
@@ -303,14 +384,18 @@ def _report_after_topup(
     )
 
 
-def _not_actionable_because(safe: str | None, balances: dict) -> str | None:
-    """Why this chain is not one to act on, or None if it is."""
+def _not_actionable_because(safe: str | None, eoa_native: str | None) -> str | None:
+    """Why this chain is not one to act on, or None if it is.
+
+    `eoa_native` is the agent EOA's native balance in base units, None where
+    it could not be read.
+    """
     # first: config, so it holds even when the RPC below never answered
     if not safe:
         return "not deployed here: no service safe"
-    if "error" in balances:
-        return f"balances unreadable: {balances['error']}"
-    if int(balances.get("agent_eoa", "0")) == 0:
+    if eoa_native is None:
+        return f"balances unreadable: {BALANCE_READ_FAILED}"
+    if int(eoa_native) == 0:
         return "not funded here: agent EOA has no gas"
     return None
 
@@ -340,16 +425,22 @@ def wallet_overview(config: AppConfig, signer: Signer) -> dict:
             # the RPC library's text may name the RPC URL and its key
             logger.warning("balance read on %s failed", chain, exc_info=True)
             balances = {"error": BALANCE_READ_FAILED}
-        reason = _not_actionable_because(safe, balances)
+        reason = _not_actionable_because(
+            safe, None if "error" in balances else balances.get("agent_eoa")
+        )
         entry: dict = {
-            "rpc": chain_config.rpc_url,
+            # the url the agent is given, which is the one Connect dials
+            # unless the caller published another (`connect.testing`, T13)
+            "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
             "safe": safe,
             "balances": balances,
             "actionable": reason is None,
         }
         if reason is not None:
             entry["not_actionable_because"] = reason
-        info = chain_info(chain)
+        # the caller's own table first, so a chain the shipped one does not
+        # hold is still reported in full (`connect.testing`, T1)
+        info = chain_config.info or chain_info(chain)
         if info is not None:
             # chain id, native symbol, and whether a mech marketplace (or the
             # facilitator) is there, so "none here" is known before a request

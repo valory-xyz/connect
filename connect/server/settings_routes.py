@@ -55,6 +55,9 @@ from connect.signer import SignerError
 logger = logging.getLogger("agent")
 
 router = APIRouter()
+# the operator's mech-queue surfaces, left out when `mech_queue_reports` is off
+# (connect/switches.py): the reference has no queue of its own to report
+queue_router = APIRouter()
 
 WRONG_PASSWORD_DELAY_SECONDS = 1.0
 HARD_CANCEL_FAILED = (
@@ -223,13 +226,13 @@ class HardCancelRequest(StrictBody):
     password: str | None = None
 
 
-@router.get("/mech-queue")
+@queue_router.get("/mech-queue")
 def mech_queue(request: Request) -> dict:
     """Report each safe's mech queue per chain: stalled, since when, cancellable."""
     return request.app.state.mech.queue.status()
 
 
-@router.post("/mech-queue/hard-cancel")
+@queue_router.post("/mech-queue/hard-cancel")
 def hard_cancel(body: HardCancelRequest, request: Request) -> dict:
     """Run the operator's hard cancel (README, "One payer per safe").
 

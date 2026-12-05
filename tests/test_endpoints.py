@@ -45,9 +45,17 @@ from connect.server import receipts
 from connect.settings import HARNESSES
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
+from connect.switches import Switches
 from connect.wallet_value import WalletValuer
 
-from tests.conftest import FakeW3, audit_entries, audit_kinds, feed_on_disk, pay
+from tests.conftest import (
+    FakeW3,
+    MCP_HEADERS,
+    audit_entries,
+    audit_kinds,
+    feed_on_disk,
+    pay,
+)
 
 TOKEN = "unit-test-token"  # nosec B105
 
@@ -639,6 +647,32 @@ class TestAuth:
         assert response.json()["tx_hash"].startswith("0x")
         assert len(fake_w3.eth.sent) == 1
 
+    def test_sign_and_send_is_not_routed_with_the_switch_off(
+        self,
+        test_signer: Signer,
+        app_config: AppConfig,
+        activity: ActivityLog,
+        make_app: t.Callable,
+        fake_w3: FakeW3,
+    ) -> None:
+        """With the rest_signing_routes switch off the EOA route is unrouted and sends nothing."""
+        off = Switches(rest_signing_routes=False)
+        app = make_app(test_signer, app_config, activity, token=TOKEN, switches=off)
+        with TestClient(app, base_url="http://127.0.0.1:8716") as off_client:
+            response = off_client.post(
+                "/sign-and-send",
+                json={"chain": "testchain", "to": "0x" + "aa" * 20},
+                headers=auth(),
+            )
+            unrouted = off_client.post("/no-such-route", json={}, headers=auth())
+        # answered as any path no POST route serves
+        assert response.status_code == unrouted.status_code != 200
+        assert not fake_w3.eth.sent
+        paths = app.openapi()["paths"]
+        assert "/sign-and-send" not in paths
+        # /sign-and-send is the only signing route the reference lacks
+        assert "/safe-transaction" in paths
+
     def test_a_safe_transfer_is_one_sent_funds_card_unless_under_an_action(
         self, client: TestClient, fake_w3: FakeW3, app_config: AppConfig
     ) -> None:
@@ -705,7 +739,7 @@ class TestAuth:
         }
         mined = client.post(path, json=body, headers=auth())
         assert mined.status_code == 200
-        assert mined.json()["status"] == "mined"
+        assert mined.json()["status"] == "success"
         assert mined.json()["receipt"]["status"] == 1
         assert fake_w3.eth.receipt_waits == [5]  # the body's timeout, forwarded
         huge = {
@@ -736,14 +770,17 @@ class TestAuth:
         assert set(quick.json()) == {"tx_hash"}
 
     @pytest.mark.parametrize(
-        ("tool", "path", "to_key"),
+        ("tool", "path", "to_key", "fails"),
         [
-            ("safe_transaction", "/safe-transaction", "target"),
-            ("send_transaction", "/sign-and-send", "to"),
+            ("safe_transaction", "/safe-transaction", "target", "broadcast"),
+            ("safe_transaction", "/safe-transaction", "target", "receipt"),
+            # only the safe's call is simulated: an EOA send reaches no gate
+            ("safe_transaction", "/safe-transaction", "target", "simulation"),
+            ("send_transaction", "/sign-and-send", "to", "broadcast"),
+            ("send_transaction", "/sign-and-send", "to", "receipt"),
         ],
     )
     @pytest.mark.parametrize("surface", ["http", "mcp"])
-    @pytest.mark.parametrize("fails", ["broadcast", "receipt", "simulation"])
     @pytest.mark.parametrize(
         "leak",
         [
@@ -799,7 +836,7 @@ class TestAuth:
             answer = client.post(
                 "/mcp/",
                 json=call,
-                headers={"Accept": "application/json, text/event-stream", **auth()},
+                headers={**MCP_HEADERS, **auth()},
             )
         assert "SECRETKEY" not in answer.text
         assert "rpc.example" not in answer.text
@@ -859,7 +896,7 @@ class TestAuth:
             return client.post(
                 "/mcp/",
                 json=call,
-                headers={"Accept": "application/json, text/event-stream", **auth()},
+                headers={**MCP_HEADERS, **auth()},
             )
 
         first, retry = send(), send()
@@ -927,14 +964,10 @@ class TestAuth:
         assert response.status_code == 400
         assert not fake_w3.eth.sent
 
-    def test_safe_transaction_malformed_input_is_400_not_500(
+    def test_safe_transaction_malformed_input_is_refused_not_500(
         self, client: TestClient, fake_w3: FakeW3
     ) -> None:
-        """Compose-time errors map to 400, like the sibling /sign-and-send path.
-
-        The inner call is ABI-encoded before the send, so a bad target or an
-        oversized value must not leak out as an unhandled 500.
-        """
+        """A bad target is a compose-time 400; a value past 2^256 - 1, the amount rule's 403."""
         bad_target = client.post(
             "/safe-transaction",
             json={"chain": "testchain", "target": "0x1234"},
@@ -946,7 +979,8 @@ class TestAuth:
             json={"chain": "testchain", "target": "0x" + "aa" * 20, "value": 2**256},
             headers=auth(),
         )
-        assert huge_value.status_code == 400
+        assert huge_value.status_code == 403
+        assert "rule 'bad-value'" in huge_value.json()["detail"]
         assert not fake_w3.eth.sent
 
     def test_sign_and_send_unknown_chain_is_400(self, client: TestClient) -> None:

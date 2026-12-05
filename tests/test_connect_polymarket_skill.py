@@ -5513,7 +5513,7 @@ def test_a_condition_the_data_api_does_not_list_is_redeemed_with_no_card(
 
 def _refused(*args, **kwargs):
     """Refuse a safe transaction at the intent gate, before signing."""
-    raise pm.ConnectError.answered(400, "refused by the intent gate: x")
+    raise pm.ConnectError.answered(400, "intent gate: rule 'overspend' (x)")
 
 
 @pytest.mark.parametrize(
@@ -5595,7 +5595,7 @@ def test_an_unreadable_balance_does_not_stop_the_batch(
     ("answer", "reason"),
     [
         (
-            (400, "refused by the intent gate: x"),
+            (400, "intent gate: rule 'overspend' (x)"),
             "The redemption was refused before it was signed.",
         ),
         (

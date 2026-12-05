@@ -20,6 +20,7 @@
 """Tests for the Agent Wallet figure and the token reads it shares."""
 
 import json
+import re
 import threading
 import typing as t
 from decimal import Decimal
@@ -33,7 +34,9 @@ from eth_utils import to_checksum_address
 from eth_utils.abi import get_abi_output_types
 from web3 import Web3
 
-from connect import chains, wallet, wallet_value
+from connect import chains
+from connect import tokens as tokens_module
+from connect import wallet, wallet_value
 from connect.activity import ActivityLog
 from connect.chain_read import MAX_SYMBOL_CHARS
 from connect.chains import NATIVE_ERC20_FACES
@@ -147,8 +150,8 @@ class Multicall:
         return Call(answers)
 
 
-PUSD, USDC_E = wallet_value.SKILL_TOKENS["polygon"]
-USDG, WETH = wallet_value.SKILL_TOKENS["robinhood"]
+PUSD, USDC_E = wallet.SKILL_TOKENS["polygon"]
+USDG, WETH = wallet.SKILL_TOKENS["robinhood"]
 # the skills' tokens, empty unless a test gives the chain its own
 SKILL_TOKEN_FAKES = {
     PUSD: ("pUSD", 6),
@@ -189,8 +192,8 @@ class ChainW3(FakeW3):
 @pytest.fixture(autouse=True)
 def _fresh_token_caches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test reads its own token metadata."""
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
 
 
 def make_signer(
@@ -1287,3 +1290,191 @@ def test_a_string_symbol_is_capped_where_it_is_read() -> None:
         wallet.token_symbol(t.cast(t.Any, w3), USDC, "base")
         == long_symbol[:MAX_SYMBOL_CHARS]
     )
+
+
+def test_wallet_info_answers_a_balance_and_a_token_entry_per_symbol(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """B24: `balances` carries one entry per known token, `tokens` its address and decimals.
+
+    The two key sets agree by construction: a token whose balance the chain
+    did not answer is in neither.
+    """
+    held = {SAFE: 25_000_000, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall(
+                {PUSD.lower(): 25_000_000, USDC_E.lower(): 5_000_000}
+            ),
+            PUSD.lower(): Token("pUSD", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC.e", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+
+    assert entry["tokens"] == {
+        "pUSD": {"address": PUSD.lower(), "decimals": 6},
+        "USDC.e": {"address": USDC_E.lower(), "decimals": 6},
+    }
+    assert entry["balances"] == {
+        "native": "7",
+        "eoa_native": "7",
+        "pUSD": "25000000",
+        "USDC.e": "5000000",
+    }
+    assert set(entry["balances"]) - {"native", "eoa_native"} == set(entry["tokens"])
+    assert entry["native_symbol"] == "POL"
+    assert entry["chain_id"] == 137
+
+
+def test_a_token_the_chain_does_not_answer_for_is_in_neither_map(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """One token's failed read costs that token, never the whole answer."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 25_000_000}),
+            PUSD.lower(): Token("pUSD", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC.e", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+
+    assert set(entry["tokens"]) == {"pUSD"}
+    assert set(entry["balances"]) == {"native", "eoa_native", "pUSD"}
+
+
+def test_an_unreadable_native_balance_is_an_error_not_a_reported_one(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """B24: an unreadable balance makes the call fail, so no caller reads it as empty.
+
+    `GET /wallet` still reports `balances.error` for the same chain; only the
+    tool's answer, which the bench compares, carries the reference's keys.
+    """
+    polygon = ChainW3({}, balance=0)
+
+    def unreachable(address: str) -> int:
+        raise ConnectionError(f"rpc down for {address}")
+
+    polygon.eth.get_balance = unreachable  # type: ignore[method-assign]
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    with pytest.raises(
+        wallet.BalanceUnreadable, match=re.escape(wallet.BALANCE_READ_FAILED)
+    ):
+        wallet.tool_overview(config, signer)
+
+    overview = wallet.wallet_overview(config, signer)
+    assert overview["chains"]["polygon"]["balances"] == {
+        "error": wallet.BALANCE_READ_FAILED
+    }
+    assert overview["actionable_chains"] == []
+
+
+def test_a_token_with_no_readable_symbol_is_not_a_known_token(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A token that cannot name itself is left out; the chain still answers."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
+            PUSD.lower(): Token("", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC.e", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+
+    assert set(entry["tokens"]) == {"USDC.e"}
+    assert set(entry["balances"]) == {"native", "eoa_native", "USDC.e"}
+
+
+def test_a_chain_with_no_safe_has_no_holder_and_so_no_token(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """`safe` and `native` are null there, and no token is read for nobody."""
+    polygon = ChainW3({PUSD.lower(): Token("pUSD", 6, 11)}, balance=7)
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+    config.chains["polygon"] = ChainConfig(rpc_url="http://127.0.0.1:9")
+
+    answer = wallet.tool_overview(config, signer)
+    entry = answer["chains"]["polygon"]
+
+    assert entry["safe"] is None
+    assert entry["balances"] == {"native": None, "eoa_native": "7"}
+    assert entry["tokens"] == {}
+    assert answer["actionable_chains"] == []
+
+
+def test_a_symbol_two_known_tokens_answer_to_names_neither(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keeping one would make an intent's token key depend on the read order (B18)."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
+            PUSD.lower(): Token("USDC", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    with caplog.at_level("WARNING", logger="agent"):
+        entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+        resolved = signer.token_by_symbol("polygon", "USDC")
+
+    assert entry["tokens"] == {}
+    assert resolved is None
+    assert "USDC names 2 known tokens on polygon" in caplog.text
+
+
+def test_symbols_differing_only_in_case_resolve_to_neither(
+    account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both are listed under their own spelling; a lookup cannot tell them apart."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
+            PUSD.lower(): Token("usdc", 6, 0, held=held),
+            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, config = make_signer(account, store_path, {"polygon": polygon})
+
+    with caplog.at_level("WARNING", logger="agent"):
+        entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
+        resolved = signer.token_by_symbol("polygon", "UsDc")
+
+    assert set(entry["tokens"]) == {"usdc", "USDC"}
+    assert resolved is None
+    assert "UsDc names 2 known tokens on polygon" in caplog.text
+
+
+def test_a_chain_with_no_known_token_is_not_read_for_one(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """No Multicall3 call at all: `wallet_info` on such a chain costs two reads."""
+    multicall = Multicall({})
+    gnosis = ChainW3({wallet.MULTICALL3.lower(): multicall}, balance=7)
+    signer, config = make_signer(account, store_path, {"gnosis": gnosis})
+
+    entry = wallet.tool_overview(config, signer)["chains"]["gnosis"]
+
+    assert entry["tokens"] == {}
+    assert entry["balances"] == {"native": "7", "eoa_native": "7"}
+    assert multicall.calls == []

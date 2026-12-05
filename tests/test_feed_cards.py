@@ -34,7 +34,8 @@ from pathlib import Path
 import pytest
 from web3.exceptions import TransactionNotFound
 
-from connect import safe, wallet
+from connect import safe
+from connect import tokens as tokens_module
 from connect.config import AppConfig
 from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
@@ -114,8 +115,8 @@ def cards_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> FeedCards:
     """Card writer over the fake chain, with fresh token metadata."""
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
     fake_w3.eth.contract = lambda address, abi: Token()  # type: ignore[attr-defined]
     return feed_cards(app_config, test_signer, watch=True)
 
@@ -151,7 +152,7 @@ def test_a_native_transfer_is_one_sent_funds_card(
         5 * 10**17,
         "0x",
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     assert result["tx_hash"] == TX
     (card,) = feed_on_disk(store_path)
@@ -179,7 +180,7 @@ def test_an_erc20_transfer_reads_the_token_and_links_the_explorer(
         0,
         data,
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1] == {"label": AMOUNT_LABEL, "value": "25.00 USDG"}
@@ -210,7 +211,7 @@ def test_a_token_s_own_symbol_is_tidied_and_capped(
         0,
         transfer_calldata(RECIPIENT, 25_000_000),
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == shown
@@ -226,7 +227,7 @@ def test_a_token_with_absurd_decimals_still_cards_in_base_units(
     def refused() -> Settled:
         raise SignerError("refused")
 
-    send = sends({"tx_hash": TX, "status": "mined"}) if status == "mined" else refused
+    send = sends({"tx_hash": TX, "status": "success"}) if status == "mined" else refused
     try:
         cards.track_transfer(
             "testchain",
@@ -254,7 +255,7 @@ def test_an_unreadable_token_still_cards_the_transfer(
         0,
         data,
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == "7 base units of 0x3333...3333"
@@ -279,7 +280,7 @@ def test_other_calls_get_no_card(
         value,
         data,
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     assert not feed_on_disk(store_path)
 
@@ -295,7 +296,7 @@ def test_a_transfer_under_a_skill_action_gets_no_card(
         1,
         "0x",
         action_id=action_id,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     assert not feed_on_disk(store_path)
 
@@ -331,7 +332,7 @@ def test_a_retry_of_the_same_transaction_writes_one_card(
             1,
             "0x",
             action_id=None,
-            send=sends({"tx_hash": TX, "status": "mined"}),
+            send=sends({"tx_hash": TX, "status": "success"}),
         )
     assert len(feed_on_disk(store_path)) == 1
 
@@ -419,7 +420,7 @@ def test_a_bytes32_symbol_is_shown_like_a_string_one(
         0,
         transfer_calldata(RECIPIENT, 25_000_000),
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1]["value"] == "25.00 MKR"
@@ -437,7 +438,7 @@ def test_a_token_s_terms_are_read_only_after_its_send(
 
     def send() -> Settled:
         order.append("send")
-        return t.cast(Settled, {"tx_hash": TX, "status": "mined"})
+        return t.cast(Settled, {"tx_hash": TX, "status": "success"})
 
     fake_w3.eth.contract = contract  # type: ignore[attr-defined]
     token = "0x" + "45" * 20  # the caches start empty: nothing was read before
@@ -632,7 +633,7 @@ def test_the_recipient_is_the_to_field_of_a_token_transfer(
         0,
         transfer_calldata(recipient, 1_000_000),
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][0] == {"label": TO_LABEL, "value": "0x1234...5678"}
@@ -737,7 +738,7 @@ def test_an_unreadable_token_logs_no_rpc_url(
         0,
         transfer_calldata(RECIPIENT, 1),
         action_id=None,
-        send=sends({"tx_hash": TX, "status": "mined"}),
+        send=sends({"tx_hash": TX, "status": "success"}),
     )
     assert "could not read token" in caplog.text
     assert SECRET not in caplog.text
@@ -838,8 +839,8 @@ def test_an_unwaited_token_transfer_reads_its_token_on_the_watcher(
 ) -> None:
     """The caller's thread never waits on the token's own reads."""
     # nothing an earlier test cached may stand in for a read
-    monkeypatch.setattr(wallet, "_decimals_cache", {})
-    monkeypatch.setattr(wallet, "_symbol_cache", {})
+    monkeypatch.setattr(tokens_module, "_decimals_cache", {})
+    monkeypatch.setattr(tokens_module, "_symbol_cache", {})
     contracts: list[str] = []
 
     def contract(address: str, abi: t.Any) -> Token:

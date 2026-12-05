@@ -26,9 +26,18 @@ from importlib import resources
 import pytest
 from web3 import Web3
 
-from connect import intent
+from connect import intent as gate
+from connect import simulate as intent
+from connect import texts
 
-from tests.conftest import canary_result, native_transfer_log
+from tests.conftest import (
+    abi_word,
+    approval_log,
+    canary_result,
+    log_topic,
+    position_out_log,
+    transfer_log,
+)
 
 SAFE = "0x" + "22" * 20
 EOA = "0x" + "aa" * 20
@@ -38,30 +47,40 @@ SPENDER = "0x" + "5e" * 20
 CELO_FACE = "0x471ece3750da237f93b8e339c536989b8978a438"
 
 
-def _topic(address: str) -> str:
-    return "0x" + address.lower().removeprefix("0x").rjust(64, "0")
+TRACED_HASH = "0x" + "7a" * 32
 
 
-def _word(value: int) -> str:
-    return hex(value)[2:].rjust(64, "0")
+def traced_rpc(**answers: t.Any) -> intent.Rpc:
+    """Return an rpc answering the `trace` source's calls, `answers` overriding one.
 
-
-def transfer(token: str, src: str, dst: str, amount: int) -> dict:
-    """Return an ERC-20 Transfer log."""
-    return {
-        "address": token,
-        "topics": [intent.TRANSFER, _topic(src), _topic(dst)],
-        "data": "0x" + _word(amount),
+    An override is the answer itself, or a callable raising what that method
+    raises. `None` leaves the method unanswered, as an RPC that does not
+    serve it does.
+    """
+    canned: dict[str, t.Any] = {
+        "evm_snapshot": "0x1",
+        "anvil_impersonateAccount": None,
+        "eth_sendTransaction": TRACED_HASH,
+        "eth_getTransactionReceipt": {
+            "status": "0x1",
+            "gasUsed": "0x10",
+            "logs": [],
+            "transactionHash": TRACED_HASH,
+        },
+        "debug_traceTransaction": {"from": SAFE, "to": TOKEN, "value": "0x0"},
+        "eth_call": "0x" + abi_word(0),
+        "evm_revert": True,
     }
+    canned.update(answers)
 
+    def rpc(method: str, params: list) -> t.Any:
+        del params
+        answer = canned[method]
+        if callable(answer):
+            return answer()
+        return answer
 
-def approval(token: str, owner: str, spender: str, amount: int) -> dict:
-    """Return an ERC-20 Approval log."""
-    return {
-        "address": token,
-        "topics": [intent.APPROVAL, _topic(owner), _topic(spender)],
-        "data": "0x" + _word(amount),
-    }
+    return rpc
 
 
 def rpc_with(
@@ -75,7 +94,7 @@ def rpc_with(
     def rpc(method: str, params: list) -> t.Any:
         if method == "eth_call":  # symbol(): an ABI string for TOKEN, else none
             if params[0]["to"] == TOKEN:
-                return "0x" + _word(32) + _word(4) + b"USDC".hex().ljust(64, "0")
+                return "0x" + abi_word(32) + abi_word(4) + b"USDC".hex().ljust(64, "0")
             return "0x"
         assert method == "eth_simulateV1"
         call: dict = {"status": status, "gasUsed": "0x10", "logs": logs}
@@ -104,10 +123,10 @@ def test_native_and_token_spend_are_netted_per_asset() -> None:
     """The diff is what left and arrived at the sender, per asset."""
     diff = simulate(
         [
-            native_transfer_log(SAFE, CONTRACT, 100),
-            native_transfer_log(CONTRACT, SAFE, 30),
-            transfer(TOKEN, SAFE, CONTRACT, 40),
-            transfer(TOKEN, CONTRACT, SAFE, 15),
+            transfer_log(SAFE, CONTRACT, 100),
+            transfer_log(CONTRACT, SAFE, 30),
+            transfer_log(SAFE, CONTRACT, 40, address=TOKEN),
+            transfer_log(CONTRACT, SAFE, 15, address=TOKEN),
         ]
     )
     assert diff["ok"] is True
@@ -127,8 +146,8 @@ def test_celo_native_moves_from_both_sources_are_summed() -> None:
     """
     diff = simulate(
         [
-            native_transfer_log(SAFE, EOA, 7),
-            transfer(CELO_FACE, SAFE, EOA, 3),
+            transfer_log(SAFE, EOA, 7),
+            transfer_log(SAFE, EOA, 3, address=CELO_FACE),
         ]
     )
     assert diff["native"] == "-10"
@@ -137,7 +156,7 @@ def test_celo_native_moves_from_both_sources_are_summed() -> None:
 
 def test_an_approval_by_the_celo_face_is_an_approval() -> None:
     """Only the face's Transfer is native: CELO.approve is still checked."""
-    diff = simulate([approval(CELO_FACE, SAFE, SPENDER, intent.MAX_UINT256)])
+    diff = simulate([approval_log(CELO_FACE, SAFE, SPENDER, intent.MAX_UINT256)])
     assert diff["approvals"] == [
         {
             "token": CELO_FACE,
@@ -146,23 +165,23 @@ def test_an_approval_by_the_celo_face_is_an_approval() -> None:
             "infinite": True,
         }
     ]
-    assert rules(intent.check_intent(diff, None)) == ["missing-intent"]
-    assert rules(intent.check_intent(diff, intent.parse_intent({})[0])) == [
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, gate.parse_intent({})[0])) == [
         "undeclared-approval"
     ]
 
 
 def test_a_spend_naming_the_celo_face_is_a_native_spend() -> None:
     """Face moves are booked under native, so an intent naming the face is too."""
-    parsed, problems = intent.parse_intent(
+    parsed, problems = gate.parse_intent(
         {"spend": {CELO_FACE.upper().replace("0X", "0x"): 3}}
     )
     assert problems == []
     assert parsed is not None
     assert parsed["spend"] == {"native": 3}
-    diff = simulate([transfer(CELO_FACE, SAFE, CONTRACT, 3)])
-    assert rules(intent.check_intent(diff, parsed)) == []
-    _, twice = intent.parse_intent({"spend": {"native": 1, CELO_FACE: 2}})
+    diff = simulate([transfer_log(SAFE, CONTRACT, 3, address=CELO_FACE)])
+    assert rules(gate.check_intent(diff, parsed)) == []
+    _, twice = gate.parse_intent({"spend": {"native": 1, CELO_FACE: 2}})
     assert rules(twice) == ["bad-intent"]
     assert "twice" in twice[0]["detail"]
 
@@ -174,12 +193,12 @@ def test_polygons_own_log_transfer_is_not_counted() -> None:
         "topics": [
             "0xe6497e3e18d9b3f9d0b14a1ea4b4b8e8cc8b25ae2c7e4e1b5f4d8b1e5b6b7c8d",
             "0x" + "00" * 32,
-            _topic(SAFE),
-            _topic(EOA),
+            log_topic(SAFE),
+            log_topic(EOA),
         ],
-        "data": "0x" + _word(5) + _word(0) + _word(0),
+        "data": "0x" + abi_word(5) + abi_word(0) + abi_word(0),
     }
-    diff = simulate([native_transfer_log(SAFE, EOA, 5), log_transfer])
+    diff = simulate([transfer_log(SAFE, EOA, 5), log_transfer])
     assert diff["native"] == "-5"
     assert diff["tokens"] == {}
 
@@ -188,21 +207,26 @@ def test_burns_and_self_transfers_are_not_recipients() -> None:
     """A burn to the zero address and a transfer to oneself name no recipient."""
     diff = simulate(
         [
-            transfer(TOKEN, SAFE, "0x" + "00" * 20, 4),
-            transfer(TOKEN, SAFE, SAFE, 1),
+            transfer_log(SAFE, "0x" + "00" * 20, 4, address=TOKEN),
+            transfer_log(SAFE, SAFE, 1, address=TOKEN),
         ]
     )
     assert diff["recipients"] == []
-    assert intent.check_intent(diff, {"spend": {TOKEN: 4}}) == []
+    assert gate.check_intent(diff, {"spend": {TOKEN: 4}}) == []
 
 
-def test_an_nft_approval_is_value_moving_and_checked() -> None:
+def test_an_nft_approval_is_checked() -> None:
     """ERC-721 Approval has every field indexed; it is a grant like any other."""
 
     def nft_approval(spender: str) -> dict:
         return {
             "address": CONTRACT,
-            "topics": [intent.APPROVAL, _topic(SAFE), _topic(spender), "0x" + _word(9)],
+            "topics": [
+                intent.APPROVAL,
+                log_topic(SAFE),
+                log_topic(spender),
+                "0x" + abi_word(9),
+            ],
             "data": "0x",
         }
 
@@ -213,32 +237,41 @@ def test_an_nft_approval_is_value_moving_and_checked() -> None:
             "spender": SPENDER,
             "amount": "1",
             "infinite": False,
-            "id": "9",
+            "id": "0x9",
         }
     ]
-    assert rules(intent.check_intent(diff, None)) == ["missing-intent"]
-    assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {})) == ["undeclared-approval"]
     cleared = simulate([nft_approval("0x" + "00" * 20)])
-    assert intent.check_intent(cleared, None) == []  # approving nobody clears it
+    assert gate.check_intent(cleared, None) == []  # approving nobody clears it
 
 
 def test_a_malformed_batch_is_simulation_unavailable() -> None:
     """A TransferBatch whose arrays outrun its data cannot make the gate loop."""
     huge = {
         "address": TOKEN,
-        "topics": [intent.TRANSFER_BATCH, _topic(SAFE), _topic(SAFE), _topic(EOA)],
-        "data": "0x" + _word(64) + _word(96) + hex(2**200)[2:].rjust(64, "0"),
+        "topics": [
+            intent.TRANSFER_BATCH,
+            log_topic(SAFE),
+            log_topic(SAFE),
+            log_topic(EOA),
+        ],
+        "data": "0x" + abi_word(64) + abi_word(96) + hex(2**200)[2:].rjust(64, "0"),
     }
     with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
         simulate([huge])
     # equal counts, so only the bounds checks stand between the gate and a loop
-    one_word = dict(huge, data="0x" + _word(64) + _word(64) + _word(2**200))
+    one_word = dict(huge, data="0x" + abi_word(64) + abi_word(64) + abi_word(2**200))
     # the ids fit; only the amounts array runs past the data
-    short = "0x" + _word(64) + _word(160) + _word(2) + _word(1) + _word(2)
-    amounts_overrun = dict(huge, data=short + _word(2) + _word(5))
+    short = (
+        "0x" + abi_word(64) + abi_word(160) + abi_word(2) + abi_word(1) + abi_word(2)
+    )
+    amounts_overrun = dict(huge, data=short + abi_word(2) + abi_word(5))
     # the amounts fit; only the ids array runs past the data
-    ids_at_end = "0x" + _word(160) + _word(64) + _word(2) + _word(5) + _word(6)
-    ids_overrun = dict(huge, data=ids_at_end + _word(2) + _word(1))
+    ids_at_end = (
+        "0x" + abi_word(160) + abi_word(64) + abi_word(2) + abi_word(5) + abi_word(6)
+    )
+    ids_overrun = dict(huge, data=ids_at_end + abi_word(2) + abi_word(1))
     for malformed in (one_word, amounts_overrun, ids_overrun):
         with pytest.raises(intent.SimulationUnavailable, match="TransferBatch"):
             simulate([malformed])
@@ -264,62 +297,73 @@ def test_weth_and_nft_moves_and_approvals() -> None:
     """Deposit/Withdrawal, ERC-721, ERC-1155 single/batch, and both approval kinds."""
     batch_data = (
         "0x"
-        + _word(64)
-        + _word(160)
-        + _word(2)
-        + _word(1)
-        + _word(2)
-        + _word(2)
-        + _word(5)
-        + _word(6)
+        + abi_word(64)
+        + abi_word(160)
+        + abi_word(2)
+        + abi_word(1)
+        + abi_word(2)
+        + abi_word(2)
+        + abi_word(5)
+        + abi_word(6)
     )
     logs = [
         {
             "address": TOKEN,
-            "topics": [intent.DEPOSIT, _topic(SAFE)],
-            "data": "0x" + _word(9),
+            "topics": [intent.DEPOSIT, log_topic(SAFE)],
+            "data": "0x" + abi_word(9),
         },
         {
             "address": TOKEN,
-            "topics": [intent.WITHDRAWAL, _topic(SAFE)],
-            "data": "0x" + _word(4),
+            "topics": [intent.WITHDRAWAL, log_topic(SAFE)],
+            "data": "0x" + abi_word(4),
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, _topic(SAFE), _topic(EOA), "0x" + _word(42)],
+            "topics": [
+                intent.TRANSFER,
+                log_topic(SAFE),
+                log_topic(EOA),
+                "0x" + abi_word(42),
+            ],
             "data": "0x",
         },
         {
             "address": CONTRACT,
-            "topics": [intent.TRANSFER, _topic(EOA), _topic(SAFE), "0x" + _word(43)],
+            "topics": [
+                intent.TRANSFER,
+                log_topic(EOA),
+                log_topic(SAFE),
+                "0x" + abi_word(43),
+            ],
             "data": "0x",
         },
+        position_out_log(SAFE, TOKEN, EOA, amount=3, token_id=1),
         {
             "address": TOKEN,
-            "topics": [intent.TRANSFER_SINGLE, _topic(SAFE), _topic(SAFE), _topic(EOA)],
-            "data": "0x" + _word(1) + _word(3),
-        },
-        {
-            "address": TOKEN,
-            "topics": [intent.TRANSFER_BATCH, _topic(SAFE), _topic(EOA), _topic(SAFE)],
+            "topics": [
+                intent.TRANSFER_BATCH,
+                log_topic(SAFE),
+                log_topic(EOA),
+                log_topic(SAFE),
+            ],
             "data": batch_data,
         },
-        approval(TOKEN, SAFE, SPENDER, 0),
+        approval_log(TOKEN, SAFE, SPENDER, 0),
         {
             "address": CONTRACT,
-            "topics": [intent.APPROVAL_FOR_ALL, _topic(SAFE), _topic(SPENDER)],
-            "data": "0x" + _word(0),
+            "topics": [intent.APPROVAL_FOR_ALL, log_topic(SAFE), log_topic(SPENDER)],
+            "data": "0x" + abi_word(0),
         },
-        approval(TOKEN, EOA, SPENDER, 5),  # someone else's approval
+        approval_log(TOKEN, EOA, SPENDER, 5),  # someone else's approval
         {"address": TOKEN, "topics": [], "data": "0x"},  # anonymous log
     ]
     diff = simulate(logs)
     assert diff["tokens"] == {TOKEN: {"symbol": "USDC", "delta": "5"}}
     assert diff["positions"] == [
-        {"token": TOKEN, "id": "1", "delta": "2"},
-        {"token": TOKEN, "id": "2", "delta": "6"},
-        {"token": CONTRACT, "id": "42", "delta": "-1"},
-        {"token": CONTRACT, "id": "43", "delta": "1"},
+        {"token": TOKEN, "id": "0x1", "delta": "2"},
+        {"token": TOKEN, "id": "0x2", "delta": "6"},
+        {"token": CONTRACT, "id": "0x2a", "delta": "-1"},
+        {"token": CONTRACT, "id": "0x2b", "delta": "1"},
     ]
     assert diff["approvals"] == [
         {"token": TOKEN, "spender": SPENDER, "amount": "0", "infinite": False},
@@ -335,20 +379,50 @@ def _wrap_log(kind: str, holder: str, amount: int) -> dict:
     """Return a WETH Deposit or Withdrawal log."""
     return {
         "address": TOKEN,
-        "topics": [kind, _topic(holder)],
-        "data": "0x" + _word(amount),
+        "topics": [kind, log_topic(holder)],
+        "data": "0x" + abi_word(amount),
     }
 
 
 @pytest.mark.parametrize(
     ("logs", "delta"),
     [
-        ([transfer(TOKEN, ZERO, SAFE, 9), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([_wrap_log(intent.DEPOSIT, SAFE, 9), transfer(TOKEN, ZERO, SAFE, 9)], "9"),
-        ([transfer(TOKEN, SAFE, ZERO, 4), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        (
+            [
+                transfer_log(ZERO, SAFE, 9, address=TOKEN),
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+            ],
+            "9",
+        ),
+        (
+            [
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+                transfer_log(ZERO, SAFE, 9, address=TOKEN),
+            ],
+            "9",
+        ),
+        (
+            [
+                transfer_log(SAFE, ZERO, 4, address=TOKEN),
+                _wrap_log(intent.WITHDRAWAL, SAFE, 4),
+            ],
+            "-4",
+        ),
         # a mint to, or a burn from, another address says nothing of the safe's
-        ([transfer(TOKEN, ZERO, EOA, 9), _wrap_log(intent.DEPOSIT, SAFE, 9)], "9"),
-        ([transfer(TOKEN, EOA, ZERO, 4), _wrap_log(intent.WITHDRAWAL, SAFE, 4)], "-4"),
+        (
+            [
+                transfer_log(ZERO, EOA, 9, address=TOKEN),
+                _wrap_log(intent.DEPOSIT, SAFE, 9),
+            ],
+            "9",
+        ),
+        (
+            [
+                transfer_log(EOA, ZERO, 4, address=TOKEN),
+                _wrap_log(intent.WITHDRAWAL, SAFE, 4),
+            ],
+            "-4",
+        ),
     ],
 )
 def test_a_wrap_logging_transfer_and_deposit_counts_once(
@@ -371,7 +445,7 @@ def test_an_eip7702_delegated_eoa_is_not_a_contract(
 ) -> None:
     """A delegated EOA's key still moves what it holds: its recipient is declared."""
     diff = intent.simulate(
-        rpc_with([transfer(TOKEN, SAFE, EOA, 5)]),
+        rpc_with([transfer_log(SAFE, EOA, 5, address=TOKEN)]),
         sender=SAFE,
         to=TOKEN,
         value=0,
@@ -379,14 +453,14 @@ def test_an_eip7702_delegated_eoa_is_not_a_contract(
         get_code=lambda a: code,
     )
     assert diff["recipients"] == [{"address": EOA, "contract": contract}]
-    rules = [p["rule"] for p in intent.check_intent(diff, {"recipients": []})]
+    rules = [p["rule"] for p in gate.check_intent(diff, {"recipients": []})]
     assert ("undeclared-recipient" in rules) is not contract
 
 
 def test_revert_reason_is_decoded() -> None:
     """An Error(string) revert is read out; otherwise the RPC message or the raw data."""
     text = b"too little received"
-    data = "0x08c379a0" + _word(32) + _word(len(text)) + text.hex().ljust(64, "0")
+    data = "0x08c379a0" + abi_word(32) + abi_word(len(text)) + text.hex().ljust(64, "0")
     assert simulate([], status="0x0", error={"data": data})["revert"] == (
         "too little received"
     )
@@ -400,7 +474,7 @@ def test_revert_reason_is_decoded() -> None:
     assert simulate([], status="0x0", error={"data": "0xdeadbeef"})["revert"] == (
         "0xdeadbeef"
     )
-    bad = "0x08c379a0" + _word(32) + "zz" * 32 + "00" * 32
+    bad = "0x08c379a0" + abi_word(32) + "zz" * 32 + "00" * 32
     assert (
         simulate([], status="0x0", error={"data": bad, "message": "m"})["revert"] == "m"
     )
@@ -425,7 +499,6 @@ def _diff(**overrides: t.Any) -> intent.AssetDiff:
         revert=None,
         native="0",
         tokens={},
-        prepaid=[],
         recipients=[],
         approvals=[],
         positions=[],
@@ -436,46 +509,67 @@ def _diff(**overrides: t.Any) -> intent.AssetDiff:
     return base
 
 
-def rules(problems: list[intent.Problem]) -> list[str]:
+def rules(problems: list[gate.Problem]) -> list[str]:
     """Return the rule names, in order."""
     return [p["rule"] for p in problems]
 
 
-def test_value_moving_needs_an_intent() -> None:
-    """Any spend, NFT out or non-zero approval without an intent is refused."""
-    assert rules(intent.check_intent(_diff(native="-1"), None)) == ["missing-intent"]
-    assert rules(intent.check_intent(_diff(tokens={TOKEN: {"delta": "-1"}}), None)) == [
-        "missing-intent"
-    ]
-    assert rules(
-        intent.check_intent(
-            _diff(positions=[{"token": TOKEN, "id": "1", "delta": "-1"}]), None
-        )
-    ) == ["missing-intent"]
-    assert rules(
-        intent.check_intent(
+IMPLIED = gate.implied_intent(0, EOA, positions_locked=False)
+
+
+@pytest.mark.parametrize(
+    ("diff", "rule"),
+    [
+        (_diff(native="-1"), "overspend"),
+        (_diff(tokens={TOKEN: {"symbol": "T", "delta": "-1"}}), "overspend"),
+        (_diff(positions=[{"token": TOKEN, "id": "0x1", "delta": "-1"}]), "overspend"),
+        (
             _diff(approvals=[{"token": TOKEN, "spender": SPENDER, "amount": "1"}]),
-            None,
-        )
-    ) == ["missing-intent"]
-    # a claim moves nothing of the sender's, so it needs none
-    assert intent.check_intent(_diff(tokens={TOKEN: {"delta": "3"}}), None) == []
+            "undeclared-approval",
+        ),
+        (
+            _diff(recipients=[{"address": SPENDER, "contract": False}]),
+            "undeclared-recipient",
+        ),
+    ],
+)
+def test_the_strict_policy_holds_a_no_intent_call_to_what_it_says(
+    diff: intent.AssetDiff, rule: str
+) -> None:
+    """No spend beyond the call's value, no approval, no recipient but the target."""
+    assert rules(gate.check_intent(diff, IMPLIED)) == [rule]
+    assert gate.check_intent(diff, None) == []
+
+
+def test_the_implied_intent_allows_the_call_s_own_value_and_target() -> None:
+    """The value the call carries, to its own target, is what it declared."""
+    implied = gate.implied_intent(5, EOA.upper(), positions_locked=True)
+    diff = _diff(native="-5", recipients=[{"address": EOA, "contract": False}])
+    assert gate.check_intent(diff, implied) == []
+    assert implied["positions_locked"] is True
+    moved = _diff(positions=[{"token": TOKEN, "id": "0x7", "delta": "-1"}])
+    assert rules(gate.check_intent(moved, implied)) == ["token-cap-positions"]
+    (problem,) = gate.check_intent(moved, IMPLIED)
+    assert problem == {
+        "rule": "overspend",
+        "detail": f"{TOKEN} #0x7: spends 1, intent allows 0",
+    }
 
 
 def test_a_token_the_spend_does_not_name_may_not_be_spent_at_all() -> None:
     """An unlisted ERC-20 has a budget of 0, never an unlimited one."""
-    native_only: intent.Intent = {"spend": {"native": 10}}
+    native_only: gate.Intent = {"spend": {"native": 10}}
     out = _diff(tokens={TOKEN: {"delta": "-1"}})
-    assert rules(intent.check_intent(out, native_only)) == ["overspend"]
-    assert rules(intent.check_intent(out, {"spend": {TOKEN: 0}})) == ["overspend"]
-    assert intent.check_intent(out, {"spend": {TOKEN: 1}}) == []
+    assert rules(gate.check_intent(out, native_only)) == ["overspend"]
+    assert rules(gate.check_intent(out, {"spend": {TOKEN: 0}})) == ["overspend"]
+    assert gate.check_intent(out, {"spend": {TOKEN: 1}}) == []
 
 
 @pytest.mark.parametrize(
     ("answer", "symbol"),
     [
         ("0x" + b"MKR".hex().ljust(64, "0"), "MKR"),  # bytes32, as early tokens
-        ("0x" + _word(32) + _word(80) + ("41" * 80).ljust(192, "0"), "A" * 32),
+        ("0x" + abi_word(32) + abi_word(80) + ("41" * 80).ljust(192, "0"), "A" * 32),
         ("0x", ""),
         ("0x1234", ""),
         ("not hex", ""),
@@ -497,23 +591,64 @@ def test_a_token_symbol_is_read_for_the_report_only(answer: t.Any, symbol: str) 
     assert intent._symbol(rpc, TOKEN) == symbol  # pylint: disable=protected-access
 
 
-def test_a_tool_amount_is_a_json_integer_only_while_a_double_holds_it_exactly() -> None:
-    """2^53 - 1 is taken; from 2^53 on a client may have rounded it, so it is refused.
+@pytest.mark.parametrize(
+    ("raw", "amount"),
+    [
+        (10**18 + 1, 10**18 + 1),
+        (str(10**18 + 1), 10**18 + 1),
+        ("0x1f", 31),
+        (1.0, 1),
+        (float(2**53), 2**53),
+        (2**256 - 1, 2**256 - 1),
+        ("0x" + "f" * 64, 2**256 - 1),
+        (None, 0),
+        ("", 0),
+    ],
+)
+def test_an_amount_is_read_as_the_reference_reads_it(raw: t.Any, amount: int) -> None:
+    """An int to 2^256 - 1, a decimal or 0x-hex string, a whole float to 2^53, None or ""."""
+    assert gate.parse_amount(raw) == amount
 
-    2^53 + 1 arrives as 2^53, so 2^53 itself cannot be trusted either; the
-    same amounts as strings are exact.
-    """
-    assert intent.parse_tool_amount(2**53 - 1) == 2**53 - 1
-    for rounded in (2**53, 2**53 + 1):
-        with pytest.raises(TypeError, match="2\\^53 - 1"):
-            intent.parse_tool_amount(rounded)
-        assert intent.parse_tool_amount(str(rounded)) == rounded
+
+_NOT_DIGITS = "an amount must be a decimal or 0x-hex string of digits"
+_NOT_WHOLE = "an amount must be a whole number of base units"
+_PAST_UINT256 = r"an amount must be at most 2\^256 - 1"
 
 
-@pytest.mark.parametrize("raw", [0.9, 1.0, True])
+@pytest.mark.parametrize(
+    ("raw", "error", "message"),
+    [
+        ("1_000", ValueError, _NOT_DIGITS),
+        ("+5", ValueError, _NOT_DIGITS),
+        (" 5", ValueError, _NOT_DIGITS),
+        ("\u0665", ValueError, _NOT_DIGITS),  # ARABIC-INDIC DIGIT FIVE
+        ("-5", ValueError, _NOT_DIGITS),
+        ("0x", ValueError, _NOT_DIGITS),
+        ("0X1f", ValueError, _NOT_DIGITS),
+        ("0x1" + "0" * 64, ValueError, _PAST_UINT256),
+        (-5, ValueError, "an amount must be >= 0"),
+        (-1.0, ValueError, "an amount must be >= 0"),
+        (2**256, ValueError, _PAST_UINT256),
+        (str(2**256), ValueError, _PAST_UINT256),
+        (float(2**53 + 2), TypeError, _NOT_WHOLE),
+        (0.5, TypeError, _NOT_WHOLE),
+        (float("inf"), TypeError, _NOT_WHOLE),
+        (float("nan"), TypeError, _NOT_WHOLE),
+        (True, TypeError, _NOT_WHOLE),
+    ],
+)
+def test_an_amount_the_reference_refuses_is_refused(
+    raw: t.Any, error: type[Exception], message: str
+) -> None:
+    """Not ASCII digits, negative, past 2^256 - 1, or a float that is not exact."""
+    with pytest.raises(error, match=message):
+        gate.parse_amount(raw)
+
+
+@pytest.mark.parametrize("raw", [0.9, float(2**53 + 2), True])
 def test_an_amount_is_never_truncated(raw: t.Any) -> None:
-    """A float minimum of 0.9 must not become 0: floats and bools are refused."""
-    _, problems = intent.parse_intent({"receive_min": {TOKEN: raw}})
+    """A float minimum of 0.9 must not become 0: inexact floats and bools are refused."""
+    _, problems = gate.parse_intent({"receive_min": {TOKEN: raw}})
     assert rules(problems) == ["bad-intent"]
     assert "whole number" in problems[0]["detail"]
 
@@ -530,7 +665,7 @@ def _with_allowance(logs: list[dict], allowance: int | None) -> intent.Rpc:
             assert params[0]["data"][74:] == SPENDER[2:].rjust(64, "0")
             if allowance is None:
                 raise intent.SimulationUnavailable("down")
-            return "0x" + _word(allowance)
+            return "0x" + abi_word(allowance)
         return simulated(method, params)
 
     return rpc
@@ -544,8 +679,8 @@ def test_an_approval_that_only_spends_an_allowance_down_is_no_grant(
 ) -> None:
     """An OpenZeppelin 4.x transferFrom emits Approval(holder, spender, left)."""
     logs = [
-        transfer(TOKEN, SAFE, CONTRACT, 400),
-        approval(TOKEN, SAFE, SPENDER, 600),
+        transfer_log(SAFE, CONTRACT, 400, address=TOKEN),
+        approval_log(TOKEN, SAFE, SPENDER, 600),
     ]
     diff = intent.simulate(
         _with_allowance(logs, allowance),
@@ -556,9 +691,9 @@ def test_an_approval_that_only_spends_an_allowance_down_is_no_grant(
         get_code=lambda a: b"\x01",
     )
     assert bool(diff["approvals"]) is kept
-    spend_only: intent.Intent = {"spend": {TOKEN: 400}}
+    spend_only: gate.Intent = {"spend": {TOKEN: 400}}
     expected = ["undeclared-approval"] if kept else []
-    assert rules(intent.check_intent(diff, spend_only)) == expected
+    assert rules(gate.check_intent(diff, spend_only)) == expected
 
 
 @pytest.mark.parametrize("value", [0, 5])
@@ -566,7 +701,7 @@ def test_any_call_on_an_rpc_that_ignores_trace_transfers_fails_closed(
     value: int,
 ) -> None:
     """A zero-value call can move native internally: the canary must be traced."""
-    logs = [native_transfer_log(SAFE, EOA, value)] if value else []
+    logs = [transfer_log(SAFE, EOA, value)] if value else []
     with pytest.raises(intent.SimulationUnavailable, match="traceTransfers"):
         intent.simulate(
             rpc_with(logs, traced=False),
@@ -618,7 +753,7 @@ def test_an_answer_without_the_canary_is_simulation_unavailable() -> None:
 
 def test_a_value_send_the_rpc_did_not_trace_fails_closed() -> None:
     """With no native Transfer log, a value send would look like it moves nothing."""
-    for logs in ([], [native_transfer_log(SAFE, EOA, 3)]):
+    for logs in ([], [transfer_log(SAFE, EOA, 3)]):
         with pytest.raises(intent.SimulationUnavailable, match="traceTransfers"):
             intent.simulate(
                 rpc_with(logs),
@@ -629,7 +764,7 @@ def test_a_value_send_the_rpc_did_not_trace_fails_closed() -> None:
                 get_code=lambda a: b"",
             )
     traced = intent.simulate(
-        rpc_with([native_transfer_log(SAFE, EOA, 5)]),
+        rpc_with([transfer_log(SAFE, EOA, 5)]),
         sender=SAFE,
         to=EOA,
         value=5,
@@ -653,8 +788,8 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
     """Permit2 lets its spender move the token: approve() and permit() both grant."""
     log = {
         "address": intent.PERMIT2,
-        "topics": [event, _topic(SAFE), _topic(TOKEN), _topic(SPENDER)],
-        "data": "0x" + _word(intent.MAX_UINT160) + _word(99),
+        "topics": [event, log_topic(SAFE), log_topic(TOKEN), log_topic(SPENDER)],
+        "data": "0x" + abi_word(intent.MAX_UINT160) + abi_word(99),
     }
     diff = simulate([log])
     assert diff["approvals"] == [
@@ -666,18 +801,18 @@ def test_a_permit2_grant_is_an_approval_the_intent_must_declare(event: str) -> N
             "via": "permit2",
         }
     ]
-    assert rules(intent.check_intent(diff, None)) == ["missing-intent"]
-    assert rules(intent.check_intent(diff, {})) == ["undeclared-approval"]
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {})) == ["undeclared-approval"]
     declared = {
         "approvals": [
             {"token": TOKEN, "spender": SPENDER, "amount": intent.MAX_UINT160}
         ]
     }
-    assert intent.check_intent(diff, intent.parse_intent(declared)[0]) == []
+    assert gate.check_intent(diff, gate.parse_intent(declared)[0]) == []
     elsewhere = simulate([{**log, "address": TOKEN}])  # not Permit2: not its grant
     assert elsewhere["approvals"] == []
     for_another = simulate(
-        [{**log, "topics": [event, _topic(EOA), *log["topics"][2:]]}]
+        [{**log, "topics": [event, log_topic(EOA), *log["topics"][2:]]}]
     )
     assert for_another["approvals"] == []
 
@@ -707,7 +842,7 @@ def test_a_malformed_simulation_answer_is_simulation_unavailable(
 
 def test_receive_min_holds_when_nothing_arrives() -> None:
     """A token that never arrives is absent from the diff: still short of its minimum."""
-    problems = intent.check_intent(
+    problems = gate.check_intent(
         _diff(native="-5"), {"spend": {"native": 5}, "receive_min": {TOKEN: 1}}
     )
     assert rules(problems) == ["receive-min"]
@@ -715,7 +850,7 @@ def test_receive_min_holds_when_nothing_arrives() -> None:
 
 def test_reverts_is_refused_even_with_an_intent() -> None:
     """A call that reverts is never signed."""
-    assert rules(intent.check_intent(_diff(ok=False, revert="no"), {})) == ["reverts"]
+    assert rules(gate.check_intent(_diff(ok=False, revert="no"), {})) == ["reverts"]
 
 
 def test_spend_receive_recipient_and_approval_rules() -> None:
@@ -734,7 +869,7 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
         ],
     )
     assert rules(
-        intent.check_intent(diff, {"spend": {"native": 4}, "receive_min": {TOKEN: 3}})
+        gate.check_intent(diff, {"spend": {"native": 4}, "receive_min": {TOKEN: 3}})
     ) == [
         "overspend",
         "receive-min",
@@ -742,7 +877,7 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
         "undeclared-approval",
         "undeclared-approval",
     ]
-    covered: intent.Intent = {
+    covered: gate.Intent = {
         "spend": {"native": 5},
         "receive_min": {TOKEN: 2},
         "recipients": [EOA],
@@ -751,17 +886,17 @@ def test_spend_receive_recipient_and_approval_rules() -> None:
             {"token": CONTRACT, "spender": SPENDER, "amount": intent.MAX_UINT256},
         ],
     }
-    assert intent.check_intent(diff, covered) == []
+    assert gate.check_intent(diff, covered) == []
 
 
 def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
     """Addresses lower-case, amounts ints; anything malformed is bad-intent."""
-    parsed, problems = intent.parse_intent(
+    parsed, problems = gate.parse_intent(
         {
             "spend": {"NATIVE": "0x10", TOKEN.upper().replace("0X", "0x"): 5},
             "recipients": [EOA.upper().replace("0X", "0x")],
             "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
-        }
+        },
     )
     assert problems == []
     assert parsed == {
@@ -770,7 +905,7 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         "recipients": [EOA],
         "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
     }
-    assert intent.parse_intent(None) == (None, [])
+    assert gate.parse_intent(None) == (None, [])
     for bad in (
         "spend 5",
         {"spend": {"native": -1}},
@@ -779,32 +914,48 @@ def test_parse_intent_normalises_and_refuses_bad_shapes() -> None:
         {"recipients": ["0x12"]},
         {"approvals": ["x"]},
         {"approvals": [{"token": TOKEN}]},
-        {"limit": 1},
     ):
-        _, problems = intent.parse_intent(bad)
+        _, problems = gate.parse_intent(bad)
         assert rules(problems) == ["bad-intent"], bad
 
 
-def test_an_unknown_approval_key_is_refused_by_name() -> None:
-    """An approval with a key it does not know is bad-intent, naming the key."""
+def test_an_unread_intent_key_is_ignored() -> None:
+    """The intent is read on the keys it carries, as the reference reads it."""
     approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": 2}
-    parsed, problems = intent.parse_intent({"approvals": [approval]})
-    assert parsed is None
-    assert problems == [
-        intent.Problem(rule="bad-intent", detail="unknown intent approval keys ['max']")
-    ]
+    raw = {"spend": {"native": 3}, "limit": 1, "approvals": [approval]}
+    parsed, problems = gate.parse_intent(raw)
+    assert problems == []
+    assert parsed == {
+        "spend": {"native": 3},
+        "receive_min": {},
+        "recipients": [],
+        "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
+    }
+    assert gate.parse_intent({"limit": 1})[1] == []
+
+
+def test_an_ignored_intent_key_is_named_never_its_value() -> None:
+    """The names the gate logs: top-level and per approval, each cut to ECHO_LIMIT."""
+    long_key = "k" * 100
+    approval = {"token": TOKEN, "spender": SPENDER, "amount": 1, "max": "SECRET-2"}
+    raw = {"recieve_min": {"native": "SECRET-1"}, long_key: 1, "approvals": [approval]}
+    names = gate.ignored_keys(gate.Capped(raw))
+    assert names == ["k" * 60, "recieve_min", "approvals[0].max"]
+    assert "SECRET" not in str(names)
+    assert gate.ignored_keys("not an intent") == []
 
 
 def test_refusal_message_names_every_rule() -> None:
     """The refusal a session reads lists each rule and why."""
-    message = intent.refusal_message(
+    message = gate.refusal_message(
         [
-            intent.Problem(rule="overspend", detail="a"),
-            intent.Problem(rule="reverts", detail="b"),
+            gate.Problem(rule="overspend", detail="a"),
+            gate.Problem(rule="reverts", detail="b"),
         ]
     )
     assert message == (
-        "refused by the intent gate: rule 'overspend': a; rule 'reverts': b"
+        "intent gate: rule 'overspend' (a); intent gate: rule 'reverts' (b). "
+        "Nothing was sent."
     )
 
 
@@ -818,11 +969,11 @@ def test_an_approval_is_covered_only_by_the_same_token_spender_and_enough() -> N
         {"token": CONTRACT, "spender": SPENDER, "amount": 10},
     ):
         assert rules(
-            intent.check_intent(diff, t.cast(intent.Intent, {"approvals": [granted]}))
+            gate.check_intent(diff, t.cast(gate.Intent, {"approvals": [granted]}))
         ) == ["undeclared-approval"]
     below_max = {"token": TOKEN, "spender": SPENDER, "amount": intent.MAX_UINT256 - 1}
     assert rules(
-        intent.check_intent(all_diff, t.cast(intent.Intent, {"approvals": [below_max]}))
+        gate.check_intent(all_diff, t.cast(gate.Intent, {"approvals": [below_max]}))
     ) == ["undeclared-approval"]
 
 
@@ -837,7 +988,11 @@ def _prepaid_rpc(
 
     def answer(read: dict, when: int) -> dict:
         balance = balances[read["to"]][when]
-        return {"status": read_status, "returnData": "0x" + _word(balance), "logs": []}
+        return {
+            "status": read_status,
+            "returnData": "0x" + abi_word(balance),
+            "logs": [],
+        }
 
     def rpc(method: str, params: list) -> t.Any:
         if method == "eth_call":
@@ -873,24 +1028,16 @@ def _simulate_prepaid(rpc: intent.Rpc) -> intent.AssetDiff:
 
 
 def test_a_fall_of_the_prepaid_mech_balance_is_spent_of_its_asset() -> None:
-    """A call that lowers the safe's prepaid balance moves value: it needs an intent.
-
-    The fall is spent of the tracker's asset, held to the intent's spend; a
-    rise (a deposit) is no spend of its own.
-    """
+    """A fall of the prepaid balance is spent of the tracker's asset; a rise is no spend."""
     diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
     assert diff["native"] == "-60"
     assert TOKEN not in diff["tokens"]
-    assert diff["prepaid"] == [
-        {"tracker": TRACKER, "token": intent.NATIVE, "delta": "-60"}
-    ]
-    assert intent.is_value_moving(diff)
-    assert rules(intent.check_intent(diff, None)) == ["missing-intent"]
-    assert rules(intent.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
-    assert intent.check_intent(diff, {"spend": {"native": 60}}) == []
+    assert gate.check_intent(diff, None) == []
+    assert rules(gate.check_intent(diff, {"spend": {"native": 59}})) == ["overspend"]
+    assert gate.check_intent(diff, {"spend": {"native": 60}}) == []
     token = _simulate_prepaid(_prepaid_rpc({TRACKER: (1, 1), OLAS_TRACKER: (9, 2)}))
     assert token["tokens"][TOKEN]["delta"] == "-7"
-    assert rules(intent.check_intent(token, {"spend": {TOKEN: 6}})) == ["overspend"]
+    assert rules(gate.check_intent(token, {"spend": {TOKEN: 6}})) == ["overspend"]
 
 
 def test_the_prepaid_balance_is_read_around_the_call_in_one_block() -> None:
@@ -945,3 +1092,304 @@ def test_the_prepaid_read_is_mech_client_s_tracker_view() -> None:
         (view,) = [e for e in entries if e.get("name") == "mapRequesterBalances"]
         assert [i["type"] for i in view["inputs"]] == ["address"]
         assert [o["type"] for o in view["outputs"]] == ["uint256"]
+
+
+SPENT = gate.Intent(spend={TOKEN: 4}, receive_min={}, recipients=[], approvals=[])
+NOTHING_DECLARED = gate.Intent(spend={}, receive_min={}, recipients=[], approvals=[])
+
+
+@pytest.mark.parametrize(
+    ("diff", "parsed", "expected"),
+    [
+        (
+            _diff(tokens={TOKEN: {"symbol": "USDC", "delta": "-5"}}),
+            SPENT,
+            "intent gate: rule 'overspend' (USDC: spends 5, intent allows 4)",
+        ),
+        (
+            _diff(tokens={TOKEN: {"symbol": "", "delta": "-5"}}),
+            SPENT,
+            f"intent gate: rule 'overspend' ({TOKEN}: spends 5, intent allows 4)",
+        ),
+        (
+            _diff(tokens={TOKEN: {"symbol": "USDC", "delta": "-3"}}),
+            gate.Intent(
+                spend={TOKEN: 3}, receive_min={TOKEN: 2}, recipients=[], approvals=[]
+            ),
+            "intent gate: rule 'receive-min' (USDC: receives -3, intent needs 2)",
+        ),
+        (
+            _diff(recipients=[{"address": EOA, "contract": False}]),
+            NOTHING_DECLARED,
+            f"intent gate: rule 'undeclared-recipient' ({EOA})",
+        ),
+        (
+            _diff(
+                tokens={TOKEN: {"symbol": "USDC", "delta": "0"}},
+                approvals=[{"token": TOKEN, "spender": CONTRACT, "amount": "7"}],
+            ),
+            NOTHING_DECLARED,
+            f"intent gate: rule 'undeclared-approval' (USDC to {CONTRACT}, 7)",
+        ),
+        (
+            _diff(ok=False, revert="execution reverted"),
+            NOTHING_DECLARED,
+            "intent gate: rule 'reverts' (execution reverted)",
+        ),
+    ],
+)
+def test_each_problem_reads_as_the_reference_words_it(
+    diff: intent.AssetDiff, parsed: gate.Intent, expected: str
+) -> None:
+    """The detail names a token by its symbol, else its address, unclamped."""
+    (problem,) = gate.check_intent(diff, parsed)
+    assert gate.problem_text(problem) == expected
+
+
+def test_an_erc1155_id_is_written_as_hex_and_ordered_by_number() -> None:
+    """The reference writes position 31 as "0x1f"; 0x2 still sorts before 0x10."""
+    diff = simulate(
+        [position_out_log(EOA, TOKEN, SAFE, token_id=n) for n in (31, 16, 2)]
+    )
+    assert [p["id"] for p in diff["positions"]] == ["0x2", "0x10", "0x1f"]
+
+
+# the reference's `simulate` keys
+REFERENCE_DIFF_KEYS = {
+    "ok",
+    "revert",
+    "native",
+    "tokens",
+    "recipients",
+    "approvals",
+    "positions",
+    "called",
+    "gas_used",
+}
+
+
+def test_the_diff_has_the_reference_s_keys_exactly() -> None:
+    """The diff's key set equals the reference's, a prepaid fall included."""
+    diff = _simulate_prepaid(_prepaid_rpc({TRACKER: (100, 40), OLAS_TRACKER: (5, 9)}))
+    assert set(diff) == REFERENCE_DIFF_KEYS
+    held = gate.simulation_answer(diff, {"spend": {"native": 60}}, [])
+    assert set(held) == REFERENCE_DIFF_KEYS | {"fits_intent", "problems"}
+    assert set(gate.simulation_answer(diff, None, [])) == set(held)
+
+
+def _traced(rpc: intent.Rpc, **given: t.Any) -> intent.AssetDiff:
+    """Simulate one call through the `trace` source."""
+    fields: dict[str, t.Any] = {
+        "sender": SAFE,
+        "to": TOKEN,
+        "value": 0,
+        "data": "0x12345678",
+        "get_code": lambda _address: b"",
+        "source": "trace",
+    }
+    return intent.simulate(rpc, **{**fields, **given})
+
+
+def _unavailable() -> t.NoReturn:
+    """Raise as the caller's `rpc` raises for a method the RPC refused."""
+    raise intent.SimulationUnavailable("method not whitelisted")
+
+
+@pytest.mark.parametrize(
+    ("answers", "refused"),
+    [
+        ({"eth_getTransactionReceipt": "not a receipt"}, "unexpected receipt"),
+        ({"debug_traceTransaction": ["not a frame"]}, "unexpected callTracer"),
+        (
+            {"debug_traceTransaction": {"from": SAFE, "to": TOKEN, "value": "oops"}},
+            "unreadable callTracer",
+        ),
+    ],
+    ids=["receipt", "frames", "frame value"],
+)
+def test_an_answer_the_trace_source_cannot_read_is_unavailable(
+    answers: dict, refused: str
+) -> None:
+    """A fork that answers something else is not a diff: nothing is signed on it."""
+    with pytest.raises(intent.SimulationUnavailable, match=refused):
+        _traced(traced_rpc(**answers))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_unavailable, "0x", "0x" + "z" * 64],
+    ids=["refused", "short", "not a number"],
+)
+def test_a_balance_the_trace_source_cannot_read_moved_nothing(answer: t.Any) -> None:
+    """A log emitter that is no ERC-20 is not a balance that moved.
+
+    The reference reads it the same way: the call still has its diff, with no
+    delta for the address that did not answer a balance.
+    """
+    frames = {"from": SAFE, "to": TOKEN, "value": "0x0"}
+    diff = _traced(
+        traced_rpc(eth_call=answer, debug_traceTransaction=frames), watched=[TOKEN]
+    )
+    assert diff["tokens"] == {}
+    assert diff["called"] == [TOKEN.lower()]
+    assert diff["ok"] is True
+
+
+USDC_SYMBOL = "USDC"
+
+
+def _symbols(table: dict[str, str]) -> gate.TokenLookup:
+    """Return a lookup over `table`, which is what the wallet knows on a chain."""
+    return lambda symbol: table.get(symbol)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["native", "NATIVE", TOKEN.upper().replace("0X", "0x"), TOKEN],
+    ids=["native", "native upper", "mixed-case address", "address"],
+)
+def test_a_native_or_address_token_key_needs_no_symbol_table(key: str) -> None:
+    """B18: a key the gate can read itself never reaches the lookup."""
+
+    def never(symbol: str) -> str:
+        raise AssertionError(f"the lookup was asked for {symbol}")
+
+    parsed, problems = gate.parse_intent({"spend": {key: 1}}, tokens=never)
+
+    assert problems == []
+    assert parsed is not None
+    assert list(parsed["spend"]) == ["native" if "native" in key.lower() else TOKEN]
+
+
+def test_a_symbol_the_wallet_knows_resolves_everywhere_an_intent_names_a_token() -> (
+    None
+):
+    """B18: `spend`, `receive_min` and an approval's `token` resolve the same way."""
+    tokens = _symbols({"USDC": TOKEN.upper().replace("0X", "0x"), "WETH": CONTRACT})
+
+    parsed, problems = gate.parse_intent(
+        {
+            "spend": {"USDC": 5},
+            "receive_min": {"WETH": 7},
+            "approvals": [{"token": USDC_SYMBOL, "spender": SPENDER, "amount": 1}],
+        },
+        tokens=tokens,
+    )
+
+    assert problems == []
+    assert parsed == {
+        "spend": {TOKEN: 5},
+        "receive_min": {CONTRACT: 7},
+        "recipients": [],
+        "approvals": [{"token": TOKEN, "spender": SPENDER, "amount": 1}],
+    }
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [None, _symbols({"USDC": TOKEN})],
+    ids=["no table", "a table without it"],
+)
+def test_a_symbol_no_token_answers_to_is_bad_intent(
+    tokens: gate.TokenLookup | None,
+) -> None:
+    """B18: the refusal names the key the caller sent and asks for an address."""
+    _, problems = gate.parse_intent({"spend": {"FOO": 1}}, tokens=tokens)
+
+    assert rules(problems) == ["bad-intent"]
+    assert problems[0]["detail"] == texts.INTENT_UNKNOWN_TOKEN("FOO")
+
+
+def test_a_symbol_naming_the_native_face_is_booked_as_native() -> None:
+    """A resolved address is booked exactly as a written one: the face is native."""
+    parsed, problems = gate.parse_intent(
+        {"spend": {"CELO": 1}}, tokens=_symbols({"CELO": CELO_FACE})
+    )
+
+    assert problems == []
+    assert parsed is not None
+    assert list(parsed["spend"]) == ["native"]
+
+
+def _approvals(logs: list[dict], *, extra: bool, allowance: int = 0) -> list[dict]:
+    """Return the approvals a diff of `logs` carries at S6's two positions."""
+    diff = intent.simulate(
+        _with_allowance(logs, allowance),
+        sender=SAFE,
+        to=CONTRACT,
+        value=0,
+        data="0x",
+        get_code=lambda a: b"\x01",
+        extra_approvals=extra,
+    )
+    return diff["approvals"]
+
+
+PERMIT2_GRANT = {
+    "address": intent.PERMIT2,
+    "topics": [
+        intent.PERMIT2_APPROVAL,
+        log_topic(SAFE),
+        log_topic(TOKEN),
+        log_topic(SPENDER),
+    ],
+    "data": "0x" + abi_word(intent.MAX_UINT160) + abi_word(99),
+}
+POSITION_GRANT = {
+    "address": TOKEN,
+    "topics": [
+        intent.APPROVAL,
+        log_topic(SAFE),
+        log_topic(SPENDER),
+        "0x" + abi_word(31),
+    ],
+    "data": "0x",
+}
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_a_permit2_grant_is_read_only_in_pearl(extra: bool) -> None:
+    """S6: Permit2 logs the grant, not the token, so the reference never sees it."""
+    approvals = _approvals([PERMIT2_GRANT], extra=extra)
+
+    assert [entry.get("via") for entry in approvals] == (["permit2"] if extra else [])
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_erc721_approval_of_one_id_is_read_only_in_pearl(extra: bool) -> None:
+    """S6: a four-topic `Approval` is an id's; the reference reads three topics."""
+    approvals = _approvals([POSITION_GRANT], extra=extra)
+
+    assert [entry.get("id") for entry in approvals] == (["0x1f"] if extra else [])
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_allowance_a_call_only_lowers_is_an_approval_only_in_the_bench(
+    extra: bool,
+) -> None:
+    """S6: Pearl drops it as no new grant; the reference declares every Approval."""
+    logs = [
+        transfer_log(SAFE, CONTRACT, 400, address=TOKEN),
+        approval_log(TOKEN, SAFE, SPENDER, 600),
+    ]
+
+    approvals = _approvals(logs, extra=extra, allowance=1000)
+
+    assert len(approvals) == (0 if extra else 1)
+
+
+@pytest.mark.parametrize("extra", [True, False], ids=["pearl", "bench"])
+def test_an_erc20_approve_and_set_approval_for_all_are_read_in_both(
+    extra: bool,
+) -> None:
+    """Neither is S6's: the reference reads a three-topic Approval and the flag."""
+    for_all = {
+        "address": TOKEN,
+        "topics": [intent.APPROVAL_FOR_ALL, log_topic(SAFE), log_topic(SPENDER)],
+        "data": "0x" + abi_word(1),
+    }
+    logs = [approval_log(TOKEN, SAFE, SPENDER, 500), for_all]
+
+    approvals = _approvals(logs, extra=extra)
+
+    assert [entry["amount"] for entry in approvals] == ["500", "all"]

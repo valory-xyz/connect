@@ -27,89 +27,111 @@ that also serves the Pearl endpoints.
 
 import asyncio
 import functools
+import logging
 import typing as t
+from dataclasses import dataclass
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import Tool as MCPTool
 from mcp.types import ToolAnnotations
-from pydantic import BeforeValidator, ConfigDict, Field, with_config
+from pydantic import BeforeValidator, ConfigDict, Field, ValidationError, with_config
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
 
+from connect import answers as reference
 from connect import chain_read
 from connect import settings as settings_config
 from connect import wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig
-from connect.guard import Guard
-from connect.intent import AgentIntent, parse_amount, parse_tool_amount
-from connect.mech import DEFAULT_RESULT_TIMEOUT, MechService
+from connect.guard import Guard, GuardError
+from connect.idempotency import InFlightError, ReplayMap
+from connect.input_errors import (
+    InputError,
+    check_arguments,
+    check_intent_amounts,
+    checked_hex,
+)
+from connect.intent import AgentIntent, parse_amount
+from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
+from connect.safe import OPERATION_CALL, Operation
+from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
     is_replay,
     request_token,
+    unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
-from connect.server.receipts import Settled, read_settlement, settled
-from connect.server.strict import ActionId, make_tools_strict
+from connect.server.receipts import (
+    SEND_WAIT_SECONDS,
+    Settled,
+    send_answer,
+    settled,
+    settlement,
+)
+from connect.server.strict import (
+    argument_names,
+)
 from connect.settings import SettingsStore
-from connect.signer import Signer
+from connect.signer import Signer, SignerError
+from connect.signer_errors import logged_cause
+from connect.texts import (
+    AMOUNT_REFUSED,
+    CAP_REFUSED,
+    CHAIN_REQUIRED,
+    INVALID_REQUEST,
+    SERVER_INFO,
+    TOOL_DESCRIPTIONS,
+    TRANSACTION_STATUS_DESCRIPTION,
+    UNAUTHORIZED_CALL,
+    UNKNOWN_TOOL,
+    VALUE_REFUSED,
+    WEI_DESCRIPTION,
+    bounded,
+    cut,
+    tool_failed,
+)
+from connect.wallet import BalanceUnreadable
 
 # tools that read and never sign, broadcast or pay: harnesses may run them
 # without asking the operator
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
 
-def _amount_text(value: t.Any) -> str:
-    """Read a base-unit amount as `intent.parse_tool_amount` reads it, as a string.
+def _read_as_amount(refusal: str) -> t.Callable[[t.Any], str]:
+    """Return a validator reading an amount as `intent.parse_amount` does, else `refusal`."""
 
-    :raises ValueError: naming the rule, `bad-value`, for anything else.
-    """
-    try:
-        return str(parse_tool_amount(value))
-    except (TypeError, ValueError) as e:
-        raise ValueError(
-            f"rule 'bad-value': {e}; pass a decimal or 0x-hex string of base "
-            f"units (got {value!r})"
-        ) from e
+    def read(value: t.Any) -> str:
+        try:
+            return str(parse_amount(value))
+        except (TypeError, ValueError) as e:  # Connect's words, not int()'s
+            raise ValueError(refusal) from e
+
+    return read
 
 
 # a base-unit amount on the tool surface: declared a string, so a client
 # that cannot hold the number exactly can still pass it exactly
 Amount = t.Annotated[
     str,
-    BeforeValidator(_amount_text),
-    Field(description="base units, as a decimal or 0x-hex string"),
+    BeforeValidator(_read_as_amount(AMOUNT_REFUSED)),
+    Field(description=WEI_DESCRIPTION),
 ]
 
-
-def _cap_text(value: t.Any) -> str:
-    """Read a base-unit cap as `intent.parse_amount` reads it, as a string.
-
-    A cap bounds a price that is checked exactly and is never itself spent,
-    so a JSON integer of any size is taken.
-
-    :raises ValueError: naming the rule, `bad-value`, for anything else.
-    """
-    try:
-        return str(parse_amount(value))
-    except (TypeError, ValueError) as e:
-        raise ValueError(
-            f"rule 'bad-value': {e}; pass a whole number of base units, as an "
-            f"integer or a decimal or 0x-hex string (got {value!r})"
-        ) from e
-
-
-# a base-unit cap on the tool surface: a string or any whole JSON integer
+# a base-unit cap on the tool surface, refused as a cap, not as an amount
 Cap = t.Annotated[
     str,
-    BeforeValidator(_cap_text),
-    Field(description="base units, as an integer or a decimal or 0x-hex string"),
+    BeforeValidator(_read_as_amount(CAP_REFUSED)),
+    Field(description=WEI_DESCRIPTION),
 ]
 
 
-# Extra keys are kept for `intent.parse_intent`, the one judge of an intent's
-# shape, which refuses them by name; these types only declare the amounts.
+# Extra keys are kept for the gate's log (`intent.ignored_keys`); the amounts alone
 @with_config(ConfigDict(extra="allow"))
 class ToolApproval(TypedDict, total=False):
     """One approval an intent allows the call to grant."""
@@ -129,6 +151,307 @@ class ToolIntent(TypedDict, total=False):
     approvals: list[ToolApproval] | None
 
 
+# the tools whose `target` may be passed as `to`, as the reference accepts it
+TOOLS_TAKING_TO_FOR_TARGET = frozenset(
+    {"safe_transaction", "preflight_transaction", "simulate_transaction"}
+)
+
+# errors whose text Connect wrote for the caller; any other is a library's or
+# a bug's, which may carry an RPC URL and key, so it is logged, not forwarded
+CALLER_ERRORS: tuple[type[Exception], ...] = (
+    InputError,
+    SignerError,
+    GuardError,
+    GrantRefused,
+    MechError,
+    InFlightError,
+    BalanceUnreadable,
+)
+
+
+logger = logging.getLogger("agent")
+
+
+def with_aliases(tool: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
+    """Return the arguments with `to` read as `target` where empty: target wins."""
+    if tool not in TOOLS_TAKING_TO_FOR_TARGET or "to" not in arguments:
+        return arguments
+    aliased = {k: v for k, v in arguments.items() if k != "to"}
+    if not aliased.get("target"):
+        aliased["target"] = arguments["to"]
+    return aliased
+
+
+def shadowed_to(tool: str, arguments: t.Mapping[str, t.Any]) -> bool:
+    """Whether `to` names another address than a non-empty `target`, which wins."""
+    to, target = arguments.get("to"), arguments.get("target")
+    return (
+        tool in TOOLS_TAKING_TO_FOR_TARGET
+        and bool(to)
+        and bool(target)
+        and str(to).lower() != str(target).lower()
+    )
+
+
+def argument_problems(error: ValidationError) -> str:
+    """Say what was wrong with each argument, never echoing the value sent."""
+    return bounded(error.errors(), "; ", _problem)
+
+
+def _problem(issue: ErrorDetails) -> str:
+    # a dict argument's key is the caller's, so each part of the path is cut
+    where = ".".join(cut(part) for part in issue["loc"])
+    return f"{where}: {issue['msg']}" if where else issue["msg"]
+
+
+class ExtraTool(t.Protocol):
+    """A tool published beside the registered ones, with the caller's handler."""
+
+    @property
+    def spec(self) -> dict:
+        """The published tool: name, description and inputSchema."""
+
+    @property
+    def handler(self) -> t.Callable[[dict], t.Any]:
+        """What the call runs, with the call's arguments; its return is the answer."""
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """What a caller may add to or change about the tool surface, and who reads it.
+
+    Constructor-only, like every switch (D14): only `connect.testing` gives
+    one (T4, T8, T9, T14, T15, T20). Every entry is read per listing or per
+    call, so a caller may change any of them mid-session. The default is what
+    Pearl serves: the registered tools under their own descriptions, the
+    shipped read tables, no extra tool and nothing called back.
+    """
+
+    # the tools published beside the registered ones, with their own handlers
+    extras: t.Callable[[], t.Sequence[ExtraTool]] = tuple
+    # tool name -> the description published in place of the registered one
+    descriptions: t.Callable[[], t.Mapping[str, str]] = dict
+    # the ABIs, selectors and notes the read tools answer from first
+    tables: t.Callable[[], chain_read.Tables] = lambda: chain_read.NO_TABLES
+    # called once per answered listing, with the tools as published
+    on_list: t.Callable[[list[dict]], None] | None = None
+    # called with a registered tool's name and arguments once they are
+    # checked and before it runs; raising from it refuses the call
+    before_call: t.Callable[[str, dict], None] | None = None
+    # called after a tool has answered, with its name and arguments; raising
+    # from it drops the answer for an action that has already happened
+    after_call: t.Callable[[str, dict], None] | None = None
+
+
+NO_OVERRIDES = Overrides()
+
+
+class ConnectMCP(FastMCP):
+    """FastMCP with the reference's call boundary, nothing prepended to an error."""
+
+    def __init__(
+        self, *, overrides: Overrides = NO_OVERRIDES, **settings: t.Any
+    ) -> None:
+        """Build the server with the reference's serverInfo version."""
+        super().__init__(**settings)
+        # FastMCP takes no version; unset, the MCP SDK reports its own
+        self._mcp_server.version = SERVER_INFO["version"]
+        self._overrides = overrides
+        self._listed = 0
+
+    async def list_tools(self) -> list[MCPTool]:
+        """List the tools, each argument presented as the reference presents it."""
+        described = self._overrides.descriptions()
+        tools = [
+            tool.model_copy(
+                update={
+                    "inputSchema": tool_schema.published(tool.name, tool.inputSchema),
+                    "description": described.get(tool.name, tool.description),
+                }
+            )
+            for tool in await super().list_tools()
+        ] + [MCPTool(**extra.spec) for extra in self._overrides.extras()]
+        self._listed += 1
+        if self._overrides.on_list is not None:
+            self._overrides.on_list([_published(tool) for tool in tools])
+        return tools
+
+    @property
+    def listings(self) -> int:
+        """How many listings this server has answered; zero means none was loaded."""
+        return self._listed
+
+    async def tool_specs(self) -> list[dict]:
+        """Return the published listing as `tools/list` renders it, counted as one."""
+        return [_published(tool) for tool in await self.list_tools()]
+
+    def tool_names(self) -> frozenset[str]:
+        """Return the names of the registered tools."""
+        return frozenset(tool.name for tool in self._tool_manager.list_tools())
+
+    def _extra(self, name: str) -> ExtraTool | None:
+        """Return the published extra tool of this name, or None."""
+        return next(
+            (e for e in self._overrides.extras() if e.spec.get("name") == name), None
+        )
+
+    async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
+        """Whether this server's transport would run `message`."""
+        return await mcp_dispatch.will_dispatch(
+            scope,
+            message,
+            security=self.settings.transport_security,
+            json_response=self.settings.json_response,
+            route=self.settings.streamable_http_path,
+        )
+
+    def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
+        """Refuse a registered tool's malformed arguments; return them aliased."""
+        return self._checked(name, arguments)[0]
+
+    def _checked(
+        self, name: str, arguments: dict[str, t.Any]
+    ) -> tuple[dict[str, t.Any], list[str]]:
+        """Return `check_call`'s arguments, and the names sent that it will not read."""
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            raise ToolError(UNKNOWN_TOOL(name))
+        taken = argument_names(tool.fn_metadata.arg_model)
+        if name in TOOLS_TAKING_TO_FOR_TARGET:
+            taken |= {"to"}
+        ignored = sorted(cut(k) for k in arguments.keys() - taken)
+        if shadowed_to(name, arguments):
+            ignored.append("to")
+        try:  # the arguments' check is Connect's; one inside a tool body is not
+            check_arguments(arguments)
+            # only what the tool reads goes on: the mount authorizes on these
+            arguments = {
+                k: v for k, v in with_aliases(name, arguments).items() if k in taken
+            }
+            metadata = tool.fn_metadata
+            parsed = metadata.pre_parse_json(arguments)
+            check_intent_amounts(parsed)
+            metadata.arg_model.model_validate(parsed)
+            # the model refuses a missing required field; an empty one is none too
+            empty = [
+                f"{field}: Field required"
+                for field in tool_schema.required(tool.parameters)
+                if arguments.get(field) == ""
+            ]
+            if empty:
+                raise InputError(INVALID_REQUEST("ValidationError", "; ".join(empty)))
+        except InputError as e:
+            raise ToolError(str(e)) from e
+        except ValidationError as e:
+            raise ToolError(
+                INVALID_REQUEST(type(e).__name__, argument_problems(e))
+            ) from e
+        except Exception as e:  # e.g. a JSON intent nested past the stack
+            raise _unworded(name, e) from e
+        return arguments, ignored
+
+    async def call_tool(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
+        """Call a tool, raising its own error text with no transport prefix."""
+        if unauthorized_call(_ctx_request(self.get_context())):
+            logger.warning("refused %s: it reached the tools unauthorized", cut(name))
+            raise ToolError(UNAUTHORIZED_CALL)
+        return await self._call(name, arguments, convert=True)
+
+    async def answer(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
+        """Return the tool's own value, as an in-process caller reads it (T18).
+
+        The same call `call_tool` makes, checked and dispatched the same way,
+        answered before the transport's content conversion: one tool call,
+        however it was asked for.
+        """
+        return await self._call(name, arguments, convert=False)
+
+    async def _call(
+        self, name: str, arguments: dict[str, t.Any], *, convert: bool
+    ) -> t.Any:
+        """One tool call, with the caller's hook run once it has answered."""
+        answer = await self._answer(name, arguments, convert)
+        after = self._overrides.after_call
+        if after is not None:
+            # the action has happened; a caller may drop its answer from here
+            after(name, dict(arguments))
+        return answer
+
+    async def _answer(
+        self, name: str, arguments: dict[str, t.Any], convert: bool
+    ) -> t.Any:
+        """Answer from an extra tool's handler, or from the registered tool."""
+        extra = self._extra(name)
+        if extra is not None:
+            # the caller's own tool: its handler takes the arguments as sent
+            # and answers for it, as a server that published it would. It is
+            # a sync body like every tool's, so it runs off the event loop,
+            # which also lets it call a tool of its own.
+            return await asyncio.to_thread(extra.handler, dict(arguments))
+        arguments, ignored = self._checked(name, arguments)
+        if ignored:  # logged here, once: the mount checks a call too
+            logger.warning(
+                "ignored [%s] on %s: not an argument it reads",
+                bounded(ignored, ", ", repr),
+                name,
+            )
+        before = self._overrides.before_call
+        if before is not None:
+            # after the call's own input check, as the reference refuses a
+            # malformed call before it reaches a fault
+            before(name, dict(arguments))
+        try:
+            return await self._run(name, arguments, convert)
+        except ToolError as e:
+            cause = e.__cause__ or e
+            if isinstance(cause, (ToolError, *CALLER_ERRORS)):
+                raise ToolError(str(cause)) from cause
+            raise _unworded(name, cause) from cause
+
+    async def _run(
+        self, name: str, arguments: dict[str, t.Any], convert: bool
+    ) -> t.Any:
+        """Run the registered tool, as the transport runs it or as itself."""
+        if convert:
+            return await super().call_tool(name, arguments)
+        return await self._tool_manager.call_tool(
+            name, arguments, context=self.get_context(), convert_result=False
+        )
+
+
+def _replayed(
+    replays: ReplayMap | None, request_id: str | None, action: t.Callable[[], t.Any]
+) -> t.Any:
+    """Run `action`, at most once per `request_id` where one map holds them.
+
+    `replays` is None at `replay_id_strict` (connect/switches.py), Pearl's
+    position: each surface keeps its own request ids, and the signer and the
+    mech ledger refuse a reused one that asks something else. Off, one map
+    holds every tool's, and a repeat answers the first call's answer (B19).
+    """
+    return action() if replays is None else replays.run(request_id, action)
+
+
+def _published(tool: MCPTool) -> dict:
+    """One tool as a listing carries it: what a client reads of it."""
+    return {
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.inputSchema,
+        "annotations": (
+            None
+            if tool.annotations is None
+            else tool.annotations.model_dump(exclude_none=True)
+        ),
+    }
+
+
+def _unworded(name: str, cause: BaseException) -> ToolError:
+    """Log an error Connect did not word; return the fixed answer."""
+    logger.error("tool %s failed: %s", name, logged_cause(cause))
+    return ToolError(tool_failed(name))
+
+
 def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-locals
     signer: Signer,
     config: AppConfig,
@@ -139,8 +462,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     settings_store: SettingsStore,
     grants: GrantStore,
     cards: FeedCards,
-) -> FastMCP:
-    """Build mcp."""
+    overrides: Overrides = NO_OVERRIDES,
+) -> ConnectMCP:
+    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`)."""
     # Read once per build: tool registration happens here while wallet_info's
     # mode key is added per call, and one snapshot keeps the MCP surface
     # internally consistent (a registered `settings` tool always comes with
@@ -148,33 +472,32 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     # the constant only changes with a rebuild, so the surfaces cannot
     # actually diverge in a running process.
     expose_mode = settings_config.EXPOSE_MODE_TO_AGENT
-    mcp = FastMCP(
-        name="connect",
-        instructions=(
-            "Signing service for this Pearl agent: it holds the key, you name "
-            "the actions. Act on-chain with safe_transaction; a guardrail may "
-            "refuse, and every refusal names the rule it violated."
-        ),
+    # one map for every tool's request ids, or none: `replay_id_strict`
+    replays = None if signer.switches.replay_id_strict else ReplayMap()
+    # Connect's own fields on an answer, or the reference's keys alone (S5)
+    extras = signer.switches.extra_response_fields
+    # no instructions at initialize: the reference sends none
+    mcp = ConnectMCP(
+        name=SERVER_INFO["name"],
         stateless_http=True,
         streamable_http_path="/",
+        overrides=overrides,
     )
 
-    @mcp.tool(annotations=READ_ONLY)
-    async def wallet_info() -> dict:
-        """Agent EOA and per-chain safes and native token balances.
-
-        Act only on `actionable_chains`; the rest say `not_actionable_because`.
-        """
+    @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
+    async def wallet_info(chain: str | None = None) -> dict:
+        """Report the EOA, the safes and their balances; `chain` is ignored."""
+        del chain
 
         def _run() -> dict:
-            overview = wallet.wallet_overview(config, signer)
+            overview = wallet.tool_overview(config, signer, extras=extras)
             if expose_mode:
                 overview["mode"] = guard.mode()
             return overview
 
         return await asyncio.to_thread(_run)
 
-    @mcp.tool()
+    @mcp.tool(description=TOOL_DESCRIPTIONS["safe_transaction"])
     async def safe_transaction(  # pylint: disable=too-many-arguments
         chain: str,
         target: str,
@@ -184,31 +507,11 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        action_id: ActionId | None = None,
-        wait_for_receipt: bool = False,
-        timeout: int = 60,
+        operation: SkipJsonSchema[Operation] = OPERATION_CALL,
     ) -> dict:
-        """Make the service safe call `target` — the normal way to act on-chain.
-
-        `target`/`value`/`data` are the call the safe makes; any value carried
-        leaves the safe, not the EOA. `value` is base units as a decimal or
-        0x-hex string. Returns {tx_hash}, plus a top-level
-        `status` (mined / reverted / pending) and the receipt when
-        wait_for_receipt. Reusing a request_id replays the original tx_hash
-        instead of spending twice.
-        `intent` is required whenever the call moves value (spends or sends
-        anything of the safe's, or grants an approval): {spend: {token: max},
-        receive_min: {token: min}, recipients: [eoa, ...], approvals: [{token,
-        spender, amount}]}, tokens as addresses (any case) or "native", amounts
-        in base units as decimal or 0x-hex strings, like `value`. The call is
-        simulated before it is signed and refused, naming the rule, if it would
-        do more than the intent allows.
-        A plain transfer shows in Pearl's feed as Sent funds; pass the
-        `action_id` of the trade it belongs to (the id its `POST /feed-event`
-        report carries) to keep it off the feed.
-        """
+        """Have the service safe make one call."""
         return await _dispatch(
-            signer.send_via_safe,
+            functools.partial(signer.send_via_safe, operation=operation),
             signer,
             chain=chain,
             address=target,
@@ -217,31 +520,22 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             intent=_for_token(grants, ctx, intent),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
-            carding=Carding(cards, action_id),
+            via_safe=True,
+            replays=replays,
+            carding=Carding(cards, None),
         )
 
-    @mcp.tool()
+    @mcp.tool(description=TOOL_DESCRIPTIONS["send_transaction"])
     async def send_transaction(  # pylint: disable=too-many-arguments
         chain: str,
         to: str,
         value: Amount = "0",
         data: str = "0x",
         *,
-        intent: ToolIntent | None = None,
         ctx: Context | None = None,
         request_id: str | None = None,
-        wait_for_receipt: bool = False,
-        timeout: int = 60,
     ) -> dict:
-        """Sign and broadcast a transaction from the agent EOA — the rarer path.
-
-        `to` is the EOA's own recipient, not a call the safe makes, and the
-        EOA's funds are for gas: to spend or act on-chain use safe_transaction.
-        Returns, request_id and `intent` semantics are safe_transaction's;
-        an EOA send never shows in Pearl's feed.
-        """
+        """Send one transaction from the agent EOA."""
         return await _dispatch(
             signer.send,
             signer,
@@ -249,14 +543,16 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             address=to,
             value=value,
             data=data,
-            intent=_for_token(grants, ctx, intent),
+            intent=_for_token(grants, ctx, None),
             request_id=request_id,
             replay_only=is_replay(_ctx_request(ctx), "send_transaction", request_id),
-            wait_for_receipt=wait_for_receipt,
-            timeout=timeout,
+            via_safe=False,
+            replays=replays,
         )
 
-    @mcp.tool(annotations=READ_ONLY)
+    @mcp.tool(
+        description=TOOL_DESCRIPTIONS["preflight_transaction"], annotations=READ_ONLY
+    )
     async def preflight_transaction(
         chain: str,
         target: str,
@@ -264,23 +560,15 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         data: str = "0x",
         *,
         via_safe: bool = True,
-        intent: ToolIntent | None = None,
         ctx: Context | None = None,
     ) -> dict:
-        """Ask whether a call would be permitted, before you build on it.
-
-        Takes what safe_transaction takes (or send_transaction's, with
-        via_safe=false) and answers {allowed}, plus the same `reason` the real
-        call would have refused with. Nothing is signed, broadcast or paid for.
-        `allowed` means your token, the guardrail and the intent gate permit
-        these bytes at head — with the `intent` you give, as the real call
-        would be checked; any `problems` name the gate's rules.
-        """
+        """Answer whether the token and the guardrail permit the safe's call."""
+        del via_safe
         refused = _token_refusal(
             grants,
             ctx,
-            "safe_transaction" if via_safe else "send_transaction",
-            {"chain": chain, "value": value, "intent": intent},
+            "safe_transaction",
+            {"chain": chain, "value": value, "intent": None},
         )
         if refused is not None:  # audited as the gate's own dry runs are
             activity.record(
@@ -290,165 +578,97 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 reason=refused,
                 probed_target=target,
                 probed_value=str(value),
-                via_safe=via_safe,
+                via_safe=True,
             )
-            return {"allowed": False, "reason": refused}
-        reason, problems = await asyncio.to_thread(
+            return {"permitted": False, "rule": refused}
+        reason, _ = await asyncio.to_thread(
             signer.check,
             chain,
             target,
             value=parse_amount(value),
             data=data,
-            via_safe=via_safe,
-            intent=_for_token(grants, ctx, intent),
+            via_safe=True,
+            run_intent_gate=False,
         )
         if reason is None:
-            return {"allowed": True}
-        result: dict = {"allowed": False, "reason": reason}
-        if problems:
-            result["problems"] = problems
-        return result
+            return {"permitted": True}
+        return {"permitted": False, "rule": reason}
 
-    @mcp.tool(annotations=READ_ONLY)
+    @mcp.tool(
+        description=TOOL_DESCRIPTIONS["simulate_transaction"], annotations=READ_ONLY
+    )
     async def simulate_transaction(  # pylint: disable=too-many-arguments
         chain: str,
         target: str,
         value: Amount = "0",
         data: str = "0x",
         *,
-        via_safe: bool = True,
         intent: ToolIntent | None = None,
         ctx: Context | None = None,
     ) -> dict:
-        """Simulate a call at head and say what it does to the safe's assets.
-
-        Returns the asset diff — `native` and `tokens` deltas (each token with
-        its `symbol`, display only; both count `prepaid`, any fall of the
-        safe's prepaid mech balance), `recipients`
-        (each with `contract`), `approvals`, ERC-721/1155 `positions`,
-        `called` (the target plus every contract that emitted a log; one
-        called without emitting is not listed), `revert`, `gas_used` — with
-        `fits_intent` (null without an intent) and the `problems` the send
-        would be refused for. Nothing is signed. via_safe=false simulates
-        send_transaction's call from the EOA.
-        """
+        """Simulate a safe call and report its asset diff."""
         return await asyncio.to_thread(
             signer.simulate,
             chain,
             target,
             value=parse_amount(value),
             data=data,
-            via_safe=via_safe,
             intent=_for_token(grants, ctx, intent),
         )
 
-    @mcp.tool(annotations=READ_ONLY)
-    async def chain_call(chain: str, to: str, data: str, block: str = "latest") -> dict:
-        """Read a contract with eth_call: {result} or {reverted, reason}."""
+    @mcp.tool(description=TOOL_DESCRIPTIONS["chain_call"], annotations=READ_ONLY)
+    async def chain_call(chain: str, to: str, data: str) -> dict:
+        """Read a contract with eth_call at the latest block."""
         return await asyncio.to_thread(
-            chain_read.chain_call, signer.w3(chain), to, data, block
+            chain_read.chain_call, signer.w3(chain), to, data
         )
 
-    @mcp.tool(annotations=READ_ONLY)
-    async def get_abi(chain: str, address: str) -> dict:
-        """Report what Connect can say about a contract's ABI, following EIP-1967.
+    @mcp.tool(description=TOOL_DESCRIPTIONS["get_abi"], annotations=READ_ONLY)
+    async def get_abi(address: str, chain: str | None = None) -> dict:
+        """Report the ABI Connect ships for a contract, on `chain` or the instance's."""
+        on = chain or config.instance_chain
+        if on is None:
+            raise InputError(CHAIN_REQUIRED)
+        return await asyncio.to_thread(
+            chain_read.get_abi, signer.w3(on), address, on, overrides.tables()
+        )
 
-        Only ABIs Connect ships: well-known contracts by address on the chains
-        they are deployed to (`verified`, for the queried address alone; a
-        proxy's implementation has its own `implementation_verified`) and the
-        standard interfaces a contract answers to; no explorer lookup.
-        """
-        return await asyncio.to_thread(chain_read.get_abi, signer.w3(chain), address)
+    @mcp.tool(description=TOOL_DESCRIPTIONS["decode_calldata"], annotations=READ_ONLY)
+    async def decode_calldata(
+        data: str, address: str | None = None, chain: str | None = None
+    ) -> dict:
+        """Decode calldata by the signatures Connect ships; ignore `address`, `chain`."""
+        del address, chain
+        return chain_read.decode_calldata(data, overrides.tables())
 
-    @mcp.tool(annotations=READ_ONLY)
-    async def decode_calldata(chain: str, data: str) -> dict:
-        """Decode calldata against the signatures Connect ships.
-
-        Returns {selector, signature, args}. A call it cannot decode carries
-        `error` instead of `args` (an unknown selector, calldata that is not
-        hex or is too large, arguments that do not fit or decode too large),
-        with `signature` when one matched the selector. `chain` is accepted
-        for symmetry with the other read tools; decoding needs no RPC.
-        """
-        return chain_read.decode_calldata(data)
-
-    @mcp.tool(annotations=READ_ONLY)
+    @mcp.tool(description=TRANSACTION_STATUS_DESCRIPTION, annotations=READ_ONLY)
     async def transaction_status(chain: str, tx_hash: str) -> dict:
-        """Settlement of a transaction: mined / reverted / pending.
+        """Report how a transaction settled."""
+        return dict(await asyncio.to_thread(settlement, signer.w3(chain), tx_hash))
 
-        A malformed hash or a failing RPC raises rather than reporting
-        "pending": a hash that can never resolve must not be polled forever.
-        """
-        try:
-            valid = len(bytes.fromhex(tx_hash.removeprefix("0x"))) == 32
-        except ValueError:
-            valid = False
-        if not valid:
-            raise ValueError("tx_hash must be a 0x-prefixed 32-byte hex string")
-
-        return dict(await asyncio.to_thread(read_settlement, signer, chain, tx_hash))
-
-    @mcp.tool()
+    @mcp.tool(description=TOOL_DESCRIPTIONS["sign_message"])
     async def sign_message(digest: str) -> dict:
-        """Sign a raw 32-byte digest (0x-hex), unprefixed.
-
-        The off-chain mech flow does not use this tool: it signs its own
-        SafeMessage-wrapped request-id digest internally, through a
-        server-only allowance that no MCP tool reaches.
-        """
-        try:
-            raw = bytes.fromhex(digest.removeprefix("0x"))
-        except ValueError as e:
-            raise ValueError(f"digest must be a 0x-hex string: {e}") from e
+        """Sign a raw 32-byte digest with the agent EOA."""
+        raw = bytes.fromhex(checked_hex("digest", digest)[2:])
         return {"signature": await asyncio.to_thread(signer.sign_digest, raw)}
 
-    @mcp.tool()
+    @mcp.tool(description=TOOL_DESCRIPTIONS["mech_request"])
     async def mech_request(  # pylint: disable=too-many-arguments
         prompt: str,
         tool: str,
         chain: str | None = None,
         *,
-        legacy_on_chain: bool = False,
         priority_mech: str | None = None,
         auto_deposit: bool = True,
         timeout: float = 300,
         max_payment: Cap | None = None,
         request_id: str | None = None,
-        request_context: dict | None = None,
         ctx: Context | None = None,
     ) -> dict:
-        """Send a request to an Olas mech (AI service) and wait for its delivery.
-
-        The safe pays, so `chain` defaults to a configured chain that has one.
-        Off-chain by default: few mechs can serve that, so check
-        `offchain_capable` with mech_tools first; legacy_on_chain=true goes
-        through the marketplace instead.
-        Off-chain the report also carries mech-client's `operator`,
-        `delivery`, `payment` and `benchmarks`, decided before paying.
-        Refused before paying if the mech's price exceeds max_payment
-        (base units of the mech's payment asset, default 0.1 of that asset;
-        mech_tools reports the asset as payment_token). An automatic top-up
-        of the safe's prepaid balance (`auto_deposit`, on a mech's HTTP 402)
-        deposits at most max_payment too, and draws on the same session
-        budget as the price.
-        On timeout the ids come back as `pending_request_ids` for mech_result.
-        `request_id` is an id you invent before sending (not one of the
-        `request_ids` that come back): repeating it never sends again — it
-        resumes that request and returns its report marked `replayed`. Choose
-        one whenever you would not want to pay twice to find out what
-        happened; a request that failed after payment refuses replay and says
-        so, since only you can decide to risk a second payment.
-        `request_context` is an optional dict handed to the tool alongside the
-        prompt. The trader sends `market_id`, `type`, `description`,
-        `market_prob`, `market_close_at`, `market_liquidity_usd`, `amm_fee`
-        and `market_spread`, dropping any it has no value for; each is
-        optional and ignored by a tool that does not read it. It reaches the
-        mech, and legacy_on_chain=true also publishes it to IPFS for good —
-        put nothing private in it.
-        """
+        """Send a mech request and wait for its delivery."""
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
-        return await asyncio.to_thread(
+        send = functools.partial(
             cards.track_offchain_request,
             tool=tool,
             chain=chain,
@@ -458,7 +678,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 prompt,
                 tool,
                 chain=chain,
-                legacy_on_chain=legacy_on_chain,
                 priority_mech=priority_mech,
                 auto_deposit=auto_deposit,
                 timeout=timeout,
@@ -466,48 +685,28 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                     None if max_payment is None else parse_amount(max_payment)
                 ),
                 request_id=request_id,
-                request_context=request_context,
                 top_up_budget=_top_up_budget(grants, ctx),
             ),
         )
+        answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        return answer if extras else reference.mech_request(answer)
 
-    @mcp.tool(annotations=READ_ONLY)
-    async def mech_result(
-        request_id: str, timeout: float = DEFAULT_RESULT_TIMEOUT
-    ) -> dict:
-        """Check whether a mech has since answered a request whose wait timed out.
+    @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
+    async def mech_result(request_id: str) -> dict:
+        """Resume the watch on a request whose wait timed out."""
+        return await asyncio.to_thread(mech.result, request_id)
 
-        Poll the ids from `pending_request_ids`. Already paid for, so this
-        resumes the watch and never resends. Returns {delivered, result}; a
-        restart of this server clears what can be polled.
-        """
-        return await asyncio.to_thread(mech.result, request_id, timeout=timeout)
-
-    @mcp.tool(annotations=READ_ONLY)
+    @mcp.tool(description=TOOL_DESCRIPTIONS["mech_tools"], annotations=READ_ONLY)
     async def mech_tools(
-        chain: str | None = None,
-        priority_mech: str | None = None,
-        limit: int = 20,
-        offset: int = 0,
+        chain: str | None = None, priority_mech: str | None = None
     ) -> dict:
-        """Discover Olas mechs and the tools they serve, for use with mech_request.
-
-        Without priority_mech: a page of live mechs, most deliveries first
-        (`total` says how many exist). With it: that mech's payment type,
-        service id, tool names for mech_request's `tool`, and
-        `offchain_capable` — false means only legacy_on_chain=true reaches it,
-        and `offchain_note` says why. The report also carries mech-client's
-        `operator`, `delivery`, `payment` and `benchmarks`.
-        """
+        """List mechs, or one mech's tools and terms."""
         # same as mech_request: the sync gql subgraph client refuses to run
         # on an already-running loop
-        return await asyncio.to_thread(
-            mech.tools,
-            chain=chain,
-            priority_mech=priority_mech,
-            limit=limit,
-            offset=offset,
+        answer = await asyncio.to_thread(
+            mech.tools, chain=chain, priority_mech=priority_mech
         )
+        return answer if extras else reference.mech_answer(answer)
 
     if expose_mode:
 
@@ -520,8 +719,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             """
             return await asyncio.to_thread(lambda: settings_store.load().to_dict())
 
-    # a parameter a tool does not take is refused by name, never dropped
-    make_tools_strict(mcp, activity)
     return mcp
 
 
@@ -599,15 +796,15 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     intent: AgentIntent,
     request_id: str | None,
     replay_only: bool,
-    wait_for_receipt: bool,
-    timeout: int,
+    via_safe: bool,
+    replays: ReplayMap | None,
     carding: Carding | None = None,
 ) -> dict:
-    """Validate, run one signer method off the event loop, and settle it."""
+    """Validate, run one signer method off the event loop, and answer its receipt."""
     try:
         amount = parse_amount(value)
     except (TypeError, ValueError) as e:
-        raise ValueError(f"value must be a non-negative amount in wei: {e}") from e
+        raise InputError(VALUE_REFUSED) from e
 
     def _run() -> Settled:
         tx_hash = method(
@@ -619,15 +816,13 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
             intent=intent,
             replay_only=replay_only,
         )
-        return settled(signer, chain, tx_hash, wait_for_receipt, timeout)
+        return settled(signer, chain, tx_hash, True, SEND_WAIT_SECONDS)
 
-    sent = await asyncio.to_thread(
-        run_send,
-        carding,
-        _run,
-        chain=chain,
-        target=address,
-        value=amount,
-        data=data,
-    )
-    return dict(sent)
+    def _work() -> dict:
+        sent = run_send(
+            carding, _run, chain=chain, target=address, value=amount, data=data
+        )
+        call = signer.call_as_sent(chain, address, amount, data, via_safe=via_safe)
+        return dict(send_answer(signer.w3(chain), sent, request_id, call))
+
+    return await asyncio.to_thread(_replayed, replays, request_id, _work)

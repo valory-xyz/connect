@@ -182,7 +182,7 @@ def test_the_deployed_chat_mechs_ship() -> None:
         "robinhood": "0xd3f392C8384cAa4D2864ACba826374337d43a100",
         "base": "0x195Fe9d745a92deE64C9Bf75EFDc7779EB7a5C91",
         "optimism": "0x8122Dcd1E271d0F793827D13410333852DBB9dAb",
-        "arbitrum_one": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
+        "arbitrum": "0x1b20f98fa6c125B49269597063bBB0f0550Fa5b6",
         "celo": "0x8F73F6325279c02db659012304D3f30256A2DE1f",
         "ethereum": "0xE6Cd08295a2a99d63C983619a074BE80217C1429",
     }
@@ -209,7 +209,7 @@ def test_every_chat_mech_carries_a_per_message_cap() -> None:
         "robinhood": 10 * 20_000,
         "base": 10 * 20_000,
         "optimism": 10 * 20_000,
-        "arbitrum_one": 10 * 20_000,
+        "arbitrum": 10 * 20_000,
         "celo": 10 * 20_000,
         "ethereum": 10 * 20_000,
     }

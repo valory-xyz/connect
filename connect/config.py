@@ -34,6 +34,8 @@ from typing import Literal, TypedDict, cast
 
 from web3 import Web3
 
+from connect.chains import ChainInfo, Transport, canonical_chain
+from connect.input_errors import InputError
 from connect.run_goal import check_target
 from connect.safe import ZERO_ADDRESS
 
@@ -121,10 +123,23 @@ class StakingConfig:
 
 @dataclass
 class ChainConfig:
-    """Per-chain settings; the chain's name is the AppConfig.chains key."""
+    """Per-chain settings; the chain's name is the AppConfig.chains key.
+
+    Pearl configures `rpc_url` and `safe_address` and nothing else: the rest
+    is the test interface's, given directly rather than read from the
+    environment (`connect.testing`, T1, T12, T13).
+    """
 
     rpc_url: str
     safe_address: str | None = None
+    # what this chain is, when the caller gives it rather than Connect's
+    # shipped table (`chains.SUPPORTED_CHAINS`): a fork's chain id and a name
+    # that table does not hold are both addressable this way
+    info: ChainInfo | None = None
+    # the url reported to the agent, when it is not the one Connect dials
+    published_rpc_url: str | None = None
+    # the caller's own transport; with one, Connect opens no connection here
+    transport: Transport | None = None
 
 
 @dataclass
@@ -181,7 +196,7 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
         try:
             return self.chains[name.lower()]
         except KeyError:
-            raise ValueError(
+            raise InputError(
                 f"unknown chain '{name}'; configured chains: {sorted(self.chains)}"
             ) from None
 
@@ -197,7 +212,7 @@ def _parse_safes(raw: str) -> dict[str, str]:
         raise ValueError(f"{SAFES_ENV} is not valid JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ValueError(f"{SAFES_ENV} must be a JSON object of chain -> address")
-    return {str(k).lower(): str(v) for k, v in parsed.items()}
+    return {canonical_chain(str(k)): str(v) for k, v in parsed.items()}
 
 
 FUND_REQUIREMENT_ROLES = ("agent", "safe")
@@ -279,7 +294,7 @@ def _parse_fund_requirements(
                     f"{FUND_REQUIREMENTS_ENV} entry for {role} on chain '{chain}' "
                     "must be an object of asset -> requirement"
                 )
-        result[chain.lower()] = {
+        result[canonical_chain(chain)] = {
             str(role): {
                 str(asset): _parse_fund_requirement(value, f"{role} {asset} on {chain}")
                 for asset, value in assets.items()
@@ -447,7 +462,9 @@ def load_config(env: dict[str, str] | None = None) -> AppConfig:
             and key.endswith(RPC_ENV_SUFFIX)
             and value.strip()
         ):
-            chain_name = key[len(RPC_ENV_PREFIX) : -len(RPC_ENV_SUFFIX)].lower()
+            chain_name = canonical_chain(
+                key[len(RPC_ENV_PREFIX) : -len(RPC_ENV_SUFFIX)]
+            )
             chains[chain_name] = ChainConfig(rpc_url=value.strip())
 
     for chain_name, safe in _parse_safes(env.get(SAFES_ENV, "")).items():

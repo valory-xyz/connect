@@ -93,8 +93,15 @@ class Metric(t.TypedDict):
 class ActivityLog:  # pylint: disable=too-many-instance-attributes
     """ActivityLog."""
 
-    def __init__(self, store_path: Path, run_goal: RunGoal | None = None) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        store_path: Path,
+        run_goal: RunGoal | None = None,
+        *,
+        sink: t.Callable[[dict], None] | None = None,
+    ) -> None:
+        """Initialize; `sink` sees every record (`connect.testing`, T3)."""
+        self._sink = sink
         self._path = store_path / ACTIVITY_LOG_FILE
         self._rotated = self._path.with_suffix(".jsonl.1")
         self._performance_path = store_path / PERFORMANCE_FILE
@@ -125,6 +132,11 @@ class ActivityLog:  # pylint: disable=too-many-instance-attributes
                 self._write_performance()
             except OSError:
                 logger.exception("could not persist activity entry %r", kind)
+        if self._sink is not None:
+            # outside the lock, so a sink that records anything of its own
+            # cannot deadlock on it, and before the caller's action answers:
+            # a reader of the sink sees the record for the call it answers
+            self._sink(entry)
 
     @property
     def count(self) -> int:
