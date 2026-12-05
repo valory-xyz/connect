@@ -71,22 +71,30 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
 # intent's symbol that no known token answers to (`token_by_symbol`); they
 # are not listed by `wallet_info` nor valued. The name is the table's, not the
 # token's own symbol(), which is not unique: on Polygon both USDC contracts
-# answer "USDC", and USDT answers "USDT0".
+# answer "USDC", and USDT answers "USDT0". OLAS is the address olas.network
+# publishes for each chain (olas.network/olas-token).
 WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
     "arbitrum": {
         "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
         "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "OLAS": "0x064F8B858C2A603e1b106a2039f5446D32dc81c1",
     },
     "base": {
         "WETH": "0x4200000000000000000000000000000000000006",
         "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "OLAS": "0x54330d28ca3357F294334BDC454a032e7f353416",
     },
     "celo": {
+        # Celo's native coin is its own ERC-20, so its wrapped asset is WETH
+        "WETH": "0xD221812de1BD094f35587EE8E174B07B6167D9Af",
         "USDC": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
+        "OLAS": "0xaCFfAe8e57Ec6E394Eb1b41939A8CF7892DbDc51",
     },
     "ethereum": {
         "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
         "USDC": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        "USDG": "0xe343167631d89B6Ffc58B88d6b7fB0228795491D",
+        "OLAS": "0x0001A500A6B18995B03f44bb040A5fFc28E45CB0",
     },
     "gnosis": {
         "WXDAI": "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
@@ -100,10 +108,13 @@ WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
     "mode": {
         "WETH": "0x4200000000000000000000000000000000000006",
         "USDC": "0xd988097fb8612cc24eeC14542bC03424c656005f",
+        "OLAS": "0xcfD1D50ce23C46D3Cf6407487B2F8934e96DC8f9",
     },
     "optimism": {
         "WETH": "0x4200000000000000000000000000000000000006",
         "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+        "USDC.e": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607",
+        "OLAS": "0xFC2E6e6BCbd49ccf3A5f029c79984372DcBFE527",
     },
     "polygon": {
         "WPOL": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
@@ -115,6 +126,8 @@ WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
     },
     "robinhood": {
         "WETH": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+        "USDG": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+        "OLAS": "0x092963938deBD8013a2e545b3549f8A5ec0D2286",
     },
 }
 

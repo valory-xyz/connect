@@ -1504,8 +1504,9 @@ def test_the_well_known_table_is_neither_listed_nor_valued(
 
 
 def test_every_chain_names_each_well_known_token_once() -> None:
-    """One address per name and one name per address, on every chain."""
+    """One address per name and one name per address, on every chain, OLAS among them."""
     for chain, table in tokens_module.WELL_KNOWN_TOKENS.items():
+        assert "OLAS" in table, chain
         addresses = [a.lower() for a in table.values()]
         assert len(set(addresses)) == len(addresses), chain
         assert len({s.casefold() for s in table}) == len(table), chain
