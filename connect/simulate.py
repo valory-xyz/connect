@@ -832,12 +832,13 @@ def _diff(  # pylint: disable=too-many-locals,too-many-branches,too-many-stateme
                 )
         elif kind == APPROVAL_FOR_ALL and len(topics) == 3:
             if _topic_address(topics[1]) == holder:
+                granted = bool(_word(data, 0))  # `approved`: false takes it back
                 approvals.append(
                     {
                         "token": address,
                         "spender": _topic_address(topics[2]),
-                        "amount": "all",
-                        "infinite": True,
+                        "amount": "all" if granted else "0",
+                        "infinite": granted,
                     }
                 )
 

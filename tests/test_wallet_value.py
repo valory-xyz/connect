@@ -1420,13 +1420,17 @@ def test_a_chain_with_no_safe_has_no_holder_and_so_no_token(
 def test_a_symbol_two_known_tokens_answer_to_names_neither(
     account: LocalAccount, store_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Keeping one would make an intent's token key depend on the read order (B18)."""
+    """Keeping one would make an intent's token key depend on the read order (B18).
+
+    The symbol is one the well-known table does not name; a name it does is
+    the table's token (the test below).
+    """
     held = {SAFE: 1, account.address.lower(): 0}
     polygon = ChainW3(
         {
             wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
-            PUSD.lower(): Token("USDC", 6, 0, held=held),
-            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+            PUSD.lower(): Token("STABLE", 6, 0, held=held),
+            USDC_E.lower(): Token("STABLE", 6, 0, held=held),
         },
         balance=7,
     )
@@ -1434,11 +1438,30 @@ def test_a_symbol_two_known_tokens_answer_to_names_neither(
 
     with caplog.at_level("WARNING", logger="agent"):
         entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
-        resolved = signer.token_by_symbol("polygon", "USDC")
+        resolved = signer.token_by_symbol("polygon", "STABLE")
 
     assert entry["tokens"] == {}
     assert resolved is None
-    assert "USDC names 2 known tokens on polygon" in caplog.text
+    assert "STABLE names 2 known tokens on polygon" in caplog.text
+
+
+def test_a_name_in_the_well_known_table_is_the_tables_token_whatever_answers_to_it(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """On Polygon a skill's USDC.e answers "USDC" too; "USDC" is still USDC."""
+    held = {SAFE: 1, account.address.lower(): 0}
+    polygon = ChainW3(
+        {
+            wallet.MULTICALL3.lower(): Multicall({USDC_E.lower(): 1}),
+            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+        },
+        balance=7,
+    )
+    signer, _ = make_signer(account, store_path, {"polygon": polygon})
+
+    usdc = tokens_module.WELL_KNOWN_TOKENS["polygon"]["USDC"].lower()
+    assert signer.token_by_symbol("polygon", "USDC") == usdc
+    assert signer.token_by_symbol("polygon", "usdc.e") == USDC_E.lower()
 
 
 GNOSIS_KNOWN = tokens_module.WELL_KNOWN_TOKENS["gnosis"]
@@ -1468,31 +1491,61 @@ def test_a_symbol_no_known_token_answers_is_looked_up_in_the_well_known_table(
     assert signer.token_by_symbol("mainnet", "WETH") is None  # a chain it has none for
 
 
-def test_a_known_token_keeps_its_symbol_over_the_well_known_table(
+def test_a_name_in_the_well_known_table_comes_before_a_known_token_answering_to_it(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """The table never changes what resolved before: the service's token wins."""
+    """A name means one token: the table's, whatever a service token calls itself."""
     own = "0x" + "4e" * 20
     signer, _ = _gnosis(account, store_path, {own: Token("OLAS", 18, 0)})
-    assert signer.token_by_symbol("gnosis", "OLAS") == own
+    assert signer.token_by_symbol("gnosis", "OLAS") == GNOSIS_KNOWN["OLAS"].lower()
 
 
-def test_a_symbol_two_known_tokens_share_stays_refused_though_the_table_names_it(
+def test_a_symbol_two_known_tokens_share_is_the_tables_when_the_table_names_it(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """An ambiguous symbol resolves to neither, as before; the table is no tiebreak."""
+    """The ambiguity a shared symbol() leaves is no ambiguity for a name the table has."""
     one, two = "0x" + "4e" * 20, "0x" + "4f" * 20
     funded = {one: Token("USDC", 6, 0), two: Token("USDC", 6, 0)}
     signer, _ = _gnosis(account, store_path, funded)
-    assert signer.token_by_symbol("gnosis", "USDC") is None
+    assert signer.token_by_symbol("gnosis", "USDC") == GNOSIS_KNOWN["USDC"].lower()
+
+
+@pytest.mark.parametrize("symbol", ["xDAI", "XDAI", " xdai "])
+def test_the_chains_native_symbol_is_the_native_coin(
+    account: LocalAccount, store_path: Path, symbol: str
+) -> None:
+    """`wallet_info` names the native coin by `native_symbol`; an intent may too."""
+    signer, _ = _gnosis(account, store_path, {})
+    assert signer.token_by_symbol("gnosis", symbol) == "native"
+    assert signer.token_by_symbol("gnosis", "ETH") is None  # another chain's coin
+    assert signer.token_by_symbol("mainnet", "ETH") is None  # a chain Connect lacks
+
+
+def test_a_known_token_answering_to_the_native_symbol_keeps_it(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """What resolved before still does: the service's token, not the native coin."""
+    own = "0x" + "4e" * 20
+    signer, _ = _gnosis(account, store_path, {own: Token("xDAI", 18, 0)})
+    assert signer.token_by_symbol("gnosis", "xDAI") == own
+
+
+def test_a_native_symbol_two_known_tokens_share_stays_refused(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """A shared symbol resolves to neither, as before; the native coin is no tiebreak."""
+    one, two = "0x" + "4e" * 20, "0x" + "4f" * 20
+    funded = {one: Token("xDAI", 18, 0), two: Token("xDAI", 18, 0)}
+    signer, _ = _gnosis(account, store_path, funded)
+    assert signer.token_by_symbol("gnosis", "xDAI") is None
 
 
 def test_a_known_token_that_cannot_be_read_answers_to_nothing(
     account: LocalAccount, store_path: Path
 ) -> None:
-    """A service token with no readable symbol() does not hide a well-known one."""
+    """A service token with no readable symbol() does not hide the native coin."""
     signer, _ = _gnosis(account, store_path, {"0x" + "4e" * 20: None})
-    assert signer.token_by_symbol("gnosis", "GNO") == GNOSIS_KNOWN["GNO"].lower()
+    assert signer.token_by_symbol("gnosis", "xDAI") == "native"
 
 
 def test_the_well_known_table_is_neither_listed_nor_valued(
@@ -1521,8 +1574,8 @@ def test_symbols_differing_only_in_case_resolve_to_neither(
     polygon = ChainW3(
         {
             wallet.MULTICALL3.lower(): Multicall({PUSD.lower(): 1, USDC_E.lower(): 1}),
-            PUSD.lower(): Token("usdc", 6, 0, held=held),
-            USDC_E.lower(): Token("USDC", 6, 0, held=held),
+            PUSD.lower(): Token("stable", 6, 0, held=held),
+            USDC_E.lower(): Token("STABLE", 6, 0, held=held),
         },
         balance=7,
     )
@@ -1530,11 +1583,11 @@ def test_symbols_differing_only_in_case_resolve_to_neither(
 
     with caplog.at_level("WARNING", logger="agent"):
         entry = wallet.tool_overview(config, signer)["chains"]["polygon"]
-        resolved = signer.token_by_symbol("polygon", "UsDc")
+        resolved = signer.token_by_symbol("polygon", "StAbLe")
 
-    assert set(entry["tokens"]) == {"usdc", "USDC"}
+    assert set(entry["tokens"]) == {"stable", "STABLE"}
     assert resolved is None
-    assert "UsDc names 2 known tokens on polygon" in caplog.text
+    assert "StAbLe names 2 known tokens on polygon" in caplog.text
 
 
 def test_a_chain_with_no_known_token_is_not_read_for_one(

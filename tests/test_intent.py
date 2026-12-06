@@ -371,7 +371,8 @@ def test_weth_and_nft_moves_and_approvals() -> None:
     ]
     assert diff["approvals"] == [
         {"token": TOKEN, "spender": SPENDER, "amount": "0", "infinite": False},
-        {"token": CONTRACT, "spender": SPENDER, "amount": "all", "infinite": True},
+        # ApprovalForAll with `approved` false takes the operator back: a revoke
+        {"token": CONTRACT, "spender": SPENDER, "amount": "0", "infinite": False},
     ]
     assert diff["recipients"] == [{"address": EOA, "contract": False}]
 
@@ -1306,6 +1307,19 @@ def test_a_native_or_address_token_key_needs_no_symbol_table(key: str) -> None:
     assert problems == []
     assert parsed is not None
     assert list(parsed["spend"]) == ["native" if "native" in key.lower() else TOKEN]
+
+
+def test_a_symbol_the_lookup_calls_native_is_booked_as_the_native_coin() -> None:
+    """`ETH` on a chain whose coin it is: the lookup answers "native", the key itself."""
+    parsed, problems = gate.parse_intent(
+        {"spend": {"ETH": 7}, "receive_min": {"WETH": 7}},
+        tokens=_symbols({"ETH": "native", "WETH": CONTRACT}),
+    )
+
+    assert problems == []
+    assert parsed is not None
+    assert parsed["spend"] == {"native": 7}
+    assert parsed["receive_min"] == {CONTRACT.lower(): 7}
 
 
 def test_a_symbol_the_wallet_knows_resolves_everywhere_an_intent_names_a_token() -> (

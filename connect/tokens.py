@@ -31,10 +31,13 @@ import typing as t
 from web3 import Web3
 
 from connect.chain_read import SYMBOL_SELECTOR, decode_symbol
-from connect.chains import NATIVE_ERC20_FACES
+from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 
 logger = logging.getLogger("agent")
+
+# the key an intent names the native coin by (`connect.simulate.NATIVE`)
+NATIVE_KEY = "native"
 
 ERC20_ABI = [
     {
@@ -68,10 +71,11 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
 
 # Well-known ERC-20s by the symbol an agent names them by, per chain: the
 # wrapped native coin, the main stablecoins and OLAS. Read only to resolve an
-# intent's symbol that no known token answers to (`token_by_symbol`); they
-# are not listed by `wallet_info` nor valued. The name is the table's, not the
-# token's own symbol(), which is not unique: on Polygon both USDC contracts
-# answer "USDC", and USDT answers "USDT0". OLAS is the address olas.network
+# intent's symbol (`token_by_symbol`), where a name here comes before any
+# token's own symbol(); they are not listed by `wallet_info` nor valued. The
+# name is the table's, because a token's own symbol() is not unique: on Polygon
+# both USDC contracts answer "USDC" (so a skill's USDC.e would otherwise take
+# the name), and USDT answers "USDT0". OLAS is the address olas.network
 # publishes for each chain (olas.network/olas-token).
 WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
     "arbitrum": {
@@ -218,19 +222,24 @@ def _ambiguous(symbol: str, count: int, chain: str) -> None:
 
 
 def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str | None:
-    """Return the known token on `chain` called `symbol`, in any case, or None (B18).
+    """Return the token on `chain` called `symbol`, in any case, or None (B18).
 
-    The symbols come from the tokens' own `symbol()`, read once each per
-    chain, so a chain whose tokens have all been read costs nothing here. A
-    symbol two known tokens answer to resolves to neither: the caller is told
-    it is unknown and names an address instead.
+    A name in `WELL_KNOWN_TOKENS` resolves to the table's address, so an agent
+    can name a chain's common tokens without the service listing them, and a
+    name means the same token whatever else answers to it.
 
-    A symbol no known token answers to at all is looked up in
-    `WELL_KNOWN_TOKENS`, so an agent can name a chain's common tokens without
-    the service listing them. Only that case reaches the table: a symbol a
-    known token answers to resolves, or is ambiguous, exactly as before.
+    Otherwise the symbols come from the known tokens' own `symbol()`, read
+    once each per chain, so a chain whose tokens have all been read costs
+    nothing here. A symbol two known tokens answer to resolves to neither: the
+    caller is told it is unknown and names an address instead.
+
+    A symbol no known token answers to that is the chain's native coin
+    (`ETH`, `POL`, `xDAI`, ...) is the native coin, as `wallet_info`'s
+    `native_symbol` names it: `NATIVE_KEY` is returned.
     """
     wanted = symbol.strip().casefold()
+    if (listed := _well_known(chain, wanted)) is not None:
+        return listed
     matched = [
         entry["address"]
         for name, entry in known_tokens(w3, config, chain).items()
@@ -242,7 +251,9 @@ def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str
             return None
         if _answered(w3, config, chain, wanted):  # shared, so known_tokens left it out
             return None
-        return _well_known(chain, wanted)
+        info = chain_info(chain)
+        native = info["native_symbol"] if info else None
+        return NATIVE_KEY if native and native.casefold() == wanted else None
     return matched[0]
 
 
