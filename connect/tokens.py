@@ -70,7 +70,8 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
 }
 
 # Well-known ERC-20s by the symbol an agent names them by, per chain: the
-# wrapped native coin, the main stablecoins and OLAS. Read only to resolve an
+# wrapped native coin, the main stablecoins and OLAS, plus a chain's own common
+# tokens (GNO and sDAI on Gnosis). Read only to resolve an
 # intent's symbol (`token_by_symbol`), where a name here comes before any
 # token's own symbol(); they are not listed by `wallet_info` nor valued. The
 # name is the table's, because a token's own symbol() is not unique: on Polygon
@@ -272,8 +273,11 @@ def _answered(w3: Web3, config: AppConfig, chain: str, wanted: str) -> bool:
 
 
 def _well_known(chain: str, wanted: str) -> str | None:
-    """Return the well-known token on `chain` called `wanted` (casefolded), or None."""
-    for name, address in WELL_KNOWN_TOKENS.get(chain, {}).items():
+    """Return the well-known token called `wanted` (casefolded) on `chain`, or None.
+
+    The chain name is read in any case, as `chain_info` reads it.
+    """
+    for name, address in WELL_KNOWN_TOKENS.get(chain.lower(), {}).items():
         if name.casefold() == wanted:
             return address.lower()
     return None

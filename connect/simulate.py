@@ -361,12 +361,14 @@ def _fund_gas(rpc: Rpc, sender: str, value: int) -> None:
     without this the node refuses it for want of gas money. Native moves are
     read from the trace's frames, not from balances, so the grant moves no
     figure the gate reads, and the snapshot's revert takes it back.
+
+    Only gas is given: a call moving more native than the sender holds still
+    fails here, as it would on chain, rather than tracing as if it were paid.
     """
     balance = int(str(rpc("eth_getBalance", [sender, "latest"])), 16)
-    price = int(str(rpc("eth_gasPrice", [])), 16)
-    need = value + 2 * TRACE_GAS * price
-    if balance < need:
-        rpc("anvil_setBalance", [sender, hex(need)])
+    gas = 2 * TRACE_GAS * int(str(rpc("eth_gasPrice", [])), 16)
+    if balance < value + gas:
+        rpc("anvil_setBalance", [sender, hex(balance + gas)])
 
 
 def _warm(

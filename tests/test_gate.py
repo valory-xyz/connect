@@ -1472,12 +1472,25 @@ class TestDiffSource:
         money, and the gate would answer `simulation-unavailable`.
         """
         provider = fake_w3.provider
+        provider.native[SAFE.lower()] = 5
         signer_with(TEST_INTERFACE).simulate(
             "testchain", TOKEN, value=3, data=TOKEN_CALL
         )
-        need = 3 + 2 * simulate_module.TRACE_GAS * provider.gas_price
-        assert provider.funded == [(SAFE.lower(), need)]
+        gas = 2 * simulate_module.TRACE_GAS * provider.gas_price
+        assert provider.funded == [(SAFE.lower(), 5 + gas)]
         assert provider.reverted == provider.snapshots  # which takes it back
+
+    def test_the_native_a_call_moves_is_not_given_with_the_gas(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """A call moving more native than the Safe holds stays short, as on chain."""
+        provider = fake_w3.provider
+        provider.native[SAFE.lower()] = 1
+        signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, value=3, data=TOKEN_CALL
+        )
+        gas = 2 * simulate_module.TRACE_GAS * provider.gas_price
+        assert provider.funded == [(SAFE.lower(), 1 + gas)]  # still 2 short of 3
 
     def test_a_sender_that_holds_its_gas_is_not_funded(
         self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3

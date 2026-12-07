@@ -1487,6 +1487,7 @@ def test_a_symbol_no_known_token_answers_is_looked_up_in_the_well_known_table(
     assert signer.token_by_symbol("gnosis", " USDC.E ") == (
         GNOSIS_KNOWN["USDC.e"].lower()
     )
+    assert signer.token_by_symbol("Gnosis", "WETH") == GNOSIS_KNOWN["WETH"].lower()
     assert signer.token_by_symbol("gnosis", "DOGE") is None  # in no table
     assert signer.token_by_symbol("mainnet", "WETH") is None  # a chain it has none for
 
