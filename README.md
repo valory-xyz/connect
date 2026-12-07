@@ -484,18 +484,30 @@ with its problem. `simulate_transaction` is always about the safe's call: an
 EOA send is not gated, so there is nothing of one to answer. Only the CELO face's `Transfer` is native:
 its `Approval` is an approval like any other, and an intent naming the face in
 `spend` or `receive_min` means `"native"` (naming both is `bad-intent`).
-A token key is `native`, an ERC-20 address in any case, or a symbol a token the
-wallet knows on that chain answers to, also in any case (`spend`,
-`receive_min` and an approval's `token` alike; `connect/tokens.py`). The known
-tokens are the ones `wallet_info` lists: the service's ERC-20s and the ones the
-bundled skills keep in the safe. A key that is neither `native` nor
-`0x`-prefixed is looked up there, and a symbol no known token answers to — or
-that two of them do, or that a chain Connect cannot read would have named — is
-`bad-intent`, `intent: unknown token '<key>' (use an address)`, with nothing
-sent: an unreadable chain never admits a key. The symbols come from the
-tokens' own `symbol()`, read once each per chain, so an intent keyed by
-address costs no read at all and one keyed by symbol costs them only the first
-time. A token cap is held to the same resolved address, through the same
+A token key is `native`, an ERC-20 address in any case, or a name, also in any
+case (`spend`, `receive_min` and an approval's `token` alike;
+`connect/tokens.py`). A name is resolved in this order:
+
+1. a name in the shipped table of the chain's common tokens
+   (`WELL_KNOWN_TOKENS`: the wrapped native coin, the main stablecoins, OLAS,
+   and on Gnosis GNO and sDAI) is the table's address, with no chain read. A
+   token's own `symbol()` is not unique (on Polygon both USDC contracts answer
+   "USDC"), so a name the table holds always means the same token: on Polygon
+   `USDC` is USDC and `USDC.e` is USDC.e, even though `wallet_info` lists the
+   skills' USDC.e under its own `symbol()`, "USDC";
+2. otherwise, a symbol a token the wallet knows answers to. The known tokens
+   are the ones `wallet_info` lists: the service's ERC-20s and the ones the
+   bundled skills keep in the safe. Their symbols come from the tokens' own
+   `symbol()`, read once each per chain, so only the first lookup costs a
+   read;
+3. otherwise, the chain's native symbol (`wallet_info`'s `native_symbol`:
+   `ETH`, `POL`, `xDAI`, ...) is `native`.
+
+A name none of these resolves — or that two known tokens answer to, or that a
+chain Connect cannot read would have named — is `bad-intent`,
+`intent: unknown token '<key>' (use an address)`, with nothing sent: an
+unreadable chain never admits a key it would have had to read. An address is
+the one key that never depends on a lookup. A token cap is held to the same resolved address, through the same
 resolver (`Signer.token_by_symbol`), so a cap and the gate can never read one
 intent two ways. Under a
 value-capped token the gate also refuses any ERC-721/1155 position leaving the

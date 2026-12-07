@@ -98,10 +98,17 @@ The call is simulated before signing and refused, naming the rule, if it does
 more than that. What a refusal won't tell you:
 
 - `recipients` lists accounts only; contracts the call pays need no entry.
-- A token key is `native`, the token's address, or a symbol one of the tokens
-  in `wallet_info`'s `tokens` answers to (`{"spend": {"USDC": "500"}}`). A
-  symbol nothing there answers to is refused: use the address.
-- A revoke to 0 needs no declaring; `setApprovalForAll` counts as a maximum.
+- A token key is `native`, the token's address, or a name
+  (`{"spend": {"USDC": "500"}}`). A name is first a chain's common token
+  (wrapped native coin, main stablecoins, OLAS), then a symbol one of the
+  tokens in `wallet_info`'s `tokens` answers to, then the chain's
+  `native_symbol` (`ETH`, `POL`, `xDAI`), which means `native`. A name
+  nothing resolves is refused.
+- On Polygon `USDC` is native USDC and `USDC.e` is bridged USDC.e, though
+  `wallet_info` lists USDC.e under "USDC". When in doubt, key by address: it
+  always means exactly that token.
+- A revoke to 0 needs no declaring, nor does `setApprovalForAll(operator,
+  false)`; `setApprovalForAll(operator, true)` counts as a maximum.
 - A Permit2 grant (`approve` on Permit2, or a permit the router carries) is
   always declared as an approval of the token to its spender, even within an
   existing allowance.

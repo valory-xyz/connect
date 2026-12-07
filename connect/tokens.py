@@ -31,10 +31,13 @@ import typing as t
 from web3 import Web3
 
 from connect.chain_read import SYMBOL_SELECTOR, decode_symbol
-from connect.chains import NATIVE_ERC20_FACES
+from connect.chains import NATIVE_ERC20_FACES, chain_info
 from connect.config import AppConfig, NATIVE_ASSET
 
 logger = logging.getLogger("agent")
+
+# the key an intent names the native coin by (`connect.simulate.NATIVE`)
+NATIVE_KEY = "native"
 
 ERC20_ABI = [
     {
@@ -64,6 +67,73 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
         "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",  # USDG
         "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",  # WETH
     ),
+}
+
+# Well-known ERC-20s by the symbol an agent names them by, per chain: the
+# wrapped native coin, the main stablecoins and OLAS, plus a chain's own common
+# tokens (GNO and sDAI on Gnosis). Read only to resolve an
+# intent's symbol (`token_by_symbol`), where a name here comes before any
+# token's own symbol(); they are not listed by `wallet_info` nor valued. The
+# name is the table's, because a token's own symbol() is not unique: on Polygon
+# both USDC contracts answer "USDC" (so a skill's USDC.e would otherwise take
+# the name), and USDT answers "USDT0". OLAS is the address olas.network
+# publishes for each chain (olas.network/olas-token).
+WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
+    "arbitrum": {
+        "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+        "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "OLAS": "0x064F8B858C2A603e1b106a2039f5446D32dc81c1",
+    },
+    "base": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "OLAS": "0x54330d28ca3357F294334BDC454a032e7f353416",
+    },
+    "celo": {
+        # Celo's native coin is its own ERC-20, so its wrapped asset is WETH
+        "WETH": "0xD221812de1BD094f35587EE8E174B07B6167D9Af",
+        "USDC": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
+        "OLAS": "0xaCFfAe8e57Ec6E394Eb1b41939A8CF7892DbDc51",
+    },
+    "ethereum": {
+        "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+        "USDC": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        "USDG": "0xe343167631d89B6Ffc58B88d6b7fB0228795491D",
+        "OLAS": "0x0001A500A6B18995B03f44bb040A5fFc28E45CB0",
+    },
+    "gnosis": {
+        "WXDAI": "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
+        "USDC": "0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83",
+        "USDC.e": "0x2a22f9c3b484c3629090FeED35F17Ff8F88f76F0",
+        "sDAI": "0xaf204776c7245bF4147c2612BF6e5972Ee483701",
+        "GNO": "0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb",
+        "WETH": "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1",
+        "OLAS": "0xcE11e14225575945b8E6Dc0D4F2dD4C570f79d9f",
+    },
+    "mode": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0xd988097fb8612cc24eeC14542bC03424c656005f",
+        "OLAS": "0xcfD1D50ce23C46D3Cf6407487B2F8934e96DC8f9",
+    },
+    "optimism": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+        "USDC.e": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607",
+        "OLAS": "0xFC2E6e6BCbd49ccf3A5f029c79984372DcBFE527",
+    },
+    "polygon": {
+        "WPOL": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+        "USDC": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+        "USDC.e": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+        "USDT": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+        "WETH": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
+        "OLAS": "0xFEF5d947472e72Efbb2E388c730B7428406F2F95",
+    },
+    "robinhood": {
+        "WETH": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+        "USDG": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+        "OLAS": "0x092963938deBD8013a2e545b3549f8A5ec0D2286",
+    },
 }
 
 _decimals_cache: dict[tuple[str, str], int] = {}
@@ -153,14 +223,24 @@ def _ambiguous(symbol: str, count: int, chain: str) -> None:
 
 
 def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str | None:
-    """Return the known token on `chain` called `symbol`, in any case, or None (B18).
+    """Return the token on `chain` called `symbol`, in any case, or None (B18).
 
-    The symbols come from the tokens' own `symbol()`, read once each per
-    chain, so a chain whose tokens have all been read costs nothing here. A
-    symbol two known tokens answer to resolves to neither: the caller is told
-    it is unknown and names an address instead.
+    A name in `WELL_KNOWN_TOKENS` resolves to the table's address, so an agent
+    can name a chain's common tokens without the service listing them, and a
+    name means the same token whatever else answers to it.
+
+    Otherwise the symbols come from the known tokens' own `symbol()`, read
+    once each per chain, so a chain whose tokens have all been read costs
+    nothing here. A symbol two known tokens answer to resolves to neither: the
+    caller is told it is unknown and names an address instead.
+
+    A symbol no known token answers to that is the chain's native coin
+    (`ETH`, `POL`, `xDAI`, ...) is the native coin, as `wallet_info`'s
+    `native_symbol` names it: `NATIVE_KEY` is returned.
     """
     wanted = symbol.strip().casefold()
+    if (listed := _well_known(chain, wanted)) is not None:
+        return listed
     matched = [
         entry["address"]
         for name, entry in known_tokens(w3, config, chain).items()
@@ -169,5 +249,35 @@ def token_by_symbol(w3: Web3, config: AppConfig, chain: str, symbol: str) -> str
     if len(matched) != 1:
         if matched:  # two symbols differing only in case: neither is meant
             _ambiguous(symbol, len(matched), chain)
-        return None
+            return None
+        if _answered(w3, config, chain, wanted):  # shared, so known_tokens left it out
+            return None
+        info = chain_info(chain)
+        native = info["native_symbol"] if info else None
+        return NATIVE_KEY if native and native.casefold() == wanted else None
     return matched[0]
+
+
+def _answered(w3: Web3, config: AppConfig, chain: str, wanted: str) -> bool:
+    """Return whether any known token's own symbol() is `wanted` (casefolded)."""
+    for asset in erc20_assets(config, chain):
+        try:
+            symbol = token_symbol(w3, asset, chain)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # unreadable: it answers to nothing, as known_tokens reads it
+            logger.debug("no symbol for %s on %s", asset, chain, exc_info=True)
+            symbol = ""
+        if symbol.strip().casefold() == wanted:
+            return True
+    return False
+
+
+def _well_known(chain: str, wanted: str) -> str | None:
+    """Return the well-known token called `wanted` (casefolded) on `chain`, or None.
+
+    The chain name is read in any case, as `chain_info` reads it.
+    """
+    for name, address in WELL_KNOWN_TOKENS.get(chain.lower(), {}).items():
+        if name.casefold() == wanted:
+            return address.lower()
+    return None

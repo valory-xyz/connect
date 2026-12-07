@@ -1463,6 +1463,88 @@ class TestDiffSource:
         assert provider.impersonated == [SAFE]
         assert fake_w3.eth.sent == []  # nothing was broadcast for it
 
+    def test_the_traced_sender_is_given_its_gas_inside_the_snapshot(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """The real send's gas is the owner's, so the Safe holds none of its own.
+
+        Traced as the Safe's own call, the node would refuse it for want of gas
+        money, and the gate would answer `simulation-unavailable`.
+        """
+        provider = fake_w3.provider
+        provider.native[SAFE.lower()] = 5
+        signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, value=3, data=TOKEN_CALL
+        )
+        gas = 2 * simulate_module.TRACE_GAS * provider.gas_price
+        assert provider.funded == [(SAFE.lower(), 5 + gas)]
+        assert provider.reverted == provider.snapshots  # which takes it back
+
+    def test_the_native_a_call_moves_is_not_given_with_the_gas(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """A call moving more native than the Safe holds stays short, as on chain."""
+        provider = fake_w3.provider
+        provider.native[SAFE.lower()] = 1
+        signer_with(TEST_INTERFACE).simulate(
+            "testchain", TOKEN, value=3, data=TOKEN_CALL
+        )
+        gas = 2 * simulate_module.TRACE_GAS * provider.gas_price
+        assert provider.funded == [(SAFE.lower(), 1 + gas)]  # still 2 short of 3
+
+    def test_a_sender_that_holds_its_gas_is_not_funded(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """Its balance is left as it is."""
+        provider = fake_w3.provider
+        provider.native[SAFE.lower()] = 10**30
+        signer_with(TEST_INTERFACE).simulate("testchain", TOKEN, data=TOKEN_CALL)
+        assert provider.funded == []
+
+    def test_a_safe_is_traced_with_its_singleton_warm(
+        self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
+    ) -> None:
+        """As in `execTransaction`, so a 2,300-gas payment back to it does not revert.
+
+        An unwrap pays the Safe with a stipend that cannot cover the proxy
+        loading its singleton and delegating to it cold (EIP-2929).
+        """
+        singleton = "0x" + "5e" * 20
+        slot = simulate_module.PROXY_SINGLETON_SLOT
+        fake_w3.eth.contracts.add(SAFE.lower())
+        fake_w3.provider.storage[(SAFE.lower(), slot)] = "0x" + singleton[2:].rjust(
+            64, "0"
+        )
+        signer_with(TEST_INTERFACE).simulate("testchain", TOKEN, data=TOKEN_CALL)
+        assert fake_w3.provider.sent[-1]["accessList"] == [
+            {"address": SAFE, "storageKeys": [slot]},
+            {"address": singleton, "storageKeys": []},
+        ]
+
+    @pytest.mark.parametrize(
+        ("code", "word"),
+        [
+            (False, "0x" + "5e" * 20),  # no code: not a proxy, whatever its storage
+            (True, "0x" + "0" * 64),  # an empty slot
+            (True, "0x" + "ff" * 32),  # a slot holding something that is no address
+            (True, "not hex"),  # an answer that is not a word at all
+        ],
+    )
+    def test_a_sender_that_is_no_safe_proxy_is_traced_as_it_is(
+        self,
+        signer_with: t.Callable[[Switches], Signer],
+        fake_w3: FakeW3,
+        code: bool,
+        word: str,
+    ) -> None:
+        """With no access list, as before."""
+        if code:
+            fake_w3.eth.contracts.add(SAFE.lower())
+        slot = simulate_module.PROXY_SINGLETON_SLOT
+        fake_w3.provider.storage[(SAFE.lower(), slot)] = word
+        signer_with(TEST_INTERFACE).simulate("testchain", TOKEN, data=TOKEN_CALL)
+        assert "accessList" not in fake_w3.provider.sent[-1]
+
     def test_an_rpc_without_the_tracer_is_simulation_unavailable(
         self, signer_with: t.Callable[[Switches], Signer], fake_w3: FakeW3
     ) -> None:
