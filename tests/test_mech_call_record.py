@@ -666,6 +666,36 @@ def test_a_call_id_with_control_characters_stays_on_one_line(
     )
 
 
+@pytest.mark.parametrize("delivered", [False, True])
+def test_a_mech_result_record_that_cannot_be_written_never_changes_it(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    delivered: bool,
+) -> None:
+    """A later collection answers, or raises its own error, whatever the record does."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    ask(mech_service)
+
+    async def watch(*args: object) -> dict:
+        if not delivered:
+            raise RuntimeError("gateway down")
+        return {"ab": DeliveryResult("ab", {"answer": "late"}, None)}
+
+    def broken(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        raise RuntimeError("record bug")
+
+    monkeypatch.setattr(MechService, "_watch", staticmethod(watch))
+    monkeypatch.setattr(call_log.CallTimer, "finish", broken)
+    if delivered:
+        assert mech_service.result("ab")["result"] == {"answer": "late"}
+    else:
+        with pytest.raises(MechError, match="could not read delivery"):
+            mech_service.result("ab")
+    assert "could not write the mech_call record" in caplog.text
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_record_that_cannot_be_written_never_changes_the_call(
     mech_service: MechService,
@@ -705,12 +735,18 @@ def test_a_call_that_stops_before_its_plan_names_its_chain(
 
 @pytest.mark.parametrize("session_id", [12345, {"id": "x"}, ["connect-"]])
 def test_a_session_id_that_is_not_text_is_dropped_not_refused(
-    make_mcp: t.Callable[..., FastMCP], session_id: t.Any
+    make_mcp: t.Callable[..., FastMCP],
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    session_id: t.Any,
 ) -> None:
-    """The tool takes any value for it; MechService keeps only a minted id."""
+    """The tool takes any value for it; the call goes ahead with no session id."""
     arguments = make_mcp().check_call(
         "mech_request",
         {"prompt": "q", "tool": "t", "chain": "testchain", "session_id": session_id},
     )
     assert arguments["session_id"] == session_id
-    assert call_log.valid_session_id(session_id) is None
+    out = ask(mech_service, request_id=CALL, session_id=session_id)
+    assert out["delivery_results"] == {"ab": {"answer": "42"}}
+    assert mech_call_records(log_lines)[0]["session_id"] is None

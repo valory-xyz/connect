@@ -671,8 +671,7 @@ own skills. `--session-id` is the launch's session id and `--log-dir` the
 variables: on macOS the terminal opens through `open -a Terminal`, which
 passes no environment on. They are passed only when the bundled `VERSION`
 is at or past `ocb.OCB_SESSION_FLAGS_SINCE`, the first OCB release that
-takes them; it is `None` until OCB ships one, because an older OCB refuses an
-unknown flag and would not start.
+takes them, because an older OCB refuses an unknown flag and would not start.
 OCB's REPL takes no opening prompt, so the session
 opens empty. Its model calls go through the `mech_request` MCP tool with that
 mech as `priority_mech`, so they are paid like any other mech request and pass
@@ -1816,10 +1815,8 @@ runs the binary. Each dependency is either an exact pin (`mcp`, `mech-client`
 and `open-aea-ledger-ethereum`, whose internals Connect relies on) or a range
 capped below the next breaking release, and `uv.lock`, which the unit suite
 runs on, must sit inside every range (`tests/test_packaging.py`). While
-`[tool.uv.sources]` takes mech-client from a git commit (CLAUDE.md), the
-published metadata still names the PyPI pin, which lacks what Connect calls:
-`library-package`'s consumer install fails on it, and no release is cut until
-the source is gone. Moving a
+`[tool.uv.sources]` takes mech-client from a git commit, no release is cut
+(CLAUDE.md, "Dependency quirks"). Moving a
 dependency past its cap is a deliberate change to both. Its version is the
 release tag (`hatch-vcs`; nothing in the repo holds one). `release.yml`
 publishes it through PyPI trusted publishing, from the `pypi` environment,

@@ -62,7 +62,7 @@ _URL = re.compile(
     r"\b((?:https?|wss?)://)(?:[^\s/?#@'\"<>]*@)?([^\s/?#'\"<>]+)[^\s'\"<>)\]}]*"
 )
 # urllib3's connection errors name the request path on its own, key included
-_BARE_PATH = re.compile(r"(with url: )\S+")
+_BARE_PATH = re.compile(r"(with url: )[^\s'\")\]]+")
 
 MECH_CALL_LINE = "mech_call"
 MECH_TIMES = ("inference_started_at", "inference_finished_at")
@@ -81,8 +81,7 @@ Phase = t.Literal[
 ]
 PHASES: tuple[Phase, ...] = t.get_args(Phase)
 # the stretch from a POST's return to the call's next phase: the poll events
-# time it, so the clock does not add it to any phase, and a record names it as
-# the answer wait
+# time it, so the clock does not add it to any phase
 _AFTER_POST = "after_post"
 _ANSWER_WAIT: Phase = "to_answer_poll"
 
@@ -122,10 +121,7 @@ def valid_session_id(value: object) -> str | None:
 
 
 def trim_urls(text: str) -> str:
-    """Cut every URL in `text` to its scheme and host: no userinfo, path or query.
-
-    A path urllib3 names on its own ("with url: /v3/<key>") is cut too.
-    """
+    """Cut every URL in `text` to scheme and host, and urllib3's bare path to `/...`."""
     return _BARE_PATH.sub(r"\1/...", _URL.sub(r"\1\2", text))
 
 
@@ -192,11 +188,8 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         try:
             record.msg = trim_urls(record.getMessage())
         except Exception:  # pylint: disable=broad-exception-caught
-            # the handler reports a malformed call as it always has, and
-            # prints its message and arguments: trim those instead
-            record.msg = trim_urls(str(record.msg))
-            if isinstance(record.args, tuple):
-                record.args = tuple(_trimmed(arg) for arg in record.args)
+            # the handler still prints a malformed call's msg and args: trim them
+            _trim_malformed(record)
             return True
         record.args = None
         if record.exc_info and not record.exc_text:
@@ -208,9 +201,21 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         return True
 
 
-def _trimmed(value: object) -> object:
-    """Return `value` with its URLs cut, if it is text; anything else as it is."""
-    return trim_urls(value) if isinstance(value, str) else value
+def _trimmed(value: object) -> str:
+    """Return `value` as the handler would print it, its URLs cut."""
+    return trim_urls(value if isinstance(value, str) else repr(value))
+
+
+def _trim_malformed(record: logging.LogRecord) -> None:
+    """Cut the URLs a malformed call's msg and args hold; never raise."""
+    try:
+        record.msg = _trimmed(record.msg)
+        if isinstance(record.args, Mapping):
+            record.args = {key: _trimmed(v) for key, v in record.args.items()}
+        elif isinstance(record.args, tuple):
+            record.args = tuple(_trimmed(arg) for arg in record.args)
+    except Exception:  # pylint: disable=broad-exception-caught
+        record.msg, record.args = "<a log call that could not be read>", None
 
 
 def install_filters(handler: logging.Handler) -> logging.Handler:
@@ -428,10 +433,7 @@ def note(  # pylint: disable=too-many-arguments
     planned: bool = False,
     refused: bool = False,
 ) -> None:
-    """Record what the call being timed has reached; nothing outside one.
-
-    A field left at its default is left as it was.
-    """
+    """Record what the call being timed has reached; nothing outside one."""
     timer = _TIMER.get()
     if timer is None:
         return

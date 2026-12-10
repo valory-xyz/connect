@@ -60,8 +60,8 @@ OCB_EXECUTABLE = "ocb-agent"
 # OCB's log folder under Connect's working directory, where Pearl's log
 # export reads `ocb.log`
 OCB_LOG_SUBDIR = "ocb"
-# the first OCB release that takes --session-id and --log-dir; None until OCB
-# ships one, so no bundled release is handed flags it would refuse
+# the first OCB release that takes --session-id and --log-dir; None while none
+# does, so no bundled release is handed flags it would refuse
 OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
@@ -127,13 +127,14 @@ def ocb_command(  # pylint: disable=too-many-arguments
     return shlex.join(line)
 
 
-def takes_session_flags(version: str) -> bool:
+def release_takes_session_flags(version: str) -> bool:
     """Whether OCB `version` (no `v`) takes --session-id and --log-dir."""
     if OCB_SESSION_FLAGS_SINCE is None:
         return False
     try:
         release = tuple(int(part) for part in version.split("."))
     except ValueError:
+        logger.warning("OCB gets no session flags: %r is not a release number", version)
         return False
     return release >= OCB_SESSION_FLAGS_SINCE
 
@@ -193,13 +194,6 @@ def _bundled_ocb(bundle_dir: t.Callable[[], Path]) -> tuple[Path, str]:
 class OcbInstaller:
     """Installs OCB from PyPI with its bundled script, one install at a time."""
 
-    def takes_session_flags(self) -> bool:
-        """Whether the bundled OCB takes --session-id and --log-dir."""
-        try:
-            return takes_session_flags(_bundled_ocb(self._bundle_dir)[1])
-        except InstallError:
-            return False
-
     def __init__(  # pylint: disable=too-many-arguments
         self,
         store_path: Path,
@@ -223,6 +217,15 @@ class OcbInstaller:
         ).digest()
         self._lock = threading.Lock()
         self._attempt: _Attempt | None = None
+
+    def takes_session_flags(self) -> bool:
+        """Whether the bundled OCB takes --session-id and --log-dir."""
+        try:
+            version = _bundled_ocb(self._bundle_dir)[1]
+        except InstallError as e:
+            logger.warning("OCB gets no session flags: %s", e)
+            return False
+        return release_takes_session_flags(version)
 
     def _mac(self, path: str, requirement: str) -> str:
         """Return the record's MAC over exactly what it says."""

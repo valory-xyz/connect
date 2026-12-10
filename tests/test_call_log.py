@@ -438,3 +438,44 @@ def test_a_malformed_log_call_still_has_its_urls_cut() -> None:
     assert call_log.HostOnlyFilter().filter(record) is True
     assert record.msg == "rpc https://rpc.example %d"
     assert record.args == ("https://rpc.example",)
+
+
+class _Unprintable:  # pylint: disable=too-few-public-methods
+    """An object whose text cannot be read."""
+
+    def __str__(self) -> str:
+        """Fail, as a broken __str__ does."""
+        raise RuntimeError("boom")
+
+    __repr__ = __str__
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (
+            (ConnectionError("with url: /v3/KEY"),),
+            ("ConnectionError('with url: /...')",),
+        ),
+        ({"b": "https://rpc.example/v3/KEY"}, {"b": "https://rpc.example"}),
+    ],
+)
+def test_a_malformed_call_s_objects_and_mappings_are_cut_too(
+    args: t.Any, expected: t.Any
+) -> None:
+    """What the handler prints of a bad call, of any type, carries no key."""
+    record = logging.LogRecord(
+        "agent", logging.INFO, __file__, 1, "%(a)s %d", None, None
+    )
+    record.args = args
+    assert call_log.HostOnlyFilter().filter(record) is True
+    assert record.args == expected
+
+
+def test_a_log_call_whose_text_cannot_be_read_never_raises() -> None:
+    """A message whose __str__ fails is left for the handler, not raised to the caller."""
+    record = logging.LogRecord(
+        "agent", logging.INFO, __file__, 1, _Unprintable(), None, None
+    )
+    assert call_log.HostOnlyFilter().filter(record) is True
+    assert record.msg == "<a log call that could not be read>"

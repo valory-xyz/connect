@@ -1078,11 +1078,7 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
     deployment: Path,
     takes_flags: bool,
 ) -> None:
-    """By path, in this workspace, with no PATH probe and no opening prompt.
-
-    The session id and log folder go only to a bundled OCB that takes them,
-    the folder made before the terminal opens.
-    """
+    """By path, with no PATH probe or prompt; session flags and log folder only for an OCB that takes them."""
     if takes_flags:
         monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 1, 0))
     opened: list[tuple[Path, str, bool]] = []
@@ -1113,16 +1109,19 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
     ]
 
 
-def test_the_bundled_ocb_is_handed_no_flag_it_would_refuse(
+# whether each bundled release takes --session-id/--log-dir: a VERSION bump
+# adds its row, so a release that refuses them is never handed them
+BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
+
+
+def test_the_bundled_ocb_is_handed_the_session_flags_only_if_it_takes_them(
     store_path: Path,
 ) -> None:
-    """v0.1.0's CLI refuses --session-id/--log-dir; a bump that takes them sets the release."""
+    """The bundled OCB is handed the session flags only if its release takes them."""
     bundled = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_VERSION_FILE
     version = bundled.read_text(encoding="utf-8").strip().removeprefix("v")
     installer = ocb_workspace(store_path, None).ocb
-    assert installer.takes_session_flags() is ocb.takes_session_flags(version)
-    if version == "0.1.0":
-        assert not installer.takes_session_flags()
+    assert installer.takes_session_flags() is BUNDLED_TAKES_SESSION_FLAGS[version]
 
 
 @pytest.mark.parametrize(
@@ -1143,11 +1142,13 @@ def test_takes_session_flags_from_the_first_release_that_does(
 ) -> None:
     """Released numbers at or past the first one; anything else gets none."""
     monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", since)
-    assert ocb.takes_session_flags(version) is takes
+    assert ocb.release_takes_session_flags(version) is takes
 
 
-def test_an_unreadable_bundle_takes_no_flags(store_path: Path) -> None:
-    """No bundle to read is no release that takes them."""
+def test_an_unreadable_bundle_takes_no_flags(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No bundle to read is no release that takes them, and the log says why."""
     installer = OcbInstaller(
         store_path,
         store_path.parent,
@@ -1156,6 +1157,16 @@ def test_an_unreadable_bundle_takes_no_flags(store_path: Path) -> None:
         record_key=b"k" * 32,
     )
     assert installer.takes_session_flags() is False
+    assert "OCB gets no session flags" in caplog.text
+
+
+def test_a_version_that_is_no_release_number_is_warned_about(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Once flags exist, a bundled pre-release is handed none, and the log says so."""
+    monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 2, 0))
+    assert ocb.release_takes_session_flags("0.3.0rc1") is False
+    assert "'0.3.0rc1' is not a release number" in caplog.text
 
 
 @pytest.mark.parametrize("fallback", [False, True])

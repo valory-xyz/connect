@@ -139,11 +139,7 @@ def measure(  # pylint: disable=too-many-arguments
     mech: str | None,
     clock: t.Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Run the probes, log the `launch_latency` line and return its fields.
-
-    A failed RPC round trip ends the RPC probes, and a mech probe whose input
-    a failed probe should have read is skipped; the others still run.
-    """
+    """Run the probes, log the `launch_latency` line and return its fields."""
     record: dict[str, t.Any] = {
         "session_id": session_id,
         "chain": chain,
