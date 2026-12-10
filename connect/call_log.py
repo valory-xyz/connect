@@ -38,6 +38,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from mech_client import (
+    PHASE_POLL_ANSWERED,
+    PHASE_POLL_EMPTY,
+    PHASE_POSTED,
+    PHASE_REQUEST_ID,
+    PHASE_RESULT_FETCHED,
+)
+
 logger = logging.getLogger("agent")
 
 SESSION_ID: ContextVar[str | None] = ContextVar("connect_session_id", default=None)
@@ -114,10 +122,18 @@ def trim_urls(text: str) -> str:
 
 
 def host_of(url: str) -> str:
-    """Return the host (and port) of `url`, never its path, query or userinfo."""
+    """Return the host (and port) of `url`, never its path, query or userinfo.
+
+    Never raises: a port that is not one is left out, as a log line must not
+    stop what it describes.
+    """
     parts = urlsplit(url.strip())
     host = parts.hostname or ""
-    return f"{host}:{parts.port}" if parts.port else host
+    try:
+        port = parts.port
+    except ValueError:
+        return host
+    return f"{host}:{port}" if port else host
 
 
 @contextmanager
@@ -199,7 +215,7 @@ def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
     return found or None
 
 
-def _ms(seconds: float) -> int:
+def ms(seconds: float) -> int:
     """Return whole milliseconds, never negative."""
     return max(0, round(seconds * 1000))
 
@@ -288,21 +304,21 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             if self._closed:
                 return
-            if event == "request_id":
+            if event == PHASE_REQUEST_ID:
                 self._rename_open("request_id")
                 self._charge(at)
                 self._rename_open("send")
-            elif event == "posted":
+            elif event == PHASE_POSTED:
                 # a second POST (a 402's retry) keeps the deposit in `send`
                 self._rename_open("send")
                 self._charge(at)
                 self._rename_open(_AFTER_POST)
                 self._posted_at = at
-            elif event == "poll_empty":
+            elif event == PHASE_POLL_EMPTY:
                 self._last_empty = at
-            elif event == "poll_answered":
+            elif event == PHASE_POLL_ANSWERED:
                 self._answered_at = at
-            elif event == "result_fetched":
+            elif event == PHASE_RESULT_FETCHED:
                 self._fetched_at = at
 
     def watch_started(self) -> None:
@@ -321,7 +337,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
             spent["to_answer_poll"] = self._answered_at - posted
         if self._answered_at is not None and self._fetched_at is not None:
             spent["result_fetch"] = self._fetched_at - self._answered_at
-        return {name: _ms(spent[name]) for name in PHASES if name in spent}
+        return {name: ms(spent[name]) for name in PHASES if name in spent}
 
     def finish(
         self, outcome: Outcome, *, times: dict[str, int] | None = None
@@ -344,7 +360,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
             failed_phase=(self.failed_phase or self._last_phase) if failed else None,
             phases_ms=self.phases_ms(),
             mech_times=times,
-            total_ms=_ms(total),
+            total_ms=ms(total),
         )
         logger.info("%s %s", MECH_CALL_LINE, json.dumps(record, default=str))
         return record
@@ -380,3 +396,18 @@ def on_phase() -> t.Callable[[str, float], None] | None:
     """Return the callback mech-client reports to, or None outside a call."""
     timer = _TIMER.get()
     return None if timer is None else timer.on_phase
+
+
+def note(**fields: t.Any) -> None:
+    """Set `fields` on the call being timed; nothing outside one."""
+    timer = _TIMER.get()
+    if timer is not None:
+        for name, value in fields.items():
+            setattr(timer, name, value)
+
+
+def watch_started() -> None:
+    """Start the call's answer wait here, if no POST of the call started it."""
+    timer = _TIMER.get()
+    if timer is not None:
+        timer.watch_started()

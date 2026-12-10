@@ -317,6 +317,7 @@ class TestMain:
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
         served: list[StubServer],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The stdin password path boots exactly like the argv path.
 
@@ -324,7 +325,10 @@ class TestMain:
         world-readable via /proc/<pid>/cmdline, stdin is not.
         """
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
+        caplog.set_level(logging.INFO, "agent")
         assert main_module.main(["--password-stdin"]) == 0
+        # the RPC hosts are named once at start, for open-aea's retry lines
+        assert any(m.startswith("rpc_hosts {") for m in caplog.messages)
         app = served[0].config.app
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}

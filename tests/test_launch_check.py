@@ -303,7 +303,7 @@ def test_connect_reads_go_through_the_signer_and_the_mech_service() -> None:
         w3=lambda chain: SimpleNamespace(eth=SimpleNamespace(block_number=99))
     )
     mech = SimpleNamespace(
-        price_read=lambda chain, address: 42,
+        priced_service_id=lambda chain, address: 42,
         offchain_url=lambda chain, service_id: f"https://{chain}/{service_id}",
     )
     reads = launch_check.ConnectReads(signer, mech)  # type: ignore[arg-type]

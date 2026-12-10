@@ -571,19 +571,12 @@ async def watch_delivery(
     if pending.offchain:
         with call_log.phase("delivery_setup"):
             url = service.tool_manager.get_offchain_url(pending.service_id)
-        _watch_started()
+        call_log.watch_started()
         watcher = OffchainDeliveryWatcher(url, timeout, on_phase=on_phase)
         return await watcher.watch([key])
     contract = service.marketplace_contract()
-    _watch_started()
+    call_log.watch_started()
     onchain = OnchainDeliveryWatcher(
         contract, service.ledger_api, timeout, on_phase=on_phase
     )
     return await onchain.watch([key], from_block=pending.from_block)
-
-
-def _watch_started() -> None:
-    """Start the call's answer wait here, if no POST of the call started it."""
-    timer = call_log.current()
-    if timer is not None:
-        timer.watch_started()

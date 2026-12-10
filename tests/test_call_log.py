@@ -219,7 +219,9 @@ def test_url_filter_trims_a_stack(lines: io.StringIO) -> None:
 
 
 def test_host_of() -> None:
-    """The host and port of a URL, nothing else."""
+    """The host and port of a URL, nothing else; a bad port is left out, not raised."""
+    assert call_log.host_of("https://rpc.example:abc/KEY") == "rpc.example"
+    assert call_log.host_of("https://rpc.example:99999/KEY") == "rpc.example"
     assert call_log.host_of(" https://u:p@rpc.example:8545/v3/K?x=1 ") == (
         "rpc.example:8545"
     )
@@ -419,3 +421,27 @@ def test_mech_times_absent() -> None:
     """A delivery without them gives None, not an empty object."""
     assert call_log.mech_times({"a": {"answer": "42"}}) is None
     assert call_log.mech_times({}) is None
+
+
+def test_setup_logging_filters_both_handlers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: t.Any
+) -> None:
+    """log.txt and its stderr copy each stamp the ids and cut URLs, in that order."""
+    from connect import (
+        __main__ as main_module,  # pylint: disable=import-outside-toplevel
+    )
+
+    monkeypatch.chdir(tmp_path)
+    given: list[logging.Handler] = []
+    monkeypatch.setattr(
+        main_module.logging,
+        "basicConfig",
+        lambda **kwargs: given.extend(kwargs["handlers"]),
+    )
+    main_module.setup_logging()
+    assert len(given) == 2
+    for handler in given:
+        assert [type(f) for f in handler.filters] == [
+            call_log.IdFilter,
+            call_log.HostOnlyFilter,
+        ]

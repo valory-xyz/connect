@@ -42,9 +42,6 @@ from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
 from connect.signer import Signer
 from connect.signer_errors import logged_cause
 
-if t.TYPE_CHECKING:  # pragma: no cover  # chat imports this module
-    from connect.chat import ChatAgent
-
 logger = logging.getLogger("agent")
 
 # how long a session launch waits on the staking reads for its reminder
@@ -53,6 +50,26 @@ REMINDER_READ_SECONDS = 5.0
 _REMINDER_READER = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="staking-reminder"
 )
+
+
+class ChatMechRef(t.Protocol):
+    """The chat mech a launch's latency check reads."""
+
+    @property
+    def chain(self) -> str:
+        """The chain it is paid on."""
+
+    @property
+    def mech(self) -> str:
+        """Its address."""
+
+
+class ChatRef(t.Protocol):  # pylint: disable=too-few-public-methods
+    """The chat state a launch reads: its mech, if it has one."""
+
+    @property
+    def mech(self) -> ChatMechRef | None:
+        """The chat mech, or None."""
 
 
 class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
@@ -65,7 +82,7 @@ class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     activity: ActivityLog
     feed: Feed
     mech: MechService
-    chat: "ChatAgent"
+    chat: ChatRef
 
 
 class _Unknown(enum.Enum):

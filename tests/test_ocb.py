@@ -1346,3 +1346,20 @@ def test_ocb_session_failures_carry_their_reason(
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)
     assert entry["session_id"] == answer["session_id"]
     assert entry["error"] == str(error)  # the trail keeps the cause
+
+
+def test_a_log_folder_that_cannot_be_made_never_stops_the_launch(
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A file where the folder should be is logged; OCB still opens."""
+    (deployment / ocb.OCB_LOG_SUBDIR).write_text("not a folder")
+    monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
+    agent = Path("/opt/ocb/bin/ocb-agent")
+    opened = ocb_workspace(store_path, agent).open_session(
+        HARNESS_OCB_CLI, session_id=SESSION_ID
+    )
+    assert opened == "ocb_cli"
+    assert "could not create OCB's log folder" in caplog.text

@@ -57,8 +57,8 @@ OCB_RECORD_FILE = ".ocb-agent.json"
 _RECORD_KEY_INFO = b"pearl-connect ocb install record v1"
 # what uv names the tool and the executable a recorded path must resolve to
 OCB_EXECUTABLE = "ocb-agent"
-# OCB's log folder, under Connect's working directory (the service's
-# deployment folder), where Pearl's log export reads `ocb.log`
+# OCB's log folder under Connect's working directory, where Pearl's log
+# export reads `ocb.log`
 OCB_LOG_SUBDIR = "ocb"
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
@@ -105,11 +105,8 @@ def ocb_command(  # pylint: disable=too-many-arguments
     first Connect service it finds under ~/.operate. `trusted_skills` are the
     SHA-256 digests of the skill files this workspace ships, one
     `--trusted-skill-hash` each: OCB reads a skill file whose digest it was
-    not given as data, never as instructions. `--session-id` is Connect's id
-    for this launch, which OCB logs beside its own and sends back with each
-    `mech_request`; `--log-dir` is where OCB writes `ocb.log`. They are flags,
-    not environment variables: on macOS OCB opens through `open -a Terminal`,
-    which passes no environment on.
+    not given as data, never as instructions. `--session-id` and
+    `--log-dir`: README, "OCB".
     """
     line = [
         str(path),

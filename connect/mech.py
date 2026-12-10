@@ -82,7 +82,7 @@ from connect.mech_listing import (
 from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
-from connect.mech_timing import TimedMechCalls, mark_refused
+from connect.mech_timing import TimedMechCalls
 from connect.mech_types import (
     ExplicitSend,
     MAX_DELIVERY_TIMEOUT,
@@ -275,7 +275,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """Read one mech's price and tool list, through the read-only service."""
         return detail_of(self._read_service(chain), address)
 
-    def price_read(self, chain: str, mech: str) -> int:
+    def priced_service_id(self, chain: str, mech: str) -> int:
         """Read `mech`'s price on `chain`, a free marketplace read; return its service id."""
         return price_mech(self._read_service(chain), chain, mech).service_id
 
@@ -337,7 +337,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 request_id=request_id,
             )
         except MechNotSent:
-            mark_refused()
+            call_log.note(refused=True)
             raise
         timeout = clamp_timeout(timeout)
         planned: RequestPlan | None = None
@@ -359,14 +359,11 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 raise
             except MechError as e:  # every refusal in _prepare comes before payment
                 raise MechNotSent(str(e)) from e
-            timer = call_log.current()
-            if timer is not None:
-                timer.chain, timer.mech = plan.chain, plan.priced.mech
+            call_log.note(chain=plan.chain, mech=plan.priced.mech)
             left = time_left(started + timeout, min_wait, self._activity, plan)
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
-            if timer is not None:
-                timer.planned = True
+            call_log.note(planned=True)
             wait = clamp_timeout(left)
             return self._dispatch(
                 plan, prompt, timeout=wait, request_id=request_id, min_wait=min_wait
@@ -778,9 +775,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                         **extra,
                     )
                 )
-            timer = call_log.current()
-            if timer is not None:
-                timer.request_ids = list(answer.get("request_ids") or [])
+            call_log.note(request_ids=list(answer.get("request_ids") or []))
             return answer
 
         try:
@@ -923,6 +918,11 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             payload["pending_request_ids"] = waiting
         return {**payload, **delivery_outcomes(deliveries)}
 
+    def _pending_for(self, key: str) -> PendingDelivery | None:
+        """Return the pending request under `key`, if this run still waits on it."""
+        with self._lock:
+            return self._pending.get(key)
+
     def _result(self, pending: PendingDelivery, key: str, timeout: float) -> dict:
         """Watch for `pending`'s delivery, for `result` (`mech_timing`)."""
         service = self._service(pending.chain)
@@ -974,7 +974,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
 
     def _refused(self, request_id: str, reason: str, detail: str) -> None:
         """Audit a replay refused on its id, before raising it to the caller."""
-        mark_refused()
+        call_log.note(refused=True)
         self._activity.record(
             "mech_request_refused",
             request_id=request_id,

@@ -1469,17 +1469,18 @@ finds a pending request, logs one line however it ends:
   call adds to the same phases. A `mech_result` record has only the
   watch's phases, its polls counted from the start of its own watch.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
-  the delivery when they are numbers, else it is `null`; no mech sends them
-  yet.
+  the delivery when they are numbers, else it is `null`.
 
 **At launch.** Once a session has opened, a daemon thread logs one
-`launch_latency {"session_id", "chain", "rpc_host", "rpc_ms": [3 round
-trips], "price_read_ms", "metadata_ms", "offchain_host", "offchain_ms",
-"errors"}` line: three `eth_blockNumber` calls on the chat mech's chain, the
-mech's price and metadata read, and one GET to its off-chain host, each cut at
-`PROBE_TIMEOUT_SECONDS` (10 s). Nothing is posted or paid, and a failed probe
-goes in `errors` while the rest run. Without a chat mech only the RPC probes
-run, on the instance chain (`connect/launch_check.py`).
+`launch_latency {"session_id", "chain", "rpc_host", "rpc_ms",
+"price_read_ms", "metadata_ms", "offchain_host", "offchain_ms", "errors"}`
+line (`connect/launch_check.py`): `RPC_ROUND_TRIPS` `eth_blockNumber` calls
+on the chat mech's chain, one entry each in `rpc_ms`, the mech's price and
+metadata read, and one GET to its off-chain host, each cut at
+`PROBE_TIMEOUT_SECONDS`. Nothing is posted or paid. A failed probe goes in
+`errors`; the RPC round trips after it, and a mech probe that needs its
+result, are skipped, and the others still run. Without a chat mech only the
+RPC probes run, on the instance chain.
 
 **RPC hosts.** At start Connect logs `rpc_hosts {"<chain>": ["<host>", …]}`,
 each chain's RPCs in rotation order, so the RPC index open-aea's retry lines

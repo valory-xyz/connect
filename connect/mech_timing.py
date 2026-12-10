@@ -26,8 +26,10 @@ as `_request` and `_result`; this is the clock and the ids around it (README,
 
 import abc
 import threading
+from collections import OrderedDict
 
 from connect import call_log
+from connect.idempotency import MAX_CACHED_REQUESTS
 from connect.mech_allowances import TopUpBudget
 from connect.mech_types import (
     DEFAULT_DELIVERY_TIMEOUT,
@@ -40,26 +42,13 @@ from connect.mech_types import (
     clamp_timeout,
     request_key,
 )
+from connect.signer_errors import cause_chain
 from connect.texts import GUARDRAIL_PREFIX, MECH_NO_PENDING
-
-
-def mark_refused() -> None:
-    """Note on the call being timed that a policy refused it."""
-    timer = call_log.current()
-    if timer is not None:
-        timer.refused = True
 
 
 def _guardrail_refused(error: BaseException) -> bool:
     """Whether the guardrail refused something `error` was raised for."""
-    seen: BaseException | None = error
-    visited: set[int] = set()
-    while seen is not None and id(seen) not in visited:
-        if str(seen).startswith(GUARDRAIL_PREFIX):
-            return True
-        visited.add(id(seen))
-        seen = seen.__cause__ or seen.__context__
-    return False
+    return any(str(link).startswith(GUARDRAIL_PREFIX) for link in cause_chain(error))
 
 
 def _failed(timer: call_log.CallTimer, error: BaseException) -> None:
@@ -91,13 +80,11 @@ def _answered(timer: call_log.CallTimer, payload: dict) -> None:
 class TimedMechCalls(abc.ABC):
     """The public mech calls, timed; `MechService` supplies `_request` and `_result`."""
 
-    _lock: threading.Lock
-    _pending: dict[str, PendingDelivery]
-
     def __init__(self) -> None:
         """Count no call ids yet."""
-        # how many times this run has seen each call id, for its record
-        self._attempts: dict[str, int] = {}
+        self._attempts_lock = threading.Lock()
+        # bounded as the request ledger is
+        self._attempts: OrderedDict[str, int] = OrderedDict()
 
     def request(  # pylint: disable=too-many-arguments,too-many-locals
         self,
@@ -180,8 +167,7 @@ class TimedMechCalls(abc.ABC):
         """
         timeout = clamp_timeout(timeout)
         key = request_key(request_id)
-        with self._lock:
-            pending = self._pending.get(key)
+        pending = self._pending_for(key)
         if pending is None:
             raise MechUnknownRequest(MECH_NO_PENDING)
         if call_log.current() is not None:
@@ -213,9 +199,12 @@ class TimedMechCalls(abc.ABC):
         """Count one more call under `call_id`; return its 1-based attempt."""
         if call_id is None:
             return 1
-        with self._lock:
-            self._attempts[call_id] = self._attempts.get(call_id, 0) + 1
-            return self._attempts[call_id]
+        with self._attempts_lock:
+            attempt = self._attempts.pop(call_id, 0) + 1
+            self._attempts[call_id] = attempt
+            while len(self._attempts) > MAX_CACHED_REQUESTS:
+                self._attempts.popitem(last=False)
+            return attempt
 
     @abc.abstractmethod
     def _request(  # pylint: disable=too-many-arguments
@@ -235,6 +224,10 @@ class TimedMechCalls(abc.ABC):
         top_up_budget: TopUpBudget | None,
     ) -> dict:
         """Send the request (`MechService._request`)."""
+
+    @abc.abstractmethod
+    def _pending_for(self, key: str) -> PendingDelivery | None:
+        """Return the pending request under `key` (`MechService._pending_for`)."""
 
     @abc.abstractmethod
     def _result(self, pending: PendingDelivery, key: str, timeout: float) -> dict:

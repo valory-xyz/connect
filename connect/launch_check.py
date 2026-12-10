@@ -81,7 +81,7 @@ class ConnectReads:
 
     def service_id(self, chain: str, mech: str) -> int:
         """Read the mech's price from the marketplace; return its service id."""
-        return self._mech.price_read(chain, mech)
+        return self._mech.priced_service_id(chain, mech)
 
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Read the mech's metadata; return its off-chain endpoint."""
@@ -114,7 +114,7 @@ def _timed(probe: t.Callable[[], T], clock: t.Callable[[], float]) -> tuple[T, i
     ok, value = outcome[0]
     if not ok:
         raise value
-    return value, round((clock() - began) * 1000)
+    return value, call_log.ms(clock() - began)
 
 
 def _rpc_host(config: AppConfig, chain: str) -> str | None:

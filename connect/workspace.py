@@ -514,9 +514,6 @@ class Workspace:
     def _open_ocb(self, session_id: str) -> str:
         """Install OCB if it is missing, then open a terminal running it.
 
-        OCB writes its log under OCB_LOG_SUBDIR of Connect's working
-        directory, the service's deployment folder, beside Connect's log.txt.
-
         :raises HarnessUnusable: with no chat mech — checked before any
             install, so a launch that cannot happen never waits on one.
         """
@@ -526,7 +523,10 @@ class Workspace:
             )
         path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
         log_dir = Path.cwd() / OCB_LOG_SUBDIR
-        log_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:  # a log folder never stops the launch
+            logger.warning("could not create OCB's log folder %s: %s", log_dir, e)
         command = ocb_command(
             path,
             self._ocb_mech,

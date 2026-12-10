@@ -30,15 +30,16 @@ from types import SimpleNamespace
 
 import pytest
 from mcp.server.fastmcp import FastMCP
-from mech_client import DeliveryResult
+from mech_client import DeliveryResult, OffchainRequestRejected
 from web3.datastructures import AttributeDict
 
 from connect import call_log
 from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
+from connect import mech_timing
 from connect import mech_types as mech_types_module
 from connect.mech import MechService
-from connect.mech_types import MechError, MechNotSent
+from connect.mech_types import MechError, MechNotSent, MechRefused
 from connect.server import tool_schema
 from connect.signer import SignerError
 
@@ -499,9 +500,81 @@ def test_the_launch_check_reads_through_the_read_only_service(
     patched_mech.tool_manager.get_offchain_url = lambda service_id: (
         f"https://mech.example/{service_id}"
     )
-    service_id = mech_service.price_read("testchain", OTHER)
+    service_id = mech_service.priced_service_id("testchain", OTHER)
     assert service_id == patched_mech.info[1]
     assert mech_service.offchain_url("testchain", service_id) == (
         f"https://mech.example/{service_id}"
     )
     assert patched_mech.safe_address is None  # built as the read-only service
+
+
+def test_a_mech_s_refusal_is_refused(
+    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+) -> None:
+    """A mech that refused the posted request: nothing paid, `refused`."""
+    patched_mech.raises = OffchainRequestRejected(
+        "HTTP 402",
+        request_id="0x01",
+        nonce=5,
+        status=402,
+        reason="Payment Required",
+        unsent=[],
+    )
+    with pytest.raises(MechRefused):
+        ask(mech_service)
+    (record,) = records(lines)
+    assert record["outcome"] == "refused"
+
+
+def test_a_not_sent_after_planning_is_not_sent(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A planned request whose nonce read failed paid nothing: `not_sent`."""
+
+    def down(*_args: t.Any) -> int:
+        raise ConnectionError("no RPC")
+
+    monkeypatch.setattr(mech_module, "read_map_nonces", down)
+    with pytest.raises(MechNotSent):
+        ask(mech_service)
+    (record,) = records(lines)
+    assert (record["outcome"], record["failed_phase"]) == ("not_sent", "nonce_wait")
+
+
+def test_any_failure_before_planning_is_not_sent(
+    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+) -> None:
+    """Whatever raised before the plan, nothing was paid."""
+
+    def broken(mech: str, document: t.Any) -> dict:
+        raise RuntimeError("executor shut down")
+
+    patched_mech.tool_manager.mech_report_or_terms = broken
+    with pytest.raises(RuntimeError):
+        ask(mech_service)
+    (record,) = records(lines)
+    assert (record["outcome"], record["failed_phase"]) == ("not_sent", "mech_report")
+
+
+def test_the_record_names_the_chain_the_call_resolved(
+    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+) -> None:
+    """A call naming no chain is recorded on the one it was sent on."""
+    mech_service.request(
+        "q", "prediction-online", priority_mech=OTHER, top_up_budget=None
+    )
+    assert records(lines)[0]["chain"] == "testchain"
+
+
+def test_the_attempt_count_is_bounded_like_the_ledger(
+    mech_service: MechService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oldest call id is forgotten first; a repeat moves its id to the newest."""
+    monkeypatch.setattr(mech_timing, "MAX_CACHED_REQUESTS", 2)
+    attempt = mech_service._next_attempt  # pylint: disable=protected-access
+    assert [attempt("a"), attempt("b"), attempt("a"), attempt("c")] == [1, 1, 2, 1]
+    assert attempt("b") == 1  # evicted
+    assert attempt("a") == 1  # evicted by "b"
