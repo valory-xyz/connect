@@ -46,6 +46,7 @@ from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
 from connect import call_log
 from connect import guard as guard_module
+from connect import launch_check
 from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
@@ -1327,3 +1328,22 @@ def mech_call_records(stream: io.StringIO) -> list[dict]:
         for line in stream.getvalue().splitlines()
         if line.startswith(prefix)
     ]
+
+
+@pytest.fixture(autouse=True)
+def _no_background_launch_check(request: pytest.FixtureRequest) -> t.Iterator[None]:
+    """Start no launch latency thread outside its own tests.
+
+    A launch starts one in the background; left running into the next test it
+    would change that test's thread census (T23) and its log lines. Patched by
+    hand, not through `monkeypatch`, so other fixtures keep their teardown order.
+    """
+    if request.module.__name__.endswith("test_launch_check"):
+        yield
+        return
+    real = launch_check.start
+    launch_check.start = lambda *args, **kwargs: None  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        launch_check.start = real
