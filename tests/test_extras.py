@@ -81,6 +81,7 @@ from connect.switches import PRODUCTION, Switches
 from tests.conftest import (
     FakeBoundary,
     FakeW3,
+    SESSION_ID,
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
@@ -145,9 +146,24 @@ def tty_stdin_fixture(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
 class TestMain:
     """Entrypoint tests."""
 
-    def test_setup_logging_reapplies_level(
+    @pytest.fixture(name="restore_logging")
+    def _restore_logging(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    ) -> t.Iterator[None]:
+        """Run from tmp_path; put back what setup_logging changes globally."""
+        monkeypatch.chdir(tmp_path)
+        mech_logger = logging.getLogger("mech_client")
+        saved = (list(mech_logger.handlers), mech_logger.propagate)
+        root = logging.getLogger()
+        old_level = root.level
+        try:
+            yield
+        finally:
+            mech_logger.handlers, mech_logger.propagate = saved
+            root.setLevel(old_level)
+
+    @pytest.mark.usefixtures("restore_logging")
+    def test_setup_logging_reapplies_level(self) -> None:
         """A later setup_logging call re-applies the level once handlers exist.
 
         The stall watchdog may configure logging (at the default "info")
@@ -155,36 +171,22 @@ class TestMain:
         root handlers exist, so the level must be set unconditionally or the
         operator's choice is silently ignored for the whole run.
         """
-        monkeypatch.chdir(tmp_path)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            main_module.setup_logging("debug")
-            assert root.level == logging.DEBUG
-        finally:
-            root.setLevel(old_level)
+        main_module.setup_logging()
+        main_module.setup_logging("debug")
+        assert logging.getLogger().level == logging.DEBUG
 
+    @pytest.mark.usefixtures("restore_logging")
     def test_setup_logging_filters_both_handlers(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """log.txt and its stderr copy each stamp the ids, then cut URLs."""
-        monkeypatch.chdir(tmp_path)
         given: list[logging.Handler] = []
         monkeypatch.setattr(
             main_module.logging,
             "basicConfig",
             lambda **kwargs: given.extend(kwargs["handlers"]),
         )
-        mech_logger = logging.getLogger("mech_client")
-        saved = (list(mech_logger.handlers), mech_logger.propagate)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-        finally:
-            mech_logger.handlers, mech_logger.propagate = saved
-            root.setLevel(old_level)
+        main_module.setup_logging()
         assert len(given) == 2
         for handler in given:
             assert [type(f) for f in handler.filters] == [
@@ -192,11 +194,9 @@ class TestMain:
                 call_log.HostOnlyFilter,
             ]
 
+    @pytest.mark.usefixtures("restore_logging")
     def test_mech_client_warnings_reach_connect_s_log(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """mech-client's own stdout-only logger is routed through the root handlers.
 
@@ -204,26 +204,18 @@ class TestMain:
         propagation off it would never reach log.txt. Re-running mech-client's
         setup afterwards must not undo the routing.
         """
-        monkeypatch.chdir(tmp_path)
         mech_logger = logging.getLogger("mech_client")
-        saved = (list(mech_logger.handlers), mech_logger.propagate)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            mech_client_logger.setup_logger()  # mech-client's own setup, again
-            with caplog.at_level(logging.WARNING):
-                logging.getLogger(
-                    "mech_client.mech_client.domain.identification"
-                ).warning("Could not look up x.mech.valory.xyz")
-            assert "Could not look up x.mech.valory.xyz" in caplog.text
-            assert mech_logger.propagate is True
-            assert not any(
-                isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        main_module.setup_logging()
+        mech_client_logger.setup_logger()  # mech-client's own setup, again
+        with caplog.at_level(logging.WARNING):
+            logging.getLogger("mech_client.mech_client.domain.identification").warning(
+                "Could not look up x.mech.valory.xyz"
             )
-        finally:
-            mech_logger.handlers, mech_logger.propagate = saved
-            root.setLevel(old_level)
+        assert "Could not look up x.mech.valory.xyz" in caplog.text
+        assert mech_logger.propagate is True
+        assert not any(
+            isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        )
 
     def test_parse_args_both_forms(self) -> None:
         """Both --password forms parse."""
@@ -707,9 +699,8 @@ class TestMain:
         monkeypatch.setattr(
             state.workspace.ocb, "ensure", lambda wait: Path("/opt/ocb-agent")
         )
-        session_id = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
         assert (
-            state.workspace.open_session("ocb_cli", session_id=session_id) == "ocb_cli"
+            state.workspace.open_session("ocb_cli", session_id=SESSION_ID) == "ocb_cli"
         )
         assert opened == [
             ocb.ocb_command(

@@ -30,7 +30,7 @@ import pytest
 from connect import ocb, workspace
 from connect.workspace import Workspace
 
-SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+from tests.conftest import SESSION_ID
 
 LAUNCH_TIMEOUT_SECONDS = 90
 

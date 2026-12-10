@@ -28,9 +28,8 @@ import pytest
 from connect import call_log
 from connect.call_log import CallTimer
 
-from tests.conftest import mech_call_records
+from tests.conftest import SESSION_ID, mech_call_records
 
-SESSION = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 CALL = "olas-ocb-agent-1234"
 
 
@@ -55,7 +54,7 @@ def clock_fixture() -> Clock:
 def timer_on(clock: Clock, **kwargs: t.Any) -> CallTimer:
     """Build a timer for an off-chain call on gnosis, on `clock`."""
     fields: dict[str, t.Any] = {
-        "session_id": SESSION,
+        "session_id": SESSION_ID,
         "call_id": CALL,
         "attempt": 1,
         "chain": "gnosis",
@@ -84,9 +83,9 @@ def test_a_new_session_id_is_connect_and_a_uuid4() -> None:
         42,
         "",
         "connect-",
-        SESSION.upper(),
+        SESSION_ID.upper(),
         "olas-9c51238f-cff2-491c-86cc-0c337be89142",
-        SESSION + "\n[session=forged]",
+        SESSION_ID + "\n[session=forged]",
         "connect-9c51238f-cff2-191c-86cc-0c337be89142",  # not a version 4 uuid
     ],
 )
@@ -104,17 +103,17 @@ def test_id_filter_no_ids(log_lines: io.StringIO) -> None:
 def test_id_filter_appends_the_ids_set(log_lines: io.StringIO) -> None:
     """Both ids when both are set, one when one is, after the message."""
     agent = logging.getLogger("agent")
-    with call_log.ids(session_id=SESSION, call_id=CALL):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL):
         agent.info("sent %d", 1)
     with call_log.ids(session_id=None, call_id=CALL):
         agent.info("chat")
-    with call_log.ids(session_id=SESSION):
+    with call_log.ids(session_id=SESSION_ID):
         agent.info("launch")
     agent.info("after")
     assert log_lines.getvalue().splitlines() == [
-        f"sent 1 [session={SESSION} call={CALL}]",
+        f"sent 1 [session={SESSION_ID} call={CALL}]",
         f"chat [call={CALL}]",
-        f"launch [session={SESSION}]",
+        f"launch [session={SESSION_ID}]",
         "after",
     ]
 
@@ -136,9 +135,9 @@ def test_two_handlers_stamp_a_line_once() -> None:
         handler = call_log.install_filters(logging.StreamHandler(stream))
         handler.setFormatter(logging.Formatter("%(message)s"))
         agent.addHandler(handler)
-    with call_log.ids(session_id=SESSION, call_id=CALL):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL):
         agent.info("once")
-    expected = f"once [session={SESSION} call={CALL}]\n"
+    expected = f"once [session={SESSION_ID} call={CALL}]\n"
     assert [s.getvalue() for s in streams] == [expected, expected]
 
 
@@ -150,7 +149,7 @@ def test_a_malformed_log_call_is_left_for_the_handler(
     record = logging.LogRecord(
         "agent", logging.INFO, __file__, 1, "%d", ("not a number",), None
     )
-    with call_log.ids(session_id=SESSION):
+    with call_log.ids(session_id=SESSION_ID):
         assert log_filter.filter(record) is True
     assert (record.msg, record.args) == ("%d", ("not a number",))
 
@@ -210,7 +209,7 @@ def test_host_of() -> None:
 def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None:
     """Every phase, in order, from Connect's blocks and mech-client's events."""
     timer = timer_on(clock)
-    with call_log.ids(session_id=SESSION, call_id=CALL), call_log.timing(timer):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL), call_log.timing(timer):
         with call_log.phase("price_lookup"):
             clock.now = 0.1
         with call_log.phase("mech_report"):
@@ -241,7 +240,7 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
         record = timer.finish("answered", times={"inference_started_at": 1})
     assert record == mech_call_records(log_lines)[0]
     assert record == {
-        "session_id": SESSION,
+        "session_id": SESSION_ID,
         "call_id": CALL,
         "attempt": 1,
         "chain": "gnosis",
@@ -270,7 +269,7 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
     assert (
         log_lines.getvalue()
         .splitlines()[0]
-        .endswith(f" [session={SESSION} call={CALL}]")
+        .endswith(f" [session={SESSION_ID} call={CALL}]")
     )
 
 
@@ -473,9 +472,27 @@ def test_a_malformed_call_s_objects_and_mappings_are_cut_too(
 
 
 def test_a_log_call_whose_text_cannot_be_read_never_raises() -> None:
-    """A message whose __str__ fails is left for the handler, not raised to the caller."""
+    """A message whose __str__ fails is replaced by where the call was, not raised."""
     record = logging.LogRecord(
-        "agent", logging.INFO, __file__, 1, _Unprintable(), None, None
+        "agent", logging.INFO, "/src/connect/mech.py", 42, _Unprintable(), None, None
     )
     assert call_log.HostOnlyFilter().filter(record) is True
-    assert record.msg == "<a log call that could not be read>"
+    assert record.msg == (
+        "<a log call at /src/connect/mech.py:42 (agent) that could not be read>"
+    )
+
+
+def test_a_later_note_never_clears_what_an_earlier_one_set(clock: Clock) -> None:
+    """Planned and refused only ever turn on; an unset field leaves its value."""
+    timer = timer_on(clock)
+    with call_log.timing(timer):
+        call_log.note(planned=True, refused=True, chain="gnosis", mech="0xmech")
+        call_log.note(request_ids=["ab"])
+        call_log.note(chain=None, mech=None)
+    assert (timer.planned, timer.refused) == (True, True)
+    assert (timer.chain, timer.mech, timer.request_ids) == ("gnosis", "0xmech", ["ab"])
+
+
+def test_note_outside_a_call_does_nothing() -> None:
+    """Code shared with untimed callers notes into nothing."""
+    call_log.note(planned=True, request_ids=["ab"])

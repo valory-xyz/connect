@@ -82,8 +82,9 @@ Phase = t.Literal[
 PHASES: tuple[Phase, ...] = t.get_args(Phase)
 # the stretch from a POST's return to the call's next phase: the poll events
 # time it, so the clock does not add it to any phase
-_AFTER_POST = "after_post"
+_AFTER_POST: t.Literal["after_post"] = "after_post"
 _ANSWER_WAIT: Phase = "to_answer_poll"
+_OpenBlock = Phase | t.Literal["after_post"]
 
 Outcome = t.Literal[
     "answered", "failed", "timed_out", "not_sent", "refused", "replayed"
@@ -202,7 +203,7 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
 
 
 def _trimmed(value: object) -> str:
-    """Return `value` as the handler would print it, its URLs cut."""
+    """Return `value`, or its repr when it is not text, with its URLs cut."""
     return trim_urls(value if isinstance(value, str) else repr(value))
 
 
@@ -215,7 +216,11 @@ def _trim_malformed(record: logging.LogRecord) -> None:
         elif isinstance(record.args, tuple):
             record.args = tuple(_trimmed(arg) for arg in record.args)
     except Exception:  # pylint: disable=broad-exception-caught
-        record.msg, record.args = "<a log call that could not be read>", None
+        record.msg = (
+            f"<a log call at {record.pathname}:{record.lineno} ({record.name}) "
+            "that could not be read>"
+        )
+        record.args = None
 
 
 def install_filters(handler: logging.Handler) -> logging.Handler:
@@ -238,9 +243,9 @@ def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
     return found or None
 
 
-def _recorded(name: str) -> Phase:
+def _recorded(name: _OpenBlock) -> Phase:
     """Return the phase a record names for an open block: the answer wait after a POST."""
-    return _ANSWER_WAIT if name == _AFTER_POST else t.cast(Phase, name)
+    return _ANSWER_WAIT if name == _AFTER_POST else name
 
 
 def ms(seconds: float) -> int:
@@ -284,8 +289,8 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         self._clock = clock or time.monotonic
         self._started = self._clock()
         self._lock = threading.Lock()
-        self._spent: dict[str, float] = {}
-        self._open: list[str] = []
+        self._spent: dict[Phase, float] = {}
+        self._open: list[_OpenBlock] = []
         self._mark = self._started
         self._last_phase: Phase | None = None
         self._posted_at: float | None = None
@@ -296,9 +301,9 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
 
     def _charge(self, now: float) -> None:
         """Add the time since the last mark to the open phase; move the mark."""
-        if self._open and self._open[-1] != _AFTER_POST:
-            name = self._open[-1]
-            self._spent[name] = self._spent.get(name, 0.0) + (now - self._mark)
+        top = self._open[-1] if self._open else _AFTER_POST
+        if top != _AFTER_POST:
+            self._spent[top] = self._spent.get(top, 0.0) + (now - self._mark)
         self._mark = now
 
     @contextmanager
@@ -320,7 +325,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
                 self._charge(self._clock())
                 self._open.pop()
 
-    def _rename_open(self, name: str) -> None:
+    def _rename_open(self, name: _OpenBlock) -> None:
         """Relabel the innermost open phase, from here on."""
         if self._open:
             self._open[-1] = name

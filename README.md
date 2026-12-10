@@ -664,14 +664,15 @@ the login shell's PATH. `--dir` names this instance's workspace; without it
 `--trusted-skill-hash` names the SHA-256 of each skill file Connect installs
 into the workspace: OCB treats a skill file whose digest it was not given as
 data, not instructions, so without these it would be told to ignore Connect's
-own skills. `--session-id` is the launch's session id and `--log-dir` the
-`ocb/` folder under Connect's working directory (the service's
-`deployment/agent/`), created before the launch, where OCB writes `ocb.log`
-(see [Timing logs](#timing-logs)). They are flags, not environment
-variables: on macOS the terminal opens through `open -a Terminal`, which
-passes no environment on. They are passed only when the bundled `VERSION`
-is at or past `ocb.OCB_SESSION_FLAGS_SINCE`, the first OCB release that
-takes them, because an older OCB refuses an unknown flag and would not start.
+own skills. The bracketed flags are not passed yet: `ocb.OCB_SESSION_FLAGS_SINCE`,
+the first OCB release that takes them, is `None`, because the bundled OCB
+refuses an unknown flag and would not start. Once it names a release at or
+before the bundled `VERSION`, `--session-id` is the launch's session id and
+`--log-dir` the `ocb/` folder under Connect's working directory (the
+service's `deployment/agent/`), created before the launch, where OCB then
+writes `ocb.log` (see [Timing logs](#timing-logs)). They are flags, not
+environment variables: on macOS the terminal opens through `open -a
+Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
 opens empty. Its model calls go through the `mech_request` MCP tool with that
 mech as `priority_mech`, so they are paid like any other mech request and pass
@@ -1434,7 +1435,8 @@ answer, the `session_launched` / `session_launch_failed` record, OCB's
 `--session-id` (once the bundled OCB takes it, see [OCB](#ocb)), and every
 line the launch logs, the launch check's probes included. A call's id is the caller's
 `request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
-`session_id`, which OCB sends back; anything but the `connect-<uuid4>` form
+`session_id`, which an OCB handed `--session-id` sends back (none yet, see
+[OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
 tool listing stays the reference's ([Bench parity](#bench-parity)). Both ids
 are set inside `MechService.request`, so the Overview chat's calls are

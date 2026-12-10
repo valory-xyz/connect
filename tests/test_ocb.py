@@ -68,10 +68,9 @@ from connect.settings import (
 from connect.signer import Signer
 from connect.workspace import Workspace
 
-from tests.conftest import audit_entries
+from tests.conftest import SESSION_ID, audit_entries
 
 MECH = "0x" + "ab" * 20
-SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 VERSION = "0.4.1"
 VERSION_FILE = b"v0.4.1"  # as the OCB team writes it
 # what earlier releases recorded for their bundled wheel
@@ -341,8 +340,9 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         Path("/opt/my tools/ocb-agent"),
         MECH,
         Path("/home/op/.operate/svc a/data"),
-        session_id=SESSION_ID,
-        log_dir=Path("/home/op/.operate/svc a/deployment/agent/ocb"),
+        session=ocb.OcbSession(
+            SESSION_ID, Path("/home/op/.operate/svc a/deployment/agent/ocb")
+        ),
     )
     assert shlex.split(command) == [
         "/opt/my tools/ocb-agent",
@@ -362,10 +362,9 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         MECH,
         Path("/d"),
         ["a" * 64, "b" * 64],
-        session_id=SESSION_ID,
-        log_dir=Path("/l"),
     )
-    assert shlex.split(with_skills)[-8:-4] == [
+    # with no session, the line ends at the skills: no flag an OCB may refuse
+    assert shlex.split(with_skills)[-4:] == [
         "--trusted-skill-hash",
         "a" * 64,
         "--trusted-skill-hash",
@@ -1097,20 +1096,19 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
         )
         == "ocb_cli"
     )
-    flags: dict[str, t.Any] = (
-        {"session_id": SESSION_ID, "log_dir": log_dir} if takes_flags else {}
-    )
+    session = ocb.OcbSession(SESSION_ID, log_dir) if takes_flags else None
     assert opened == [
         (
             store_path,
-            ocb.ocb_command(agent, MECH, store_path, workspace.skill_hashes(), **flags),
+            ocb.ocb_command(
+                agent, MECH, store_path, workspace.skill_hashes(), session=session
+            ),
             takes_flags,
         )
     ]
 
 
-# whether each bundled release takes --session-id/--log-dir: a VERSION bump
-# adds its row, so a release that refuses them is never handed them
+# each bundled release and whether it takes the session flags; a VERSION bump adds its row
 BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
 
 

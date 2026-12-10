@@ -61,6 +61,7 @@ from connect.ocb import (
     OCB_LOG_SUBDIR,
     OCB_SESSION_WAIT_SECONDS,
     OcbInstaller,
+    OcbSession,
     ocb_command,
 )
 from connect.private_files import write_private
@@ -521,20 +522,17 @@ class Workspace:
                 "OCB has no confirmed chat mech on this instance's chain"
             )
         path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
-        log_dir: Path | None = None
+        session: OcbSession | None = None
         if self.ocb.takes_session_flags():
-            log_dir = Path.cwd() / OCB_LOG_SUBDIR
+            session = OcbSession(session_id, Path.cwd() / OCB_LOG_SUBDIR)
             try:
-                log_dir.mkdir(parents=True, exist_ok=True)
+                session.log_dir.mkdir(parents=True, exist_ok=True)
             except OSError as e:  # a log folder never stops the launch
-                logger.warning("could not create OCB's log folder %s: %s", log_dir, e)
+                logger.warning(
+                    "could not create OCB's log folder %s: %s", session.log_dir, e
+                )
         command = ocb_command(
-            path,
-            self._ocb_mech,
-            self.path,
-            skill_hashes(),
-            session_id=None if log_dir is None else session_id,
-            log_dir=log_dir,
+            path, self._ocb_mech, self.path, skill_hashes(), session=session
         )
         if not _open_terminal(self.path, command):
             raise OcbLaunchError(

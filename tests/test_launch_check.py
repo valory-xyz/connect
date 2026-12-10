@@ -34,12 +34,13 @@ from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
 from connect.launch_errors import LaunchError
 
-SESSION = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+from tests.conftest import SESSION_ID
+
 MECH = "0x" + "ab" * 20
 
 
 class Clock:
-    """A clock only the scripted reads move."""
+    """A clock only the scripted reads and the GET move."""
 
     def __init__(self) -> None:
         """Start at zero."""
@@ -82,6 +83,11 @@ class Reads:
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Answer an endpoint whose path carries a key."""
         return self._read("offchain_url", "https://mech.example:8443/v1/KEY")
+
+
+@pytest.fixture(name="no_background_launch_check", autouse=True)
+def _keep_the_launch_check() -> None:
+    """Keep `launch_check.start` real here: these tests are its own."""
 
 
 @pytest.fixture(name="config")
@@ -137,7 +143,12 @@ def offchain_fixture(
 def measure(config: AppConfig, reads: Reads, mech: str | None = MECH) -> dict:
     """Run the check on gnosis, on the reads' own clock."""
     return launch_check.measure(
-        config, reads, session_id=SESSION, chain="gnosis", mech=mech, clock=reads.clock
+        config,
+        reads,
+        session_id=SESSION_ID,
+        chain="gnosis",
+        mech=mech,
+        clock=reads.clock,
     )
 
 
@@ -151,7 +162,7 @@ def test_the_check_times_every_probe(
     caplog.set_level(logging.INFO, "agent")
     record = measure(config, Reads(clock))
     assert record == {
-        "session_id": SESSION,
+        "session_id": SESSION_ID,
         "chain": "gnosis",
         "rpc_host": "rpc-a.example",
         "rpc_ms": [5, 5, 5],
@@ -244,7 +255,7 @@ def test_launch_check_without_chat_mech(config: AppConfig) -> None:
 def test_an_unknown_chain_still_logs_a_line(config: AppConfig) -> None:
     """A chain the config does not know is an error, not a crash."""
     record = launch_check.measure(
-        config, Reads(), session_id=SESSION, chain="nowhere", mech=None
+        config, Reads(), session_id=SESSION_ID, chain="nowhere", mech=None
     )
     assert record["rpc_host"] is None
     assert "rpc_host" in record["errors"]
@@ -261,21 +272,23 @@ def test_start_runs_in_the_background_under_the_session_id(
             return super().block_number(chain)
 
     worker = launch_check.start(
-        config, Logging(), session_id=SESSION, chain="gnosis", mech=None
+        config, Logging(), session_id=SESSION_ID, chain="gnosis", mech=None
     )
     assert worker is not None
     assert worker.daemon
     worker.join(5)
     lines = log_lines.getvalue().splitlines()
-    assert lines.count(f"rpc try 1 failed [session={SESSION}]") == 3
+    assert lines.count(f"rpc try 1 failed [session={SESSION_ID}]") == 3
     assert lines[-1].startswith("launch_latency {")
-    assert lines[-1].endswith(f"[session={SESSION}]")
+    assert lines[-1].endswith(f"[session={SESSION_ID}]")
 
 
 def test_start_without_a_chain_runs_nothing(config: AppConfig) -> None:
     """With no chain to probe there is no check."""
     assert (
-        launch_check.start(config, Reads(), session_id=SESSION, chain=None, mech=None)
+        launch_check.start(
+            config, Reads(), session_id=SESSION_ID, chain=None, mech=None
+        )
         is None
     )
 
@@ -292,7 +305,7 @@ def test_a_check_that_breaks_never_reaches_the_launch(
 
     monkeypatch.setattr(launch_check, "measure", broken)
     worker = launch_check.start(
-        config, Reads(), session_id=SESSION, chain="gnosis", mech=None
+        config, Reads(), session_id=SESSION_ID, chain="gnosis", mech=None
     )
     assert worker is not None
     worker.join(5)
@@ -421,10 +434,10 @@ def test_handoff_launch_mints_id(config: AppConfig, checks: list[dict]) -> None:
     """A hand-off passes the id it minted, so a launch that raises still has one."""
     state = _state(config, _Workspace(), None)
     launch = pearl_actions.launch_session(  # type: ignore[arg-type]
-        state, prompt="go", session_id=SESSION
+        state, prompt="go", session_id=SESSION_ID
     )
-    assert launch["session_id"] == SESSION
-    assert checks[0]["session_id"] == SESSION
+    assert launch["session_id"] == SESSION_ID
+    assert checks[0]["session_id"] == SESSION_ID
 
 
 def test_failed_launch_has_session_id(config: AppConfig, checks: list[dict]) -> None:

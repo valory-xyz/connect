@@ -78,7 +78,7 @@ def _answered(timer: call_log.CallTimer, payload: dict) -> None:
         outcome = "answered"
     timer.request_ids = list(payload.get("request_ids") or timer.request_ids)
     # a replay answers from the ledger, before any plan named them
-    timer.chain = timer.chain or payload.get("chain")
+    timer.chain = payload.get("chain") or timer.chain
     timer.mech = timer.mech or payload.get("mech")
     times = call_log.mech_times(payload.get("delivery_results") or {})
     timer.finish(outcome, times=times)

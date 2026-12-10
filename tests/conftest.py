@@ -99,6 +99,8 @@ import web  # noqa: E402  pylint: disable=wrong-import-position
 
 TOKEN = to_checksum_address("0x19D861Fc391E70a7FA49f4FBf56588dFC5572BB0")
 OTHER = to_checksum_address("0x51250B135174Ca09450EC01c4afF73CF69DBb590")
+# a session id as Connect mints one, `connect-<uuid4>`
+SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 CURVE = to_checksum_address("0x470701688607CC0583417b07a2C8E5c675c31305")
 DEPLOYER = to_checksum_address("0x490c9a6E2784243C435d21F79448283085C26fc1")
 V3_FACTORY = uniswap.DEPLOYMENTS[4663]["v3_factory"]
@@ -1330,17 +1332,15 @@ def mech_call_records(stream: io.StringIO) -> list[dict]:
     ]
 
 
-@pytest.fixture(autouse=True)
-def _no_background_launch_check(request: pytest.FixtureRequest) -> t.Iterator[None]:
+@pytest.fixture(name="no_background_launch_check", autouse=True)
+def _no_background_launch_check() -> t.Iterator[None]:
     """Start no launch latency thread outside its own tests.
 
     A launch starts one in the background; left running into the next test it
     would change that test's thread census (T23) and its log lines. Patched by
     hand, not through `monkeypatch`, so other fixtures keep their teardown order.
+    `tests/test_launch_check.py` overrides it by name to keep the real one.
     """
-    if request.module.__name__.endswith("test_launch_check"):
-        yield
-        return
     real = launch_check.start
     launch_check.start = lambda *args, **kwargs: None  # type: ignore[assignment]
     try:
