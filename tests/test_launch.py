@@ -111,6 +111,10 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     record_dir = tmp_path / "deployment"
     record_dir.mkdir()
     monkeypatch.setattr(workspace, "assets_dir", lambda: record_dir / "no-bundle")
+    # OCB's log folder goes under Connect's working directory
+    connect_cwd = tmp_path / "connect-cwd"
+    connect_cwd.mkdir()
+    monkeypatch.chdir(connect_cwd)
     agent_workspace = Workspace(
         store_path, "tok", mech, record_dir, record_key=b"k" * 32
     )  # nosec B106
@@ -119,7 +123,8 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
         encoding="utf-8",
     )
 
-    assert agent_workspace.open_session("ocb_cli") == "ocb_cli"
+    session_id = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+    assert agent_workspace.open_session("ocb_cli", session_id=session_id) == "ocb_cli"
 
     marker = store_path / "ocb-launched"
     deadline = time.monotonic() + LAUNCH_TIMEOUT_SECONDS
@@ -128,4 +133,9 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     assert marker.exists(), "no terminal ran ocb-agent"
     ran_in, args = marker.read_text(encoding="utf-8").strip().split(" ", 1)
     assert Path(ran_in).samefile(store_path)
-    assert args == f"--dir {store_path} --model mech:chat@{mech} --model-budget 1"
+    log_dir = connect_cwd / ocb.OCB_LOG_SUBDIR
+    assert args == (
+        f"--dir {store_path} --model mech:chat@{mech} --model-budget 1 "
+        f"--session-id {session_id} --log-dir {log_dir}"
+    )
+    assert log_dir.is_dir()
