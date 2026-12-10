@@ -3318,7 +3318,7 @@ class TestMech:
         """Build mech-client's real MarketplaceService, its chain, mech, POST, watch faked."""
 
         class _Watcher:
-            def __init__(self, *args: object) -> None:
+            def __init__(self, *args: object, **kwargs: object) -> None:
                 pass
 
             async def watch(self, request_ids: list) -> dict:

@@ -40,6 +40,11 @@ dev = [
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
+[tool.uv.sources]
+# the unreleased on_phase callback (valory-xyz/mech-client#290); back to the PyPI
+# pin once mech-client releases it
+mech-client = { git = "https://github.com/valory-xyz/mech-client", rev = "641374b5270c4e29c32b090b4ab8d0294a9e7bb1" }
+
 [tool.hatch.version]
 source = "vcs"
 
