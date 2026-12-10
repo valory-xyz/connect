@@ -70,6 +70,7 @@ from connect.workspace import Workspace
 from tests.conftest import audit_entries
 
 MECH = "0x" + "ab" * 20
+SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 VERSION = "0.4.1"
 VERSION_FILE = b"v0.4.1"  # as the OCB team writes it
 # what earlier releases recorded for their bundled wheel
@@ -125,6 +126,15 @@ def uv_tool_dir_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     """Point uv's tool directory, as the installer's environment names it, at tmp_path."""
     monkeypatch.setenv("UV_TOOL_DIR", str(tmp_path / "tools"))
     return tmp_path / "tools"
+
+
+@pytest.fixture(name="deployment", autouse=True)
+def deployment_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run from a deployment folder of our own: OCB's log folder goes under the cwd."""
+    deployment = tmp_path / "connect-cwd"
+    deployment.mkdir()
+    monkeypatch.chdir(deployment)
+    return deployment
 
 
 @pytest.fixture(name="record_dir")
@@ -327,7 +337,11 @@ def test_patching_to_an_unavailable_ocb_is_refused(
 def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
     """--dir names this instance; the mech is the model, at OCB's own budget."""
     command = ocb.ocb_command(
-        Path("/opt/my tools/ocb-agent"), MECH, Path("/home/op/.operate/svc a/data")
+        Path("/opt/my tools/ocb-agent"),
+        MECH,
+        Path("/home/op/.operate/svc a/data"),
+        session_id=SESSION_ID,
+        log_dir=Path("/home/op/.operate/svc a/deployment/agent/ocb"),
     )
     assert shlex.split(command) == [
         "/opt/my tools/ocb-agent",
@@ -337,11 +351,20 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         f"mech:chat@{MECH}",
         "--model-budget",
         "1",
+        "--session-id",
+        SESSION_ID,
+        "--log-dir",
+        "/home/op/.operate/svc a/deployment/agent/ocb",
     ]
     with_skills = ocb.ocb_command(
-        Path("/opt/ocb-agent"), MECH, Path("/d"), ["a" * 64, "b" * 64]
+        Path("/opt/ocb-agent"),
+        MECH,
+        Path("/d"),
+        ["a" * 64, "b" * 64],
+        session_id=SESSION_ID,
+        log_dir=Path("/l"),
     )
-    assert shlex.split(with_skills)[-4:] == [
+    assert shlex.split(with_skills)[-8:-4] == [
         "--trusted-skill-hash",
         "a" * 64,
         "--trusted-skill-hash",
@@ -1048,7 +1071,7 @@ def ocb_workspace(store_path: Path, path: Path | None) -> Workspace:
 
 
 def test_ocb_opens_a_terminal_running_the_installed_agent(
-    store_path: Path, monkeypatch: pytest.MonkeyPatch
+    store_path: Path, monkeypatch: pytest.MonkeyPatch, deployment: Path
 ) -> None:
     """By path, in this workspace, with no PATH probe and no opening prompt."""
     opened: list[tuple[Path, str]] = []
@@ -1060,10 +1083,28 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 
     monkeypatch.setattr(workspace, "_open_terminal", terminal)
     agent = Path("/opt/ocb/bin/ocb-agent")
-    assert ocb_workspace(store_path, agent).open_session(HARNESS_OCB_CLI) == "ocb_cli"
+    log_dir = deployment / ocb.OCB_LOG_SUBDIR
+    assert (
+        ocb_workspace(store_path, agent).open_session(
+            HARNESS_OCB_CLI, session_id=SESSION_ID
+        )
+        == "ocb_cli"
+    )
     assert opened == [
-        (store_path, ocb.ocb_command(agent, MECH, store_path, workspace.skill_hashes()))
+        (
+            store_path,
+            ocb.ocb_command(
+                agent,
+                MECH,
+                store_path,
+                workspace.skill_hashes(),
+                session_id=SESSION_ID,
+                log_dir=log_dir,
+            ),
+        )
     ]
+    # created before OCB starts, so OCB can write into it at once
+    assert log_dir.is_dir()
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -1292,13 +1333,16 @@ def test_ocb_session_failures_carry_their_reason(
     monkeypatch.setattr(Workspace, "open_session", refuse)
     client.patch("/settings", json={"harness": "ocb_cli"})
     response = client.post("/session")
-    assert response.json() == {
+    answer = response.json()
+    assert answer == {
         "launched": False,
         "harness": "ocb_cli",
         "requested": "ocb_cli",
         "reason": reason,
         "error": WORDS[reason],
+        "session_id": answer["session_id"],
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)
+    assert entry["session_id"] == answer["session_id"]
     assert entry["error"] == str(error)  # the trail keeps the cause

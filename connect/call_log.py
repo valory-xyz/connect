@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Where each mech call's time goes, and the ids that join its log lines.
+
+A call sets the session and call ids in context variables, which a worker
+thread and mech-client's event loop both copy, so `IdFilter` can stamp them on
+every line the call logs, mech-client's included. `CallTimer` adds up the
+call's phases and writes one `mech_call` line however the call ends (README,
+"Timing logs"). Nothing here changes what a call does: it only reads clocks.
+"""
+
+import json
+import logging
+import re
+import threading
+import time
+import typing as t
+import uuid
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from urllib.parse import urlsplit
+
+logger = logging.getLogger("agent")
+
+SESSION_ID: ContextVar[str | None] = ContextVar("connect_session_id", default=None)
+CALL_ID: ContextVar[str | None] = ContextVar("connect_call_id", default=None)
+_TIMER: ContextVar["CallTimer | None"] = ContextVar("connect_call_timer", default=None)
+
+SESSION_ID_PREFIX = "connect-"
+_SESSION_ID = re.compile(
+    r"connect-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# scheme, then userinfo (dropped), host[:port], then path/query/fragment (dropped)
+_URL = re.compile(
+    r"\b((?:https?|wss?)://)(?:[^\s/?#@'\"<>]*@)?([^\s/?#'\"<>]+)[^\s'\"<>)\]}]*"
+)
+
+MECH_CALL_LINE = "mech_call"
+MECH_TIMES = ("inference_started_at", "inference_finished_at")
+# in the order a call reaches them; `phases_ms` keeps this order
+PHASES = (
+    "price_lookup",
+    "mech_report",
+    "balance_read",
+    "nonce_wait",
+    "request_id",
+    "send",
+    "delivery_setup",
+    "to_last_empty_poll",
+    "to_answer_poll",
+    "result_fetch",
+)
+# the stretch from a POST's return to the call's next phase: the poll events
+# time it, so the clock does not add it to any phase
+_AFTER_POST = "after_post"
+
+Outcome = t.Literal[
+    "answered", "failed", "timed_out", "not_sent", "refused", "replayed"
+]
+
+
+class MechCall(t.TypedDict):
+    """The one `mech_call` record of a call (README, "Timing logs")."""
+
+    session_id: str | None
+    call_id: str | None
+    attempt: int
+    chain: str | None
+    mech: str | None
+    tool: str | None
+    offchain: bool
+    request_ids: list[str]
+    outcome: Outcome
+    failed_phase: str | None
+    phases_ms: dict[str, int]
+    mech_times: dict[str, int] | None
+    total_ms: int
+
+
+def new_session_id() -> str:
+    """Return a fresh session id, `connect-<uuid4>`."""
+    return f"{SESSION_ID_PREFIX}{uuid.uuid4()}"
+
+
+def valid_session_id(value: object) -> str | None:
+    """Return `value` if it is a session id Connect mints, else None."""
+    if isinstance(value, str) and _SESSION_ID.fullmatch(value):
+        return value
+    return None
+
+
+def trim_urls(text: str) -> str:
+    """Cut every URL in `text` to its scheme and host: no userinfo, path or query."""
+    return _URL.sub(r"\1\2", text)
+
+
+def host_of(url: str) -> str:
+    """Return the host (and port) of `url`, never its path, query or userinfo."""
+    parts = urlsplit(url.strip())
+    host = parts.hostname or ""
+    return f"{host}:{parts.port}" if parts.port else host
+
+
+@contextmanager
+def ids(*, session_id: str | None, call_id: str | None = None) -> Iterator[None]:
+    """Stamp `session_id` and `call_id` on every line logged inside the block."""
+    session = SESSION_ID.set(session_id)
+    call = CALL_ID.set(call_id)
+    try:
+        yield
+    finally:
+        CALL_ID.reset(call)
+        SESSION_ID.reset(session)
+
+
+def _id_suffix() -> str:
+    """Return ` [session=… call=…]` for the ids set, or "" when none is."""
+    parts = [
+        f"{name}={_CONTROL.sub('', value)}"
+        for name, value in (("session", SESSION_ID.get()), ("call", CALL_ID.get()))
+        if value
+    ]
+    return f" [{' '.join(parts)}]" if parts else ""
+
+
+class IdFilter(logging.Filter):  # pylint: disable=too-few-public-methods
+    """Append the session and call ids to a line logged inside a call or a launch."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Stamp the record once, whichever handler sees it first."""
+        if getattr(record, "connect_ids", False):
+            return True
+        record.connect_ids = True
+        suffix = _id_suffix()
+        if suffix:
+            try:
+                record.msg = record.getMessage() + suffix
+            except Exception:  # pylint: disable=broad-exception-caught
+                return True  # the handler reports a malformed call as it always has
+            record.args = None
+        return True
+
+
+class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
+    """Cut every URL a line carries to scheme and host, traceback included."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Trim the message, the traceback and the stack; safe to run twice."""
+        try:
+            record.msg = trim_urls(record.getMessage())
+        except Exception:  # pylint: disable=broad-exception-caught
+            return True  # the handler reports a malformed call as it always has
+        record.args = None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = trim_urls(record.exc_text)
+        if record.stack_info:
+            record.stack_info = trim_urls(record.stack_info)
+        return True
+
+
+def install_filters(handler: logging.Handler) -> logging.Handler:
+    """Put the id filter, then the URL filter, on `handler`; return it."""
+    handler.addFilter(IdFilter())
+    handler.addFilter(HostOnlyFilter())
+    return handler
+
+
+def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
+    """Return the mech's own inference times a delivery carries, numbers only."""
+    found: dict[str, int] = {}
+    for data in deliveries.values():
+        if not isinstance(data, Mapping):
+            continue
+        for key in MECH_TIMES:
+            value = data.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                found[key] = int(value)
+    return found or None
+
+
+def _ms(seconds: float) -> int:
+    """Return whole milliseconds, never negative."""
+    return max(0, round(seconds * 1000))
+
+
+class CallTimer:  # pylint: disable=too-many-instance-attributes
+    """One call's phase clock: Connect's own phases, and mech-client's events.
+
+    Connect's phases are nested blocks (`phase`): an inner one pauses the outer,
+    so the `mapNonces` read inside the prefund counts as `nonce_wait`, not
+    `balance_read`. mech-client's events move the open block from
+    `request_id` to `send`, and from `send` to the POST's return; the answer
+    wait is measured from that return to the poll events.
+    """
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        *,
+        session_id: str | None,
+        call_id: str | None,
+        attempt: int,
+        chain: str | None,
+        tool: str | None,
+        offchain: bool,
+        clock: t.Callable[[], float] | None = None,
+    ) -> None:
+        """Start the clock for a call; `clock` is mech-client's, `time.monotonic`."""
+        self.session_id = session_id
+        self.call_id = call_id
+        self.attempt = attempt
+        self.chain = chain
+        self.tool = tool
+        self.offchain = offchain
+        self.mech: str | None = None
+        self.request_ids: list[str] = []
+        self.refused = False
+        self.planned = False
+        self.failed_phase: str | None = None
+        self._clock = clock or time.monotonic
+        self._started = self._clock()
+        self._lock = threading.Lock()
+        self._spent: dict[str, float] = {}
+        self._open: list[str] = []
+        self._mark = self._started
+        self._last_phase: str | None = None
+        self._posted_at: float | None = None
+        self._last_empty: float | None = None
+        self._answered_at: float | None = None
+        self._fetched_at: float | None = None
+        self._closed = False
+
+    def _charge(self, now: float) -> None:
+        """Add the time since the last mark to the open phase; move the mark."""
+        if self._open and self._open[-1] != _AFTER_POST:
+            name = self._open[-1]
+            self._spent[name] = self._spent.get(name, 0.0) + (now - self._mark)
+        self._mark = now
+
+    @contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        """Count the block as `name`, pausing whichever phase it sits inside."""
+        with self._lock:
+            self._charge(self._clock())
+            self._open.append(name)
+            self._last_phase = name
+        try:
+            yield
+        except BaseException:
+            with self._lock:
+                if self.failed_phase is None:
+                    top = self._open[-1]
+                    self.failed_phase = "to_answer_poll" if top == _AFTER_POST else top
+            raise
+        finally:
+            with self._lock:
+                self._charge(self._clock())
+                self._open.pop()
+
+    def _rename_open(self, name: str) -> None:
+        """Relabel the innermost open phase, from here on."""
+        if self._open:
+            self._open[-1] = name
+            self._last_phase = name
+
+    def on_phase(self, event: str, at: float) -> None:
+        """Take one of mech-client's phase events; ignored once the call has ended."""
+        with self._lock:
+            if self._closed:
+                return
+            if event == "request_id":
+                self._rename_open("request_id")
+                self._charge(at)
+                self._rename_open("send")
+            elif event == "posted":
+                # a second POST (a 402's retry) keeps the deposit in `send`
+                self._rename_open("send")
+                self._charge(at)
+                self._rename_open(_AFTER_POST)
+                self._posted_at = at
+            elif event == "poll_empty":
+                self._last_empty = at
+            elif event == "poll_answered":
+                self._answered_at = at
+            elif event == "result_fetched":
+                self._fetched_at = at
+
+    def watch_started(self) -> None:
+        """Start the answer wait here when no POST of this call started it."""
+        with self._lock:
+            if self._posted_at is None:
+                self._posted_at = self._clock()
+
+    def phases_ms(self) -> dict[str, int]:
+        """Return each phase the call reached, in milliseconds, in `PHASES` order."""
+        spent = dict(self._spent)
+        posted = self._posted_at
+        if posted is not None and self._last_empty is not None:
+            spent["to_last_empty_poll"] = self._last_empty - posted
+        if posted is not None and self._answered_at is not None:
+            spent["to_answer_poll"] = self._answered_at - posted
+        if self._answered_at is not None and self._fetched_at is not None:
+            spent["result_fetch"] = self._fetched_at - self._answered_at
+        return {name: _ms(spent[name]) for name in PHASES if name in spent}
+
+    def finish(
+        self, outcome: Outcome, *, times: dict[str, int] | None = None
+    ) -> MechCall:
+        """Close the clock and log the call's `mech_call` line; return the record."""
+        with self._lock:
+            self._closed = True
+            total = self._clock() - self._started
+        failed = outcome in ("failed", "not_sent", "refused")
+        record = MechCall(
+            session_id=self.session_id,
+            call_id=self.call_id,
+            attempt=self.attempt,
+            chain=self.chain,
+            mech=self.mech,
+            tool=self.tool,
+            offchain=self.offchain,
+            request_ids=list(self.request_ids),
+            outcome=outcome,
+            failed_phase=(self.failed_phase or self._last_phase) if failed else None,
+            phases_ms=self.phases_ms(),
+            mech_times=times,
+            total_ms=_ms(total),
+        )
+        logger.info("%s %s", MECH_CALL_LINE, json.dumps(record, default=str))
+        return record
+
+
+@contextmanager
+def timing(timer: CallTimer) -> Iterator[CallTimer]:
+    """Make `timer` the call the phases and events below report to."""
+    token = _TIMER.set(timer)
+    try:
+        yield timer
+    finally:
+        _TIMER.reset(token)
+
+
+def current() -> CallTimer | None:
+    """Return the call being timed here, or None outside one."""
+    return _TIMER.get()
+
+
+@contextmanager
+def phase(name: str) -> Iterator[None]:
+    """Count the block as `name` of the call being timed; nothing outside one."""
+    timer = _TIMER.get()
+    if timer is None:
+        yield
+        return
+    with timer.phase(name):
+        yield
+
+
+def on_phase() -> t.Callable[[str, float], None] | None:
+    """Return the callback mech-client reports to, or None outside a call."""
+    timer = _TIMER.get()
+    return None if timer is None else timer.on_phase

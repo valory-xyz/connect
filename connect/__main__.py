@@ -42,6 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
+from connect.call_log import install_filters
 from connect.chat import ChatAgent, ChatMech
 from connect.config import (
     AGENT_HTTP_PORT,
@@ -53,6 +54,7 @@ from connect.config import (
 from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
+from connect.launch_check import log_rpc_hosts
 from connect.mech import MechService
 from connect.run_goal import RunGoal
 from connect.server.app import create_app
@@ -82,17 +84,20 @@ PASSWORD_STDIN_WARN_SECONDS = 60.0
 def setup_logging(level: str = "info") -> logging.Logger:
     """Set up logging to log.txt in the SDK format.
 
-    Safe to call more than once: basicConfig only installs handlers on the
-    first call (and delay=True keeps a no-op call from opening a duplicate
-    log.txt fd), but the level is applied unconditionally — the stall
-    watchdog may configure logging before main() knows the operator's level,
-    and that early call must not pin it. Deliberately not basicConfig
-    (force=True): that would strip root handlers an embedder (or pytest's
-    caplog) installed.
+    Both handlers stamp a call's ids on its lines and cut every URL to its
+    host (`call_log.install_filters`). Safe to call more than once:
+    basicConfig only installs handlers on the first call (and delay=True
+    keeps a no-op call from opening a duplicate log.txt fd), but the level
+    is applied unconditionally — the stall watchdog may configure logging
+    before main() knows the operator's level, and that early call must not
+    pin it. Deliberately not basicConfig (force=True): that would strip root
+    handlers an embedder (or pytest's caplog) installed.
     """
     handlers: list[logging.Handler] = [
-        logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True),
-        logging.StreamHandler(),
+        install_filters(
+            logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True)
+        ),
+        install_filters(logging.StreamHandler()),
     ]
     logging.basicConfig(format=LOG_FORMAT, handlers=handlers)
     logging.getLogger().setLevel(getattr(logging, level.upper()))
@@ -258,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         return 1
     logger.info("agent EOA: %s", account.address)
     logger.info("configured chains: %s", sorted(config.chains) or "none")
+    log_rpc_hosts(config)
 
     activity = ActivityLog(config.store_path, RunGoal(config.minutes_per_run))
     feed = Feed(config.store_path, LifetimeCount(config.store_path))

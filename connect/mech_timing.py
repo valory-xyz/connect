@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""`MechService.request` and `result`, each timed into one `mech_call` record.
+
+Split out of `mech.py` for pylint's line limit: the flow itself stays there,
+as `_request` and `_result`; this is the clock and the ids around it (README,
+"Timing logs").
+"""
+
+import abc
+import threading
+
+from connect import call_log
+from connect.mech_allowances import TopUpBudget
+from connect.mech_types import (
+    DEFAULT_DELIVERY_TIMEOUT,
+    DEFAULT_RESULT_TIMEOUT,
+    MIN_DELIVERY_WAIT,
+    MechNotSent,
+    MechRefused,
+    MechUnknownRequest,
+    PendingDelivery,
+    clamp_timeout,
+    request_key,
+)
+from connect.texts import GUARDRAIL_PREFIX, MECH_NO_PENDING
+
+
+def mark_refused() -> None:
+    """Note on the call being timed that a policy refused it."""
+    timer = call_log.current()
+    if timer is not None:
+        timer.refused = True
+
+
+def _guardrail_refused(error: BaseException) -> bool:
+    """Whether the guardrail refused something `error` was raised for."""
+    seen: BaseException | None = error
+    visited: set[int] = set()
+    while seen is not None and id(seen) not in visited:
+        if str(seen).startswith(GUARDRAIL_PREFIX):
+            return True
+        visited.add(id(seen))
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+def _failed(timer: call_log.CallTimer, error: BaseException) -> None:
+    """Log the record of a call that raised `error`."""
+    if timer.refused or isinstance(error, MechRefused) or _guardrail_refused(error):
+        outcome: call_log.Outcome = "refused"
+    elif not timer.planned or isinstance(error, MechNotSent):
+        outcome = "not_sent"
+    else:
+        outcome = "failed"
+    pending = getattr(error, "pending_request_ids", None)
+    timer.request_ids = list(pending or timer.request_ids)
+    timer.finish(outcome)
+
+
+def _answered(timer: call_log.CallTimer, payload: dict) -> None:
+    """Log the record of a call that answered `payload`."""
+    if payload.get("replayed"):
+        outcome: call_log.Outcome = "replayed"
+    elif payload.get("pending_request_ids"):
+        outcome = "timed_out"
+    else:
+        outcome = "answered"
+    timer.request_ids = list(payload.get("request_ids") or timer.request_ids)
+    times = call_log.mech_times(payload.get("delivery_results") or {})
+    timer.finish(outcome, times=times)
+
+
+class TimedMechCalls(abc.ABC):
+    """The public mech calls, timed; `MechService` supplies `_request` and `_result`."""
+
+    _lock: threading.Lock
+    _pending: dict[str, PendingDelivery]
+
+    def __init__(self) -> None:
+        """Count no call ids yet."""
+        # how many times this run has seen each call id, for its record
+        self._attempts: dict[str, int] = {}
+
+    def request(  # pylint: disable=too-many-arguments,too-many-locals
+        self,
+        prompt: str,
+        tool: str,
+        *,
+        chain: str | None = None,
+        legacy_on_chain: bool = False,
+        priority_mech: str | None = None,
+        auto_deposit: bool = True,
+        timeout: float = DEFAULT_DELIVERY_TIMEOUT,
+        min_wait: float = MIN_DELIVERY_WAIT,
+        max_payment: int | None = None,
+        request_id: str | None = None,
+        request_context: dict | None = None,
+        top_up_budget: TopUpBudget | None,
+        session_id: str | None = None,
+    ) -> dict:
+        """Send one mech request and wait for its delivery.
+
+        ``legacy_on_chain=False`` (default) uses the off-chain prepaid flow;
+        ``True`` sends the request on-chain through the marketplace. The
+        mech's per-request price must not exceed ``max_payment``, in the
+        mech's payment asset base units; left out, it is 0.1 of that asset.
+        A 402 top-up deposits at most ``max_payment`` too, and draws on the
+        required ``top_up_budget`` (the calling token's mech session budget;
+        None only for a caller with no token) as it is sent. ``timeout``
+        counts from this call: the reads before payment spend it too, and
+        nothing is paid with less than ``min_wait`` of it left.
+
+        Pass a ``request_id`` to make an attempt replayable — see README,
+        "Mech requests", for what that covers and what it does not.
+        ``session_id``, the id Connect gave the caller's session at launch,
+        joins the call's lines to it; any other value is dropped. Every call
+        logs one `mech_call` record, however it ends.
+        """
+        timer = call_log.CallTimer(
+            session_id=call_log.valid_session_id(session_id),
+            call_id=request_id,
+            attempt=self._next_attempt(request_id),
+            chain=chain,
+            tool=tool,
+            offchain=not legacy_on_chain,
+        )
+        with call_log.ids(session_id=timer.session_id, call_id=request_id):
+            with call_log.timing(timer):
+                try:
+                    payload = self._request(
+                        prompt,
+                        tool,
+                        chain=chain,
+                        legacy_on_chain=legacy_on_chain,
+                        priority_mech=priority_mech,
+                        auto_deposit=auto_deposit,
+                        timeout=timeout,
+                        min_wait=min_wait,
+                        max_payment=max_payment,
+                        request_id=request_id,
+                        request_context=request_context,
+                        top_up_budget=top_up_budget,
+                    )
+                except BaseException as e:
+                    _failed(timer, e)
+                    raise
+                _answered(timer, payload)
+                return payload
+
+    def result(
+        self, request_id: str, *, timeout: float = DEFAULT_RESULT_TIMEOUT
+    ) -> dict:
+        """Resume watching for one request's delivery, without paying again.
+
+        Only ids this service is still waiting on can be polled: the watchers
+        need the flow, the chain and the request's own block to look in the
+        right place, and none of that survives a restart.
+
+        Called on its own (the `mech_result` tool), a watch that finds the
+        request logs its own `mech_call` record, under the ids the request
+        was sent with; inside a request, its phases count toward that one.
+        """
+        timeout = clamp_timeout(timeout)
+        key = request_key(request_id)
+        with self._lock:
+            pending = self._pending.get(key)
+        if pending is None:
+            raise MechUnknownRequest(MECH_NO_PENDING)
+        if call_log.current() is not None:
+            return self._result(pending, key, timeout)
+        timer = call_log.CallTimer(
+            session_id=pending.session_id,
+            call_id=pending.call_id,
+            attempt=self._next_attempt(pending.call_id),
+            chain=pending.chain,
+            tool=None,
+            offchain=pending.offchain,
+        )
+        timer.mech, timer.request_ids, timer.planned = pending.mech, [key], True
+        with call_log.ids(session_id=pending.session_id, call_id=pending.call_id):
+            with call_log.timing(timer):
+                try:
+                    report = self._result(pending, key, timeout)
+                except BaseException:
+                    timer.finish("failed")
+                    raise
+                if not report["delivered"]:
+                    timer.finish("timed_out")
+                    return report
+                times = call_log.mech_times({key: report["result"]})
+                timer.finish("answered", times=times)
+                return report
+
+    def _next_attempt(self, call_id: str | None) -> int:
+        """Count one more call under `call_id`; return its 1-based attempt."""
+        if call_id is None:
+            return 1
+        with self._lock:
+            self._attempts[call_id] = self._attempts.get(call_id, 0) + 1
+            return self._attempts[call_id]
+
+    @abc.abstractmethod
+    def _request(  # pylint: disable=too-many-arguments
+        self,
+        prompt: str,
+        tool: str,
+        *,
+        chain: str | None,
+        legacy_on_chain: bool,
+        priority_mech: str | None,
+        auto_deposit: bool,
+        timeout: float,
+        min_wait: float,
+        max_payment: int | None,
+        request_id: str | None,
+        request_context: dict | None,
+        top_up_budget: TopUpBudget | None,
+    ) -> dict:
+        """Send the request (`MechService._request`)."""
+
+    @abc.abstractmethod
+    def _result(self, pending: PendingDelivery, key: str, timeout: float) -> dict:
+        """Watch for `pending`'s delivery (`MechService._result`)."""

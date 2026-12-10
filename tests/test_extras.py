@@ -676,10 +676,18 @@ class TestMain:
         monkeypatch.setattr(
             state.workspace.ocb, "ensure", lambda wait: Path("/opt/ocb-agent")
         )
-        assert state.workspace.open_session("ocb_cli") == "ocb_cli"
+        session_id = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+        assert (
+            state.workspace.open_session("ocb_cli", session_id=session_id) == "ocb_cli"
+        )
         assert opened == [
             ocb.ocb_command(
-                Path("/opt/ocb-agent"), mech, boot_env, workspace_module.skill_hashes()
+                Path("/opt/ocb-agent"),
+                mech,
+                boot_env,
+                workspace_module.skill_hashes(),
+                session_id=session_id,
+                log_dir=Path.cwd() / ocb.OCB_LOG_SUBDIR,
             ),
         ]
 

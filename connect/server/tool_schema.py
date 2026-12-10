@@ -27,6 +27,11 @@ import typing as t
 INTEGER_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "mech_request": frozenset({"timeout"}),
 }
+# taken but never published, so the listing stays the reference's: OCB sends
+# Connect's session id with each mech request (README, "Timing logs")
+UNPUBLISHED_PARAMETERS: t.Mapping[str, frozenset[str]] = {
+    "mech_request": frozenset({"session_id"}),
+}
 
 
 def required(parameters: t.Mapping[str, t.Any]) -> list[str]:
@@ -36,11 +41,13 @@ def required(parameters: t.Mapping[str, t.Any]) -> list[str]:
 
 def published(tool: str, parameters: t.Mapping[str, t.Any]) -> dict:
     """Return the input schema `tool` publishes, `parameters` unchanged."""
+    hidden = UNPUBLISHED_PARAMETERS.get(tool, frozenset())
     return {
         "type": "object",
         "properties": {
             name: _argument(tool, name, schema)
             for name, schema in parameters.get("properties", {}).items()
+            if name not in hidden
         },
         "required": required(parameters),
     }

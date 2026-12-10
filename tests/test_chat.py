@@ -39,6 +39,7 @@ from connect import chat as chat_module
 from connect import pearl_actions
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog
+from connect.call_log import valid_session_id
 from connect.chat import (
     ChatAgent,
     ChatBudget,
@@ -413,7 +414,9 @@ def test_a_confirmed_handoff_opens_the_tool_with_the_request(
         "launched": True,
         "harness": "codex_desktop",
         "requested": "claude_code_cli",
+        "session_id": reply["launch"]["session_id"],
     }
+    assert valid_session_id(reply["launch"]["session_id"])
 
 
 def test_a_handoff_to_codex_cli_shows_the_request(
@@ -1443,7 +1446,10 @@ def test_a_hand_off_that_cannot_start_answers_a_whole_launch(
         "requested": "claude_code_cli",
         "reason": "not_opened",
         "error": "Could not open a coding tool on this agent right now.",
+        "session_id": launch["session_id"],
     }
+    # minted before the launch raised, so the failed hand-off still carries one
+    assert valid_session_id(launch["session_id"])
 
 
 def test_one_minute_reads_as_one() -> None:

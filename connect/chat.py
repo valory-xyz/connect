@@ -28,6 +28,7 @@ import time
 import typing as t
 from collections import deque
 
+from connect import call_log
 from connect.activity import chat_time
 from connect.feed import Card, Message, USER_ROLE
 from connect.launch_errors import (
@@ -554,8 +555,9 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
             f"Done. Minutes per run is now {minutes_label(proposal.minutes)}.", None
         )
     launch: Launch
+    session_id = call_log.new_session_id()
     try:
-        launch = launch_session(state, prompt=proposal.prompt)
+        launch = launch_session(state, prompt=proposal.prompt, session_id=session_id)
     except (WorkspaceNotReady, HarnessUnusable) as e:
         logger.warning("hand-off not opened: %s", e)
         launch = not_launched(
@@ -564,6 +566,7 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
             reason=NOT_OPENED_REASON,
             cause=str(e),
             message=NOT_OPENED_MESSAGE,
+            session_id=session_id,
         )
     if not launch["launched"]:
         return Acted("I couldn't open a coding tool, so nothing was started.", launch)
