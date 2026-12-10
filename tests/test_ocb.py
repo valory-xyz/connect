@@ -370,6 +370,30 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         "--trusted-skill-hash",
         "b" * 64,
     ]
+    both = ocb.ocb_command(
+        Path("/opt/ocb-agent"),
+        MECH,
+        Path("/d"),
+        ["a" * 64, "b" * 64],
+        session=ocb.OcbSession(SESSION_ID, Path("/d/ocb")),
+    )
+    assert shlex.split(both) == [
+        "/opt/ocb-agent",
+        "--dir",
+        "/d",
+        "--model",
+        f"mech:chat@{MECH}",
+        "--model-budget",
+        "1",
+        "--trusted-skill-hash",
+        "a" * 64,
+        "--trusted-skill-hash",
+        "b" * 64,
+        "--session-id",
+        SESSION_ID,
+        "--log-dir",
+        "/d/ocb",
+    ]
 
 
 def test_the_launch_line_trusts_each_bundled_skill(
@@ -1096,15 +1120,26 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
         )
         == "ocb_cli"
     )
-    session = ocb.OcbSession(SESSION_ID, log_dir) if takes_flags else None
-    assert opened == [
-        (
-            store_path,
-            ocb.ocb_command(
-                agent, MECH, store_path, workspace.skill_hashes(), session=session
-            ),
-            takes_flags,
-        )
+    trusted = [
+        arg
+        for digest in workspace.skill_hashes()
+        for arg in ("--trusted-skill-hash", digest)
+    ]
+    flags = (
+        ["--session-id", SESSION_ID, "--log-dir", str(log_dir)] if takes_flags else []
+    )
+    [(path, command, made_log_dir)] = opened
+    assert (path, made_log_dir) == (store_path, takes_flags)
+    assert shlex.split(command) == [
+        str(agent),
+        "--dir",
+        str(store_path),
+        "--model",
+        f"mech:chat@{MECH}",
+        "--model-budget",
+        "1",
+        *trusted,
+        *flags,
     ]
 
 

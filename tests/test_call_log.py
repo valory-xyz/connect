@@ -28,9 +28,7 @@ import pytest
 from connect import call_log
 from connect.call_log import CallTimer
 
-from tests.conftest import SESSION_ID, mech_call_records
-
-CALL = "olas-ocb-agent-1234"
+from tests.conftest import CALL_ID, SESSION_ID, mech_call_records
 
 
 class Clock:
@@ -55,7 +53,7 @@ def timer_on(clock: Clock, **kwargs: t.Any) -> CallTimer:
     """Build a timer for an off-chain call on gnosis, on `clock`."""
     fields: dict[str, t.Any] = {
         "session_id": SESSION_ID,
-        "call_id": CALL,
+        "call_id": CALL_ID,
         "attempt": 1,
         "chain": "gnosis",
         "tool": "chat",
@@ -103,16 +101,16 @@ def test_id_filter_no_ids(log_lines: io.StringIO) -> None:
 def test_id_filter_appends_the_ids_set(log_lines: io.StringIO) -> None:
     """Both ids when both are set, one when one is, after the message."""
     agent = logging.getLogger("agent")
-    with call_log.ids(session_id=SESSION_ID, call_id=CALL):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL_ID):
         agent.info("sent %d", 1)
-    with call_log.ids(session_id=None, call_id=CALL):
+    with call_log.ids(session_id=None, call_id=CALL_ID):
         agent.info("chat")
     with call_log.ids(session_id=SESSION_ID):
         agent.info("launch")
     agent.info("after")
     assert log_lines.getvalue().splitlines() == [
-        f"sent 1 [session={SESSION_ID} call={CALL}]",
-        f"chat [call={CALL}]",
+        f"sent 1 [session={SESSION_ID} call={CALL_ID}]",
+        f"chat [call={CALL_ID}]",
         f"launch [session={SESSION_ID}]",
         "after",
     ]
@@ -135,9 +133,9 @@ def test_two_handlers_stamp_a_line_once() -> None:
         handler = call_log.install_filters(logging.StreamHandler(stream))
         handler.setFormatter(logging.Formatter("%(message)s"))
         agent.addHandler(handler)
-    with call_log.ids(session_id=SESSION_ID, call_id=CALL):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL_ID):
         agent.info("once")
-    expected = f"once [session={SESSION_ID} call={CALL}]\n"
+    expected = f"once [session={SESSION_ID} call={CALL_ID}]\n"
     assert [s.getvalue() for s in streams] == [expected, expected]
 
 
@@ -209,7 +207,7 @@ def test_host_of() -> None:
 def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None:
     """Every phase, in order, from Connect's blocks and mech-client's events."""
     timer = timer_on(clock)
-    with call_log.ids(session_id=SESSION_ID, call_id=CALL), call_log.timing(timer):
+    with call_log.ids(session_id=SESSION_ID, call_id=CALL_ID), call_log.timing(timer):
         with call_log.phase("price_lookup"):
             clock.now = 0.1
         with call_log.phase("mech_report"):
@@ -241,7 +239,7 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
     assert record == mech_call_records(log_lines)[0]
     assert record == {
         "session_id": SESSION_ID,
-        "call_id": CALL,
+        "call_id": CALL_ID,
         "attempt": 1,
         "chain": "gnosis",
         "mech": "0xmech",
@@ -269,7 +267,7 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
     assert (
         log_lines.getvalue()
         .splitlines()[0]
-        .endswith(f" [session={SESSION_ID} call={CALL}]")
+        .endswith(f" [session={SESSION_ID} call={CALL_ID}]")
     )
 
 

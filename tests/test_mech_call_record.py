@@ -42,10 +42,8 @@ from connect.mech_types import MechError, MechNotSent, MechRefused
 from connect.server import tool_schema
 from connect.signer import SignerError
 
-from tests.conftest import FakeW3, SESSION_ID, mech_call_records
+from tests.conftest import CALL_ID, FakeW3, SESSION_ID, mech_call_records
 from tests.test_settings_guard import FakeMarketplaceService, OTHER
-
-CALL = "olas-ocb-agent-1234"
 
 
 class TimedMarketplace(FakeMarketplaceService):
@@ -114,11 +112,11 @@ def test_mech_call_record_answered(
     mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """One record with every phase of an off-chain call, both ids and attempt 1."""
-    ask(mech_service, request_id=CALL, session_id=SESSION_ID)
+    ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     (record,) = mech_call_records(log_lines)
     assert {k: v for k, v in record.items() if k not in ("phases_ms", "total_ms")} == {
         "session_id": SESSION_ID,
-        "call_id": CALL,
+        "call_id": CALL_ID,
         "attempt": 1,
         "chain": "testchain",
         "mech": OTHER,
@@ -147,10 +145,10 @@ def test_mech_client_lines_carry_ids(
     mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """mech-client's own lines inside a call carry the call's ids; later lines none."""
-    ask(mech_service, request_id=CALL, session_id=SESSION_ID)
+    ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     logging.getLogger("agent").info("after the call")
     out = log_lines.getvalue().splitlines()
-    assert f"posting the request [session={SESSION_ID} call={CALL}]" in out
+    assert f"posting the request [session={SESSION_ID} call={CALL_ID}]" in out
     assert out[-1] == "after the call"
 
 
@@ -188,11 +186,11 @@ def test_mech_request_drops_bad_session_id(
     expected: str | None,
 ) -> None:
     """A missing or malformed session id is dropped; the call goes ahead."""
-    out = ask(mech_service, request_id=CALL, session_id=session_id)
+    out = ask(mech_service, request_id=CALL_ID, session_id=session_id)
     assert out["delivery_results"] == {"ab": {"answer": "42"}}
     (record,) = mech_call_records(log_lines)
-    assert (record["session_id"], record["call_id"]) == (expected, CALL)
-    assert "[call=olas-ocb-agent-1234]" in log_lines.getvalue()
+    assert (record["session_id"], record["call_id"]) == (expected, CALL_ID)
+    assert f"[call={CALL_ID}]" in log_lines.getvalue()
 
 
 def test_chat_mech_call_record(
@@ -276,7 +274,7 @@ def test_mech_call_record_timed_out(
 ) -> None:
     """Ids still pending when the wait ended: `timed_out`, no result_fetch."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
-    out = ask(mech_service, request_id=CALL, session_id=SESSION_ID)
+    out = ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     assert out["pending_request_ids"] == ["ab"]
     (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "timed_out"
@@ -311,7 +309,7 @@ def test_mech_result_record_keeps_ids(
 ) -> None:
     """A later mech_result logs its own record under the request's ids, next attempt."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
-    ask(mech_service, request_id=CALL, session_id=SESSION_ID)
+    ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
     report = mech_service.result("ab")
@@ -323,7 +321,7 @@ def test_mech_result_record_keeps_ids(
         for k in ("session_id", "call_id", "attempt", "outcome", "request_ids", "mech")
     } == {
         "session_id": SESSION_ID,
-        "call_id": CALL,
+        "call_id": CALL_ID,
         "attempt": 2,
         "outcome": "answered",
         "request_ids": ["ab"],
@@ -338,7 +336,7 @@ def test_mech_result_record_keeps_ids(
     assert (
         log_lines.getvalue()
         .splitlines()[-1]
-        .endswith(f" [session={SESSION_ID} call={CALL}]")
+        .endswith(f" [session={SESSION_ID} call={CALL_ID}]")
     )
 
 
@@ -390,7 +388,7 @@ def test_mech_call_record_replayed_attempt(
             chain="testchain",
             legacy_on_chain=True,
             priority_mech=OTHER,
-            request_id=CALL,
+            request_id=CALL_ID,
             top_up_budget=None,
         )
     first, again = mech_call_records(log_lines)
@@ -412,12 +410,12 @@ def test_mech_call_record_in_flight(
     """The same call id while the first is still running: `refused`, attempt 2."""
     patched_mech.hold = threading.Event()
     first = threading.Thread(
-        target=ask, args=(mech_service,), kwargs={"request_id": CALL}
+        target=ask, args=(mech_service,), kwargs={"request_id": CALL_ID}
     )
     first.start()
     assert patched_mech.held.wait(10)
     with pytest.raises(MechError, match="already in flight"):
-        ask(mech_service, request_id=CALL)
+        ask(mech_service, request_id=CALL_ID)
     patched_mech.hold.set()
     first.join(10)
     refused, answered = mech_call_records(log_lines)
@@ -465,9 +463,9 @@ def test_a_pending_delivery_keeps_the_call_s_ids(
         "deliveries": {},
         "receipt": AttributeDict({"blockNumber": 1}),
     }
-    ask(mech_service, request_id=CALL, session_id=SESSION_ID)
+    ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     pending = mech_service._pending["ab"]  # pylint: disable=protected-access
-    assert (pending.session_id, pending.call_id) == (SESSION_ID, CALL)
+    assert (pending.session_id, pending.call_id) == (SESSION_ID, CALL_ID)
 
 
 def test_the_launch_check_reads_through_the_read_only_service(
@@ -567,7 +565,7 @@ def test_a_delivery_the_resumed_watch_collects_is_in_the_request_s_record(
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
     patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
-    out = ask(mech_service, request_id=CALL)
+    out = ask(mech_service, request_id=CALL_ID)
     assert out["delivery_results"] == {"ab": {"answer": "late"}}
     (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "answered"
@@ -591,13 +589,13 @@ def test_a_replay_still_waiting_is_replayed_not_timed_out(
 ) -> None:
     """A replay whose delivery has not come yet still answers from the ledger."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
-    ask(mech_service, request_id=CALL)
+    ask(mech_service, request_id=CALL_ID)
 
     async def nothing(*args: object) -> dict:
         return {}
 
     monkeypatch.setattr(MechService, "_watch", staticmethod(nothing))
-    again = ask(mech_service, request_id=CALL)
+    again = ask(mech_service, request_id=CALL_ID)
     assert again["pending_request_ids"] == ["ab"]
     assert mech_call_records(log_lines)[-1]["outcome"] == "replayed"
 
@@ -743,7 +741,7 @@ def test_a_session_id_that_is_not_text_is_dropped_not_refused(
         {"prompt": "q", "tool": "t", "chain": "testchain", "session_id": session_id},
     )
     assert arguments["session_id"] == session_id
-    out = ask(mech_service, request_id=CALL, session_id=session_id)
+    out = ask(mech_service, request_id=CALL_ID, session_id=session_id)
     assert out["delivery_results"] == {"ab": {"answer": "42"}}
     assert mech_call_records(log_lines)[0]["session_id"] is None
 
@@ -763,7 +761,7 @@ def test_a_replay_names_the_chain_the_first_call_was_sent_on(
             chain=chain,
             legacy_on_chain=True,
             priority_mech=OTHER,
-            request_id=CALL,
+            request_id=CALL_ID,
             top_up_budget=None,
         )
     first, again = mech_call_records(log_lines)

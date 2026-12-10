@@ -99,8 +99,8 @@ import web  # noqa: E402  pylint: disable=wrong-import-position
 
 TOKEN = to_checksum_address("0x19D861Fc391E70a7FA49f4FBf56588dFC5572BB0")
 OTHER = to_checksum_address("0x51250B135174Ca09450EC01c4afF73CF69DBb590")
-# a session id as Connect mints one, `connect-<uuid4>`
 SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+CALL_ID = "olas-ocb-agent-1234"
 CURVE = to_checksum_address("0x470701688607CC0583417b07a2C8E5c675c31305")
 DEPLOYER = to_checksum_address("0x490c9a6E2784243C435d21F79448283085C26fc1")
 V3_FACTORY = uniswap.DEPLOYMENTS[4663]["v3_factory"]
