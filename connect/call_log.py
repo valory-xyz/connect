@@ -301,8 +301,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
 
     def _charge(self, now: float) -> None:
         """Add the time since the last mark to the open phase; move the mark."""
-        top = self._open[-1] if self._open else _AFTER_POST
-        if top != _AFTER_POST:
+        if self._open and (top := self._open[-1]) != _AFTER_POST:
             self._spent[top] = self._spent.get(top, 0.0) + (now - self._mark)
         self._mark = now
 

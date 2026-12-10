@@ -1339,7 +1339,6 @@ def _no_background_launch_check() -> t.Iterator[None]:
     A launch starts one in the background; left running into the next test it
     would change that test's thread census (T23) and its log lines. Patched by
     hand, not through `monkeypatch`, so other fixtures keep their teardown order.
-    `tests/test_launch_check.py` overrides it by name to keep the real one.
     """
     real = launch_check.start
     launch_check.start = lambda *args, **kwargs: None  # type: ignore[assignment]
