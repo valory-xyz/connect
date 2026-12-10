@@ -20,15 +20,15 @@
 """Tests for the per-call timing record and the log filters (connect/call_log.py)."""
 
 import io
-import json
 import logging
-import re
 import typing as t
 
 import pytest
 
 from connect import call_log
 from connect.call_log import CallTimer
+
+from tests.conftest import mech_call_records
 
 SESSION = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 CALL = "olas-ocb-agent-1234"
@@ -67,30 +67,6 @@ def timer_on(clock: Clock, **kwargs: t.Any) -> CallTimer:
     return CallTimer(**fields)
 
 
-@pytest.fixture(name="lines")
-def lines_fixture() -> t.Iterator[io.StringIO]:
-    """Capture the `agent` logger's lines through filters as setup_logging installs them."""
-    stream = io.StringIO()
-    handler = call_log.install_filters(logging.StreamHandler(stream))
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    agent = logging.getLogger("agent")
-    agent.addHandler(handler)
-    level = agent.level
-    agent.setLevel(logging.INFO)
-    yield stream
-    agent.removeHandler(handler)
-    agent.setLevel(level)
-
-
-def records(stream: io.StringIO) -> list[dict]:
-    """Return the `mech_call` records written to `stream`."""
-    return [
-        json.loads(re.sub(r" \[(?:session|call)=[^\]]*\]$", "", line.split(" ", 1)[1]))
-        for line in stream.getvalue().splitlines()
-        if line.startswith(call_log.MECH_CALL_LINE + " ")
-    ]
-
-
 # --- ids -------------------------------------------------------------------
 
 
@@ -119,13 +95,13 @@ def test_anything_but_a_minted_session_id_is_dropped(value: object) -> None:
     assert call_log.valid_session_id(value) is None
 
 
-def test_id_filter_no_ids(lines: io.StringIO) -> None:
+def test_id_filter_no_ids(log_lines: io.StringIO) -> None:
     """A line outside any call or launch carries no suffix."""
     logging.getLogger("agent").info("serving on %s", "127.0.0.1")
-    assert lines.getvalue() == "serving on 127.0.0.1\n"
+    assert log_lines.getvalue() == "serving on 127.0.0.1\n"
 
 
-def test_id_filter_appends_the_ids_set(lines: io.StringIO) -> None:
+def test_id_filter_appends_the_ids_set(log_lines: io.StringIO) -> None:
     """Both ids when both are set, one when one is, after the message."""
     agent = logging.getLogger("agent")
     with call_log.ids(session_id=SESSION, call_id=CALL):
@@ -135,7 +111,7 @@ def test_id_filter_appends_the_ids_set(lines: io.StringIO) -> None:
     with call_log.ids(session_id=SESSION):
         agent.info("launch")
     agent.info("after")
-    assert lines.getvalue().splitlines() == [
+    assert log_lines.getvalue().splitlines() == [
         f"sent 1 [session={SESSION} call={CALL}]",
         f"chat [call={CALL}]",
         f"launch [session={SESSION}]",
@@ -143,11 +119,11 @@ def test_id_filter_appends_the_ids_set(lines: io.StringIO) -> None:
     ]
 
 
-def test_id_filter_strips_control_chars(lines: io.StringIO) -> None:
+def test_id_filter_strips_control_chars(log_lines: io.StringIO) -> None:
     """A caller's id cannot start a forged line of its own."""
     with call_log.ids(session_id=None, call_id="a\nb\r\x00c\x7f"):
         logging.getLogger("agent").info("x")
-    assert lines.getvalue() == "x [call=abc]\n"
+    assert log_lines.getvalue() == "x [call=abc]\n"
 
 
 def test_two_handlers_stamp_a_line_once() -> None:
@@ -197,20 +173,20 @@ def test_url_filter_trims_to_host(line: str, expected: str) -> None:
     assert call_log.trim_urls(line) == expected
 
 
-def test_url_filter_trims_messages_and_tracebacks(lines: io.StringIO) -> None:
+def test_url_filter_trims_messages_and_tracebacks(log_lines: io.StringIO) -> None:
     """A key in an exception's text is cut in the traceback too."""
     agent = logging.getLogger("agent")
     try:
         raise ValueError("bad response from https://rpc.example/v2/KEY")
     except ValueError:
         agent.exception("call to %s failed", "https://rpc.example/v2/KEY")
-    out = lines.getvalue()
+    out = log_lines.getvalue()
     assert "KEY" not in out
     assert "call to https://rpc.example failed" in out
     assert "ValueError: bad response from https://rpc.example" in out
 
 
-def test_url_filter_trims_a_stack(lines: io.StringIO) -> None:
+def test_url_filter_trims_a_stack(log_lines: io.StringIO) -> None:
     """`stack_info` is cut as the message is."""
     record = logging.LogRecord("agent", logging.INFO, __file__, 1, "m", None, None)
     record.stack_info = "at https://rpc.example/v2/KEY"
@@ -231,7 +207,7 @@ def test_host_of() -> None:
 # --- the timer ---------------------------------------------------------------
 
 
-def test_mech_call_record_answered(clock: Clock, lines: io.StringIO) -> None:
+def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None:
     """Every phase, in order, from Connect's blocks and mech-client's events."""
     timer = timer_on(clock)
     with call_log.ids(session_id=SESSION, call_id=CALL), call_log.timing(timer):
@@ -263,7 +239,7 @@ def test_mech_call_record_answered(clock: Clock, lines: io.StringIO) -> None:
         timer.request_ids = ["ab"]
         timer.mech = "0xmech"
         record = timer.finish("answered", times={"inference_started_at": 1})
-    assert record == records(lines)[0]
+    assert record == mech_call_records(log_lines)[0]
     assert record == {
         "session_id": SESSION,
         "call_id": CALL,
@@ -292,7 +268,9 @@ def test_mech_call_record_answered(clock: Clock, lines: io.StringIO) -> None:
     }
     assert list(record["phases_ms"]) == list(call_log.PHASES)
     assert (
-        lines.getvalue().splitlines()[0].endswith(f" [session={SESSION} call={CALL}]")
+        log_lines.getvalue()
+        .splitlines()[0]
+        .endswith(f" [session={SESSION} call={CALL}]")
     )
 
 
@@ -340,7 +318,10 @@ def test_the_failed_phase_is_the_innermost_open_one(
 
     def run() -> None:
         with call_log.timing(timer), call_log.phase("nonce_wait"):
-            with call_log.phase("request_id" if raise_in == "after_post" else raise_in):
+            opened: call_log.Phase = (
+                "request_id" if raise_in == "after_post" else "price_lookup"
+            )
+            with call_log.phase(opened):
                 if raise_in == "after_post":
                     timer.on_phase("request_id", 0.0)
                     timer.on_phase("posted", 0.0)
@@ -423,25 +404,37 @@ def test_mech_times_absent() -> None:
     assert call_log.mech_times({}) is None
 
 
-def test_setup_logging_filters_both_handlers(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: t.Any
-) -> None:
-    """log.txt and its stderr copy each stamp the ids and cut URLs, in that order."""
-    from connect import (
-        __main__ as main_module,  # pylint: disable=import-outside-toplevel
-    )
+def test_failed_phase_after_a_post_is_the_answer_wait(clock: Clock) -> None:
+    """A raise outside any block after the POST names the wait, never a sentinel."""
+    timer = timer_on(clock, offchain=False)
+    with call_log.timing(timer), call_log.phase("send"):
+        timer.on_phase("posted", 1.0)
+    assert timer.finish("failed")["failed_phase"] == "to_answer_poll"
 
-    monkeypatch.chdir(tmp_path)
-    given: list[logging.Handler] = []
-    monkeypatch.setattr(
-        main_module.logging,
-        "basicConfig",
-        lambda **kwargs: given.extend(kwargs["handlers"]),
+
+def test_url_filter_cuts_a_path_urllib3_names_alone() -> None:
+    """open-aea logs a requests error per failed try; its path carries the key."""
+    error = (  # requests.exceptions.ConnectionError's text, as open-aea logs it
+        "HTTPSConnectionPool(host='mainnet.infura.io', port=443): Max retries "
+        "exceeded with url: /v3/0123456789abcdef0123456789abcdef "
+        "(Caused by NewConnectionError('refused'))"
     )
-    main_module.setup_logging()
-    assert len(given) == 2
-    for handler in given:
-        assert [type(f) for f in handler.filters] == [
-            call_log.IdFilter,
-            call_log.HostOnlyFilter,
-        ]
+    trimmed = call_log.trim_urls(error)
+    assert "0123456789abcdef" not in trimmed
+    assert "with url: /... (Caused by" in trimmed
+
+
+def test_a_malformed_log_call_still_has_its_urls_cut() -> None:
+    """The handler prints the message and arguments of a bad call: both are cut."""
+    record = logging.LogRecord(
+        "agent",
+        logging.INFO,
+        __file__,
+        1,
+        "rpc https://rpc.example/v3/KEY %d",
+        ("https://rpc.example/v2/KEY",),
+        None,
+    )
+    assert call_log.HostOnlyFilter().filter(record) is True
+    assert record.msg == "rpc https://rpc.example %d"
+    assert record.args == ("https://rpc.example",)

@@ -26,6 +26,7 @@ logs"). `log_rpc_hosts` names each chain's RPC hosts once at start, so an
 open-aea retry line's RPC index can be read as a host.
 """
 
+import contextvars
 import json
 import logging
 import threading
@@ -106,7 +107,13 @@ def _timed(probe: t.Callable[[], T], clock: t.Callable[[], float]) -> tuple[T, i
             outcome.append((False, e))
 
     began = clock()
-    worker = threading.Thread(target=run, name="launch-check-probe", daemon=True)
+    # the session's ids reach the lines the probe's reads log
+    worker = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(run,),
+        name="launch-check-probe",
+        daemon=True,
+    )
     worker.start()
     worker.join(PROBE_TIMEOUT_SECONDS)
     if not outcome:
@@ -132,7 +139,11 @@ def measure(  # pylint: disable=too-many-arguments
     mech: str | None,
     clock: t.Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Run every probe, each whatever the others did; log and return the line's fields."""
+    """Run the probes, log the `launch_latency` line and return its fields.
+
+    A failed RPC round trip ends the RPC probes, and a mech probe whose input
+    a failed probe should have read is skipped; the others still run.
+    """
     record: dict[str, t.Any] = {
         "session_id": session_id,
         "chain": chain,
@@ -184,7 +195,7 @@ def _mech_probes(reads: LatencyReads, probe: Probe, chain: str, mech: str) -> di
 
 
 def _round_trip(url: str) -> int:
-    """GET the mech's off-chain host; any answer is one, and nothing is posted."""
+    """GET the mech's off-chain endpoint; any answer is one, and nothing is posted."""
     if urlsplit(url).scheme not in ("http", "https"):
         raise ValueError("the mech's endpoint is not an http(s) URL")
     try:

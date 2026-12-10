@@ -655,7 +655,7 @@ Nothing is installed for an operator who never selects `ocb_cli`.
 **Launch.** A terminal opens, the same way as for `codex_cli`, running
 
 ```sh
-<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... --session-id <session id> --log-dir <cwd>/ocb
+<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
 ```
 
 by absolute path, without a PATH probe: uv's tool directory is not always on
@@ -669,8 +669,10 @@ own skills. `--session-id` is the launch's session id and `--log-dir` the
 `deployment/agent/`), created before the launch, where OCB writes `ocb.log`
 (see [Timing logs](#timing-logs)). They are flags, not environment
 variables: on macOS the terminal opens through `open -a Terminal`, which
-passes no environment on. The bundled `VERSION` must be an OCB release that
-accepts them.
+passes no environment on. They are passed only when the bundled `VERSION`
+is at or past `ocb.OCB_SESSION_FLAGS_SINCE`, the first OCB release that
+takes them; it is `None` until OCB ships one, because an older OCB refuses an
+unknown flag and would not start.
 OCB's REPL takes no opening prompt, so the session
 opens empty. Its model calls go through the `mech_request` MCP tool with that
 mech as `priority_mech`, so they are paid like any other mech request and pass
@@ -1430,7 +1432,8 @@ none of it changes what a call does.
 **The ids.** Each launch, from `POST /session` or a chat hand-off, mints a
 session id, `connect-<uuid4>`: one per attempt, opened or not. It is in the
 answer, the `session_launched` / `session_launch_failed` record, OCB's
-`--session-id`, and every line the launch logs. A call's id is the caller's
+`--session-id` (once the bundled OCB takes it, see [OCB](#ocb)), and every
+line the launch logs, the launch check's probes included. A call's id is the caller's
 `request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
 `session_id`, which OCB sends back; anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
@@ -1485,8 +1488,10 @@ RPC probes run, on the instance chain.
 **RPC hosts.** At start Connect logs `rpc_hosts {"<chain>": ["<host>", …]}`,
 each chain's RPCs in rotation order, so the RPC index open-aea's retry lines
 name reads as a host. A second filter on the same handlers cuts every URL in
-a line, its traceback included, to `scheme://host`, so no path, query or key
-reaches `log.txt` or its stderr copy.
+a line, its traceback included, to `scheme://host`, and the path urllib3
+names on its own (`with url: /v3/<key>`) to `/...`, so no path, query or key
+reaches `log.txt` or its stderr copy; a malformed log call has its message and
+arguments cut before the handler prints them.
 
 ## Bench parity
 
@@ -1810,7 +1815,11 @@ callers that import it (OnchainBench). It ships no console script; Pearl
 runs the binary. Each dependency is either an exact pin (`mcp`, `mech-client`
 and `open-aea-ledger-ethereum`, whose internals Connect relies on) or a range
 capped below the next breaking release, and `uv.lock`, which the unit suite
-runs on, must sit inside every range (`tests/test_packaging.py`). Moving a
+runs on, must sit inside every range (`tests/test_packaging.py`). While
+`[tool.uv.sources]` takes mech-client from a git commit (CLAUDE.md), the
+published metadata still names the PyPI pin, which lacks what Connect calls:
+`library-package`'s consumer install fails on it, and no release is cut until
+the source is gone. Moving a
 dependency past its cap is a deliberate change to both. Its version is the
 release tag (`hatch-vcs`; nothing in the repo holds one). `release.yml`
 publishes it through PyPI trusted publishing, from the `pypi` environment,

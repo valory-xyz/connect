@@ -61,11 +61,13 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _URL = re.compile(
     r"\b((?:https?|wss?)://)(?:[^\s/?#@'\"<>]*@)?([^\s/?#'\"<>]+)[^\s'\"<>)\]}]*"
 )
+# urllib3's connection errors name the request path on its own, key included
+_BARE_PATH = re.compile(r"(with url: )\S+")
 
 MECH_CALL_LINE = "mech_call"
 MECH_TIMES = ("inference_started_at", "inference_finished_at")
 # in the order a call reaches them; `phases_ms` keeps this order
-PHASES = (
+Phase = t.Literal[
     "price_lookup",
     "mech_report",
     "balance_read",
@@ -76,10 +78,13 @@ PHASES = (
     "to_last_empty_poll",
     "to_answer_poll",
     "result_fetch",
-)
+]
+PHASES: tuple[Phase, ...] = t.get_args(Phase)
 # the stretch from a POST's return to the call's next phase: the poll events
-# time it, so the clock does not add it to any phase
+# time it, so the clock does not add it to any phase, and a record names it as
+# the answer wait
 _AFTER_POST = "after_post"
+_ANSWER_WAIT: Phase = "to_answer_poll"
 
 Outcome = t.Literal[
     "answered", "failed", "timed_out", "not_sent", "refused", "replayed"
@@ -98,7 +103,7 @@ class MechCall(t.TypedDict):
     offchain: bool
     request_ids: list[str]
     outcome: Outcome
-    failed_phase: str | None
+    failed_phase: Phase | None
     phases_ms: dict[str, int]
     mech_times: dict[str, int] | None
     total_ms: int
@@ -117,8 +122,11 @@ def valid_session_id(value: object) -> str | None:
 
 
 def trim_urls(text: str) -> str:
-    """Cut every URL in `text` to its scheme and host: no userinfo, path or query."""
-    return _URL.sub(r"\1\2", text)
+    """Cut every URL in `text` to its scheme and host: no userinfo, path or query.
+
+    A path urllib3 names on its own ("with url: /v3/<key>") is cut too.
+    """
+    return _BARE_PATH.sub(r"\1/...", _URL.sub(r"\1\2", text))
 
 
 def host_of(url: str) -> str:
@@ -184,7 +192,12 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         try:
             record.msg = trim_urls(record.getMessage())
         except Exception:  # pylint: disable=broad-exception-caught
-            return True  # the handler reports a malformed call as it always has
+            # the handler reports a malformed call as it always has, and
+            # prints its message and arguments: trim those instead
+            record.msg = trim_urls(str(record.msg))
+            if isinstance(record.args, tuple):
+                record.args = tuple(_trimmed(arg) for arg in record.args)
+            return True
         record.args = None
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
@@ -193,6 +206,11 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         if record.stack_info:
             record.stack_info = trim_urls(record.stack_info)
         return True
+
+
+def _trimmed(value: object) -> object:
+    """Return `value` with its URLs cut, if it is text; anything else as it is."""
+    return trim_urls(value) if isinstance(value, str) else value
 
 
 def install_filters(handler: logging.Handler) -> logging.Handler:
@@ -213,6 +231,11 @@ def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 found[key] = int(value)
     return found or None
+
+
+def _recorded(name: str) -> Phase:
+    """Return the phase a record names for an open block: the answer wait after a POST."""
+    return _ANSWER_WAIT if name == _AFTER_POST else t.cast(Phase, name)
 
 
 def ms(seconds: float) -> int:
@@ -252,14 +275,14 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         self.request_ids: list[str] = []
         self.refused = False
         self.planned = False
-        self.failed_phase: str | None = None
+        self.failed_phase: Phase | None = None
         self._clock = clock or time.monotonic
         self._started = self._clock()
         self._lock = threading.Lock()
         self._spent: dict[str, float] = {}
         self._open: list[str] = []
         self._mark = self._started
-        self._last_phase: str | None = None
+        self._last_phase: Phase | None = None
         self._posted_at: float | None = None
         self._last_empty: float | None = None
         self._answered_at: float | None = None
@@ -274,7 +297,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         self._mark = now
 
     @contextmanager
-    def phase(self, name: str) -> Iterator[None]:
+    def phase(self, name: Phase) -> Iterator[None]:
         """Count the block as `name`, pausing whichever phase it sits inside."""
         with self._lock:
             self._charge(self._clock())
@@ -285,8 +308,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         except BaseException:
             with self._lock:
                 if self.failed_phase is None:
-                    top = self._open[-1]
-                    self.failed_phase = "to_answer_poll" if top == _AFTER_POST else top
+                    self.failed_phase = _recorded(self._open[-1])
             raise
         finally:
             with self._lock:
@@ -297,7 +319,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         """Relabel the innermost open phase, from here on."""
         if self._open:
             self._open[-1] = name
-            self._last_phase = name
+            self._last_phase = _recorded(name)
 
     def on_phase(self, event: str, at: float) -> None:
         """Take one of mech-client's phase events; ignored once the call has ended."""
@@ -382,7 +404,7 @@ def current() -> CallTimer | None:
 
 
 @contextmanager
-def phase(name: str) -> Iterator[None]:
+def phase(name: Phase) -> Iterator[None]:
     """Count the block as `name` of the call being timed; nothing outside one."""
     timer = _TIMER.get()
     if timer is None:
@@ -398,12 +420,29 @@ def on_phase() -> t.Callable[[str, float], None] | None:
     return None if timer is None else timer.on_phase
 
 
-def note(**fields: t.Any) -> None:
-    """Set `fields` on the call being timed; nothing outside one."""
+def note(  # pylint: disable=too-many-arguments
+    *,
+    chain: str | None = None,
+    mech: str | None = None,
+    request_ids: list[str] | None = None,
+    planned: bool = False,
+    refused: bool = False,
+) -> None:
+    """Record what the call being timed has reached; nothing outside one.
+
+    A field left at its default is left as it was.
+    """
     timer = _TIMER.get()
-    if timer is not None:
-        for name, value in fields.items():
-            setattr(timer, name, value)
+    if timer is None:
+        return
+    if chain is not None:
+        timer.chain = chain
+    if mech is not None:
+        timer.mech = mech
+    if request_ids is not None:
+        timer.request_ids = list(request_ids)
+    timer.planned = timer.planned or planned
+    timer.refused = timer.refused or refused
 
 
 def watch_started() -> None:

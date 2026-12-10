@@ -44,7 +44,7 @@ from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
 from connect import activity as activity_module
-from connect import chain_pool, ocb
+from connect import call_log, chain_pool, ocb
 from connect import settings as settings_module
 from connect import texts, wallet
 from connect import workspace
@@ -164,6 +164,33 @@ class TestMain:
             assert root.level == logging.DEBUG
         finally:
             root.setLevel(old_level)
+
+    def test_setup_logging_filters_both_handlers(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """log.txt and its stderr copy each stamp the ids, then cut URLs."""
+        monkeypatch.chdir(tmp_path)
+        given: list[logging.Handler] = []
+        monkeypatch.setattr(
+            main_module.logging,
+            "basicConfig",
+            lambda **kwargs: given.extend(kwargs["handlers"]),
+        )
+        mech_logger = logging.getLogger("mech_client")
+        saved = (list(mech_logger.handlers), mech_logger.propagate)
+        root = logging.getLogger()
+        old_level = root.level
+        try:
+            main_module.setup_logging()
+        finally:
+            mech_logger.handlers, mech_logger.propagate = saved
+            root.setLevel(old_level)
+        assert len(given) == 2
+        for handler in given:
+            assert [type(f) for f in handler.filters] == [
+                call_log.IdFilter,
+                call_log.HostOnlyFilter,
+            ]
 
     def test_mech_client_warnings_reach_connect_s_log(
         self,
@@ -690,10 +717,8 @@ class TestMain:
                 mech,
                 boot_env,
                 workspace_module.skill_hashes(),
-                session_id=session_id,
-                log_dir=Path.cwd() / ocb.OCB_LOG_SUBDIR,
             ),
-        ]
+        ]  # the bundled OCB takes no --session-id/--log-dir yet
 
     def test_main_without_a_chat_mech_offers_no_ocb(
         self,

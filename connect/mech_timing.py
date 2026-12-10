@@ -25,7 +25,9 @@ as `_request` and `_result`; this is the clock and the ids around it (README,
 """
 
 import abc
+import logging
 import threading
+import typing as t
 from collections import OrderedDict
 
 from connect import call_log
@@ -44,6 +46,8 @@ from connect.mech_types import (
 )
 from connect.signer_errors import cause_chain
 from connect.texts import GUARDRAIL_PREFIX, MECH_NO_PENDING
+
+logger = logging.getLogger("agent")
 
 
 def _guardrail_refused(error: BaseException) -> bool:
@@ -73,8 +77,27 @@ def _answered(timer: call_log.CallTimer, payload: dict) -> None:
     else:
         outcome = "answered"
     timer.request_ids = list(payload.get("request_ids") or timer.request_ids)
+    # a replay answers from the ledger, before any plan named them
+    timer.chain = timer.chain or payload.get("chain")
+    timer.mech = timer.mech or payload.get("mech")
     times = call_log.mech_times(payload.get("delivery_results") or {})
     timer.finish(outcome, times=times)
+
+
+def _collected(timer: call_log.CallTimer, key: str, report: dict) -> None:
+    """Log the record of a standalone `mech_result` that answered `report`."""
+    if not report["delivered"]:
+        timer.finish("timed_out")
+        return
+    timer.finish("answered", times=call_log.mech_times({key: report["result"]}))
+
+
+def _write(record: t.Callable[..., object], *args: t.Any) -> None:
+    """Write a call's record; a fault in it is logged, never raised into the call."""
+    try:
+        record(*args)
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("could not write the mech_call record")
 
 
 class TimedMechCalls(abc.ABC):
@@ -147,9 +170,9 @@ class TimedMechCalls(abc.ABC):
                         top_up_budget=top_up_budget,
                     )
                 except BaseException as e:
-                    _failed(timer, e)
+                    _write(_failed, timer, e)
                     raise
-                _answered(timer, payload)
+                _write(_answered, timer, payload)
                 return payload
 
     def result(
@@ -186,13 +209,9 @@ class TimedMechCalls(abc.ABC):
                 try:
                     report = self._result(pending, key, timeout)
                 except BaseException:
-                    timer.finish("failed")
+                    _write(timer.finish, "failed")
                     raise
-                if not report["delivered"]:
-                    timer.finish("timed_out")
-                    return report
-                times = call_log.mech_times({key: report["result"]})
-                timer.finish("answered", times=times)
+                _write(_collected, timer, key, report)
                 return report
 
     def _next_attempt(self, call_id: str | None) -> int:

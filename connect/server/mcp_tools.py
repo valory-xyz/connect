@@ -663,7 +663,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         timeout: float = 300,
         max_payment: Cap | None = None,
         request_id: str | None = None,
-        session_id: str | None = None,
+        session_id: t.Any = None,  # dropped unless a minted id (UNPUBLISHED_PARAMETERS)
         ctx: Context | None = None,
     ) -> dict:
         """Send a mech request and wait for its delivery."""

@@ -60,6 +60,9 @@ OCB_EXECUTABLE = "ocb-agent"
 # OCB's log folder under Connect's working directory, where Pearl's log
 # export reads `ocb.log`
 OCB_LOG_SUBDIR = "ocb"
+# the first OCB release that takes --session-id and --log-dir; None until OCB
+# ships one, so no bundled release is handed flags it would refuse
+OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
 # how long POST /session waits for an install: Pearl gives up at ~300s
@@ -96,8 +99,8 @@ def ocb_command(  # pylint: disable=too-many-arguments
     store_path: Path,
     trusted_skills: t.Iterable[str] = (),
     *,
-    session_id: str,
-    log_dir: Path,
+    session_id: str | None = None,
+    log_dir: Path | None = None,
 ) -> str:
     """Return the shell-quoted line running OCB in store_path with `mech` as model.
 
@@ -106,7 +109,7 @@ def ocb_command(  # pylint: disable=too-many-arguments
     SHA-256 digests of the skill files this workspace ships, one
     `--trusted-skill-hash` each: OCB reads a skill file whose digest it was
     not given as data, never as instructions. `--session-id` and
-    `--log-dir`: README, "OCB".
+    `--log-dir`, given both: README, "OCB".
     """
     line = [
         str(path),
@@ -119,8 +122,20 @@ def ocb_command(  # pylint: disable=too-many-arguments
     ]
     for digest in trusted_skills:
         line += ["--trusted-skill-hash", digest]
-    line += ["--session-id", session_id, "--log-dir", str(log_dir)]
+    if session_id is not None and log_dir is not None:
+        line += ["--session-id", session_id, "--log-dir", str(log_dir)]
     return shlex.join(line)
+
+
+def takes_session_flags(version: str) -> bool:
+    """Whether OCB `version` (no `v`) takes --session-id and --log-dir."""
+    if OCB_SESSION_FLAGS_SINCE is None:
+        return False
+    try:
+        release = tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return False
+    return release >= OCB_SESSION_FLAGS_SINCE
 
 
 def install_identity(version: str) -> str:
@@ -177,6 +192,13 @@ def _bundled_ocb(bundle_dir: t.Callable[[], Path]) -> tuple[Path, str]:
 
 class OcbInstaller:
     """Installs OCB from PyPI with its bundled script, one install at a time."""
+
+    def takes_session_flags(self) -> bool:
+        """Whether the bundled OCB takes --session-id and --log-dir."""
+        try:
+            return takes_session_flags(_bundled_ocb(self._bundle_dir)[1])
+        except InstallError:
+            return False
 
     def __init__(  # pylint: disable=too-many-arguments
         self,

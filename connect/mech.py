@@ -517,6 +517,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """
         canonical_context(request_context)
         chain = self._resolve_chain(chain)
+        call_log.note(chain=chain)
         service = self._service(chain)
         with call_log.phase("price_lookup"):
             priced = self._priced_mech(service, chain, priority_mech)
@@ -756,7 +757,6 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             if first_attempt:
                 time_left(deadline, min_wait, self._activity, plan)
                 first_attempt = False
-            # mech-client's events move this on to `send` and the POST's return
             with call_log.phase("request_id" if plan.offchain else "send"):
                 answer = asyncio.run(
                     plan.service.send_request(

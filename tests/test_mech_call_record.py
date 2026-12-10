@@ -22,7 +22,6 @@
 import io
 import json
 import logging
-import re
 import threading
 import time
 import typing as t
@@ -43,11 +42,10 @@ from connect.mech_types import MechError, MechNotSent, MechRefused
 from connect.server import tool_schema
 from connect.signer import SignerError
 
-from tests.conftest import FakeW3
+from tests.conftest import FakeW3, mech_call_records
 from tests.test_settings_guard import FakeMarketplaceService, OTHER
 
 SESSION = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
-_IDS = re.compile(r" \[(?:session|call)=[^\]]*\]$")
 CALL = "olas-ocb-agent-1234"
 
 
@@ -58,6 +56,7 @@ class TimedMarketplace(FakeMarketplaceService):
         """Initialize, with nothing holding a send."""
         super().__init__()
         self.hold: threading.Event | None = None
+        self.ledger_api: t.Any = None  # what the on-chain watch reads
         self.held = threading.Event()
 
     async def send_request(self, **kwargs: object) -> dict:
@@ -100,33 +99,6 @@ def patched_mech_fixture(
     return fake
 
 
-@pytest.fixture(name="lines")
-def lines_fixture() -> t.Iterator[io.StringIO]:
-    """Capture every line as log.txt gets it, mech-client's included."""
-    stream = io.StringIO()
-    handler = call_log.install_filters(logging.StreamHandler(stream))
-    handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
-    loggers = [logging.getLogger("agent"), logging.getLogger("mech_client")]
-    levels = [one.level for one in loggers]
-    for one in loggers:
-        one.addHandler(handler)
-        one.setLevel(logging.INFO)
-    yield stream
-    for one, level in zip(loggers, levels):
-        one.removeHandler(handler)
-        one.setLevel(level)
-
-
-def records(stream: io.StringIO) -> list[dict]:
-    """Return every `mech_call` record logged, oldest first."""
-    found = []
-    for line in stream.getvalue().splitlines():
-        _, _, message = line.partition(" ")
-        if message.startswith(call_log.MECH_CALL_LINE + " "):
-            found.append(json.loads(_IDS.sub("", message.split(" ", 1)[1])))
-    return found
-
-
 def ask(mech_service: MechService, **kwargs: t.Any) -> dict:
     """Send the standard off-chain request to OTHER on the test chain."""
     return mech_service.request(
@@ -140,11 +112,11 @@ def ask(mech_service: MechService, **kwargs: t.Any) -> dict:
 
 
 def test_mech_call_record_answered(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """One record with every phase of an off-chain call, both ids and attempt 1."""
     ask(mech_service, request_id=CALL, session_id=SESSION)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert {k: v for k, v in record.items() if k not in ("phases_ms", "total_ms")} == {
         "session_id": SESSION,
         "call_id": CALL,
@@ -173,21 +145,18 @@ def test_mech_call_record_answered(
 
 
 def test_mech_client_lines_carry_ids(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """mech-client's own lines inside a call carry the call's ids; later lines none."""
     ask(mech_service, request_id=CALL, session_id=SESSION)
     logging.getLogger("agent").info("after the call")
-    out = lines.getvalue().splitlines()
-    assert (
-        f"mech_client.services posting the request [session={SESSION} call={CALL}]"
-        in out
-    )
-    assert out[-1] == "agent after the call"
+    out = log_lines.getvalue().splitlines()
+    assert f"posting the request [session={SESSION} call={CALL}]" in out
+    assert out[-1] == "after the call"
 
 
 def test_mech_times_reach_the_record(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """The mech's own inference times, when its delivery carries them."""
     patched_mech.result["deliveries"] = {
@@ -202,7 +171,7 @@ def test_mech_times_reach_the_record(
         )
     }
     ask(mech_service)
-    assert records(lines)[0]["mech_times"] == {
+    assert mech_call_records(log_lines)[0]["mech_times"] == {
         "inference_started_at": 5,
         "inference_finished_at": 9,
     }
@@ -215,40 +184,40 @@ def test_mech_times_reach_the_record(
 def test_mech_request_drops_bad_session_id(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
-    lines: io.StringIO,
+    log_lines: io.StringIO,
     session_id: str | None,
     expected: str | None,
 ) -> None:
     """A missing or malformed session id is dropped; the call goes ahead."""
     out = ask(mech_service, request_id=CALL, session_id=session_id)
     assert out["delivery_results"] == {"ab": {"answer": "42"}}
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert (record["session_id"], record["call_id"]) == (expected, CALL)
-    assert "[call=olas-ocb-agent-1234]" in lines.getvalue()
+    assert "[call=olas-ocb-agent-1234]" in log_lines.getvalue()
 
 
 def test_chat_mech_call_record(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """The Overview chat sends no ids: its record has neither, and its lines no suffix."""
     ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert (record["session_id"], record["call_id"], record["attempt"]) == (
         None,
         None,
         1,
     )
-    assert "[session=" not in lines.getvalue()
-    assert "[call=" not in lines.getvalue()
+    assert "[session=" not in log_lines.getvalue()
+    assert "[call=" not in log_lines.getvalue()
 
 
 def test_mech_call_record_not_sent(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """A price over the caller's cap is not sent: named, with the phases it reached."""
     with pytest.raises(MechNotSent):
         ask(mech_service, max_payment=1)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "not_sent"
     assert record["failed_phase"] == "price_lookup"
     assert list(record["phases_ms"]) == ["price_lookup"]
@@ -256,7 +225,7 @@ def test_mech_call_record_not_sent(
 
 
 def test_mech_call_record_refused(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """A guardrail refusal before payment is `refused`, in the phase it hit."""
     patched_mech.raises_before_signing = SignerError(
@@ -264,14 +233,14 @@ def test_mech_call_record_refused(
     )
     with pytest.raises(MechError):
         ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "refused"
     assert record["failed_phase"] == "request_id"
     assert "send" not in record["phases_ms"]
 
 
 def test_a_chat_content_refusal_is_refused(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """The chat tool's content rule refuses before any phase."""
     with pytest.raises(MechNotSent):
@@ -282,7 +251,7 @@ def test_a_chat_content_refusal_is_refused(
             priority_mech=OTHER,
             top_up_budget=None,
         )
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert (record["outcome"], record["failed_phase"], record["phases_ms"]) == (
         "refused",
         None,
@@ -291,49 +260,54 @@ def test_a_chat_content_refusal_is_refused(
 
 
 def test_mech_call_record_failed_after_send(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """A failure once the POST may have reached the mech is `failed`."""
     patched_mech.raises_after_signing = RuntimeError("connection reset")
     with pytest.raises(MechError):
         ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "failed"
     assert record["failed_phase"] == "send"  # signed; the POST never answered
     assert record["request_ids"]  # the id kept pending, to collect later
 
 
 def test_mech_call_record_timed_out(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """Ids still pending when the wait ended: `timed_out`, no result_fetch."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
     out = ask(mech_service, request_id=CALL, session_id=SESSION)
     assert out["pending_request_ids"] == ["ab"]
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "timed_out"
     assert record["request_ids"] == ["ab"]
     assert "result_fetch" not in record["phases_ms"]
 
 
 class _Watcher:
-    """An off-chain watcher whose first poll answers, reporting as mech-client does."""
+    """A watcher whose second poll answers, reporting as mech-client does."""
 
-    def __init__(self, url: str, timeout: float, on_phase: t.Any = None) -> None:
-        """Keep the callback."""
+    delivered: dict = {"answer": "late"}
+
+    def __init__(self, *args: t.Any, on_phase: t.Any = None) -> None:
+        """Keep the callback; the flow's own arguments are not needed."""
         self.on_phase = on_phase
 
-    async def watch(self, request_ids: list) -> dict:
+    async def watch(self, request_ids: list, **_kwargs: t.Any) -> dict:
         """Poll once empty, then answer."""
         for event in ("poll_empty", "poll_answered", "result_fetched"):
             self.on_phase(event, time.monotonic())
-        return {"ab": DeliveryResult("ab", {"answer": "late"}, None)}
+        return {"ab": DeliveryResult("ab", dict(self.delivered), None)}
+
+
+WATCH_PHASES = ["to_last_empty_poll", "to_answer_poll", "result_fetch"]
 
 
 def test_mech_result_record_keeps_ids(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
-    lines: io.StringIO,
+    log_lines: io.StringIO,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A later mech_result logs its own record under the request's ids, next attempt."""
@@ -343,7 +317,7 @@ def test_mech_result_record_keeps_ids(
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
     report = mech_service.result("ab")
     assert report["delivered"] is True
-    first, collected = records(lines)
+    first, collected = mech_call_records(log_lines)
     assert first["outcome"] == "timed_out"
     assert {
         k: collected[k]
@@ -363,14 +337,16 @@ def test_mech_result_record_keeps_ids(
         "result_fetch",
     ]
     assert (
-        lines.getvalue().splitlines()[-1].endswith(f" [session={SESSION} call={CALL}]")
+        log_lines.getvalue()
+        .splitlines()[-1]
+        .endswith(f" [session={SESSION} call={CALL}]")
     )
 
 
 def test_a_mech_result_with_no_delivery_yet_is_timed_out(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
-    lines: io.StringIO,
+    log_lines: io.StringIO,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A watch that ends with nothing is the mech_result's `timed_out`."""
@@ -382,13 +358,13 @@ def test_a_mech_result_with_no_delivery_yet_is_timed_out(
 
     monkeypatch.setattr(MechService, "_watch", staticmethod(nothing))
     assert mech_service.result("ab")["delivered"] is False
-    assert records(lines)[-1]["outcome"] == "timed_out"
+    assert mech_call_records(log_lines)[-1]["outcome"] == "timed_out"
 
 
 def test_a_mech_result_whose_watch_fails_is_failed(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
-    lines: io.StringIO,
+    log_lines: io.StringIO,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A watch that raises still leaves its record."""
@@ -401,11 +377,11 @@ def test_a_mech_result_whose_watch_fails_is_failed(
     monkeypatch.setattr(MechService, "_watch", staticmethod(broken))
     with pytest.raises(MechError):
         mech_service.result("ab")
-    assert records(lines)[-1]["outcome"] == "failed"
+    assert mech_call_records(log_lines)[-1]["outcome"] == "failed"
 
 
 def test_mech_call_record_replayed_attempt(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """The same call id again is answered from the ledger: `replayed`, attempt 2."""
     for _ in range(2):
@@ -418,7 +394,7 @@ def test_mech_call_record_replayed_attempt(
             request_id=CALL,
             top_up_budget=None,
         )
-    first, again = records(lines)
+    first, again = mech_call_records(log_lines)
     assert (first["outcome"], first["attempt"], first["offchain"]) == (
         "answered",
         1,
@@ -426,11 +402,13 @@ def test_mech_call_record_replayed_attempt(
     )
     assert "request_id" not in first["phases_ms"]  # on-chain: nothing signed
     assert (again["outcome"], again["attempt"]) == ("replayed", 2)
+    # the ledger's answer names what no plan of this call did
+    assert (again["chain"], again["mech"]) == ("testchain", OTHER)
     assert len(patched_mech.calls) == 1
 
 
 def test_mech_call_record_in_flight(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """The same call id while the first is still running: `refused`, attempt 2."""
     patched_mech.hold = threading.Event()
@@ -443,7 +421,7 @@ def test_mech_call_record_in_flight(
         ask(mech_service, request_id=CALL)
     patched_mech.hold.set()
     first.join(10)
-    refused, answered = records(lines)
+    refused, answered = mech_call_records(log_lines)
     assert (refused["outcome"], refused["attempt"]) == ("refused", 2)
     assert (answered["outcome"], answered["attempt"]) == ("answered", 1)
 
@@ -509,7 +487,7 @@ def test_the_launch_check_reads_through_the_read_only_service(
 
 
 def test_a_mech_s_refusal_is_refused(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """A mech that refused the posted request: nothing paid, `refused`."""
     patched_mech.raises = OffchainRequestRejected(
@@ -522,14 +500,14 @@ def test_a_mech_s_refusal_is_refused(
     )
     with pytest.raises(MechRefused):
         ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert record["outcome"] == "refused"
 
 
 def test_a_not_sent_after_planning_is_not_sent(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
-    lines: io.StringIO,
+    log_lines: io.StringIO,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A planned request whose nonce read failed paid nothing: `not_sent`."""
@@ -540,12 +518,12 @@ def test_a_not_sent_after_planning_is_not_sent(
     monkeypatch.setattr(mech_module, "read_map_nonces", down)
     with pytest.raises(MechNotSent):
         ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert (record["outcome"], record["failed_phase"]) == ("not_sent", "nonce_wait")
 
 
 def test_any_failure_before_planning_is_not_sent(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """Whatever raised before the plan, nothing was paid."""
 
@@ -555,18 +533,18 @@ def test_any_failure_before_planning_is_not_sent(
     patched_mech.tool_manager.mech_report_or_terms = broken
     with pytest.raises(RuntimeError):
         ask(mech_service)
-    (record,) = records(lines)
+    (record,) = mech_call_records(log_lines)
     assert (record["outcome"], record["failed_phase"]) == ("not_sent", "mech_report")
 
 
 def test_the_record_names_the_chain_the_call_resolved(
-    mech_service: MechService, patched_mech: TimedMarketplace, lines: io.StringIO
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
 ) -> None:
     """A call naming no chain is recorded on the one it was sent on."""
     mech_service.request(
         "q", "prediction-online", priority_mech=OTHER, top_up_budget=None
     )
-    assert records(lines)[0]["chain"] == "testchain"
+    assert mech_call_records(log_lines)[0]["chain"] == "testchain"
 
 
 def test_the_attempt_count_is_bounded_like_the_ledger(
@@ -578,3 +556,161 @@ def test_the_attempt_count_is_bounded_like_the_ledger(
     assert [attempt("a"), attempt("b"), attempt("a"), attempt("c")] == [1, 1, 2, 1]
     assert attempt("b") == 1  # evicted
     assert attempt("a") == 1  # evicted by "b"
+
+
+def test_a_delivery_the_resumed_watch_collects_is_in_the_request_s_record(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The usual live path: the send's short wait ends, the resumed watch answers."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
+    monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
+    out = ask(mech_service, request_id=CALL)
+    assert out["delivery_results"] == {"ab": {"answer": "late"}}
+    (record,) = mech_call_records(log_lines)
+    assert record["outcome"] == "answered"
+    assert list(record["phases_ms"]) == [
+        "price_lookup",
+        "mech_report",
+        "balance_read",
+        "nonce_wait",
+        "request_id",
+        "send",
+        "delivery_setup",
+        *WATCH_PHASES,
+    ]
+
+
+def test_a_replay_still_waiting_is_replayed_not_timed_out(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay whose delivery has not come yet still answers from the ledger."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    ask(mech_service, request_id=CALL)
+
+    async def nothing(*args: object) -> dict:
+        return {}
+
+    monkeypatch.setattr(MechService, "_watch", staticmethod(nothing))
+    again = ask(mech_service, request_id=CALL)
+    assert again["pending_request_ids"] == ["ab"]
+    assert mech_call_records(log_lines)[-1]["outcome"] == "replayed"
+
+
+def test_a_mech_result_record_carries_the_mech_s_times(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inference times a late delivery carries reach the mech_result record."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    ask(mech_service)
+    patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
+    monkeypatch.setattr(
+        _Watcher,
+        "delivered",
+        {"answer": "late", "inference_started_at": 5, "inference_finished_at": 9},
+    )
+    monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
+    mech_service.result("ab")
+    assert mech_call_records(log_lines)[-1]["mech_times"] == {
+        "inference_started_at": 5,
+        "inference_finished_at": 9,
+    }
+
+
+def test_an_on_chain_call_records_its_send_and_its_watch(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On-chain: the nonce lock, the transaction, then the marketplace polls."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    patched_mech.ledger_api = object()
+    monkeypatch.setattr(mech_types_module, "OnchainDeliveryWatcher", _Watcher)
+    out = ask(mech_service, legacy_on_chain=True)
+    assert out["delivery_results"] == {"ab": {"answer": "late"}}
+    (record,) = mech_call_records(log_lines)
+    assert (record["outcome"], record["offchain"]) == ("answered", False)
+    assert list(record["phases_ms"]) == [
+        "price_lookup",
+        "mech_report",
+        "balance_read",
+        "nonce_wait",
+        "send",
+        *WATCH_PHASES,
+    ]
+
+
+def test_a_call_id_with_control_characters_stays_on_one_line(
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
+) -> None:
+    """Stripped from the suffix, escaped in the record: no forged line."""
+    ask(mech_service, request_id="job\n[INFO] forged\r")
+    record_lines = [
+        line for line in log_lines.getvalue().splitlines() if "mech_call" in line
+    ]
+    assert len(record_lines) == 1
+    assert record_lines[0].endswith(" [call=job[INFO] forged]")
+    assert mech_call_records(log_lines)[0]["call_id"] == "job\n[INFO] forged\r"
+    assert "forged" not in "".join(
+        line for line in log_lines.getvalue().splitlines() if line.startswith("[INFO]")
+    )
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_record_that_cannot_be_written_never_changes_the_call(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: bool,
+) -> None:
+    """The caller gets its answer, or its own error, whatever the record does."""
+
+    def broken(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        raise RuntimeError("record bug")
+
+    monkeypatch.setattr(call_log.CallTimer, "finish", broken)
+    if fails:
+        with pytest.raises(MechNotSent):
+            ask(mech_service, max_payment=1)
+    else:
+        assert ask(mech_service)["delivery_results"] == {"ab": {"answer": "42"}}
+    assert "could not write the mech_call record" in caplog.text
+
+
+def test_a_call_that_stops_before_its_plan_names_its_chain(
+    mech_service: MechService, patched_mech: TimedMarketplace, log_lines: io.StringIO
+) -> None:
+    """The chain is resolved first, so an early stop still names it."""
+    with pytest.raises(MechNotSent):
+        mech_service.request(
+            "q",
+            "prediction-online",
+            priority_mech=OTHER,
+            top_up_budget=None,
+            max_payment=1,
+        )
+    assert mech_call_records(log_lines)[0]["chain"] == "testchain"
+
+
+@pytest.mark.parametrize("session_id", [12345, {"id": "x"}, ["connect-"]])
+def test_a_session_id_that_is_not_text_is_dropped_not_refused(
+    make_mcp: t.Callable[..., FastMCP], session_id: t.Any
+) -> None:
+    """The tool takes any value for it; MechService keeps only a minted id."""
+    arguments = make_mcp().check_call(
+        "mech_request",
+        {"prompt": "q", "tool": "t", "chain": "testchain", "session_id": session_id},
+    )
+    assert arguments["session_id"] == session_id
+    assert call_log.valid_session_id(session_id) is None

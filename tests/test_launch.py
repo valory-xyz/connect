@@ -30,6 +30,8 @@ import pytest
 from connect import ocb, workspace
 from connect.workspace import Workspace
 
+SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+
 LAUNCH_TIMEOUT_SECONDS = 90
 
 pytestmark = [
@@ -80,7 +82,9 @@ def test_codex_cli_launches_in_the_workspace(
 
     monkeypatch.setattr(workspace, "terminal_launches", recorded)
     agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
-    assert agent_workspace.open_session("codex_cli") == "codex_cli"
+    assert (
+        agent_workspace.open_session("codex_cli", session_id=SESSION_ID) == "codex_cli"
+    )
 
     marker = store_path / "codex-launched"
     deadline = time.monotonic() + LAUNCH_TIMEOUT_SECONDS
@@ -123,8 +127,7 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
         encoding="utf-8",
     )
 
-    session_id = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
-    assert agent_workspace.open_session("ocb_cli", session_id=session_id) == "ocb_cli"
+    assert agent_workspace.open_session("ocb_cli", session_id=SESSION_ID) == "ocb_cli"
 
     marker = store_path / "ocb-launched"
     deadline = time.monotonic() + LAUNCH_TIMEOUT_SECONDS
@@ -133,9 +136,6 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     assert marker.exists(), "no terminal ran ocb-agent"
     ran_in, args = marker.read_text(encoding="utf-8").strip().split(" ", 1)
     assert Path(ran_in).samefile(store_path)
-    log_dir = connect_cwd / ocb.OCB_LOG_SUBDIR
-    assert args == (
-        f"--dir {store_path} --model mech:chat@{mech} --model-budget 1 "
-        f"--session-id {session_id} --log-dir {log_dir}"
-    )
-    assert log_dir.is_dir()
+    # no bundle here, so no release that takes --session-id/--log-dir
+    assert args == f"--dir {store_path} --model mech:chat@{mech} --model-budget 1"
+    assert not (connect_cwd / ocb.OCB_LOG_SUBDIR).exists()

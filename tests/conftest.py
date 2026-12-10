@@ -22,6 +22,7 @@
 import asyncio
 import io
 import json
+import logging
 import sys
 import threading
 import time
@@ -43,6 +44,7 @@ from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import call_log
 from connect import guard as guard_module
 from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
@@ -1297,3 +1299,31 @@ def advance_token_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None
 def pay(to: str, value: int) -> dict:
     """Return the intent for sending `value` native to `to`, and nothing else."""
     return {"spend": {"native": value}, "recipients": [to]}
+
+
+@pytest.fixture(name="log_lines")
+def log_lines_fixture() -> t.Iterator[io.StringIO]:
+    """Capture Connect's and mech-client's lines as log.txt gets them: messages only."""
+    stream = io.StringIO()
+    handler = call_log.install_filters(logging.StreamHandler(stream))
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    loggers = [logging.getLogger("agent"), logging.getLogger("mech_client")]
+    levels = [one.level for one in loggers]
+    for one in loggers:
+        one.addHandler(handler)
+        one.setLevel(logging.INFO)
+    yield stream
+    for one, level in zip(loggers, levels):
+        one.removeHandler(handler)
+        one.setLevel(level)
+
+
+def mech_call_records(stream: io.StringIO) -> list[dict]:
+    """Return every `mech_call` record written to `stream`, oldest first."""
+    prefix = call_log.MECH_CALL_LINE + " "
+    # the record is one JSON object; the id suffix, which may hold any text, follows it
+    return [
+        json.JSONDecoder().raw_decode(line[len(prefix) :])[0]
+        for line in stream.getvalue().splitlines()
+        if line.startswith(prefix)
+    ]

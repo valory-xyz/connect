@@ -38,16 +38,35 @@ SESSION = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
 MECH = "0x" + "ab" * 20
 
 
-class Reads:
-    """Scripted free reads, each answering or raising as told."""
+class Clock:
+    """A clock only the scripted reads move."""
 
-    def __init__(self, **failing: BaseException) -> None:
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the time."""
+        return self.now
+
+
+# how long each scripted read takes, in seconds: each field gets its own
+TAKES = {"block_number": 0.005, "service_id": 0.02, "offchain_url": 0.03}
+GET_TAKES = 0.04
+
+
+class Reads:
+    """Scripted free reads, each answering or raising as told, each taking its time."""
+
+    def __init__(self, clock: Clock | None = None, **failing: BaseException) -> None:
         """Fail the reads named in `failing` with the given error."""
+        self.clock = clock or Clock()
         self.failing = failing
         self.calls: list[str] = []
 
     def _read(self, name: str, answer: t.Any) -> t.Any:
         self.calls.append(name)
+        self.clock.now += TAKES[name]
         if name in self.failing:
             raise self.failing[name]
         return answer
@@ -63,19 +82,6 @@ class Reads:
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Answer an endpoint whose path carries a key."""
         return self._read("offchain_url", "https://mech.example:8443/v1/KEY")
-
-
-class Clock:
-    """A clock that moves 10 ms every time it is read."""
-
-    def __init__(self) -> None:
-        """Start at zero."""
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        """Return the time, then move it on."""
-        self.now += 0.01
-        return self.now - 0.01
 
 
 @pytest.fixture(name="config")
@@ -106,13 +112,22 @@ class _Answer:
         """Close it."""
 
 
+@pytest.fixture(name="clock")
+def clock_fixture() -> Clock:
+    """Provide the clock the scripted reads and the GET move."""
+    return Clock()
+
+
 @pytest.fixture(name="offchain")
-def offchain_fixture(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
-    """Answer the GET to the mech's host, recording it."""
+def offchain_fixture(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> list[tuple[str, float]]:
+    """Answer the GET to the mech's endpoint, recording it."""
     seen: list[tuple[str, float]] = []
 
     def urlopen(url: str, timeout: float) -> _Answer:
         seen.append((url, timeout))
+        clock.now += GET_TAKES
         return _Answer()
 
     monkeypatch.setattr(launch_check, "urlopen", urlopen)
@@ -120,29 +135,30 @@ def offchain_fixture(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]
 
 
 def measure(config: AppConfig, reads: Reads, mech: str | None = MECH) -> dict:
-    """Run the check on gnosis with the 10 ms clock."""
+    """Run the check on gnosis, on the reads' own clock."""
     return launch_check.measure(
-        config, reads, session_id=SESSION, chain="gnosis", mech=mech, clock=Clock()
+        config, reads, session_id=SESSION, chain="gnosis", mech=mech, clock=reads.clock
     )
 
 
 def test_the_check_times_every_probe(
     config: AppConfig,
+    clock: Clock,
     offchain: list[tuple[str, float]],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Three RPC round trips, the price, the metadata and a GET: hosts only, no key."""
     caplog.set_level(logging.INFO, "agent")
-    record = measure(config, Reads())
+    record = measure(config, Reads(clock))
     assert record == {
         "session_id": SESSION,
         "chain": "gnosis",
         "rpc_host": "rpc-a.example",
-        "rpc_ms": [10, 10, 10],
-        "price_read_ms": 10,
-        "metadata_ms": 10,
+        "rpc_ms": [5, 5, 5],
+        "price_read_ms": 20,
+        "metadata_ms": 30,
         "offchain_host": "mech.example:8443",
-        "offchain_ms": 10,
+        "offchain_ms": 40,
         "errors": {},
     }
     assert offchain == [("https://mech.example:8443/v1/KEY", 10.0)]  # nothing posted
@@ -150,15 +166,17 @@ def test_the_check_times_every_probe(
     assert json.loads(line.split(" ", 1)[1]) == record
 
 
-def test_launch_check_rpc_error(config: AppConfig, offchain: list) -> None:
+def test_launch_check_rpc_error(
+    config: AppConfig, clock: Clock, offchain: list
+) -> None:
     """A dead RPC is one error; the mech probes still run."""
-    reads = Reads(block_number=ConnectionError("refused"))
+    reads = Reads(clock, block_number=ConnectionError("refused"))
     record = measure(config, reads)
     assert record["rpc_ms"] == []
     assert reads.calls.count("block_number") == 1  # not three waits on a dead RPC
     assert set(record["errors"]) == {"rpc"}
-    assert record["price_read_ms"] == 10
-    assert record["offchain_ms"] == 10
+    assert record["price_read_ms"] == 20
+    assert record["offchain_ms"] == 40
 
 
 def test_a_failed_price_read_skips_what_needs_its_service_id(
@@ -232,26 +250,26 @@ def test_an_unknown_chain_still_logs_a_line(config: AppConfig) -> None:
     assert "rpc_host" in record["errors"]
 
 
-def test_start_runs_in_the_background_under_the_session_id(config: AppConfig) -> None:
-    """The line is written off the launch's thread, with the session's id on it."""
-    stream = io.StringIO()
-    handler = call_log.install_filters(logging.StreamHandler(stream))
-    agent = logging.getLogger("agent")
-    agent.addHandler(handler)
-    level = agent.level
-    agent.setLevel(logging.INFO)
-    try:
-        worker = launch_check.start(
-            config, Reads(), session_id=SESSION, chain="gnosis", mech=None
-        )
-        assert worker is not None
-        assert worker.daemon
-        worker.join(5)
-    finally:
-        agent.removeHandler(handler)
-        agent.setLevel(level)
-    assert stream.getvalue().startswith("launch_latency {")
-    assert stream.getvalue().rstrip().endswith(f"[session={SESSION}]")
+def test_start_runs_in_the_background_under_the_session_id(
+    config: AppConfig, log_lines: io.StringIO
+) -> None:
+    """The line, and every line a probe's reads log, carry the session's id."""
+
+    class Logging(Reads):
+        def block_number(self, chain: str) -> int:
+            logging.getLogger("agent").info("rpc try 1 failed")  # as open-aea's are
+            return super().block_number(chain)
+
+    worker = launch_check.start(
+        config, Logging(), session_id=SESSION, chain="gnosis", mech=None
+    )
+    assert worker is not None
+    assert worker.daemon
+    worker.join(5)
+    lines = log_lines.getvalue().splitlines()
+    assert lines.count(f"rpc try 1 failed [session={SESSION}]") == 3
+    assert lines[-1].startswith("launch_latency {")
+    assert lines[-1].endswith(f"[session={SESSION}]")
 
 
 def test_start_without_a_chain_runs_nothing(config: AppConfig) -> None:
@@ -424,19 +442,13 @@ def test_failed_launch_has_session_id(config: AppConfig, checks: list[dict]) -> 
 
 
 def test_the_launch_s_lines_carry_its_session_id(
-    config: AppConfig, checks: list[dict], caplog: pytest.LogCaptureFixture
+    config: AppConfig, checks: list[dict], log_lines: io.StringIO
 ) -> None:
     """A failed launch's warning is stamped with the id the answer carries."""
-    stream = io.StringIO()
-    handler = call_log.install_filters(logging.StreamHandler(stream))
-    logging.getLogger("agent").addHandler(handler)
-    try:
-        state = _state(config, _Workspace(LaunchError("no tool")), None)
-        launch = pearl_actions.launch_session(state)  # type: ignore[arg-type]
-    finally:
-        logging.getLogger("agent").removeHandler(handler)
+    state = _state(config, _Workspace(LaunchError("no tool")), None)
+    launch = pearl_actions.launch_session(state)  # type: ignore[arg-type]
     assert f"session launch failed: no tool [session={launch['session_id']}]" in (
-        stream.getvalue()
+        log_lines.getvalue()
     )
 
 
@@ -452,10 +464,7 @@ def test_any_answer_from_the_mech_host_is_a_round_trip(
         return _Answer()
 
     monkeypatch.setattr(launch_check, "urlopen", urlopen)
-    assert (
-        launch_check._round_trip("https://mech.example/") == expected
-    )  # pylint: disable=protected-access
+    round_trip = launch_check._round_trip
+    assert round_trip("https://mech.example/") == expected
     with pytest.raises(ValueError, match="not an http"):
-        launch_check._round_trip(
-            "file:///etc/passwd"
-        )  # pylint: disable=protected-access
+        round_trip("file:///etc/passwd")
