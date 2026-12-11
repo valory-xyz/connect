@@ -27,6 +27,9 @@ import typing as t
 from concurrent.futures import Executor, Future
 from decimal import Decimal
 
+from mech_client.domain.delivery.offchain_watcher import FAILED_STATUS
+from mech_client.nonces import DELIVERY_REJECTED
+
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
 from connect.feed import (
@@ -56,6 +59,8 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
+# a tuple, not a set: an envelope's status may be any JSON value, a list included
+UNANSWERED_STATUSES = (FAILED_STATUS, DELIVERY_REJECTED)
 ANY_AGENT = "Any"  # an off-chain request whose mech no one named
 NATIVE_FALLBACK_SYMBOL = "native"  # a chain whose native symbol is not known
 TO_LABEL = "To"
@@ -395,28 +400,46 @@ def _agent(mech: str | None) -> FeedEventField:
 
 def _answer(report: t.Mapping[str, t.Any]) -> str:
     """Return the delivered answer, cut to fit a card, or "No answer"."""
-    completion = report.get("completion")
-    if isinstance(completion, str) and completion.strip():
+    completion = _text(report.get("completion"))
+    if completion:
         return _cut(completion)
-    for delivered in (report.get("delivery_results") or {}).values():
-        text = _result_text(delivered)
+    failed = report.get("failed_runs") or {}
+    urls = report.get("delivery_urls") or {}
+    for request_id, delivered in (report.get("delivery_results") or {}).items():
+        if request_id in failed:
+            continue
+        # a result file's own status is its tool's, not the mech's
+        text = _result_text(delivered, inline=request_id not in urls)
         if text:
             return _cut(text)
     return NO_ANSWER
 
 
-def _result_text(delivered: t.Any) -> str | None:
-    if isinstance(delivered, str):
-        try:
-            decoded = json.loads(delivered)
-        except (ValueError, RecursionError):
-            decoded = delivered
+def _result_text(delivered: t.Any, *, inline: bool) -> str | None:
+    """Return a delivery's answer text, from `result` or the inline envelope's `response.result`."""
+    envelope = _json_object(delivered)
+    if envelope is None:
         # anything but a JSON object, or no JSON at all, is the answer's text
-        delivered = decoded if isinstance(decoded, dict) else {"result": delivered}
-    result = delivered.get("result") if isinstance(delivered, dict) else None
-    if not isinstance(result, str):
+        envelope = {"result": delivered}
+    # the rejected half copies mech_client.nonces._is_rejected (private)
+    if inline and envelope.get("status") in UNANSWERED_STATUSES:
         return None
-    return result.strip() or None
+    response = _json_object(envelope.get("response")) or {}
+    return _text(envelope.get("result")) or _text(response.get("result"))
+
+
+def _json_object(value: t.Any) -> dict | None:
+    """Return `value` as an object, a JSON string decoded once, else None."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _text(value: t.Any) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def _cut(text: str) -> str:
