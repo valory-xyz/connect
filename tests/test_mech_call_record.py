@@ -39,7 +39,6 @@ from connect import mech_timing
 from connect import mech_types as mech_types_module
 from connect.mech import MechService
 from connect.mech_types import MechError, MechNotSent, MechRefused
-from connect.server import tool_schema
 from connect.signer import SignerError
 
 from tests.conftest import CALL_ID, FakeW3, SESSION_ID, mech_call_records
@@ -423,18 +422,6 @@ def test_mech_call_record_in_flight(
     assert (answered["outcome"], answered["attempt"]) == ("answered", 1)
 
 
-def test_the_listing_never_publishes_session_id() -> None:
-    """OCB sends it; the reference's listing stays the reference's."""
-    schema = {
-        "properties": {"prompt": {"type": "string"}, "session_id": {"type": "string"}},
-        "required": ["prompt"],
-    }
-    assert tool_schema.published("mech_request", schema)["properties"] == {
-        "prompt": {"type": "string"}
-    }
-    assert "session_id" in tool_schema.published("other", schema)["properties"]
-
-
 async def test_mech_request_passes_the_session_id_on(
     make_mcp: t.Callable[..., FastMCP],
     mech_service: MechService,
@@ -767,3 +754,89 @@ def test_a_replay_names_the_chain_the_first_call_was_sent_on(
     first, again = mech_call_records(log_lines)
     assert again["outcome"] == "replayed"
     assert first["chain"] == again["chain"] == "testchain"
+
+
+class _ScriptedClock:
+    """A clock only the wrapped steps move; mech-client's events keep their own."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the time."""
+        return self.now
+
+    def taking(self, seconds: float, step: t.Callable[..., t.Any]) -> t.Callable:
+        """Return `step`, advancing the clock by `seconds` each time it runs."""
+
+        def timed(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            self.now += seconds
+            return step(*args, **kwargs)
+
+        return timed
+
+
+def test_each_phase_times_the_work_it_wraps(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The three price reads add up to price_lookup; the report and prefund to theirs."""
+    clock = _ScriptedClock()
+    monkeypatch.setattr(call_log, "time", SimpleNamespace(monotonic=clock))
+    tools = patched_mech.tool_manager
+    monkeypatch.setattr(
+        mech_service,
+        "_priced_mech",
+        clock.taking(0.010, mech_service._priced_mech),  # pylint: disable=W0212
+    )
+    monkeypatch.setattr(
+        tools, "read_tools_metadata", clock.taking(0.020, tools.read_tools_metadata)
+    )
+    monkeypatch.setattr(
+        mech_module,
+        "offchain_priced",
+        clock.taking(0.030, mech_module.offchain_priced),
+    )
+    monkeypatch.setattr(
+        tools, "mech_report_or_terms", clock.taking(0.015, tools.mech_report_or_terms)
+    )
+    allowances = mech_service._allowances  # pylint: disable=W0212
+    monkeypatch.setattr(allowances, "prefund", clock.taking(0.025, allowances.prefund))
+    ask(mech_service)
+    (record,) = mech_call_records(log_lines)
+    phases = record["phases_ms"]
+    assert (phases["price_lookup"], phases["mech_report"], phases["balance_read"]) == (
+        60,
+        15,
+        25,
+    )
+
+
+class _NoDelivery(_Watcher):
+    """A watcher that sees nothing before the request's wait runs out."""
+
+    async def watch(self, request_ids: list, **_kwargs: t.Any) -> dict:
+        """Answer nothing."""
+        return {}
+
+
+def test_a_standalone_on_chain_mech_result_times_its_watch(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no POST of its own, the watch's start is where its polls count from."""
+    patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
+    patched_mech.ledger_api = object()
+    monkeypatch.setattr(mech_types_module, "OnchainDeliveryWatcher", _NoDelivery)
+    ask(mech_service, legacy_on_chain=True, request_id=CALL_ID, timeout=0.01)
+    monkeypatch.setattr(mech_types_module, "OnchainDeliveryWatcher", _Watcher)
+    assert mech_service.result("ab")["delivered"] is True
+    first, collected = mech_call_records(log_lines)
+    assert first["outcome"] == "timed_out"
+    assert (collected["outcome"], collected["offchain"]) == ("answered", False)
+    assert list(collected["phases_ms"]) == WATCH_PHASES

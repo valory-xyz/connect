@@ -1491,8 +1491,9 @@ each chain's RPCs in rotation order, so the RPC index open-aea's retry lines
 name reads as a host. A second filter on the same handlers cuts every URL in
 a line, its traceback included, to `scheme://host`, and the path urllib3
 names on its own (`with url: /v3/<key>`) to `/...`, so no path, query or key
-reaches `log.txt` or its stderr copy; a malformed log call has its message and
-arguments cut before the handler prints them.
+reaches `log.txt` or its stderr copy; a malformed log call's message and
+arguments are joined, cut the same way, into a line that formats, so the
+handler never prints the error it was handling.
 
 ## Bench parity
 

@@ -129,26 +129,29 @@ def test_two_handlers_stamp_a_line_once() -> None:
     agent = logging.getLogger("agent-two-handlers")
     agent.propagate = False
     agent.setLevel(logging.INFO)
-    for stream in streams:
-        handler = call_log.install_filters(logging.StreamHandler(stream))
+    handlers = [call_log.install_filters(logging.StreamHandler(s)) for s in streams]
+    for handler in handlers:
         handler.setFormatter(logging.Formatter("%(message)s"))
         agent.addHandler(handler)
-    with call_log.ids(session_id=SESSION_ID, call_id=CALL_ID):
-        agent.info("once")
+    try:
+        with call_log.ids(session_id=SESSION_ID, call_id=CALL_ID):
+            agent.info("once")
+    finally:
+        for handler in handlers:
+            agent.removeHandler(handler)
+        agent.propagate = True
+        agent.setLevel(logging.NOTSET)
     expected = f"once [session={SESSION_ID} call={CALL_ID}]\n"
     assert [s.getvalue() for s in streams] == [expected, expected]
 
 
-@pytest.mark.parametrize("log_filter", [call_log.IdFilter(), call_log.HostOnlyFilter()])
-def test_a_malformed_log_call_is_left_for_the_handler(
-    log_filter: logging.Filter,
-) -> None:
-    """The filters never raise into the caller: the handler reports it as it always has."""
+def test_the_id_filter_leaves_a_malformed_call_to_the_url_filter() -> None:
+    """The id filter never raises into the caller, and leaves the call as it was."""
     record = logging.LogRecord(
         "agent", logging.INFO, __file__, 1, "%d", ("not a number",), None
     )
     with call_log.ids(session_id=SESSION_ID):
-        assert log_filter.filter(record) is True
+        assert call_log.IdFilter().filter(record) is True
     assert (record.msg, record.args) == ("%d", ("not a number",))
 
 
@@ -183,7 +186,7 @@ def test_url_filter_trims_messages_and_tracebacks(log_lines: io.StringIO) -> Non
     assert "ValueError: bad response from https://rpc.example" in out
 
 
-def test_url_filter_trims_a_stack(log_lines: io.StringIO) -> None:
+def test_url_filter_trims_a_stack() -> None:
     """`stack_info` is cut as the message is."""
     record = logging.LogRecord("agent", logging.INFO, __file__, 1, "m", None, None)
     record.stack_info = "at https://rpc.example/v2/KEY"
@@ -198,6 +201,12 @@ def test_host_of() -> None:
     assert call_log.host_of(" https://u:p@rpc.example:8545/v3/K?x=1 ") == (
         "rpc.example:8545"
     )
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "https://[bad]:8545/KEY"])
+def test_host_of_an_unparseable_url_is_a_placeholder(url: str) -> None:
+    """A URL urlsplit refuses is never raised, and never logged raw."""
+    assert call_log.host_of(url) == call_log.UNPARSEABLE_HOST
     assert call_log.host_of("https://rpc.example/v3/K") == "rpc.example"
 
 
@@ -401,6 +410,23 @@ def test_mech_times_absent() -> None:
     assert call_log.mech_times({}) is None
 
 
+def test_failed_phase_is_the_block_that_raised_not_the_last_opened(
+    clock: Clock,
+) -> None:
+    """A prefund that raises after its nested nonce read names `balance_read`."""
+    timer = timer_on(clock, offchain=False)
+
+    def prefund() -> None:
+        with call_log.phase("balance_read"):
+            with call_log.phase("nonce_wait"):
+                clock.now += 0.01
+            raise RuntimeError("short")
+
+    with call_log.timing(timer), pytest.raises(RuntimeError):
+        prefund()
+    assert timer.finish("failed")["failed_phase"] == "balance_read"
+
+
 def test_failed_phase_after_a_post_is_the_answer_wait(clock: Clock) -> None:
     """A raise outside any block after the POST names the wait, never a sentinel."""
     timer = timer_on(clock, offchain=False)
@@ -422,7 +448,7 @@ def test_url_filter_cuts_a_path_urllib3_names_alone() -> None:
 
 
 def test_a_malformed_log_call_still_has_its_urls_cut() -> None:
-    """The handler prints the message and arguments of a bad call: both are cut."""
+    """A bad call's message and arguments become one line that formats, both cut."""
     record = logging.LogRecord(
         "agent",
         logging.INFO,
@@ -433,8 +459,30 @@ def test_a_malformed_log_call_still_has_its_urls_cut() -> None:
         None,
     )
     assert call_log.HostOnlyFilter().filter(record) is True
-    assert record.msg == "rpc https://rpc.example %d"
-    assert record.args == ("https://rpc.example",)
+    assert record.getMessage() == "rpc https://rpc.example %d https://rpc.example"
+    assert record.args is None
+
+
+def test_a_malformed_call_inside_an_except_prints_no_key(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The handler never reaches handleError, which prints the error being handled."""
+    stream = io.StringIO()
+    agent = logging.getLogger("agent-malformed")
+    handler = call_log.install_filters(logging.StreamHandler(stream))
+    agent.addHandler(handler)
+    try:
+        try:
+            raise ConnectionError("https://mainnet.infura.io/v3/KEY refused")
+        except ConnectionError:
+            agent.exception("rpc %s failed %s", "x")
+    finally:
+        agent.removeHandler(handler)
+    out = stream.getvalue() + capsys.readouterr().err
+    assert "rpc %s failed %s x" in out
+    assert "mainnet.infura.io" in out  # the traceback is there, cut to its host
+    assert "KEY" not in out
+    assert "/v3" not in out
 
 
 class _Unprintable:  # pylint: disable=too-few-public-methods
@@ -452,21 +500,21 @@ class _Unprintable:  # pylint: disable=too-few-public-methods
     [
         (
             (ConnectionError("with url: /v3/KEY"),),
-            ("ConnectionError('with url: /...')",),
+            "%(a)s %d ConnectionError('with url: /...')",
         ),
-        ({"b": "https://rpc.example/v3/KEY"}, {"b": "https://rpc.example"}),
+        ({"b": "https://rpc.example/v3/KEY"}, "%(a)s %d https://rpc.example"),
     ],
 )
 def test_a_malformed_call_s_objects_and_mappings_are_cut_too(
-    args: t.Any, expected: t.Any
+    args: t.Any, expected: str
 ) -> None:
-    """What the handler prints of a bad call, of any type, carries no key."""
+    """A bad call's arguments, of any type, are joined in with no key."""
     record = logging.LogRecord(
         "agent", logging.INFO, __file__, 1, "%(a)s %d", None, None
     )
     record.args = args
     assert call_log.HostOnlyFilter().filter(record) is True
-    assert record.args == expected
+    assert record.getMessage() == expected
 
 
 def test_a_log_call_whose_text_cannot_be_read_never_raises() -> None:

@@ -130,10 +130,7 @@ def no_live_mechs(chain: str) -> str:
 
 
 class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attributes
-    """Per-chain mech-client marketplace services over the guarded signer.
-
-    `request` and `result`, which time each call, are `TimedMechCalls`'s.
-    """
+    """Per-chain mech-client marketplace services over the guarded signer."""
 
     def __init__(
         self, signer: Signer, config: AppConfig, activity: ActivityLog, guard: Guard
@@ -775,7 +772,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                         **extra,
                     )
                 )
-            call_log.note(request_ids=list(answer.get("request_ids") or []))
+            call_log.note(request_ids=answer.get("request_ids") or [])
             return answer
 
         try:

@@ -17,14 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""Where each mech call's time goes, and the ids that join its log lines.
-
-A call sets the session and call ids in context variables, which a worker
-thread and mech-client's event loop both copy, so `IdFilter` can stamp them on
-every line the call logs, mech-client's included. `CallTimer` adds up the
-call's phases and writes one `mech_call` line however the call ends (README,
-"Timing logs"). Nothing here changes what a call does: it only reads clocks.
-"""
+"""Where each mech call's time goes, and the ids that join its log lines (README, "Timing logs")."""
 
 import json
 import logging
@@ -47,6 +40,8 @@ from mech_client import (
 )
 
 logger = logging.getLogger("agent")
+
+SessionId = t.NewType("SessionId", str)
 
 SESSION_ID: ContextVar[str | None] = ContextVar("connect_session_id", default=None)
 CALL_ID: ContextVar[str | None] = ContextVar("connect_call_id", default=None)
@@ -85,6 +80,8 @@ PHASES: tuple[Phase, ...] = t.get_args(Phase)
 _AFTER_POST: t.Literal["after_post"] = "after_post"
 _ANSWER_WAIT: Phase = "to_answer_poll"
 _OpenBlock = Phase | t.Literal["after_post"]
+# what a host is logged as when its URL cannot be parsed: never the raw value
+UNPARSEABLE_HOST = "<unparseable>"
 
 Outcome = t.Literal[
     "answered", "failed", "timed_out", "not_sent", "refused", "replayed"
@@ -104,20 +101,20 @@ class MechCall(t.TypedDict):
     request_ids: list[str]
     outcome: Outcome
     failed_phase: Phase | None
-    phases_ms: dict[str, int]
+    phases_ms: dict[Phase, int]
     mech_times: dict[str, int] | None
     total_ms: int
 
 
-def new_session_id() -> str:
+def new_session_id() -> SessionId:
     """Return a fresh session id, `connect-<uuid4>`."""
-    return f"{SESSION_ID_PREFIX}{uuid.uuid4()}"
+    return SessionId(f"{SESSION_ID_PREFIX}{uuid.uuid4()}")
 
 
-def valid_session_id(value: object) -> str | None:
+def valid_session_id(value: object) -> SessionId | None:
     """Return `value` if it is a session id Connect mints, else None."""
     if isinstance(value, str) and _SESSION_ID.fullmatch(value):
-        return value
+        return SessionId(value)
     return None
 
 
@@ -127,13 +124,12 @@ def trim_urls(text: str) -> str:
 
 
 def host_of(url: str) -> str:
-    """Return the host (and port) of `url`, never its path, query or userinfo.
-
-    Never raises: a port that is not one is left out, as a log line must not
-    stop what it describes.
-    """
-    parts = urlsplit(url.strip())
-    host = parts.hostname or ""
+    """Return the host (and port) of `url`, never its path, query or userinfo; never raise."""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname or ""
+    except ValueError:
+        return UNPARSEABLE_HOST
     try:
         port = parts.port
     except ValueError:
@@ -176,7 +172,7 @@ class IdFilter(logging.Filter):  # pylint: disable=too-few-public-methods
             try:
                 record.msg = record.getMessage() + suffix
             except Exception:  # pylint: disable=broad-exception-caught
-                return True  # the handler reports a malformed call as it always has
+                return True  # HostOnlyFilter folds a malformed call into one line
             record.args = None
         return True
 
@@ -189,9 +185,8 @@ class HostOnlyFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         try:
             record.msg = trim_urls(record.getMessage())
         except Exception:  # pylint: disable=broad-exception-caught
-            # the handler still prints a malformed call's msg and args: trim them
-            _trim_malformed(record)
-            return True
+            # handleError would print the error being handled, URLs and all
+            _fold_malformed(record)
         record.args = None
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
@@ -207,20 +202,17 @@ def _trimmed(value: object) -> str:
     return trim_urls(value if isinstance(value, str) else repr(value))
 
 
-def _trim_malformed(record: logging.LogRecord) -> None:
-    """Cut the URLs a malformed call's msg and args hold; never raise."""
+def _fold_malformed(record: logging.LogRecord) -> None:
+    """Join a malformed call's msg and args, URLs cut, into one line; never raise."""
     try:
-        record.msg = _trimmed(record.msg)
-        if isinstance(record.args, Mapping):
-            record.args = {key: _trimmed(v) for key, v in record.args.items()}
-        elif isinstance(record.args, tuple):
-            record.args = tuple(_trimmed(arg) for arg in record.args)
+        args = record.args
+        values = args.values() if isinstance(args, Mapping) else args or ()
+        record.msg = " ".join(_trimmed(part) for part in (record.msg, *values))
     except Exception:  # pylint: disable=broad-exception-caught
         record.msg = (
             f"<a log call at {record.pathname}:{record.lineno} ({record.name}) "
             "that could not be read>"
         )
-        record.args = None
 
 
 def install_filters(handler: logging.Handler) -> logging.Handler:
@@ -254,14 +246,7 @@ def ms(seconds: float) -> int:
 
 
 class CallTimer:  # pylint: disable=too-many-instance-attributes
-    """One call's phase clock: Connect's own phases, and mech-client's events.
-
-    Connect's phases are nested blocks (`phase`): an inner one pauses the outer,
-    so the `mapNonces` read inside the prefund counts as `nonce_wait`, not
-    `balance_read`. mech-client's events move the open block from
-    `request_id` to `send`, and from `send` to the POST's return; the answer
-    wait is measured from that return to the poll events.
-    """
+    """One call's phase clock: nested `phase` blocks, and mech-client's events."""
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -283,8 +268,8 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         self.offchain = offchain
         self.mech: str | None = None
         self.request_ids: list[str] = []
-        self.refused = False
-        self.planned = False
+        self._refused = False
+        self._planned = False
         self.failed_phase: Phase | None = None
         self._clock = clock or time.monotonic
         self._started = self._clock()
@@ -298,6 +283,24 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
         self._answered_at: float | None = None
         self._fetched_at: float | None = None
         self._closed = False
+
+    @property
+    def planned(self) -> bool:
+        """Whether the call reached a plan that could pay."""
+        return self._planned
+
+    @property
+    def refused(self) -> bool:
+        """Whether something refused the call."""
+        return self._refused
+
+    def mark_planned(self) -> None:
+        """Record that the call reached a plan; never undone."""
+        self._planned = True
+
+    def mark_refused(self) -> None:
+        """Record that the call was refused; never undone."""
+        self._refused = True
 
     def _charge(self, now: float) -> None:
         """Add the time since the last mark to the open phase; move the mark."""
@@ -358,9 +361,9 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
             if self._posted_at is None:
                 self._posted_at = self._clock()
 
-    def phases_ms(self) -> dict[str, int]:
+    def phases_ms(self) -> dict[Phase, int]:
         """Return each phase the call reached, in milliseconds, in `PHASES` order."""
-        spent = dict(self._spent)
+        spent: dict[Phase, float] = dict(self._spent)
         posted = self._posted_at
         if posted is not None and self._last_empty is not None:
             spent["to_last_empty_poll"] = self._last_empty - posted
@@ -447,8 +450,10 @@ def note(  # pylint: disable=too-many-arguments
         timer.mech = mech
     if request_ids is not None:
         timer.request_ids = list(request_ids)
-    timer.planned = timer.planned or planned
-    timer.refused = timer.refused or refused
+    if planned:
+        timer.mark_planned()
+    if refused:
+        timer.mark_refused()
 
 
 def watch_started() -> None:

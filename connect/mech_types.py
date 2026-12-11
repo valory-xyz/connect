@@ -562,11 +562,7 @@ def answer_lost(error: Exception, held: str, what: str, note: str) -> MechAnswer
 async def watch_delivery(
     service: MarketplaceService, pending: PendingDelivery, key: str, timeout: float
 ) -> dict:
-    """Run the watcher for the flow this request was sent through.
-
-    The metadata re-read that finds the off-chain endpoint is the call's
-    `delivery_setup`; the watcher reports its polls to the call being timed.
-    """
+    """Run the watcher for the flow this request was sent through, timed."""
     on_phase = call_log.on_phase()
     if pending.offchain:
         with call_log.phase("delivery_setup"):

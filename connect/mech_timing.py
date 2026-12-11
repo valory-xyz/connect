@@ -17,12 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""`MechService.request` and `result`, each timed into one `mech_call` record.
-
-Split out of `mech.py` for pylint's line limit: the flow itself stays there,
-as `_request` and `_result`; this is the clock and the ids around it (README,
-"Timing logs").
-"""
+"""`MechService.request` and `result`, each timed into one `mech_call` record."""
 
 import abc
 import logging
@@ -48,6 +43,8 @@ from connect.signer_errors import cause_chain
 from connect.texts import GUARDRAIL_PREFIX, MECH_NO_PENDING
 
 logger = logging.getLogger("agent")
+
+P = t.ParamSpec("P")
 
 
 def _guardrail_refused(error: BaseException) -> bool:
@@ -93,10 +90,10 @@ def _collected(timer: call_log.CallTimer, key: str, report: dict) -> None:
     timer.finish("answered", times=call_log.mech_times({key: report["result"]}))
 
 
-def _write(record: t.Callable[..., object], *args: t.Any) -> None:
+def _write(record: t.Callable[P, object], *args: P.args, **kwargs: P.kwargs) -> None:
     """Write a call's record; a fault in it is logged, never raised into the call."""
     try:
-        record(*args)
+        record(*args, **kwargs)
     except Exception:  # pylint: disable=broad-exception-caught
         logger.exception("could not write the mech_call record")
 
@@ -183,11 +180,8 @@ class TimedMechCalls(abc.ABC):
 
         Only ids this service is still waiting on can be polled: the watchers
         need the flow, the chain and the request's own block to look in the
-        right place, and none of that survives a restart.
-
-        Called on its own (the `mech_result` tool), a watch that finds the
-        request logs its own `mech_call` record, under the ids the request
-        was sent with; inside a request, its phases count toward that one.
+        right place, and none of that survives a restart. Called on its own,
+        it logs its own `mech_call` record (README, "Timing logs").
         """
         timeout = clamp_timeout(timeout)
         key = request_key(request_id)
@@ -204,7 +198,8 @@ class TimedMechCalls(abc.ABC):
             tool=None,
             offchain=pending.offchain,
         )
-        timer.mech, timer.request_ids, timer.planned = pending.mech, [key], True
+        timer.mech, timer.request_ids = pending.mech, [key]
+        timer.mark_planned()
         with call_log.ids(session_id=pending.session_id, call_id=pending.call_id):
             with call_log.timing(timer):
                 try:
