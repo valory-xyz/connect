@@ -28,25 +28,7 @@ import pytest
 from connect import call_log
 from connect.call_log import CallTimer
 
-from tests.conftest import CALL_ID, SESSION_ID, mech_call_records
-
-
-class Clock:
-    """A monotonic clock the test moves by hand."""
-
-    def __init__(self) -> None:
-        """Start at zero."""
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        """Return the current time."""
-        return self.now
-
-
-@pytest.fixture(name="clock")
-def clock_fixture() -> Clock:
-    """Provide a hand-moved clock."""
-    return Clock()
+from tests.conftest import CALL_ID, Clock, SESSION_ID, mech_call_records
 
 
 def timer_on(clock: Clock, **kwargs: t.Any) -> CallTimer:
@@ -485,7 +467,8 @@ def test_a_malformed_call_inside_an_except_prints_no_key(
         agent.removeHandler(handler)
     out = stream.getvalue() + capsys.readouterr().err
     assert "rpc %s failed %s x" in out
-    assert "mainnet.infura.io" in out  # the traceback is there, cut to its host
+    # the traceback is there, cut to its host
+    assert "ConnectionError: https://mainnet.infura.io refused" in out
     assert "KEY" not in out
     assert "/v3" not in out
 

@@ -1332,6 +1332,33 @@ def mech_call_records(stream: io.StringIO) -> list[dict]:
     ]
 
 
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the current time."""
+        return self.now
+
+    def taking(self, seconds: float, step: t.Callable[..., t.Any]) -> t.Callable:
+        """Return `step`, advancing the clock by `seconds` each time it runs."""
+
+        def timed(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            self.now += seconds
+            return step(*args, **kwargs)
+
+        return timed
+
+
+@pytest.fixture(name="clock")
+def clock_fixture() -> Clock:
+    """Provide a hand-moved clock."""
+    return Clock()
+
+
 @pytest.fixture(name="deployment")
 def deployment_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Run from a deployment folder of our own: OCB's log folder goes under the cwd."""

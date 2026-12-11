@@ -34,21 +34,9 @@ from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
 from connect.launch_errors import LaunchError
 
-from tests.conftest import SESSION_ID
+from tests.conftest import Clock, SESSION_ID
 
 MECH = "0x" + "ab" * 20
-
-
-class Clock:
-    """A clock only the scripted reads and the GET move."""
-
-    def __init__(self) -> None:
-        """Start at zero."""
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        """Return the time."""
-        return self.now
 
 
 # how long each scripted read takes, in seconds: each field gets its own
@@ -139,12 +127,6 @@ class _Answer:
 
     def __exit__(self, *exc: object) -> None:
         """Close it."""
-
-
-@pytest.fixture(name="clock")
-def clock_fixture() -> Clock:
-    """Provide the clock the scripted reads and the GET move."""
-    return Clock()
 
 
 @pytest.fixture(name="offchain")

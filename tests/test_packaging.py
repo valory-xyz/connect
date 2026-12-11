@@ -43,6 +43,13 @@ def _locked() -> dict[str, list[dict]]:
     return packages
 
 
+def _dependencies() -> list[str]:
+    """Return the published package's dependency specifiers, as pyproject.toml writes them."""
+    return tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "dependencies"
+    ]
+
+
 def _next_breaking(floor: Version) -> Version:
     """Return the first release allowed to break `floor`: next major, or next 0.x minor."""
     major, minor = (*floor.release, 0)[:2]
@@ -52,10 +59,7 @@ def _next_breaking(floor: Version) -> Version:
 def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
     """The unit suite runs on uv.lock, so a consumer must not resolve outside it."""
     locked = _locked()
-    dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
-        "dependencies"
-    ]
-    for dependency in dependencies:
+    for dependency in _dependencies():
         requirement = Requirement(dependency)
         if requirement.url:
             continue
@@ -78,10 +82,7 @@ def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
 def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
     """A git dependency names a full commit, the one uv.lock resolved."""
     locked = _locked()
-    dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
-        "dependencies"
-    ]
-    for dependency in dependencies:
+    for dependency in _dependencies():
         requirement = Requirement(dependency)
         if not requirement.url:
             continue

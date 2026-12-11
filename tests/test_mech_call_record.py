@@ -41,7 +41,7 @@ from connect.mech import MechService
 from connect.mech_types import MechError, MechNotSent, MechRefused
 from connect.signer import SignerError
 
-from tests.conftest import CALL_ID, FakeW3, SESSION_ID, mech_call_records
+from tests.conftest import CALL_ID, Clock, FakeW3, SESSION_ID, mech_call_records
 from tests.test_settings_guard import FakeMarketplaceService, OTHER
 
 
@@ -756,27 +756,6 @@ def test_a_replay_names_the_chain_the_first_call_was_sent_on(
     assert first["chain"] == again["chain"] == "testchain"
 
 
-class _ScriptedClock:
-    """A clock only the wrapped steps move; mech-client's events keep their own."""
-
-    def __init__(self) -> None:
-        """Start at zero."""
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        """Return the time."""
-        return self.now
-
-    def taking(self, seconds: float, step: t.Callable[..., t.Any]) -> t.Callable:
-        """Return `step`, advancing the clock by `seconds` each time it runs."""
-
-        def timed(*args: t.Any, **kwargs: t.Any) -> t.Any:
-            self.now += seconds
-            return step(*args, **kwargs)
-
-        return timed
-
-
 def test_each_phase_times_the_work_it_wraps(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
@@ -784,7 +763,7 @@ def test_each_phase_times_the_work_it_wraps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The three price reads add up to price_lookup; the report and prefund to theirs."""
-    clock = _ScriptedClock()
+    clock = Clock()
     monkeypatch.setattr(call_log, "time", SimpleNamespace(monotonic=clock))
     tools = patched_mech.tool_manager
     monkeypatch.setattr(
