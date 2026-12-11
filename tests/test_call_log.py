@@ -467,7 +467,6 @@ def test_a_malformed_call_inside_an_except_prints_no_key(
         agent.removeHandler(handler)
     out = stream.getvalue() + capsys.readouterr().err
     assert "rpc %s failed %s x" in out
-    # the traceback is there, cut to its host
     assert "ConnectionError: https://mainnet.infura.io refused" in out
     assert "KEY" not in out
     assert "/v3" not in out
