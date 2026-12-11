@@ -130,10 +130,13 @@ def _timed(probe: t.Callable[[], T], clock: t.Callable[[], float]) -> tuple[T, i
     return value, call_log.ms(clock() - began)
 
 
-def _rpc_host(config: AppConfig, reads: LatencyReads, chain: str) -> str | None:
+def _rpc_host(
+    config: AppConfig, reads: LatencyReads, chain: str, *, reached: bool
+) -> str | None:
     """Return the host the probes went to, else the chain's first RPC."""
     urls = parse_rpc_urls(config.chain(chain).rpc_url)
-    host = reads.rpc_host(chain)
+    # only a pool a probe reached is built: asking another would build it, untimed
+    host = reads.rpc_host(chain) if reached else None
     if host is not None:
         return host
     return call_log.host_of(urls[0]) if urls else None
@@ -143,7 +146,7 @@ def measure(  # pylint: disable=too-many-arguments
     config: AppConfig,
     reads: LatencyReads,
     *,
-    session_id: str,
+    session_id: call_log.SessionId,
     chain: str,
     mech: str | None,
     clock: t.Callable[[], float] = time.monotonic,
@@ -171,7 +174,9 @@ def measure(  # pylint: disable=too-many-arguments
         record["rpc_ms"].append(ms)
     try:
         # read after the round trips: the pool may have rotated during them
-        record["rpc_host"] = _rpc_host(config, reads, chain)
+        record["rpc_host"] = _rpc_host(
+            config, reads, chain, reached=bool(record["rpc_ms"])
+        )
     except Exception as e:  # pylint: disable=broad-exception-caught
         errors["rpc_host"] = cause_of(e)
     if mech is not None:
@@ -216,7 +221,7 @@ def start(
     config: AppConfig,
     reads: LatencyReads,
     *,
-    session_id: str,
+    session_id: call_log.SessionId,
     chain: str | None,
     mech: str | None,
 ) -> threading.Thread | None:

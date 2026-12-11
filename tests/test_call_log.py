@@ -145,14 +145,17 @@ def test_two_handlers_stamp_a_line_once() -> None:
     assert [s.getvalue() for s in streams] == [expected, expected]
 
 
-def test_the_id_filter_leaves_a_malformed_call_to_the_url_filter() -> None:
-    """The id filter never raises into the caller, and leaves the call as it was."""
+MALFORMED = f"<malformed log call at {__file__}:1>"
+
+
+def test_a_malformed_call_inside_a_call_keeps_its_ids() -> None:
+    """The id filter never raises into the caller; the folded line still carries the ids."""
     record = logging.LogRecord(
         "agent", logging.INFO, __file__, 1, "%d", ("not a number",), None
     )
     with call_log.ids(session_id=SESSION_ID):
         assert call_log.IdFilter().filter(record) is True
-    assert (record.msg, record.args) == ("%d", ("not a number",))
+    assert record.getMessage() == f"{MALFORMED} %d not a number [session={SESSION_ID}]"
 
 
 @pytest.mark.parametrize(
@@ -201,13 +204,13 @@ def test_host_of() -> None:
     assert call_log.host_of(" https://u:p@rpc.example:8545/v3/K?x=1 ") == (
         "rpc.example:8545"
     )
+    assert call_log.host_of("https://rpc.example/v3/K") == "rpc.example"
 
 
 @pytest.mark.parametrize("url", ["http://[::1", "https://[bad]:8545/KEY"])
 def test_host_of_an_unparseable_url_is_a_placeholder(url: str) -> None:
     """A URL urlsplit refuses is never raised, and never logged raw."""
     assert call_log.host_of(url) == call_log.UNPARSEABLE_HOST
-    assert call_log.host_of("https://rpc.example/v3/K") == "rpc.example"
 
 
 # --- the timer ---------------------------------------------------------------
@@ -459,7 +462,9 @@ def test_a_malformed_log_call_still_has_its_urls_cut() -> None:
         None,
     )
     assert call_log.HostOnlyFilter().filter(record) is True
-    assert record.getMessage() == "rpc https://rpc.example %d https://rpc.example"
+    assert record.getMessage() == (
+        f"{MALFORMED} rpc https://rpc.example %d https://rpc.example"
+    )
     assert record.args is None
 
 
@@ -500,9 +505,12 @@ class _Unprintable:  # pylint: disable=too-few-public-methods
     [
         (
             (ConnectionError("with url: /v3/KEY"),),
-            "%(a)s %d ConnectionError('with url: /...')",
+            f"{MALFORMED} %(a)s %d ConnectionError('with url: /...')",
         ),
-        ({"b": "https://rpc.example/v3/KEY"}, "%(a)s %d https://rpc.example"),
+        (
+            {"b": "https://rpc.example/v3/KEY"},
+            f"{MALFORMED} %(a)s %d https://rpc.example",
+        ),
     ],
 )
 def test_a_malformed_call_s_objects_and_mappings_are_cut_too(

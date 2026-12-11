@@ -180,8 +180,7 @@ class TimedMechCalls(abc.ABC):
 
         Only ids this service is still waiting on can be polled: the watchers
         need the flow, the chain and the request's own block to look in the
-        right place, and none of that survives a restart. Called on its own,
-        it logs its own `mech_call` record (README, "Timing logs").
+        right place, and none of that survives a restart.
         """
         timeout = clamp_timeout(timeout)
         key = request_key(request_id)

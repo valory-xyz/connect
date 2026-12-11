@@ -70,7 +70,6 @@ from connect.workspace import Workspace
 
 from tests.conftest import SESSION_ID, audit_entries
 
-# every test runs from its own deployment folder: OCB's log folder goes under it
 pytestmark = pytest.mark.usefixtures("deployment")
 
 MECH = "0x" + "ab" * 20

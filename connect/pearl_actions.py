@@ -131,7 +131,7 @@ class Launched(TypedDict):
     launched: t.Literal[True]
     harness: str
     requested: str
-    session_id: str
+    session_id: call_log.SessionId
 
 
 class NotLaunched(TypedDict):
@@ -142,7 +142,7 @@ class NotLaunched(TypedDict):
     requested: str
     reason: LaunchReason
     error: str
-    session_id: str
+    session_id: call_log.SessionId
 
 
 Launch = Launched | NotLaunched

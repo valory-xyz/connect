@@ -35,21 +35,12 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMIT_URL = re.compile(r"git\+https://\S+@(?P<sha>[0-9a-f]{40})")
 
 
-def _locked_sources() -> dict[str, list[dict]]:
-    """Every source uv.lock holds, by canonical package name."""
-    sources: dict[str, list[dict]] = defaultdict(list)
+def _locked() -> dict[str, list[dict]]:
+    """Every package table uv.lock holds, by canonical package name."""
+    packages: dict[str, list[dict]] = defaultdict(list)
     for package in tomllib.loads((ROOT / "uv.lock").read_text())["package"]:
-        sources[canonicalize_name(package["name"])].append(package.get("source", {}))
-    return sources
-
-
-def _locked_versions() -> dict[str, list[str]]:
-    """Every version uv.lock holds, by canonical package name."""
-    versions: dict[str, list[str]] = defaultdict(list)
-    for package in tomllib.loads((ROOT / "uv.lock").read_text())["package"]:
-        if "version" in package:
-            versions[canonicalize_name(package["name"])].append(package["version"])
-    return versions
+        packages[canonicalize_name(package["name"])].append(package)
+    return packages
 
 
 def _next_breaking(floor: Version) -> Version:
@@ -60,7 +51,7 @@ def _next_breaking(floor: Version) -> Version:
 
 def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
     """The unit suite runs on uv.lock, so a consumer must not resolve outside it."""
-    locked = _locked_versions()
+    locked = _locked()
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
         "dependencies"
     ]
@@ -75,14 +66,18 @@ def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
                 spec.operator: Version(spec.version) for spec in requirement.specifier
             }
             assert bounds["<"] == _next_breaking(bounds[">="]), dependency
-        versions = locked[canonicalize_name(requirement.name)]
+        versions = [
+            p["version"]
+            for p in locked[canonicalize_name(requirement.name)]
+            if "version" in p
+        ]
         assert versions, dependency
         assert all(requirement.specifier.contains(v) for v in versions), dependency
 
 
 def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
     """A git dependency names a full commit, the one uv.lock resolved."""
-    sources = _locked_sources()
+    locked = _locked()
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
         "dependencies"
     ]
@@ -92,8 +87,9 @@ def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
             continue
         pinned = COMMIT_URL.fullmatch(requirement.url)
         assert pinned, dependency
-        locked = [
-            s.get("git", "") for s in sources[canonicalize_name(requirement.name)]
+        sources = [
+            p.get("source", {}).get("git", "")
+            for p in locked[canonicalize_name(requirement.name)]
         ]
-        assert locked, dependency
-        assert all(url.endswith("#" + pinned["sha"]) for url in locked), dependency
+        assert sources, dependency
+        assert all(url.endswith("#" + pinned["sha"]) for url in sources), dependency

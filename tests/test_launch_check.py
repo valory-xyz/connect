@@ -95,7 +95,17 @@ class Reads:
 
     def rpc_host(self, chain: str) -> str | None:
         """Answer the host the pool is on now, None when it cannot tell."""
+        self.calls.append("rpc_host")
         return self.host
+
+
+class Rotating(Reads):
+    """A pool that moves to the second RPC on its first round trip."""
+
+    def block_number(self, chain: str) -> int:
+        """Answer, rotating the pool."""
+        self.host = "rpc-b.example:8545"
+        return super().block_number(chain)
 
 
 @pytest.fixture(name="no_background_launch_check", autouse=True)
@@ -262,7 +272,7 @@ def test_launch_check_without_chat_mech(config: AppConfig) -> None:
     reads = Reads()
     record = measure(config, reads, mech=None)
     assert set(record) == {"session_id", "chain", "rpc_host", "rpc_ms", "errors"}
-    assert reads.calls == ["block_number"] * 3
+    assert reads.calls == ["block_number"] * 3 + ["rpc_host"]
 
 
 def test_an_unknown_chain_still_logs_a_line(
@@ -283,8 +293,18 @@ def test_the_rpc_host_is_the_one_the_probes_went_to(
     config: AppConfig, offchain: list
 ) -> None:
     """After a rotation the line names the host the pool is on, not the first RPC."""
-    record = measure(config, Reads(host="rpc-b.example:8545"))
+    record = measure(config, Rotating())
     assert record["rpc_host"] == "rpc-b.example:8545"
+
+
+def test_a_pool_no_probe_reached_is_not_asked(
+    config: AppConfig, offchain: list
+) -> None:
+    """Asking would build it, untimed; the line names the first RPC instead."""
+    reads = Reads(block_number=ConnectionError("refused"), host="rpc-b.example:8545")
+    record = measure(config, reads)
+    assert "rpc_host" not in reads.calls
+    assert record["rpc_host"] == "rpc-a.example"
 
 
 def test_an_unparseable_mech_endpoint_keeps_the_rest(

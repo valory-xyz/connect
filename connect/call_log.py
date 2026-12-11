@@ -43,7 +43,9 @@ logger = logging.getLogger("agent")
 
 SessionId = t.NewType("SessionId", str)
 
-SESSION_ID: ContextVar[str | None] = ContextVar("connect_session_id", default=None)
+SESSION_ID: ContextVar[SessionId | None] = ContextVar(
+    "connect_session_id", default=None
+)
 CALL_ID: ContextVar[str | None] = ContextVar("connect_call_id", default=None)
 _TIMER: ContextVar["CallTimer | None"] = ContextVar("connect_call_timer", default=None)
 
@@ -91,7 +93,7 @@ Outcome = t.Literal[
 class MechCall(t.TypedDict):
     """The one `mech_call` record of a call (README, "Timing logs")."""
 
-    session_id: str | None
+    session_id: SessionId | None
     call_id: str | None
     attempt: int
     chain: str | None
@@ -138,7 +140,7 @@ def host_of(url: str) -> str:
 
 
 @contextmanager
-def ids(*, session_id: str | None, call_id: str | None = None) -> Iterator[None]:
+def ids(*, session_id: SessionId | None, call_id: str | None = None) -> Iterator[None]:
     """Stamp `session_id` and `call_id` on every line logged inside the block."""
     session = SESSION_ID.set(session_id)
     call = CALL_ID.set(call_id)
@@ -170,9 +172,11 @@ class IdFilter(logging.Filter):  # pylint: disable=too-few-public-methods
         suffix = _id_suffix()
         if suffix:
             try:
-                record.msg = record.getMessage() + suffix
+                message = record.getMessage()
             except Exception:  # pylint: disable=broad-exception-caught
-                return True  # HostOnlyFilter folds a malformed call into one line
+                _fold_malformed(record)
+                message = record.msg
+            record.msg = message + suffix
             record.args = None
         return True
 
@@ -207,7 +211,10 @@ def _fold_malformed(record: logging.LogRecord) -> None:
     try:
         args = record.args
         values = args.values() if isinstance(args, Mapping) else args or ()
-        record.msg = " ".join(_trimmed(part) for part in (record.msg, *values))
+        parts = " ".join(_trimmed(part) for part in (record.msg, *values))
+        record.msg = (
+            f"<malformed log call at {record.pathname}:{record.lineno}> {parts}"
+        )
     except Exception:  # pylint: disable=broad-exception-caught
         record.msg = (
             f"<a log call at {record.pathname}:{record.lineno} ({record.name}) "
@@ -251,7 +258,7 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
     def __init__(  # pylint: disable=too-many-arguments
         self,
         *,
-        session_id: str | None,
+        session_id: SessionId | None,
         call_id: str | None,
         attempt: int,
         chain: str | None,

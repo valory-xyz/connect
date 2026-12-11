@@ -281,7 +281,7 @@ class PendingDelivery(t.NamedTuple):
     # the rate the request was signed at (off-chain: its cap), bounding `payment`
     rate: int | None = None
     # the ids its call ran under, for the record a later mech_result logs
-    session_id: str | None = None
+    session_id: call_log.SessionId | None = None
     call_id: str | None = None
 
 
