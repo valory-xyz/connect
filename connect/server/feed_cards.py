@@ -408,8 +408,7 @@ def _answer(report: t.Mapping[str, t.Any]) -> str:
     for request_id, delivered in (report.get("delivery_results") or {}).items():
         if request_id in failed:
             continue
-        # a result file's own status is its tool's, not the mech's; copies
-        # mech_client.nonces._is_rejected (private), as mech_queue does
+        # a result file's own status is its tool's, not the mech's
         text = _result_text(delivered, inline=request_id not in urls)
         if text:
             return _cut(text)
@@ -422,6 +421,7 @@ def _result_text(delivered: t.Any, *, inline: bool) -> str | None:
     if envelope is None:
         # anything but a JSON object, or no JSON at all, is the answer's text
         envelope = {"result": delivered}
+    # the rejected half copies mech_client.nonces._is_rejected (private)
     if inline and envelope.get("status") in UNANSWERED_STATUSES:
         return None
     response = _json_object(envelope.get("response")) or {}
