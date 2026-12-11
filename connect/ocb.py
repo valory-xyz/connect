@@ -38,6 +38,7 @@ import threading
 import typing as t
 from pathlib import Path
 
+from connect.call_log import SessionId
 from connect.launch_errors import InstallError, InstallPending
 from connect.private_files import write_private
 from connect.settings import OCB_MODEL_BUDGET_USD
@@ -57,8 +58,7 @@ OCB_RECORD_FILE = ".ocb-agent.json"
 _RECORD_KEY_INFO = b"pearl-connect ocb install record v1"
 # what uv names the tool and the executable a recorded path must resolve to
 OCB_EXECUTABLE = "ocb-agent"
-# OCB's log folder under Connect's working directory, where Pearl's log
-# export reads `ocb.log`
+# under Connect's working directory, where Pearl's log export reads it
 OCB_LOG_SUBDIR = "ocb"
 # first OCB release taking --session-id/--log-dir, None until one does (README, "OCB")
 OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
@@ -95,7 +95,7 @@ OCB_INSTALLER_UNSET_ENV = frozenset(
 class OcbSession(t.NamedTuple):
     """What a launch hands an OCB that takes it: its session id and log folder."""
 
-    session_id: str
+    session_id: SessionId
     log_dir: Path
 
 

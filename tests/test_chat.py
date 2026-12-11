@@ -21,6 +21,7 @@
 
 import asyncio
 import dataclasses
+import io
 import json
 import logging
 import threading
@@ -447,15 +448,24 @@ def test_a_handoff_that_opens_nothing_says_so(
 
 
 def test_a_handoff_before_the_workspace_is_ready_says_so(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    log_lines: io.StringIO,
 ) -> None:
-    """An unready workspace is a launch that did not happen, not a server error."""
+    """An unready workspace is a launch that did not happen, logged under its id."""
     monkeypatch.setattr(workspace_module.Workspace, "ensure", lambda self: False)
     reply = handoff(
         client, fake_mech, monkeypatch, lambda self, harness, **kw: harness
     ).json()["reply"]
     assert reply["launch"]["launched"] is False
     assert "not ready" not in reply["text"]
+    (line,) = [
+        line
+        for line in log_lines.getvalue().splitlines()
+        if line.startswith("hand-off not opened")
+    ]
+    assert line.endswith(f"[session={reply['launch']['session_id']}]")
 
 
 def test_a_handoff_the_launcher_refuses_as_unusable_says_so(

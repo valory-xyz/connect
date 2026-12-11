@@ -559,15 +559,16 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
     try:
         launch = launch_session(state, prompt=proposal.prompt, session_id=session_id)
     except (WorkspaceNotReady, HarnessUnusable) as e:
-        logger.warning("hand-off not opened: %s", e)
-        launch = not_launched(
-            state,
-            state.settings_store.load().harness,
-            reason=NOT_OPENED_REASON,
-            cause=str(e),
-            message=NOT_OPENED_MESSAGE,
-            session_id=session_id,
-        )
+        with call_log.ids(session_id=session_id):
+            logger.warning("hand-off not opened: %s", e)
+            launch = not_launched(
+                state,
+                state.settings_store.load().harness,
+                reason=NOT_OPENED_REASON,
+                cause=str(e),
+                message=NOT_OPENED_MESSAGE,
+                session_id=session_id,
+            )
     if not launch["launched"]:
         return Acted("I couldn't open a coding tool, so nothing was started.", launch)
     tool = HARNESS_LABELS[launch["harness"]]

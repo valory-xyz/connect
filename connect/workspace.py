@@ -49,6 +49,7 @@ from urllib.parse import quote
 
 import tomli_w
 
+from connect.call_log import SessionId
 from connect.config import AGENT_HTTP_PORT, BIND_HOST
 from connect.launch_errors import (
     HarnessUnusable,
@@ -421,7 +422,7 @@ class Workspace:
         *,
         fallback: bool = False,
         prompt: str | None = None,
-        session_id: str,
+        session_id: SessionId,
     ) -> str:
         """Open an agent session here; return the harness it opened in.
 
@@ -511,7 +512,7 @@ class Workspace:
         if harness in INSTALLED_HARNESSES:
             self.ocb.start()
 
-    def _open_ocb(self, session_id: str) -> str:
+    def _open_ocb(self, session_id: SessionId) -> str:
         """Install OCB if it is missing, then open a terminal running it.
 
         :raises HarnessUnusable: with no chat mech — checked before any
@@ -524,13 +525,12 @@ class Workspace:
         path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
         session: OcbSession | None = None
         if self.ocb.takes_session_flags():
-            session = OcbSession(session_id, Path.cwd() / OCB_LOG_SUBDIR)
+            log_dir = Path.cwd() / OCB_LOG_SUBDIR
             try:
-                session.log_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as e:  # a log folder never stops the launch
-                logger.warning(
-                    "could not create OCB's log folder %s: %s", session.log_dir, e
-                )
+                log_dir.mkdir(parents=True, exist_ok=True)
+                session = OcbSession(session_id, log_dir)
+            except OSError as e:  # OCB gets its old command line, never a bad folder
+                logger.warning("could not create OCB's log folder %s: %s", log_dir, e)
         command = ocb_command(
             path, self._ocb_mech, self.path, skill_hashes(), session=session
         )

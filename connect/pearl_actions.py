@@ -155,7 +155,7 @@ def not_launched(
     reason: LaunchReason,
     cause: str,
     message: str,
-    session_id: str,
+    session_id: call_log.SessionId,
 ) -> NotLaunched:
     """Audit a session that did not open in `harness`; return the launch to answer."""
     # the reason, not just the harness: each needs a different answer
@@ -183,13 +183,11 @@ def launch_session(
     override: str | None = None,
     prompt: str | None = None,
     *,
-    session_id: str | None = None,
+    session_id: call_log.SessionId | None = None,
 ) -> Launch:
     """Open a session in `override`, else the saved harness, typing `prompt` in.
 
-    Each attempt gets a session id, `session_id` or a new one, in the answer,
-    its activity record, every line it logs and OCB's command line; a session
-    that opened gets a background latency check under it (`launch_check`).
+    Each attempt runs under `session_id` or a new one (README, "Timing logs").
 
     :raises WorkspaceNotReady: before the workspace is populated;
     :raises ValueError: on an unknown or unusable harness, or a prompt too long.
@@ -200,9 +198,12 @@ def launch_session(
 
 
 def _launch(
-    state: PearlState, override: str | None, prompt: str | None, session_id: str
+    state: PearlState,
+    override: str | None,
+    prompt: str | None,
+    session_id: call_log.SessionId,
 ) -> Launch:
-    """Run `launch_session` under its session id."""
+    """Open the session `launch_session` runs under `session_id`."""
     if not state.workspace.ensure():
         raise WorkspaceNotReady(state.workspace.reason)
     prompt = workspace.typed_prompt(prompt)

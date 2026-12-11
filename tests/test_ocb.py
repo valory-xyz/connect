@@ -70,6 +70,9 @@ from connect.workspace import Workspace
 
 from tests.conftest import SESSION_ID, audit_entries
 
+# every test runs from its own deployment folder: OCB's log folder goes under it
+pytestmark = pytest.mark.usefixtures("deployment")
+
 MECH = "0x" + "ab" * 20
 VERSION = "0.4.1"
 VERSION_FILE = b"v0.4.1"  # as the OCB team writes it
@@ -126,15 +129,6 @@ def uv_tool_dir_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     """Point uv's tool directory, as the installer's environment names it, at tmp_path."""
     monkeypatch.setenv("UV_TOOL_DIR", str(tmp_path / "tools"))
     return tmp_path / "tools"
-
-
-@pytest.fixture(name="deployment", autouse=True)
-def deployment_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Run from a deployment folder of our own: OCB's log folder goes under the cwd."""
-    deployment = tmp_path / "connect-cwd"
-    deployment.mkdir()
-    monkeypatch.chdir(deployment)
-    return deployment
 
 
 @pytest.fixture(name="record_dir")
@@ -1147,10 +1141,10 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
 
 
-def test_the_bundled_ocb_is_handed_the_session_flags_only_if_it_takes_them(
+def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
     store_path: Path,
 ) -> None:
-    """The bundled OCB is handed the session flags only if its release takes them."""
+    """Whether the bundled OCB takes the session flags matches its release's row."""
     bundled = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_VERSION_FILE
     version = bundled.read_text(encoding="utf-8").strip().removeprefix("v")
     installer = ocb_workspace(store_path, None).ocb
@@ -1452,13 +1446,36 @@ def test_a_log_folder_that_cannot_be_made_never_stops_the_launch(
     deployment: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A file where the folder should be is logged; OCB still opens."""
+    """A file where the folder should be is logged; OCB opens with its old command line."""
     monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 1, 0))
     (deployment / ocb.OCB_LOG_SUBDIR).write_text("not a folder")
-    monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
+    commands: list[str] = []
+
+    def terminal(path: Path, command: str) -> bool:
+        commands.append(command)
+        return True
+
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
     agent = Path("/opt/ocb/bin/ocb-agent")
     opened = ocb_workspace(store_path, agent).open_session(
         HARNESS_OCB_CLI, session_id=SESSION_ID
     )
     assert opened == "ocb_cli"
     assert "could not create OCB's log folder" in caplog.text
+    trusted = [
+        arg
+        for digest in workspace.skill_hashes()
+        for arg in ("--trusted-skill-hash", digest)
+    ]
+    assert [shlex.split(command) for command in commands] == [
+        [
+            str(agent),
+            "--dir",
+            str(store_path),
+            "--model",
+            f"mech:chat@{MECH}",
+            "--model-budget",
+            "1",
+            *trusted,
+        ]
+    ]

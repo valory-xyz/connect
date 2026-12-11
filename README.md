@@ -670,7 +670,8 @@ refuses an unknown flag and would not start. Once it names a release at or
 before the bundled `VERSION`, `--session-id` is the launch's session id and
 `--log-dir` the `ocb/` folder under Connect's working directory (the
 service's `deployment/agent/`), created before the launch, where OCB then
-writes `ocb.log` (see [Timing logs](#timing-logs)). They are flags, not
+writes `ocb.log` (see [Timing logs](#timing-logs)); a folder that cannot be
+created is logged, and OCB gets the command line without the flags. They are flags, not
 environment variables: on macOS the terminal opens through `open -a
 Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session

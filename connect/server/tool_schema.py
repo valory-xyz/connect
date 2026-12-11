@@ -27,8 +27,7 @@ import typing as t
 INTEGER_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "mech_request": frozenset({"timeout"}),
 }
-# taken but never published, so the listing stays the reference's: OCB sends
-# Connect's session id with each mech request (README, "Timing logs")
+# taken but never published, so the listing stays the reference's (README, "Timing logs")
 UNPUBLISHED_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "mech_request": frozenset({"session_id"}),
 }

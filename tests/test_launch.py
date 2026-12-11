@@ -97,7 +97,10 @@ def test_codex_cli_launches_in_the_workspace(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="OCB is not offered on Windows")
 def test_ocb_cli_launches_the_installed_agent_with_its_model(
-    store_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: Path,
 ) -> None:
     """An ocb_cli session is a terminal running the installed ocb-agent by path."""
     mech = "0x" + "ab" * 20
@@ -115,10 +118,6 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     record_dir = tmp_path / "deployment"
     record_dir.mkdir()
     monkeypatch.setattr(workspace, "assets_dir", lambda: record_dir / "no-bundle")
-    # OCB's log folder goes under Connect's working directory
-    connect_cwd = tmp_path / "connect-cwd"
-    connect_cwd.mkdir()
-    monkeypatch.chdir(connect_cwd)
     agent_workspace = Workspace(
         store_path, "tok", mech, record_dir, record_key=b"k" * 32
     )  # nosec B106
@@ -138,4 +137,4 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     assert Path(ran_in).samefile(store_path)
     # no bundle here, so no release that takes --session-id/--log-dir
     assert args == f"--dir {store_path} --model mech:chat@{mech} --model-budget 1"
-    assert not (connect_cwd / ocb.OCB_LOG_SUBDIR).exists()
+    assert not (deployment / ocb.OCB_LOG_SUBDIR).exists()

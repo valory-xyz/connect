@@ -99,7 +99,7 @@ import web  # noqa: E402  pylint: disable=wrong-import-position
 
 TOKEN = to_checksum_address("0x19D861Fc391E70a7FA49f4FBf56588dFC5572BB0")
 OTHER = to_checksum_address("0x51250B135174Ca09450EC01c4afF73CF69DBb590")
-SESSION_ID = "connect-9c51238f-cff2-491c-86cc-0c337be89142"
+SESSION_ID = call_log.SessionId("connect-9c51238f-cff2-491c-86cc-0c337be89142")
 CALL_ID = "olas-ocb-agent-1234"
 CURVE = to_checksum_address("0x470701688607CC0583417b07a2C8E5c675c31305")
 DEPLOYER = to_checksum_address("0x490c9a6E2784243C435d21F79448283085C26fc1")
@@ -1332,14 +1332,18 @@ def mech_call_records(stream: io.StringIO) -> list[dict]:
     ]
 
 
+@pytest.fixture(name="deployment")
+def deployment_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run from a deployment folder of our own: OCB's log folder goes under the cwd."""
+    deployment = tmp_path / "connect-cwd"
+    deployment.mkdir()
+    monkeypatch.chdir(deployment)
+    return deployment
+
+
 @pytest.fixture(name="no_background_launch_check", autouse=True)
 def _no_background_launch_check() -> t.Iterator[None]:
-    """Start no launch latency thread outside its own tests.
-
-    A launch starts one in the background; left running into the next test it
-    would change that test's thread census (T23) and its log lines. Patched by
-    hand, not through `monkeypatch`, so other fixtures keep their teardown order.
-    """
+    """Start no launch latency thread outside its own tests: it outlives the test."""
     real = launch_check.start
     launch_check.start = lambda *args, **kwargs: None  # type: ignore[assignment]
     try:

@@ -92,6 +92,8 @@ def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
             continue
         pinned = COMMIT_URL.fullmatch(requirement.url)
         assert pinned, dependency
-        locked = [s.get("git", "") for s in sources[canonicalize_name(requirement.name)]]
+        locked = [
+            s.get("git", "") for s in sources[canonicalize_name(requirement.name)]
+        ]
         assert locked, dependency
         assert all(url.endswith("#" + pinned["sha"]) for url in locked), dependency
