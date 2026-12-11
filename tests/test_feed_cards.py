@@ -599,12 +599,12 @@ def test_a_send_that_may_have_landed_gets_no_card(
         # a top-level result that is no text gives way to the response's
         *(
             pytest.param(
-                {"delivery_results": {"1": {**inline(result_object("Yes")), **top}}},
+                {"delivery_results": {"1": inline(result_object("Yes"), result=top)}},
                 "Yes",
                 "0 base units",
                 id=f"top-level-result-{name}",
             )
-            for name, top in [("blank", {"result": " "}), ("number", {"result": 3})]
+            for name, top in [("blank", " "), ("number", 3)]
         ),
         # a status that is no string is neither failed nor rejected
         *(
