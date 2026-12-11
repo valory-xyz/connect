@@ -400,24 +400,28 @@ def _agent(mech: str | None) -> FeedEventField:
 
 def _answer(report: t.Mapping[str, t.Any]) -> str:
     """Return the delivered answer, cut to fit a card, or "No answer"."""
-    completion = report.get("completion")
-    if isinstance(completion, str) and completion.strip():
+    completion = _text(report.get("completion"))
+    if completion:
         return _cut(completion)
     failed = report.get("failed_runs") or {}
+    urls = report.get("delivery_urls") or {}
     for request_id, delivered in (report.get("delivery_results") or {}).items():
-        text = None if request_id in failed else _result_text(delivered)
+        if request_id in failed:
+            continue
+        # a result file's own status is its tool's, not the mech's
+        text = _result_text(delivered, inline=request_id not in urls)
         if text:
             return _cut(text)
     return NO_ANSWER
 
 
-def _result_text(delivered: t.Any) -> str | None:
+def _result_text(delivered: t.Any, *, inline: bool = True) -> str | None:
     """Return a delivery's answer text, from `result` or the inline envelope's `response.result`."""
     envelope = _json_object(delivered)
     if envelope is None:
         # anything but a JSON object, or no JSON at all, is the answer's text
         envelope = {"result": delivered}
-    if envelope.get("status") in UNANSWERED_STATUSES:
+    if inline and envelope.get("status") in UNANSWERED_STATUSES:
         return None
     response = _json_object(envelope.get("response"))
     return _text(envelope.get("result")) or (
@@ -436,7 +440,6 @@ def _json_object(value: t.Any) -> dict | None:
 
 
 def _text(value: t.Any) -> str | None:
-    """Return `value` trimmed when it is a non-blank string, else None."""
     return (value.strip() or None) if isinstance(value, str) else None
 
 

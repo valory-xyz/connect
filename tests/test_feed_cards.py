@@ -596,6 +596,40 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
             id="top-level-result-first",
         ),
+        # a top-level result that is no text gives way to the response's
+        *(
+            pytest.param(
+                {"delivery_results": {"1": {**inline(result_object("Yes")), **top}}},
+                "Yes",
+                "0 base units",
+                id=f"top-level-result-{name}",
+            )
+            for name, top in [("blank", {"result": " "}), ("number", {"result": 3})]
+        ),
+        # a status that is no string is neither failed nor rejected
+        *(
+            pytest.param(
+                {
+                    "delivery_results": {
+                        "1": inline(result_object("Yes"), status=status)
+                    }
+                },
+                "Yes",
+                "0 base units",
+                id=f"status-{name}",
+            )
+            for name, status in [("list", ["failed"]), ("object", {"a": 1})]
+        ),
+        # a result file's own status is its tool's, not the mech's
+        pytest.param(
+            {
+                "delivery_results": {"1": {"status": "rejected", "result": "Yes"}},
+                "delivery_urls": {"1": "https://gateway.example/ab"},
+            },
+            "Yes",
+            "0 base units",
+            id="result-file-status",
+        ),
         pytest.param(
             {"delivery_results": {"1": {"requestId": "1", "status": "rejected"}}},
             "No answer",
