@@ -423,10 +423,8 @@ def _result_text(delivered: t.Any, *, inline: bool = True) -> str | None:
         envelope = {"result": delivered}
     if inline and envelope.get("status") in UNANSWERED_STATUSES:
         return None
-    response = _json_object(envelope.get("response"))
-    return _text(envelope.get("result")) or (
-        _text(response.get("result")) if response is not None else None
-    )
+    response = _json_object(envelope.get("response")) or {}
+    return _text(envelope.get("result")) or _text(response.get("result"))
 
 
 def _json_object(value: t.Any) -> dict | None:
