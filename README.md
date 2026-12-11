@@ -1480,8 +1480,10 @@ finds a pending request, logs one line however it ends:
 "price_read_ms", "metadata_ms", "offchain_host", "offchain_ms", "errors"}`
 line (`connect/launch_check.py`): `RPC_ROUND_TRIPS` `eth_blockNumber` calls
 on the chat mech's chain, one entry each in `rpc_ms`, the mech's price and
-metadata read, and one GET to its off-chain host, each cut at
-`PROBE_TIMEOUT_SECONDS`. Nothing is posted or paid. A failed probe goes in
+metadata read, and one GET to its off-chain endpoint, each cut at
+`PROBE_TIMEOUT_SECONDS`. Nothing is posted or paid. `rpc_host` is the host
+the signer's RPC pool is on after the round trips, else the chain's first
+RPC; a host whose URL cannot be parsed is logged as `<unparseable>`. A failed probe goes in
 `errors`; the RPC round trips after it, and a mech probe that needs its
 result, are skipped, and the others still run. Without a chat mech only the
 RPC probes run, on the instance chain.

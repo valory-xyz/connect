@@ -59,10 +59,19 @@ GET_TAKES = 0.04
 class Reads:
     """Scripted free reads, each answering or raising as told, each taking its time."""
 
-    def __init__(self, clock: Clock | None = None, **failing: BaseException) -> None:
-        """Fail the reads named in `failing` with the given error."""
+    def __init__(
+        self,
+        clock: Clock | None = None,
+        *,
+        url: str = "https://mech.example:8443/v1/KEY",
+        host: str | None = None,
+        **failing: BaseException,
+    ) -> None:
+        """Fail the reads named in `failing`; the endpoint is `url`, the RPC `host`."""
         self.clock = clock or Clock()
         self.failing = failing
+        self.url = url
+        self.host = host
         self.calls: list[str] = []
 
     def _read(self, name: str, answer: t.Any) -> t.Any:
@@ -81,8 +90,12 @@ class Reads:
         return self._read("service_id", 42)
 
     def offchain_url(self, chain: str, service_id: int) -> str:
-        """Answer an endpoint whose path carries a key."""
-        return self._read("offchain_url", "https://mech.example:8443/v1/KEY")
+        """Answer the endpoint, by default one whose path carries a key."""
+        return self._read("offchain_url", self.url)
+
+    def rpc_host(self, chain: str) -> str | None:
+        """Answer the host the pool is on now, None when it cannot tell."""
+        return self.host
 
 
 @pytest.fixture(name="no_background_launch_check", autouse=True)
@@ -252,13 +265,37 @@ def test_launch_check_without_chat_mech(config: AppConfig) -> None:
     assert reads.calls == ["block_number"] * 3
 
 
-def test_an_unknown_chain_still_logs_a_line(config: AppConfig) -> None:
+def test_an_unknown_chain_still_logs_a_line(
+    config: AppConfig, caplog: pytest.LogCaptureFixture
+) -> None:
     """A chain the config does not know is an error, not a crash."""
-    record = launch_check.measure(
+    caplog.set_level(logging.INFO, "agent")
+    launch_check.measure(
         config, Reads(), session_id=SESSION_ID, chain="nowhere", mech=None
     )
-    assert record["rpc_host"] is None
-    assert "rpc_host" in record["errors"]
+    (line,) = [m for m in caplog.messages if m.startswith("launch_latency ")]
+    logged = json.loads(line.split(" ", 1)[1])
+    assert logged["rpc_host"] is None
+    assert "rpc_host" in logged["errors"]
+
+
+def test_the_rpc_host_is_the_one_the_probes_went_to(
+    config: AppConfig, offchain: list
+) -> None:
+    """After a rotation the line names the host the pool is on, not the first RPC."""
+    record = measure(config, Reads(host="rpc-b.example:8545"))
+    assert record["rpc_host"] == "rpc-b.example:8545"
+
+
+def test_an_unparseable_mech_endpoint_keeps_the_rest(
+    config: AppConfig, clock: Clock, offchain: list
+) -> None:
+    """An endpoint urlsplit cannot read is logged as a placeholder, never raw."""
+    record = measure(config, Reads(clock, url="https://[bad]:8545/KEY"))
+    assert record["rpc_ms"] == [5, 5, 5]
+    assert (record["price_read_ms"], record["metadata_ms"]) == (20, 30)
+    assert record["offchain_host"] == call_log.UNPARSEABLE_HOST
+    assert "KEY" not in json.dumps(record)
 
 
 def test_start_runs_in_the_background_under_the_session_id(
@@ -328,10 +365,24 @@ def test_rpc_hosts_line_order(
     )
 
 
-def test_connect_reads_go_through_the_signer_and_the_mech_service() -> None:
-    """The adapter reads the block through the signer and the mech through its reader."""
+@pytest.mark.parametrize(
+    ("provider", "host"),
+    [
+        (
+            SimpleNamespace(endpoint_uri="https://rpc-b.example:8545/KEY"),
+            "rpc-b.example:8545",
+        ),
+        (SimpleNamespace(), None),  # a given transport names no endpoint
+    ],
+)
+def test_connect_reads_go_through_the_signer_and_the_mech_service(
+    provider: SimpleNamespace, host: str | None
+) -> None:
+    """The adapter reads the block and the RPC host through the signer, the mech through its reader."""
     signer = SimpleNamespace(
-        w3=lambda chain: SimpleNamespace(eth=SimpleNamespace(block_number=99))
+        w3=lambda chain: SimpleNamespace(
+            eth=SimpleNamespace(block_number=99), provider=provider
+        )
     )
     mech = SimpleNamespace(
         priced_service_id=lambda chain, address: 42,
@@ -341,6 +392,7 @@ def test_connect_reads_go_through_the_signer_and_the_mech_service() -> None:
     assert reads.block_number("gnosis") == 99
     assert reads.service_id("gnosis", MECH) == 42
     assert reads.offchain_url("gnosis", 42) == "https://gnosis/42"
+    assert reads.rpc_host("gnosis") == host
 
 
 # --- the launch --------------------------------------------------------------
@@ -357,9 +409,6 @@ class _Workspace:
     def ensure(self) -> bool:
         """Report the workspace usable."""
         return True
-
-    def write_session_notice(self, notice: str | None) -> None:
-        """Leave no notice."""
 
     def open_session(self, harness: str, **kwargs: t.Any) -> str:
         """Record the launch; open it or raise."""
@@ -469,7 +518,7 @@ def test_the_launch_s_lines_carry_its_session_id(
 def test_any_answer_from_the_mech_host_is_a_round_trip(
     monkeypatch: pytest.MonkeyPatch, status: int | None, expected: int
 ) -> None:
-    """A 404 answered as quickly as a 200; only http(s) is ever opened."""
+    """Any HTTP answer, a 404 too, is a round trip; only http(s) is ever opened."""
 
     def urlopen(url: str, timeout: float) -> _Answer:
         if status is not None:

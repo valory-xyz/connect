@@ -17,14 +17,7 @@
 #
 # ------------------------------------------------------------------------------
 
-"""How fast the RPC and the chat mech answer when a session opens, and the RPC hosts.
-
-`start` runs one `launch_latency` check on a daemon thread once a session has
-opened, so the session opens no later. Every probe is a free read, each cut
-at `PROBE_TIMEOUT_SECONDS`, and nothing is posted or paid (README, "Timing
-logs"). `log_rpc_hosts` names each chain's RPC hosts once at start, so an
-open-aea retry line's RPC index can be read as a host.
-"""
+"""The launch latency check and the RPC hosts line (README, "Timing logs")."""
 
 import contextvars
 import json
@@ -52,7 +45,15 @@ LAUNCH_LATENCY_LINE = "launch_latency"
 RPC_HOSTS_LINE = "rpc_hosts"
 
 T = t.TypeVar("T")
-Probe = t.Callable[[str, t.Callable[[], t.Any]], tuple[t.Any, int | None]]
+
+
+class Probe(t.Protocol):  # pylint: disable=too-few-public-methods
+    """Time one named read; its value and ms, or None and None when it failed."""
+
+    def __call__(
+        self, name: str, run: t.Callable[[], T]
+    ) -> tuple[T | None, int | None]:
+        """Run `run` as the probe `name`."""
 
 
 class LatencyReads(t.Protocol):
@@ -66,6 +67,9 @@ class LatencyReads(t.Protocol):
 
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Read the mech's metadata; return its off-chain endpoint."""
+
+    def rpc_host(self, chain: str) -> str | None:
+        """Return the host the chain's reads go to now, or None when unknown."""
 
 
 class ConnectReads:
@@ -88,16 +92,18 @@ class ConnectReads:
         """Read the mech's metadata; return its off-chain endpoint."""
         return self._mech.offchain_url(chain, service_id)
 
+    def rpc_host(self, chain: str) -> str | None:
+        """Return the host the signer's RPC pool sends the chain's reads to now."""
+        uri = getattr(self._signer.w3(chain).provider, "endpoint_uri", None)
+        return call_log.host_of(uri) if isinstance(uri, str) else None
+
 
 class ProbeTimeout(Exception):
     """A probe that did not answer within PROBE_TIMEOUT_SECONDS."""
 
 
 def _timed(probe: t.Callable[[], T], clock: t.Callable[[], float]) -> tuple[T, int]:
-    """Run `probe` on its own thread, cut at the timeout; return it and its ms.
-
-    A probe left hanging keeps its daemon thread, never the check.
-    """
+    """Run `probe` on a daemon thread, cut at the timeout; return it and its ms."""
     outcome: list = []
 
     def run() -> None:
@@ -124,9 +130,12 @@ def _timed(probe: t.Callable[[], T], clock: t.Callable[[], float]) -> tuple[T, i
     return value, call_log.ms(clock() - began)
 
 
-def _rpc_host(config: AppConfig, chain: str) -> str | None:
-    """Return the host of the chain's first RPC in rotation order."""
+def _rpc_host(config: AppConfig, reads: LatencyReads, chain: str) -> str | None:
+    """Return the host the probes went to, else the chain's first RPC."""
     urls = parse_rpc_urls(config.chain(chain).rpc_url)
+    host = reads.rpc_host(chain)
+    if host is not None:
+        return host
     return call_log.host_of(urls[0]) if urls else None
 
 
@@ -155,15 +164,16 @@ def measure(  # pylint: disable=too-many-arguments
             errors[name] = cause_of(e)
             return None, None
 
-    try:
-        record["rpc_host"] = _rpc_host(config, chain)
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        errors["rpc_host"] = cause_of(e)
     for _ in range(RPC_ROUND_TRIPS):
         _, ms = probe("rpc", lambda: reads.block_number(chain))
         if ms is None:
             break  # one failure says it; the rest would wait out the same RPC
         record["rpc_ms"].append(ms)
+    try:
+        # read after the round trips: the pool may have rotated during them
+        record["rpc_host"] = _rpc_host(config, reads, chain)
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        errors["rpc_host"] = cause_of(e)
     if mech is not None:
         record.update(_mech_probes(reads, probe, chain, mech))
     record["errors"] = errors
@@ -174,11 +184,12 @@ def measure(  # pylint: disable=too-many-arguments
 def _mech_probes(reads: LatencyReads, probe: Probe, chain: str, mech: str) -> dict:
     """Time the mech's price, its metadata and a GET to its host, in that order."""
     service_id, price_ms = probe("price_read", lambda: reads.service_id(chain, mech))
-    url, metadata_ms = (
-        (None, None)
-        if service_id is None
-        else probe("metadata", lambda: reads.offchain_url(chain, service_id))
-    )
+    url: str | None = None
+    metadata_ms: int | None = None
+    if service_id is not None:
+        url, metadata_ms = probe(
+            "metadata", lambda: reads.offchain_url(chain, service_id)
+        )
     offchain_ms = (
         None if url is None else probe("offchain", lambda: _round_trip(url))[1]
     )
