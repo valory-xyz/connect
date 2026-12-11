@@ -1817,8 +1817,8 @@ runs the binary. Each dependency is either an exact pin (`mcp`, `mech-client`
 and `open-aea-ledger-ethereum`, whose internals Connect relies on) or a range
 capped below the next breaking release, and `uv.lock`, which the unit suite
 runs on, must sit inside every range (`tests/test_packaging.py`). While
-`[tool.uv.sources]` takes mech-client from a git commit, no release is cut
-(CLAUDE.md, "Dependency quirks"). Moving a
+mech-client is a git commit, no release is cut (PyPI refuses the upload;
+CLAUDE.md, "Dependency quirks"). Moving a
 dependency past its cap is a deliberate change to both. Its version is the
 release tag (`hatch-vcs`; nothing in the repo holds one). `release.yml`
 publishes it through PyPI trusted publishing, from the `pypi` environment,
