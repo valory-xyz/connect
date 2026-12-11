@@ -942,7 +942,11 @@ def test_an_answer_collected_by_a_replay_is_carded_once(
     ]
 
 
-@pytest.mark.parametrize("delivered", ["[" * 100_000, inline("[" * 100_000)])
+@pytest.mark.parametrize(
+    "delivered",
+    ["[" * 100_000, inline("[" * 100_000)],
+    ids=["delivery", "response"],  # the value as an id overflows an env var on Windows
+)
 def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
     cards: FeedCards, store_path: Path, delivered: t.Any
 ) -> None:
