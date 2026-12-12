@@ -28,7 +28,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 # pydantic reads these as the route's response model; on Python < 3.12 it needs this TypedDict
 from typing_extensions import TypedDict
 
-from connect import staking, workspace
+from connect import call_log, launch_check, staking, workspace
 from connect.activity import (
     ActivityLog,
     SESSION_LAUNCHED_KIND,
@@ -37,6 +37,7 @@ from connect.activity import (
 from connect.config import AppConfig
 from connect.feed import Feed, TITLE_SETTING
 from connect.launch_errors import LaunchReason, WorkspaceNotReady
+from connect.mech import MechService
 from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
 from connect.signer import Signer
 from connect.signer_errors import logged_cause
@@ -51,6 +52,26 @@ _REMINDER_READER = ThreadPoolExecutor(
 )
 
 
+class ChatMechRef(t.Protocol):
+    """The chat mech a launch's latency check reads."""
+
+    @property
+    def chain(self) -> str:
+        """The chain it is paid on."""
+
+    @property
+    def mech(self) -> str:
+        """Its address."""
+
+
+class ChatRef(t.Protocol):  # pylint: disable=too-few-public-methods
+    """The chat state a launch reads: its mech, if it has one."""
+
+    @property
+    def mech(self) -> ChatMechRef | None:
+        """The chat mech, or None."""
+
+
 class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     """What Pearl's actions use of the app's state."""
 
@@ -60,6 +81,8 @@ class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     settings_store: SettingsStore
     activity: ActivityLog
     feed: Feed
+    mech: MechService
+    chat: ChatRef
 
 
 class _Unknown(enum.Enum):
@@ -108,6 +131,7 @@ class Launched(TypedDict):
     launched: t.Literal[True]
     harness: str
     requested: str
+    session_id: call_log.SessionId
 
 
 class NotLaunched(TypedDict):
@@ -118,6 +142,7 @@ class NotLaunched(TypedDict):
     requested: str
     reason: LaunchReason
     error: str
+    session_id: call_log.SessionId
 
 
 Launch = Launched | NotLaunched
@@ -130,6 +155,7 @@ def not_launched(
     reason: LaunchReason,
     cause: str,
     message: str,
+    session_id: call_log.SessionId,
 ) -> NotLaunched:
     """Audit a session that did not open in `harness`; return the launch to answer."""
     # the reason, not just the harness: each needs a different answer
@@ -139,6 +165,7 @@ def not_launched(
         requested=harness,
         reason=reason,
         error=cause,
+        session_id=session_id,
     )
     # reason and error only here: `launched` tells a caller which shape it has
     return NotLaunched(
@@ -147,17 +174,36 @@ def not_launched(
         requested=harness,
         reason=reason,
         error=message,
+        session_id=session_id,
     )
 
 
 def launch_session(
-    state: PearlState, override: str | None = None, prompt: str | None = None
+    state: PearlState,
+    override: str | None = None,
+    prompt: str | None = None,
+    *,
+    session_id: call_log.SessionId | None = None,
 ) -> Launch:
     """Open a session in `override`, else the saved harness, typing `prompt` in.
+
+    Each attempt runs under `session_id` or a new one (README, "Timing logs").
 
     :raises WorkspaceNotReady: before the workspace is populated;
     :raises ValueError: on an unknown or unusable harness, or a prompt too long.
     """
+    session_id = session_id or call_log.new_session_id()
+    with call_log.ids(session_id=session_id):
+        return _launch(state, override, prompt, session_id)
+
+
+def _launch(
+    state: PearlState,
+    override: str | None,
+    prompt: str | None,
+    session_id: call_log.SessionId,
+) -> Launch:
+    """Open the session `launch_session` runs under `session_id`."""
     if not state.workspace.ensure():
         raise WorkspaceNotReady(state.workspace.reason)
     prompt = workspace.typed_prompt(prompt)
@@ -170,12 +216,17 @@ def launch_session(
     _write_session_notice(state)
     try:
         harness = state.workspace.open_session(
-            requested, fallback=override is None, prompt=prompt
+            requested, fallback=override is None, prompt=prompt, session_id=session_id
         )
     except workspace.LaunchError as e:
         logger.warning("session launch failed: %s", e)
         return not_launched(
-            state, requested, reason=e.reason, cause=str(e), message=e.message
+            state,
+            requested,
+            reason=e.reason,
+            cause=str(e),
+            message=e.message,
+            session_id=session_id,
         )
     # both: the trail shows the preference a fallback stopped honouring
     state.activity.record(
@@ -183,8 +234,19 @@ def launch_session(
         harness=harness,
         requested=requested,
         prompted=prompt is not None and workspace.takes_prompt(harness),
+        session_id=session_id,
     )
-    return Launched(launched=True, harness=harness, requested=requested)
+    chat_mech = state.chat.mech
+    launch_check.start(
+        state.config,
+        launch_check.ConnectReads(state.signer, state.mech),
+        session_id=session_id,
+        chain=state.config.instance_chain if chat_mech is None else chat_mech.chain,
+        mech=None if chat_mech is None else chat_mech.mech,
+    )
+    return Launched(
+        launched=True, harness=harness, requested=requested, session_id=session_id
+    )
 
 
 SETTING_CODING_TOOL = "Coding tool"

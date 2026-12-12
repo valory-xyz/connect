@@ -43,6 +43,8 @@ from connect.settings import (
 )
 from connect.workspace import Workspace
 
+from tests.conftest import SESSION_ID
+
 
 def mcp_entry(store_path: Path) -> dict:
     """Mcp entry."""
@@ -410,7 +412,7 @@ def test_an_unknown_harness_raises_even_with_a_fallback_offered(
 
     monkeypatch.setattr(workspace, "_open_url", accept)
     with pytest.raises(ValueError, match="cursor"):
-        agent_workspace.open_session("cursor", fallback=True)
+        agent_workspace.open_session("cursor", fallback=True, session_id=SESSION_ID)
     assert not tried  # no link was opened on the way to the raise
 
 
@@ -468,7 +470,7 @@ def test_a_named_harness_never_falls_back(
 
     monkeypatch.setattr(workspace, "_open_url", refuse)
     with pytest.raises(workspace.LaunchError, match="change the harness") as raised:
-        agent_workspace.open_session("claude_code_desktop")
+        agent_workspace.open_session("claude_code_desktop", session_id=SESSION_ID)
     # not NoneOpened: changing the coding tool is this user's way out
     assert raised.value.reason == "not_installed"
     assert len(tried) == 1  # the cli link, the default, was never tried
@@ -481,7 +483,10 @@ def test_a_named_harness_never_falls_back(
         return True
 
     monkeypatch.setattr(workspace, "_open_url", accept)
-    assert agent_workspace.open_session("claude_code_desktop") == "claude_code_desktop"
+    assert (
+        agent_workspace.open_session("claude_code_desktop", session_id=SESSION_ID)
+        == "claude_code_desktop"
+    )
     assert tried == [workspace.desktop_deep_link(store_path)]
 
 
@@ -505,7 +510,7 @@ def test_an_unnamed_harness_falls_back_through_the_others(
 
     monkeypatch.setattr(workspace, "_open_url", only_the_desktop_app)
     with caplog.at_level("INFO"):
-        launched = agent_workspace.open_session(fallback=True)
+        launched = agent_workspace.open_session(fallback=True, session_id=SESSION_ID)
     assert launched == "claude_code_desktop"  # the harness that opened, not the ask
     assert tried == [
         workspace.cli_deep_link(store_path),
@@ -531,7 +536,7 @@ def test_an_unnamed_harness_falls_back_through_the_others(
     monkeypatch.setattr(workspace, "_resolves", lambda command: True)
     monkeypatch.setattr(workspace, "_open_terminal", no_terminal)
     with pytest.raises(workspace.LaunchError, match="none of claude_code_cli") as e:
-        agent_workspace.open_session(fallback=True)
+        agent_workspace.open_session(fallback=True, session_id=SESSION_ID)
     assert "codex_cli" in str(e.value)
     assert str(store_path) in str(e.value)
     assert len(tried) == len(workspace.DEEP_LINKS) + len(workspace.TERMINAL_COMMANDS)
@@ -558,7 +563,9 @@ def test_a_prompt_is_typed_into_every_deep_link_it_falls_back_to(
     monkeypatch.setattr(workspace, "_open_terminal", terminal)
     # each of & # = ? would cut the request short or add a parameter, unquoted
     request = "Buy 10 USDG of TSLA & hold #1 if x=y? path/a"
-    opened = agent_workspace.open_session(fallback=True, prompt=request)
+    opened = agent_workspace.open_session(
+        fallback=True, prompt=request, session_id=SESSION_ID
+    )
     assert opened == "codex_cli"
     assert commands == ["codex"]
     keys = [set(parse_qs(urlparse(url).query)) for url in tried]
@@ -583,7 +590,7 @@ def test_a_session_with_no_request_opens_on_the_first_question(
     monkeypatch.setattr(workspace, "_open_url", refuse)
     monkeypatch.setattr(workspace, "_resolves", lambda command: True)
     monkeypatch.setattr(workspace, "_open_terminal", lambda path, command: True)
-    agent_workspace.open_session(fallback=True, prompt=prompt)
+    agent_workspace.open_session(fallback=True, prompt=prompt, session_id=SESSION_ID)
     assert tried
     for url in tried:
         query = parse_qs(urlparse(url).query)
@@ -708,7 +715,9 @@ def test_codex_cli_opens_in_a_terminal(
     monkeypatch.setattr(workspace, "_open_terminal", terminal)
     monkeypatch.setattr(workspace, "_open_url", pytest.fail)
     agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
-    assert agent_workspace.open_session("codex_cli") == "codex_cli"
+    assert (
+        agent_workspace.open_session("codex_cli", session_id=SESSION_ID) == "codex_cli"
+    )
     assert opened == [(store_path, "codex")]
 
 
@@ -867,9 +876,9 @@ def test_a_missing_codex_never_opens_a_terminal(
     monkeypatch.setattr(workspace, "_open_url", lambda url, cwd: False)
     agent_workspace = Workspace(store_path, "tok", record_key=b"k" * 32)  # nosec B106
     with pytest.raises(workspace.LaunchError, match="is it installed"):
-        agent_workspace.open_session("codex_cli")
+        agent_workspace.open_session("codex_cli", session_id=SESSION_ID)
     with pytest.raises(workspace.LaunchError, match="none of"):
-        agent_workspace.open_session(fallback=True)
+        agent_workspace.open_session(fallback=True, session_id=SESSION_ID)
 
 
 @pytest.mark.parametrize(

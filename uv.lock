@@ -1675,7 +1675,7 @@ wheels = [
 [[package]]
 name = "mech-client"
 version = "0.28.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/valory-xyz/mech-client?rev=641374b5270c4e29c32b090b4ab8d0294a9e7bb1#641374b5270c4e29c32b090b4ab8d0294a9e7bb1" }
 dependencies = [
     { name = "click" },
     { name = "gql" },
@@ -1688,10 +1688,6 @@ dependencies = [
     { name = "safe-eth-py" },
     { name = "setuptools" },
     { name = "tabulate" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/22/06/42c395a98b31746cef55ef4c2932c837ebc551a8d93fb594fe9515424ffc/mech_client-0.28.0.tar.gz", hash = "sha256:84fe660b1169f972d7f9caefc8a7c38d606fc61b4c0f47f8b6fb3eb0e2173242", size = 302137, upload-time = "2026-12-03T17:56:14.837Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4b/ad/9a8d7a8c82b82f750b39922861c7fce2ed3f01242a8dda63fd5f73795fc2/mech_client-0.28.0-py3-none-any.whl", hash = "sha256:45ea5fdb2698b09be6be41653ee1af9ee372001c23ffbe5a8f63cc696332a740", size = 381870, upload-time = "2026-12-03T17:56:13.556Z" },
 ]
 
 [[package]]
@@ -1849,7 +1845,7 @@ requires-dist = [
     { name = "eth-account", specifier = ">=0.13.7,<0.14" },
     { name = "fastapi", specifier = ">=0.139.2,<0.140" },
     { name = "mcp", specifier = "==1.28.1" },
-    { name = "mech-client", specifier = "==0.28.0" },
+    { name = "mech-client", git = "https://github.com/valory-xyz/mech-client?rev=641374b5270c4e29c32b090b4ab8d0294a9e7bb1" },
     { name = "open-aea-ledger-ethereum", specifier = "==2.2.10" },
     { name = "tomli-w", specifier = ">=1.2.0,<2" },
     { name = "uvicorn", specifier = ">=0.54.0,<0.55" },

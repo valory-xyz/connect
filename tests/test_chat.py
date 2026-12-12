@@ -21,6 +21,7 @@
 
 import asyncio
 import dataclasses
+import io
 import json
 import logging
 import threading
@@ -39,6 +40,7 @@ from connect import chat as chat_module
 from connect import pearl_actions
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog
+from connect.call_log import valid_session_id
 from connect.chat import (
     ChatAgent,
     ChatBudget,
@@ -413,7 +415,9 @@ def test_a_confirmed_handoff_opens_the_tool_with_the_request(
         "launched": True,
         "harness": "codex_desktop",
         "requested": "claude_code_cli",
+        "session_id": reply["launch"]["session_id"],
     }
+    assert valid_session_id(reply["launch"]["session_id"])
 
 
 def test_a_handoff_to_codex_cli_shows_the_request(
@@ -444,15 +448,24 @@ def test_a_handoff_that_opens_nothing_says_so(
 
 
 def test_a_handoff_before_the_workspace_is_ready_says_so(
-    client: TestClient, fake_mech: FakeMech, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    fake_mech: FakeMech,
+    monkeypatch: pytest.MonkeyPatch,
+    log_lines: io.StringIO,
 ) -> None:
-    """An unready workspace is a launch that did not happen, not a server error."""
+    """An unready workspace is a launch that did not happen, logged under its id."""
     monkeypatch.setattr(workspace_module.Workspace, "ensure", lambda self: False)
     reply = handoff(
         client, fake_mech, monkeypatch, lambda self, harness, **kw: harness
     ).json()["reply"]
     assert reply["launch"]["launched"] is False
     assert "not ready" not in reply["text"]
+    (line,) = [
+        line
+        for line in log_lines.getvalue().splitlines()
+        if line.startswith("hand-off not opened")
+    ]
+    assert line.endswith(f"[session={reply['launch']['session_id']}]")
 
 
 def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
@@ -1443,7 +1456,10 @@ def test_a_hand_off_that_cannot_start_answers_a_whole_launch(
         "requested": "claude_code_cli",
         "reason": "not_opened",
         "error": "Could not open a coding tool on this agent right now.",
+        "session_id": launch["session_id"],
     }
+    # minted before the launch raised, so the failed hand-off still carries one
+    assert valid_session_id(launch["session_id"])
 
 
 def test_one_minute_reads_as_one() -> None:

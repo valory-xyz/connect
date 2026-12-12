@@ -20,6 +20,7 @@
 
 """The published package's dependency specifiers against uv.lock."""
 
+import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -31,13 +32,22 @@ from packaging.version import Version
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _locked_versions() -> dict[str, list[str]]:
-    """Every version uv.lock holds, by canonical package name."""
-    versions: dict[str, list[str]] = defaultdict(list)
+COMMIT_URL = re.compile(r"git\+https://\S+@(?P<sha>[0-9a-f]{40})")
+
+
+def _locked() -> dict[str, list[dict]]:
+    """Every package table uv.lock holds, by canonical package name."""
+    packages: dict[str, list[dict]] = defaultdict(list)
     for package in tomllib.loads((ROOT / "uv.lock").read_text())["package"]:
-        if "version" in package:
-            versions[canonicalize_name(package["name"])].append(package["version"])
-    return versions
+        packages[canonicalize_name(package["name"])].append(package)
+    return packages
+
+
+def _dependencies() -> list[str]:
+    """Return the published package's dependency specifiers, as pyproject.toml writes them."""
+    return tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "dependencies"
+    ]
 
 
 def _next_breaking(floor: Version) -> Version:
@@ -48,12 +58,11 @@ def _next_breaking(floor: Version) -> Version:
 
 def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
     """The unit suite runs on uv.lock, so a consumer must not resolve outside it."""
-    locked = _locked_versions()
-    dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
-        "dependencies"
-    ]
-    for dependency in dependencies:
+    locked = _locked()
+    for dependency in _dependencies():
         requirement = Requirement(dependency)
+        if requirement.url:
+            continue
         operators = sorted(spec.operator for spec in requirement.specifier)
         assert operators in (["=="], ["<", ">="]), dependency
         if operators != ["=="]:
@@ -61,6 +70,27 @@ def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
                 spec.operator: Version(spec.version) for spec in requirement.specifier
             }
             assert bounds["<"] == _next_breaking(bounds[">="]), dependency
-        versions = locked[canonicalize_name(requirement.name)]
+        versions = [
+            p["version"]
+            for p in locked[canonicalize_name(requirement.name)]
+            if "version" in p
+        ]
         assert versions, dependency
         assert all(requirement.specifier.contains(v) for v in versions), dependency
+
+
+def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
+    """A git dependency names a full commit, the one uv.lock resolved."""
+    locked = _locked()
+    for dependency in _dependencies():
+        requirement = Requirement(dependency)
+        if not requirement.url:
+            continue
+        pinned = COMMIT_URL.fullmatch(requirement.url)
+        assert pinned, dependency
+        sources = [
+            p.get("source", {}).get("git", "")
+            for p in locked[canonicalize_name(requirement.name)]
+        ]
+        assert sources, dependency
+        assert all(url.endswith("#" + pinned["sha"]) for url in sources), dependency

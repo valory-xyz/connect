@@ -49,6 +49,7 @@ from urllib.parse import quote
 
 import tomli_w
 
+from connect.call_log import SessionId
 from connect.config import AGENT_HTTP_PORT, BIND_HOST
 from connect.launch_errors import (
     HarnessUnusable,
@@ -58,8 +59,10 @@ from connect.launch_errors import (
 )
 from connect.ocb import (
     OCB_ASSETS_SUBDIR,
+    OCB_LOG_SUBDIR,
     OCB_SESSION_WAIT_SECONDS,
     OcbInstaller,
+    OcbSession,
     ocb_command,
 )
 from connect.private_files import write_private
@@ -419,6 +422,7 @@ class Workspace:
         *,
         fallback: bool = False,
         prompt: str | None = None,
+        session_id: SessionId,
     ) -> str:
         """Open an agent session here; return the harness it opened in.
 
@@ -441,6 +445,8 @@ class Workspace:
         and opening another harness instead would drop them unnoticed.
 
         `prompt` replaces a deep link's opening question; a terminal opens without it.
+        `session_id` is the launch's id, which an OCB that takes it logs
+        beside its own (`OcbInstaller.takes_session_flags`).
 
         :raises ValueError: on an unknown harness, OCB on a chain without a
             chat mech, or a prompt over MAX_PROMPT_CHARS for any harness but
@@ -450,7 +456,7 @@ class Workspace:
             OcbLaunchError for OCB.
         """
         if harness in INSTALLED_HARNESSES:
-            return self._open_ocb()
+            return self._open_ocb(session_id)
         typed = typed_prompt(prompt) or FIRST_PROMPT  # once, for every link tried
         order = [harness]
         if fallback:
@@ -506,7 +512,7 @@ class Workspace:
         if harness in INSTALLED_HARNESSES:
             self.ocb.start()
 
-    def _open_ocb(self) -> str:
+    def _open_ocb(self, session_id: SessionId) -> str:
         """Install OCB if it is missing, then open a terminal running it.
 
         :raises HarnessUnusable: with no chat mech — checked before any
@@ -516,11 +522,17 @@ class Workspace:
             raise HarnessUnusable(
                 "OCB has no confirmed chat mech on this instance's chain"
             )
+        path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
+        session: OcbSession | None = None
+        if self.ocb.takes_session_flags():
+            log_dir = Path.cwd() / OCB_LOG_SUBDIR
+            try:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                session = OcbSession(session_id, log_dir)
+            except OSError as e:  # OCB gets its old command line, never a bad folder
+                logger.warning("could not create OCB's log folder %s: %s", log_dir, e)
         command = ocb_command(
-            self.ocb.ensure(OCB_SESSION_WAIT_SECONDS),
-            self._ocb_mech,
-            self.path,
-            skill_hashes(),
+            path, self._ocb_mech, self.path, skill_hashes(), session=session
         )
         if not _open_terminal(self.path, command):
             raise OcbLaunchError(

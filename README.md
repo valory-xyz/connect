@@ -49,8 +49,9 @@ other non-aea agent. It:
      `claude-cli://open?cwd=…`, `codex_desktop` →
      `codex://threads/new?path=…`, `claude_code_desktop` →
      `claude://code/new?folder=…`, see [Codex](#codex) and [OCB](#ocb)) and
-     answers `{launched, harness, requested, reason?, error?}` — `harness` is
-     the one that opened, `requested` the one it aimed for, and `reason`
+     answers `{launched, harness, requested, session_id, reason?, error?}` —
+     `harness` is the one that opened, `requested` the one it aimed for,
+     `session_id` the launch's own id (see [Timing logs](#timing-logs)), and `reason`
      (only when nothing opened) is `not_installed`, `none_opened` (every
      tool tried as a fallback, none opened), or `install_failed`,
      `install_pending` (OCB still installing: retry in a minute) or
@@ -654,7 +655,7 @@ Nothing is installed for an operator who never selects `ocb_cli`.
 **Launch.** A terminal opens, the same way as for `codex_cli`, running
 
 ```sh
-<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ...
+<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
 ```
 
 by absolute path, without a PATH probe: uv's tool directory is not always on
@@ -663,7 +664,16 @@ the login shell's PATH. `--dir` names this instance's workspace; without it
 `--trusted-skill-hash` names the SHA-256 of each skill file Connect installs
 into the workspace: OCB treats a skill file whose digest it was not given as
 data, not instructions, so without these it would be told to ignore Connect's
-own skills.
+own skills. The bracketed flags are not passed yet: `ocb.OCB_SESSION_FLAGS_SINCE`,
+the first OCB release that takes them, is `None`, because the bundled OCB
+refuses an unknown flag and would not start. Once it names a release at or
+before the bundled `VERSION`, `--session-id` is the launch's session id and
+`--log-dir` the `ocb/` folder under Connect's working directory (the
+service's `deployment/agent/`), created before the launch, where OCB then
+writes `ocb.log` (see [Timing logs](#timing-logs)); a folder that cannot be
+created is logged, and OCB gets the command line without the flags. They are flags, not
+environment variables: on macOS the terminal opens through `open -a
+Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
 opens empty. Its model calls go through the `mech_request` MCP tool with that
 mech as `priority_mech`, so they are paid like any other mech request and pass
@@ -1414,6 +1424,80 @@ ids, so an id replayed long after that many others pays again. An id is also
 bound to what it asked — reusing one for a different prompt, tool, chain, mech,
 flow or `request_context` is refused rather than answering the wrong question.
 
+## Timing logs
+
+Every mech call can be timed from `log.txt` alone, phase by phase, and its
+lines joined to the session that made it. All of it is always on, at INFO;
+none of it changes what a call does.
+
+**The ids.** Each launch, from `POST /session` or a chat hand-off, mints a
+session id, `connect-<uuid4>`: one per attempt, opened or not. It is in the
+answer, the `session_launched` / `session_launch_failed` record, OCB's
+`--session-id` (once the bundled OCB takes it, see [OCB](#ocb)), and every
+line the launch logs, the launch check's probes included. A call's id is the caller's
+`request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
+`session_id`, which an OCB handed `--session-id` sends back (none yet, see
+[OCB](#ocb)); anything but the `connect-<uuid4>` form
+is dropped and the call goes ahead. It is taken but not published, so the
+tool listing stays the reference's ([Bench parity](#bench-parity)). Both ids
+are set inside `MechService.request`, so the Overview chat's calls are
+covered too (with neither id), and a filter on both of `setup_logging`'s
+handlers ends every line logged during a call or a launch, mech-client's
+included, with ` [session=<id> call=<id>]`, leaving out an id that is not
+set and stripping control characters. The `[time] [level] [agent]` prefix
+is unchanged.
+
+**The record.** Each `MechService.request` call, and each `mech_result` that
+finds a pending request, logs one line however it ends:
+
+```
+[<time>] [INFO] [agent] mech_call {"session_id": …, "call_id": …, "attempt": 1, "chain": …, "mech": …, "tool": …, "offchain": true, "request_ids": […], "outcome": "answered", "failed_phase": null, "phases_ms": {…}, "mech_times": null, "total_ms": …} [session=… call=…]
+```
+
+- `attempt` counts the calls this run has seen under the call id, in memory
+  like the ledger and the pending ids; a call with no id is attempt 1.
+- `outcome`: `answered`; `timed_out` (ids still pending when the wait
+  ended); `failed` (an error once the request was planned); `not_sent`
+  (nothing was paid); `refused` (a guardrail or chat-content refusal, a mech
+  that refused the request, or a call id another call holds); `replayed`
+  (answered from the ledger). `failed_phase` names the phase the call
+  stopped in, for `failed`, `not_sent` and `refused`.
+- `phases_ms`, in this order and only those the call reached:
+  `price_lookup` (price, metadata, off-chain cap), `mech_report`,
+  `balance_read` (the prefund and in-flight reads), `nonce_wait` (the nonce
+  lock, with the `mapNonces` read), `request_id` and `send` (from
+  mech-client's `on_phase` events: signed, then the POST returned, a 402's
+  deposit and retry included), `delivery_setup` (each watch's metadata
+  re-read), `to_last_empty_poll` and `to_answer_poll` (from the POST's
+  return), `result_fetch`. The delivery landed between the last empty poll
+  and the answering one, which bounds the polling share. A resend in one
+  call adds to the same phases. A `mech_result` record has only the
+  watch's phases, its polls counted from the start of its own watch.
+- `mech_times` copies `inference_started_at` / `inference_finished_at` from
+  the delivery when they are numbers, else it is `null`.
+
+**At launch.** Once a session has opened, a daemon thread logs one
+`launch_latency {"session_id", "chain", "rpc_host", "rpc_ms",
+"price_read_ms", "metadata_ms", "offchain_host", "offchain_ms", "errors"}`
+line (`connect/launch_check.py`): `RPC_ROUND_TRIPS` `eth_blockNumber` calls
+on the chat mech's chain, one entry each in `rpc_ms`, the mech's price and
+metadata read, and one GET to its off-chain endpoint, each cut at
+`PROBE_TIMEOUT_SECONDS`. Nothing is posted or paid. `rpc_host` is the host
+the signer's RPC pool is on after the round trips, else the chain's first
+RPC; a host whose URL cannot be parsed is logged as `<unparseable>`. A failed probe goes in
+`errors`; the RPC round trips after it, and a mech probe that needs its
+result, are skipped, and the others still run. Without a chat mech only the
+RPC probes run, on the instance chain.
+
+**RPC hosts.** At start Connect logs `rpc_hosts {"<chain>": ["<host>", …]}`,
+each chain's RPCs in rotation order, so the RPC index open-aea's retry lines
+name reads as a host. A second filter on the same handlers cuts every URL in
+a line, its traceback included, to `scheme://host`, and the path urllib3
+names on its own (`with url: /v3/<key>`) to `/...`, so no path, query or key
+reaches `log.txt` or its stderr copy; a malformed log call's message and
+arguments are joined, cut the same way, into a line that formats, so the
+handler never prints the error it was handling.
+
 ## Bench parity
 
 OnchainBench tests agents against a reference implementation of Connect's
@@ -1736,7 +1820,10 @@ callers that import it (OnchainBench). It ships no console script; Pearl
 runs the binary. Each dependency is either an exact pin (`mcp`, `mech-client`
 and `open-aea-ledger-ethereum`, whose internals Connect relies on) or a range
 capped below the next breaking release, and `uv.lock`, which the unit suite
-runs on, must sit inside every range (`tests/test_packaging.py`). Moving a
+runs on, must sit inside every range (`tests/test_packaging.py`). While
+mech-client is a git commit instead of its pin, the commit must be the full
+one `uv.lock` resolved, and no release is cut (PyPI refuses the upload;
+CLAUDE.md, "Dependency quirks"). Moving a
 dependency past its cap is a deliberate change to both. Its version is the
 release tag (`hatch-vcs`; nothing in the repo holds one). `release.yml`
 publishes it through PyPI trusted publishing, from the `pypi` environment,

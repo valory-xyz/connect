@@ -22,6 +22,7 @@
 import asyncio
 import io
 import json
+import logging
 import sys
 import threading
 import time
@@ -43,7 +44,9 @@ from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import call_log
 from connect import guard as guard_module
+from connect import launch_check
 from connect import mech as mech_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
@@ -96,6 +99,8 @@ import web  # noqa: E402  pylint: disable=wrong-import-position
 
 TOKEN = to_checksum_address("0x19D861Fc391E70a7FA49f4FBf56588dFC5572BB0")
 OTHER = to_checksum_address("0x51250B135174Ca09450EC01c4afF73CF69DBb590")
+SESSION_ID = call_log.SessionId("connect-9c51238f-cff2-491c-86cc-0c337be89142")
+CALL_ID = "olas-ocb-agent-1234"
 CURVE = to_checksum_address("0x470701688607CC0583417b07a2C8E5c675c31305")
 DEPLOYER = to_checksum_address("0x490c9a6E2784243C435d21F79448283085C26fc1")
 V3_FACTORY = uniswap.DEPLOYMENTS[4663]["v3_factory"]
@@ -1297,3 +1302,78 @@ def advance_token_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None
 def pay(to: str, value: int) -> dict:
     """Return the intent for sending `value` native to `to`, and nothing else."""
     return {"spend": {"native": value}, "recipients": [to]}
+
+
+@pytest.fixture(name="log_lines")
+def log_lines_fixture() -> t.Iterator[io.StringIO]:
+    """Capture Connect's and mech-client's lines as log.txt gets them: messages only."""
+    stream = io.StringIO()
+    handler = call_log.install_filters(logging.StreamHandler(stream))
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    loggers = [logging.getLogger("agent"), logging.getLogger("mech_client")]
+    levels = [one.level for one in loggers]
+    for one in loggers:
+        one.addHandler(handler)
+        one.setLevel(logging.INFO)
+    yield stream
+    for one, level in zip(loggers, levels):
+        one.removeHandler(handler)
+        one.setLevel(level)
+
+
+def mech_call_records(stream: io.StringIO) -> list[dict]:
+    """Return every `mech_call` record written to `stream`, oldest first."""
+    prefix = call_log.MECH_CALL_LINE + " "
+    # the record is one JSON object; the id suffix, which may hold any text, follows it
+    return [
+        json.JSONDecoder().raw_decode(line[len(prefix) :])[0]
+        for line in stream.getvalue().splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the current time."""
+        return self.now
+
+    def taking(self, seconds: float, step: t.Callable[..., t.Any]) -> t.Callable:
+        """Return `step`, advancing the clock by `seconds` each time it runs."""
+
+        def timed(*args: t.Any, **kwargs: t.Any) -> t.Any:
+            self.now += seconds
+            return step(*args, **kwargs)
+
+        return timed
+
+
+@pytest.fixture(name="clock")
+def clock_fixture() -> Clock:
+    """Provide a hand-moved clock."""
+    return Clock()
+
+
+@pytest.fixture(name="deployment")
+def deployment_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run from a deployment folder of our own: OCB's log folder goes under the cwd."""
+    deployment = tmp_path / "connect-cwd"
+    deployment.mkdir()
+    monkeypatch.chdir(deployment)
+    return deployment
+
+
+@pytest.fixture(name="no_background_launch_check", autouse=True)
+def _no_background_launch_check() -> t.Iterator[None]:
+    """Start no launch latency thread outside its own tests: it outlives the test."""
+    real = launch_check.start
+    launch_check.start = lambda *args, **kwargs: None  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        launch_check.start = real

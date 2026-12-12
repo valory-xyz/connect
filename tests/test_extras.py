@@ -44,7 +44,7 @@ from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
 from connect import activity as activity_module
-from connect import chain_pool, ocb
+from connect import call_log, chain_pool, ocb
 from connect import settings as settings_module
 from connect import texts, wallet
 from connect import workspace
@@ -81,6 +81,7 @@ from connect.switches import PRODUCTION, Switches
 from tests.conftest import (
     FakeBoundary,
     FakeW3,
+    SESSION_ID,
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
@@ -145,9 +146,24 @@ def tty_stdin_fixture(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
 class TestMain:
     """Entrypoint tests."""
 
-    def test_setup_logging_reapplies_level(
+    @pytest.fixture(name="restore_logging")
+    def _restore_logging(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    ) -> t.Iterator[None]:
+        """Run from tmp_path; put back what setup_logging changes globally."""
+        monkeypatch.chdir(tmp_path)
+        mech_logger = logging.getLogger("mech_client")
+        saved = (list(mech_logger.handlers), mech_logger.propagate)
+        root = logging.getLogger()
+        old_level = root.level
+        try:
+            yield
+        finally:
+            mech_logger.handlers, mech_logger.propagate = saved
+            root.setLevel(old_level)
+
+    @pytest.mark.usefixtures("restore_logging")
+    def test_setup_logging_reapplies_level(self) -> None:
         """A later setup_logging call re-applies the level once handlers exist.
 
         The stall watchdog may configure logging (at the default "info")
@@ -155,21 +171,32 @@ class TestMain:
         root handlers exist, so the level must be set unconditionally or the
         operator's choice is silently ignored for the whole run.
         """
-        monkeypatch.chdir(tmp_path)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            main_module.setup_logging("debug")
-            assert root.level == logging.DEBUG
-        finally:
-            root.setLevel(old_level)
+        main_module.setup_logging()
+        main_module.setup_logging("debug")
+        assert logging.getLogger().level == logging.DEBUG
 
+    @pytest.mark.usefixtures("restore_logging")
+    def test_setup_logging_filters_both_handlers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """log.txt and its stderr copy each stamp the ids, then cut URLs."""
+        given: list[logging.Handler] = []
+        monkeypatch.setattr(
+            main_module.logging,
+            "basicConfig",
+            lambda **kwargs: given.extend(kwargs["handlers"]),
+        )
+        main_module.setup_logging()
+        assert len(given) == 2
+        for handler in given:
+            assert [type(f) for f in handler.filters] == [
+                call_log.IdFilter,
+                call_log.HostOnlyFilter,
+            ]
+
+    @pytest.mark.usefixtures("restore_logging")
     def test_mech_client_warnings_reach_connect_s_log(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """mech-client's own stdout-only logger is routed through the root handlers.
 
@@ -177,26 +204,18 @@ class TestMain:
         propagation off it would never reach log.txt. Re-running mech-client's
         setup afterwards must not undo the routing.
         """
-        monkeypatch.chdir(tmp_path)
         mech_logger = logging.getLogger("mech_client")
-        saved = (list(mech_logger.handlers), mech_logger.propagate)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            mech_client_logger.setup_logger()  # mech-client's own setup, again
-            with caplog.at_level(logging.WARNING):
-                logging.getLogger(
-                    "mech_client.mech_client.domain.identification"
-                ).warning("Could not look up x.mech.valory.xyz")
-            assert "Could not look up x.mech.valory.xyz" in caplog.text
-            assert mech_logger.propagate is True
-            assert not any(
-                isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        main_module.setup_logging()
+        mech_client_logger.setup_logger()  # mech-client's own setup, again
+        with caplog.at_level(logging.WARNING):
+            logging.getLogger("mech_client.mech_client.domain.identification").warning(
+                "Could not look up x.mech.valory.xyz"
             )
-        finally:
-            mech_logger.handlers, mech_logger.propagate = saved
-            root.setLevel(old_level)
+        assert "Could not look up x.mech.valory.xyz" in caplog.text
+        assert mech_logger.propagate is True
+        assert not any(
+            isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        )
 
     def test_parse_args_both_forms(self) -> None:
         """Both --password forms parse."""
@@ -317,6 +336,7 @@ class TestMain:
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
         served: list[StubServer],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The stdin password path boots exactly like the argv path.
 
@@ -324,7 +344,10 @@ class TestMain:
         world-readable via /proc/<pid>/cmdline, stdin is not.
         """
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
+        caplog.set_level(logging.INFO, "agent")
         assert main_module.main(["--password-stdin"]) == 0
+        # the RPC hosts are named once at start, for open-aea's retry lines
+        assert any(m.startswith("rpc_hosts {") for m in caplog.messages)
         app = served[0].config.app
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
@@ -676,12 +699,17 @@ class TestMain:
         monkeypatch.setattr(
             state.workspace.ocb, "ensure", lambda wait: Path("/opt/ocb-agent")
         )
-        assert state.workspace.open_session("ocb_cli") == "ocb_cli"
+        assert (
+            state.workspace.open_session("ocb_cli", session_id=SESSION_ID) == "ocb_cli"
+        )
         assert opened == [
             ocb.ocb_command(
-                Path("/opt/ocb-agent"), mech, boot_env, workspace_module.skill_hashes()
+                Path("/opt/ocb-agent"),
+                mech,
+                boot_env,
+                workspace_module.skill_hashes(),
             ),
-        ]
+        ]  # the bundled OCB takes no --session-id/--log-dir yet
 
     def test_main_without_a_chat_mech_offers_no_ocb(
         self,

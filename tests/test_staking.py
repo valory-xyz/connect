@@ -969,6 +969,7 @@ class TestSessionNotice:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             """Record what the session would find, then open nothing."""
             notice = app_config.store_path / SESSION_NOTICE_FILE
