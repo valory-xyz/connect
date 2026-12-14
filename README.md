@@ -1475,8 +1475,9 @@ finds a pending request, logs one line however it ends:
   watch's phases, its polls counted from the start of its own watch.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
   the delivery when they are numbers, else it is `null`.
-- `tool` is `null` on a `mech_result` record: the pending request keeps only
-  its ids, so the tool is on the record of the `mech_request` that sent it.
+- `tool` is `null` on a `mech_result` record: the pending request does not
+  keep the tool, so it is on the `mech_call` record of the `mech_request` that
+  sent it, joined by `call_id` when that call had one.
 
 **At launch.** Once a session has opened, a daemon thread logs one
 `launch_latency {"session_id", "chain", "rpc_host", "rpc_ms",
