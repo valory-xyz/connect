@@ -357,7 +357,8 @@ class CallTimer:  # pylint: disable=too-many-instance-attributes
                 self._posted_at = at
             elif event == PHASE_POLL_EMPTY:
                 self._last_empty = at
-            elif event == PHASE_POLL_ANSWERED:
+            elif event == PHASE_POLL_ANSWERED and self._answered_at is None:
+                # each watch reports it again; the first one is when the answer came
                 self._answered_at = at
             elif event == PHASE_RESULT_FETCHED:
                 self._fetched_at = at

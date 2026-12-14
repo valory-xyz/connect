@@ -365,6 +365,17 @@ def test_a_watch_with_no_post_of_its_own_starts_the_wait(clock: Clock) -> None:
     }
 
 
+def test_a_later_watch_keeps_the_first_answer_poll(clock: Clock) -> None:
+    """A result file that outlives one watch leaves `to_answer_poll` where it was."""
+    timer = timer_on(clock)
+    clock.now = 2.0
+    timer.watch_started()
+    timer.on_phase("poll_answered", 8.0)  # the file 404s past this watch
+    timer.on_phase("poll_answered", 20.0)  # the next watch reports it again
+    timer.on_phase("result_fetched", 21.0)
+    assert timer.phases_ms() == {"to_answer_poll": 6000, "result_fetch": 13000}
+
+
 def test_outside_a_call_phases_and_events_are_no_ops() -> None:
     """Code shared with untimed callers runs the same with no call being timed."""
     assert call_log.current() is None

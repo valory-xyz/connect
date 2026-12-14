@@ -1470,7 +1470,9 @@ finds a pending request, logs one line however it ends:
   deposit and retry included), `delivery_setup` (each watch's metadata
   re-read), `to_last_empty_poll` and `to_answer_poll` (from the POST's
   return), `result_fetch`. The delivery landed between the last empty poll
-  and the answering one, which bounds the polling share. A resend in one
+  and the answering one, which bounds the polling share. `to_answer_poll`
+  ends at the first answering poll: a result file that 404s past one watch
+  leaves it there, and its wait is in `result_fetch`. A resend in one
   call adds to the same phases. A `mech_result` record has only the
   watch's phases, its polls counted from the start of its own watch.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
