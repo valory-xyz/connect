@@ -18,7 +18,7 @@ dependencies = [
     "eth-account>=0.13.7,<0.14",
     "mcp==1.28.1",
     # unreleased on_phase (valory-xyz/mech-client#290); see CLAUDE.md "Dependency quirks"
-    "mech-client @ git+https://github.com/valory-xyz/mech-client@641374b5270c4e29c32b090b4ab8d0294a9e7bb1",
+    "mech-client @ git+https://github.com/valory-xyz/mech-client@fa18a8cf5a913e32e6eaf29acd99344012fb1444",
     "open-aea-ledger-ethereum==2.2.10",
     "tomli-w>=1.2.0,<2",
 ]
