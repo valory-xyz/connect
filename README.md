@@ -1475,6 +1475,9 @@ finds a pending request, logs one line however it ends:
   leaves both where they were, and its wait is in `result_fetch`. A resend in one
   call adds to the same phases. A `mech_result` record has only the
   watch's phases, its polls counted from the start of its own watch.
+  The phases are not additive: `delivery_setup` runs inside the answer
+  wait, so it overlaps `to_last_empty_poll` and `to_answer_poll`, which
+  are both timed from the POST's return.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
   the delivery when they are numbers, else it is `null`.
 - `tool` is `null` on a `mech_result` record: the pending request does not
@@ -1496,7 +1499,8 @@ RPC probes run, on the instance chain.
 
 **RPC hosts.** At start Connect logs `rpc_hosts {"<chain>": ["<host>", …]}`,
 each chain's RPCs in rotation order, so the RPC index open-aea's retry lines
-name reads as a host. A second filter on the same handlers cuts every URL in
+name reads as a host once the chain is known: those lines name neither the
+chain nor the attempt. A second filter on the same handlers cuts every URL in
 a line, its traceback included, to `scheme://host`, and the path urllib3
 names on its own (`with url: /v3/<key>`) to `/...`, so no path, query or key
 reaches `log.txt` or its stderr copy; a malformed log call's message and
