@@ -69,6 +69,22 @@ TX = "0x" + "12" * 32
 SECRET = "secret" + "-key"  # never whole in a line a traceback may quote
 
 
+def inline(response: t.Any, **envelope: t.Any) -> dict:
+    """Return a mech's inline off-chain delivery: the envelope, its answer in `response`."""
+    return {"requestId": "1", **envelope, "response": response}
+
+
+def result_object(result: t.Any) -> dict:
+    """Return the result object a mech answers inline, as `response`."""
+    return {
+        "schema_version": "2.0",
+        "requestId": "1",
+        "result": result,
+        "tool": "prediction",
+        "prompt": "Will it rain?",
+    }
+
+
 def transfer_calldata(to: str, amount: int) -> str:
     """Return ERC-20 transfer(to, amount) calldata."""
     return (
@@ -530,6 +546,144 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
             id="nested-past-recursion",
         ),
+        # an inline envelope's answer is its response's result
+        pytest.param(
+            {"delivery_results": {"1": inline(result_object(" Yes "))}},
+            "Yes",
+            "0 base units",
+            id="envelope",
+        ),
+        pytest.param(
+            {"delivery_results": {"1": json.dumps(inline(result_object("Yes")))}},
+            "Yes",
+            "0 base units",
+            id="envelope-as-json",
+        ),
+        pytest.param(
+            {"delivery_results": {"1": inline(json.dumps(result_object("Yes")))}},
+            "Yes",
+            "0 base units",
+            id="response-as-json",
+        ),
+        # the response itself is never the answer, only its result
+        *(
+            pytest.param(
+                {"delivery_results": {"1": inline(response)}},
+                "No answer",
+                "0 base units",
+                id=f"response-{name}",
+            )
+            for name, response in [
+                ("bare-string", "Yes"),
+                ("number", 3),
+                ("list", ["Yes"]),
+                ("json-string", '"Yes"'),
+                ("json-list", '["Yes"]'),
+                ("result-not-a-string", result_object(3)),
+                ("result-blank", result_object(" \n ")),
+                ("no-result", {"tool": "prediction"}),
+                ("too-deep", "[" * 100_000),
+                ("json-too-deep", json.dumps(json.dumps(result_object("Yes")))),
+            ]
+        ),
+        pytest.param(
+            {
+                "delivery_results": {
+                    "1": {**inline(result_object("Inner")), "result": "Top"}
+                }
+            },
+            "Top",
+            "0 base units",
+            id="top-level-result-first",
+        ),
+        # a top-level result that is no text gives way to the response's
+        *(
+            pytest.param(
+                {"delivery_results": {"1": inline(result_object("Yes"), result=top)}},
+                "Yes",
+                "0 base units",
+                id=f"top-level-result-{name}",
+            )
+            for name, top in [("blank", " "), ("number", 3)]
+        ),
+        # a status that is no string is neither failed nor rejected
+        *(
+            pytest.param(
+                {
+                    "delivery_results": {
+                        "1": inline(result_object("Yes"), status=status)
+                    }
+                },
+                "Yes",
+                "0 base units",
+                id=f"status-{name}",
+            )
+            for name, status in [("list", ["failed"]), ("object", {"a": 1})]
+        ),
+        # a result file's own status is its tool's, not the mech's
+        pytest.param(
+            {
+                "delivery_results": {"1": {"status": "rejected", "result": "Yes"}},
+                "delivery_urls": {"1": "https://gateway.example/ab"},
+            },
+            "Yes",
+            "0 base units",
+            id="result-file-status",
+        ),
+        pytest.param(
+            {"delivery_results": {"1": {"requestId": "1", "status": "rejected"}}},
+            "No answer",
+            "0 base units",
+            id="rejected",
+        ),
+        # a failed or rejected run is never shown as an answer
+        *(
+            pytest.param(
+                {"delivery_results": {"1": delivered}},
+                "No answer",
+                "0 base units",
+                id=name,
+            )
+            for name, delivered in [
+                (
+                    "rejected-with-response",
+                    inline(result_object("Yes"), status="rejected"),
+                ),
+                ("failed-with-response", inline(result_object("Yes"), status="failed")),
+                ("failed-with-result", {"status": "failed", "result": "Yes"}),
+                (
+                    "failed-as-json",
+                    json.dumps(inline(result_object("Yes"), status="failed")),
+                ),
+            ]
+        ),
+        pytest.param(
+            {
+                "delivery_results": {
+                    "1": inline(result_object("Bad")),
+                    "2": inline(result_object("Good")),
+                },
+                "failed_runs": {"1": {"error": "boom", "fault": "tool"}},
+            },
+            "Good",
+            "0 base units",
+            id="failed-run-gives-way",
+        ),
+        pytest.param(
+            {
+                "delivery_results": {"1": inline(result_object("Bad"))},
+                "failed_runs": {"1": {"error": "boom", "fault": None}},
+            },
+            "No answer",
+            "0 base units",
+            id="failed-run-only",
+        ),
+        pytest.param(
+            {"delivery_results": {"1": {"requestId": "1", "status": "completed"}}},
+            "No answer",
+            "0 base units",
+            id="neither-field",
+        ),
     ],
 )
 def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disable=too-many-arguments
@@ -758,16 +912,17 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
     assert card["fields"][0] == {"label": AGENT_LABEL, "value": "0xabab...abab"}
 
 
+@pytest.mark.parametrize("delivered", ["Yes", inline(result_object("Yes"))])
 def test_an_answer_collected_by_a_replay_is_carded_once(
-    cards: FeedCards, store_path: Path
+    cards: FeedCards, store_path: Path, delivered: t.Any
 ) -> None:
     """Pending, then replayed with the answer: the paid answer reaches the feed."""
     sent = {"chain": "testchain", "mech": RECIPIENT, "request_ids": ["7"]}
     for report in (
         {**sent, "pending_request_ids": ["7"], "payment": 5},
         {**sent, "replayed": True, "pending_request_ids": ["7"]},  # still waiting
-        {**sent, "replayed": True, "delivery_results": {"7": "Yes"}},
-        {**sent, "replayed": True, "delivery_results": {"7": "Yes"}},  # once
+        {**sent, "replayed": True, "delivery_results": {"7": delivered}},
+        {**sent, "replayed": True, "delivery_results": {"7": delivered}},  # once
     ):
         cards.track_offchain_request(
             tool="prediction",
@@ -787,11 +942,16 @@ def test_an_answer_collected_by_a_replay_is_carded_once(
     ]
 
 
+@pytest.mark.parametrize(
+    "delivered",
+    ["[" * 100_000, inline("[" * 100_000)],
+    ids=["delivery", "response"],  # the value as an id overflows an env var on Windows
+)
 def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
-    cards: FeedCards, store_path: Path
+    cards: FeedCards, store_path: Path, delivered: t.Any
 ) -> None:
     """The session must not read a paid, answered request as an error."""
-    report = {"chain": "testchain", "delivery_results": {"1": "[" * 100_000}}
+    report = {"chain": "testchain", "delivery_results": {"1": delivered}}
     assert (
         cards.track_offchain_request(
             tool="prediction", chain="testchain", mech=None, request=lambda: report
@@ -801,11 +961,15 @@ def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
     assert len(feed_on_disk(store_path)) == 1
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [{"completion": "Yes"}, {"delivery_results": {"8": inline(result_object("Yes"))}}],
+)
 def test_a_replay_of_an_answered_request_writes_nothing(
-    cards: FeedCards, store_path: Path
+    cards: FeedCards, store_path: Path, answer: dict
 ) -> None:
     """Its first card already holds the answer and the payment."""
-    sent = {"chain": "testchain", "request_ids": ["8"], "completion": "Yes"}
+    sent = {"chain": "testchain", "request_ids": ["8"], **answer}
     for report in (sent, {**sent, "replayed": True}):
         cards.track_offchain_request(
             tool="prediction",
@@ -813,7 +977,8 @@ def test_a_replay_of_an_answered_request_writes_nothing(
             mech=None,
             request=functools.partial(dict, report),
         )
-    assert len(feed_on_disk(store_path)) == 1
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][1] == {"label": ANSWER_LABEL, "value": "Yes"}
 
 
 def test_a_replay_with_no_request_id_writes_nothing(
