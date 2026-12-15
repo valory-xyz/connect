@@ -211,19 +211,44 @@ class TestMain:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """The watchdog's call, racing main()'s past the check, adds no second pair."""
-        real = main_module.install_filters
-        racers: list[threading.Thread] = []
+        lock, real_install, real_check = (
+            main_module._LOGGING_SETUP,  # pylint: disable=protected-access
+            main_module.install_filters,
+            main_module.has_filters,
+        )
+        racer = threading.Thread(target=main_module.setup_logging)
+        arrived, unguarded = threading.Event(), threading.Event()
+
+        class SpyLock:  # pylint: disable=too-few-public-methods
+            """The lock, telling when the racer waits on it."""
+
+            def __enter__(self) -> None:
+                if threading.current_thread() is racer:
+                    arrived.set()
+                lock.acquire()  # pylint: disable=consider-using-with
+
+            def __exit__(self, *exc: object) -> None:
+                lock.release()
+
+        def check(handler: logging.Handler) -> bool:
+            if threading.current_thread() is racer:
+                unguarded.set()
+                arrived.set()
+            return real_check(handler)
 
         def install_while_racing(handler: logging.Handler) -> logging.Handler:
-            if not racers:
-                racers.append(threading.Thread(target=main_module.setup_logging))
-                racers[0].start()
-                racers[0].join(timeout=0.5)  # blocked on the lock, if there is one
-            return real(handler)
+            if not arrived.is_set():  # the first handler only
+                racer.start()
+                assert arrived.wait(timeout=10)
+                if unguarded.is_set():  # no lock: the racer is past the check too
+                    racer.join()
+            return real_install(handler)
 
+        monkeypatch.setattr(main_module, "_LOGGING_SETUP", SpyLock())
+        monkeypatch.setattr(main_module, "has_filters", check)
         monkeypatch.setattr(main_module, "install_filters", install_while_racing)
         main_module.setup_logging()
-        racers[0].join()
+        racer.join()
         assert sum(call_log.has_filters(h) for h in logging.getLogger().handlers) == 2
         logging.getLogger("agent").info("once")
         lines = (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()
