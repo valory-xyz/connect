@@ -44,6 +44,7 @@ from mcp.server.fastmcp import FastMCP
 from web3 import Web3
 from web3.exceptions import TimeExhausted, TransactionNotFound, Web3RPCError
 
+from connect import __main__ as main_module
 from connect import call_log
 from connect import guard as guard_module
 from connect import launch_check
@@ -1240,6 +1241,29 @@ def _no_handed_token() -> t.Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("PEARL_CONNECT_TOKEN", raising=False)
         yield
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging() -> t.Iterator[None]:
+    """Put back the root handlers, root level and library loggers `setup_logging` changes.
+
+    Any test booting main() installs real handlers; left on the root, they
+    would log every later test into a stale tmp folder.
+    """
+    root = logging.getLogger()
+    libraries = [logging.getLogger(name) for name in main_module.LIBRARY_LOGGERS]
+    saved = [(lib, list(lib.handlers), lib.propagate) for lib in libraries]
+    old_level, old_handlers = root.level, list(root.handlers)
+    try:
+        yield
+    finally:
+        for lib, handlers, propagate in saved:
+            lib.handlers, lib.propagate = handlers, propagate
+        for handler in root.handlers:
+            if handler not in old_handlers:
+                handler.close()
+        root.handlers = old_handlers
+        root.setLevel(old_level)
 
 
 class FakeBoundary:

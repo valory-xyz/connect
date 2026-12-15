@@ -229,6 +229,11 @@ def install_filters(handler: logging.Handler) -> logging.Handler:
     return handler
 
 
+def has_filters(handler: logging.Handler) -> bool:
+    """Return whether `install_filters` has run on `handler`."""
+    return any(isinstance(f, IdFilter) for f in handler.filters)
+
+
 def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
     """Return the mech's own inference times a delivery carries, numbers only."""
     found: dict[str, int] = {}

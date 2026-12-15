@@ -42,7 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
-from connect.call_log import IdFilter, install_filters
+from connect.call_log import has_filters, install_filters
 from connect.chat import ChatAgent, ChatMech
 from connect.config import (
     AGENT_HTTP_PORT,
@@ -83,35 +83,30 @@ PASSWORD_STDIN_WARN_SECONDS = 60.0
 # the stall watchdog's thread and main() may both run setup_logging at once
 _LOGGING_SETUP = threading.Lock()
 
+# libraries whose top logger prints to stdout itself, past Connect's filters
+LIBRARY_LOGGERS = ("mech_client", "aea")
+
 
 def setup_logging(level: str = "info") -> logging.Logger:
-    """Set up logging to log.txt and stderr in the SDK format.
+    """Install Connect's filtered log.txt and stderr handlers once; apply `level` every call.
 
-    Not basicConfig: that no-ops once the root has a handler, and importing
-    mech-client already leaves one (open-aea's import-time setup_logger, via
-    olas-operate-middleware), so log.txt was never opened and no filter ran.
-    That stray handler, and any other plain StreamHandler a basicConfig call
-    left, is removed: it is a second, unfiltered stderr copy of every line.
-    Handlers of any other type an embedder installed (pytest's caplog among
-    them) are kept, which basicConfig(force=True) would not do.
-
-    Safe to call more than once: the handlers are installed only while no
-    root handler carries Connect's filters (and delay=True keeps log.txt
-    unopened until the first line), but the level is applied
-    unconditionally. The stall watchdog may configure logging before main()
-    knows the operator's level, and that early call must not pin it.
+    Not basicConfig, which no-ops once the root has a handler: importing
+    mech-client leaves one (open-aea's import-time setup_logger). A plain
+    StreamHandler on the root is an unfiltered stderr copy and is removed;
+    other handlers (pytest's caplog, an embedder's) are kept. The level is
+    re-applied because the stall watchdog may call this before main() knows it.
     """
     root = logging.getLogger()
     with _LOGGING_SETUP:
         _install_handlers(root)
     root.setLevel(getattr(logging, level.upper()))
-    route_mech_client_logs()
+    route_library_logs()
     return logging.getLogger("agent")
 
 
 def _install_handlers(root: logging.Logger) -> None:
     """Put Connect's two filtered handlers on `root` once, replacing plain ones."""
-    if any(_is_connect_handler(h) for h in root.handlers):
+    if any(has_filters(h) for h in root.handlers):
         return
     # the exact type: caplog's and other embedders' handlers subclass it
     plain = [
@@ -130,23 +125,20 @@ def _install_handlers(root: logging.Logger) -> None:
         root.addHandler(install_filters(handler))
 
 
-def _is_connect_handler(handler: logging.Handler) -> bool:
-    """Return whether `handler` is one setup_logging installed."""
-    return any(isinstance(f, IdFilter) for f in handler.filters)
+def route_library_logs() -> None:
+    """Send mech-client's and open-aea's log records through the root handlers only.
 
-
-def route_mech_client_logs() -> None:
-    """Send mech-client's log records through the root handlers into log.txt.
-
-    mech-client gives its ``mech_client`` logger its own stdout handler and
-    turns propagation off, so its warnings (a failed Valory Mech Check among
-    them) would never reach log.txt. Its handler is swapped for a
-    NullHandler rather than removed: mech-client's own setup skips a logger
-    that already has handlers, so a later call cannot undo this.
+    Each gives its top logger its own unfiltered stdout handler at import
+    (mech-client also turns propagation off, so its warnings, a failed
+    Valory Mech Check among them, would never reach log.txt; open-aea's RPC
+    retry warnings would print their URL path). The handler is swapped for
+    a NullHandler rather than removed: mech-client's own setup skips a
+    logger that already has handlers, so a later call cannot undo this.
     """
-    mech_logger = logging.getLogger("mech_client")
-    mech_logger.handlers = [logging.NullHandler()]
-    mech_logger.propagate = True
+    for name in LIBRARY_LOGGERS:
+        library_logger = logging.getLogger(name)
+        library_logger.handlers = [logging.NullHandler()]
+        library_logger.propagate = True
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -1476,8 +1476,7 @@ finds a pending request, logs one line however it ends:
   call adds to the same phases. A `mech_result` record has only the
   watch's phases, its polls counted from the start of its own watch.
   The phases are not additive: `delivery_setup` runs inside the answer
-  wait, so it overlaps `to_last_empty_poll` and `to_answer_poll`, which
-  are both timed from the POST's return.
+  wait, so it overlaps `to_last_empty_poll` and `to_answer_poll`.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
   the delivery when they are numbers, else it is `null`.
 - `tool` is `null` on a `mech_result` record: the pending request does not
@@ -1505,7 +1504,9 @@ a line, its traceback included, to `scheme://host`, and the path urllib3
 names on its own (`with url: /v3/<key>`) to `/...`, so no path, query or key
 reaches `log.txt` or its stderr copy; a malformed log call's message and
 arguments are joined, cut the same way, into a line that formats, so the
-handler never prints the error it was handling.
+handler never prints the error it was handling. These two handlers are the
+only ones: mech-client's and open-aea's own stdout handlers, and the stderr
+one open-aea leaves on the root when mech-client is imported, are replaced.
 
 ## Bench parity
 
