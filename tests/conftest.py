@@ -1245,11 +1245,7 @@ def _no_handed_token() -> t.Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _restore_logging() -> t.Iterator[None]:
-    """Put back the root handlers, root level and library loggers `setup_logging` changes.
-
-    Any test booting main() installs real handlers; left on the root, they
-    would log every later test into a stale tmp folder.
-    """
+    """Put back the root and library loggers that `setup_logging` changes."""
     root = logging.getLogger()
     libraries = [logging.getLogger(name) for name in main_module.LIBRARY_LOGGERS]
     saved = [(lib, list(lib.handlers), lib.propagate) for lib in libraries]

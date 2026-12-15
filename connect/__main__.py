@@ -88,14 +88,7 @@ LIBRARY_LOGGERS = ("mech_client", "aea")
 
 
 def setup_logging(level: str = "info") -> logging.Logger:
-    """Install Connect's filtered log.txt and stderr handlers once; apply `level` every call.
-
-    Not basicConfig, which no-ops once the root has a handler: importing
-    mech-client leaves one (open-aea's import-time setup_logger). A plain
-    StreamHandler on the root is an unfiltered stderr copy and is removed;
-    other handlers (pytest's caplog, an embedder's) are kept. The level is
-    re-applied because the stall watchdog may call this before main() knows it.
-    """
+    """Install the filtered log.txt and stderr handlers once; set `level` each call."""
     root = logging.getLogger()
     with _LOGGING_SETUP:
         _install_handlers(root)
@@ -126,15 +119,7 @@ def _install_handlers(root: logging.Logger) -> None:
 
 
 def route_library_logs() -> None:
-    """Send mech-client's and open-aea's log records through the root handlers only.
-
-    Each gives its top logger its own unfiltered stdout handler at import
-    (mech-client also turns propagation off, so its warnings, a failed
-    Valory Mech Check among them, would never reach log.txt; open-aea's RPC
-    retry warnings would print their URL path). The handler is swapped for
-    a NullHandler rather than removed: mech-client's own setup skips a
-    logger that already has handlers, so a later call cannot undo this.
-    """
+    """Propagate each library logger; its NullHandler stops mech-client adding one."""
     for name in LIBRARY_LOGGERS:
         library_logger = logging.getLogger(name)
         library_logger.handlers = [logging.NullHandler()]
