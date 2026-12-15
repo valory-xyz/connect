@@ -42,7 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
-from connect.call_log import install_filters
+from connect.call_log import IdFilter, install_filters
 from connect.chat import ChatAgent, ChatMech
 from connect.config import (
     AGENT_HTTP_PORT,
@@ -80,28 +80,59 @@ LOG_FORMAT = "[%(asctime)s] [%(levelname)s] [agent] %(message)s"
 # restart loop diagnosable instead of silent.
 PASSWORD_STDIN_WARN_SECONDS = 60.0
 
+# the stall watchdog's thread and main() may both run setup_logging at once
+_LOGGING_SETUP = threading.Lock()
+
 
 def setup_logging(level: str = "info") -> logging.Logger:
-    """Set up logging to log.txt in the SDK format.
+    """Set up logging to log.txt and stderr in the SDK format.
 
-    Safe to call more than once: basicConfig only installs handlers on the
-    first call (and delay=True keeps a no-op call from opening a duplicate
-    log.txt fd), but the level is applied unconditionally — the stall
-    watchdog may configure logging before main() knows the operator's level,
-    and that early call must not pin it. Deliberately not basicConfig
-    (force=True): that would strip root handlers an embedder (or pytest's
-    caplog) installed.
+    Not basicConfig: that no-ops once the root has a handler, and importing
+    mech-client already leaves one (open-aea's import-time setup_logger, via
+    olas-operate-middleware), so log.txt was never opened and no filter ran.
+    That stray handler, and any other plain StreamHandler a basicConfig call
+    left, is removed: it is a second, unfiltered stderr copy of every line.
+    Handlers of any other type an embedder installed (pytest's caplog among
+    them) are kept, which basicConfig(force=True) would not do.
+
+    Safe to call more than once: the handlers are installed only while no
+    root handler carries Connect's filters (and delay=True keeps log.txt
+    unopened until the first line), but the level is applied
+    unconditionally. The stall watchdog may configure logging before main()
+    knows the operator's level, and that early call must not pin it.
     """
-    handlers: list[logging.Handler] = [
-        install_filters(
-            logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True)
-        ),
-        install_filters(logging.StreamHandler()),
-    ]
-    logging.basicConfig(format=LOG_FORMAT, handlers=handlers)
-    logging.getLogger().setLevel(getattr(logging, level.upper()))
+    root = logging.getLogger()
+    with _LOGGING_SETUP:
+        _install_handlers(root)
+    root.setLevel(getattr(logging, level.upper()))
     route_mech_client_logs()
     return logging.getLogger("agent")
+
+
+def _install_handlers(root: logging.Logger) -> None:
+    """Put Connect's two filtered handlers on `root` once, replacing plain ones."""
+    if any(_is_connect_handler(h) for h in root.handlers):
+        return
+    # the exact type: caplog's and other embedders' handlers subclass it
+    plain = [
+        h
+        for h in root.handlers
+        if type(h) is logging.StreamHandler  # pylint: disable=unidiomatic-typecheck
+    ]
+    for stray in plain:
+        root.removeHandler(stray)
+    formatter = logging.Formatter(LOG_FORMAT)
+    for handler in (
+        logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True),
+        logging.StreamHandler(),
+    ):
+        handler.setFormatter(formatter)
+        root.addHandler(install_filters(handler))
+
+
+def _is_connect_handler(handler: logging.Handler) -> bool:
+    """Return whether `handler` is one setup_logging installed."""
+    return any(isinstance(f, IdFilter) for f in handler.filters)
 
 
 def route_mech_client_logs() -> None:

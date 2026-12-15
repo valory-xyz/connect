@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import subprocess  # nosec B404 - runs our own interpreter under test
 import sys
 import threading
 import time as time_module
@@ -146,23 +147,31 @@ def tty_stdin_fixture(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
 class TestMain:
     """Entrypoint tests."""
 
-    @pytest.fixture(name="restore_logging")
+    @pytest.fixture(name="restore_logging", autouse=True)
     def _restore_logging(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> t.Iterator[None]:
-        """Run from tmp_path; put back what setup_logging changes globally."""
+        """Run from tmp_path; put back what setup_logging changes globally.
+
+        Every test here may reach setup_logging through main(), which adds
+        real handlers to the root; left there, they would log every later
+        test into a stale tmp_path.
+        """
         monkeypatch.chdir(tmp_path)
         mech_logger = logging.getLogger("mech_client")
         saved = (list(mech_logger.handlers), mech_logger.propagate)
         root = logging.getLogger()
-        old_level = root.level
+        old_level, old_handlers = root.level, list(root.handlers)
         try:
             yield
         finally:
             mech_logger.handlers, mech_logger.propagate = saved
+            for handler in root.handlers:
+                if handler not in old_handlers:
+                    handler.close()
+            root.handlers = old_handlers
             root.setLevel(old_level)
 
-    @pytest.mark.usefixtures("restore_logging")
     def test_setup_logging_reapplies_level(self) -> None:
         """A later setup_logging call re-applies the level once handlers exist.
 
@@ -175,26 +184,83 @@ class TestMain:
         main_module.setup_logging("debug")
         assert logging.getLogger().level == logging.DEBUG
 
-    @pytest.mark.usefixtures("restore_logging")
-    def test_setup_logging_filters_both_handlers(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_setup_logging_filters_both_handlers(self) -> None:
         """log.txt and its stderr copy each stamp the ids, then cut URLs."""
-        given: list[logging.Handler] = []
-        monkeypatch.setattr(
-            main_module.logging,
-            "basicConfig",
-            lambda **kwargs: given.extend(kwargs["handlers"]),
-        )
+        root = logging.getLogger()
+        before = list(root.handlers)
         main_module.setup_logging()
-        assert len(given) == 2
+        given = [h for h in root.handlers if h not in before]
+        assert [type(h) for h in given] == [
+            logging.FileHandler,
+            logging.StreamHandler,
+        ]
         for handler in given:
             assert [type(f) for f in handler.filters] == [
                 call_log.IdFilter,
                 call_log.HostOnlyFilter,
             ]
 
-    @pytest.mark.usefixtures("restore_logging")
+    def test_setup_logging_replaces_a_handler_installed_before_it(
+        self, tmp_path: Path
+    ) -> None:
+        """A root handler an import left behind neither stops log.txt nor copies stderr.
+
+        Importing mech-client runs open-aea's setup_logger, whose basicConfig
+        leaves a plain stderr handler on the root. It must not turn
+        setup_logging into a no-op, and must not stay as an unfiltered copy.
+        """
+        root = logging.getLogger()
+        stray = logging.StreamHandler()
+        root.addHandler(stray)
+        kept = [h for h in root.handlers if type(h) is not logging.StreamHandler]
+        main_module.setup_logging()
+        main_module.setup_logging("debug")
+        with call_log.ids(session_id=SESSION_ID, call_id="c-1"):
+            logging.getLogger("agent").info("terms at https://example.org/terms/mechs")
+        assert stray not in root.handlers
+        assert all(h in root.handlers for h in kept)
+        assert len(root.handlers) == len(kept) + 2
+        lines = (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert re.fullmatch(
+            r"\[.+\] \[INFO\] \[agent\] terms at https://example\.org "
+            rf"\[session={SESSION_ID} call=c-1\]",
+            lines[0],
+        )
+
+    def test_setup_logging_after_importing_mech_client_writes_log_txt(
+        self, tmp_path: Path
+    ) -> None:
+        """The packaged import order: mech-client first, then setup_logging.
+
+        Run in a fresh interpreter, since this one has imported mech-client
+        long ago, so the handler its import leaves is really there.
+        """
+        script = (
+            "import logging, mech_client\n"
+            "from connect import call_log\n"
+            "from connect.__main__ import setup_logging\n"
+            "assert logging.getLogger().handlers, 'mech-client left no root handler'\n"
+            "setup_logging()\n"
+            f"with call_log.ids(session_id={str(SESSION_ID)!r}):\n"
+            "    logging.getLogger('agent').info('see https://example.org/a/b')\n"
+        )
+        done = subprocess.run(  # nosec B603 - fixed argv, our own interpreter
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        expected = f"see https://example.org [session={SESSION_ID}]"
+        logged = (tmp_path / "log.txt").read_text(encoding="utf-8")
+        assert logged.rstrip("\n").endswith(expected)
+        copies = [line for line in done.stderr.splitlines() if "example.org" in line]
+        assert len(copies) == 1
+        assert copies[0].endswith(expected)
+
     def test_mech_client_warnings_reach_connect_s_log(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
