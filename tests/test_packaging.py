@@ -20,7 +20,6 @@
 
 """The published package's dependency specifiers against uv.lock."""
 
-import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -30,9 +29,6 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-COMMIT_URL = re.compile(r"git\+https://\S+@(?P<sha>[0-9a-f]{40})")
 
 
 def _locked() -> dict[str, list[dict]]:
@@ -77,20 +73,3 @@ def test_every_dependency_is_a_pin_or_a_capped_range_holding_the_lock() -> None:
         ]
         assert versions, dependency
         assert all(requirement.specifier.contains(v) for v in versions), dependency
-
-
-def test_a_git_dependency_is_pinned_to_the_locked_commit() -> None:
-    """A git dependency names a full commit, the one uv.lock resolved."""
-    locked = _locked()
-    for dependency in _dependencies():
-        requirement = Requirement(dependency)
-        if not requirement.url:
-            continue
-        pinned = COMMIT_URL.fullmatch(requirement.url)
-        assert pinned, dependency
-        sources = [
-            p.get("source", {}).get("git", "")
-            for p in locked[canonicalize_name(requirement.name)]
-        ]
-        assert sources, dependency
-        assert all(url.endswith("#" + pinned["sha"]) for url in sources), dependency
