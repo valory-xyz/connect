@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import subprocess  # nosec B404 - runs our own interpreter under test
 import sys
 import threading
 import time as time_module
@@ -44,7 +45,7 @@ from web3.exceptions import ContractLogicError
 
 from connect import __main__ as main_module
 from connect import activity as activity_module
-from connect import chain_pool, ocb
+from connect import call_log, chain_pool, ocb
 from connect import settings as settings_module
 from connect import texts, wallet
 from connect import workspace
@@ -81,6 +82,7 @@ from connect.switches import PRODUCTION, Switches
 from tests.conftest import (
     FakeBoundary,
     FakeW3,
+    SESSION_ID,
     TEST_PASSWORD,
     audit_entries,
     audit_kinds,
@@ -145,31 +147,152 @@ def tty_stdin_fixture(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
 class TestMain:
     """Entrypoint tests."""
 
-    def test_setup_logging_reapplies_level(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    @pytest.fixture(name="in_tmp_path")
+    def _in_tmp_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Run from tmp_path, where setup_logging opens log.txt."""
+        monkeypatch.chdir(tmp_path)
+
+    @pytest.mark.usefixtures("in_tmp_path")
+    def test_setup_logging_reapplies_level(self) -> None:
         """A later setup_logging call re-applies the level once handlers exist.
 
         The stall watchdog may configure logging (at the default "info")
-        before main() knows the operator's level; basicConfig no-ops once
-        root handlers exist, so the level must be set unconditionally or the
+        before main() knows the operator's level; the handlers are installed
+        only once, so the level must be set unconditionally or the
         operator's choice is silently ignored for the whole run.
         """
-        monkeypatch.chdir(tmp_path)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            main_module.setup_logging("debug")
-            assert root.level == logging.DEBUG
-        finally:
-            root.setLevel(old_level)
+        main_module.setup_logging()
+        main_module.setup_logging("debug")
+        assert logging.getLogger().level == logging.DEBUG
 
+    @pytest.mark.usefixtures("in_tmp_path")
+    def test_setup_logging_filters_both_handlers(self) -> None:
+        """log.txt and its stderr copy each stamp the ids, then cut URLs."""
+        root = logging.getLogger()
+        before = list(root.handlers)
+        main_module.setup_logging()
+        given = [h for h in root.handlers if h not in before]
+        assert [type(h) for h in given] == [
+            logging.FileHandler,
+            logging.StreamHandler,
+        ]
+        for handler in given:
+            assert [type(f) for f in handler.filters] == [
+                call_log.IdFilter,
+                call_log.HostOnlyFilter,
+            ]
+
+    @pytest.mark.usefixtures("in_tmp_path")
+    def test_setup_logging_replaces_a_handler_installed_before_it(
+        self, tmp_path: Path
+    ) -> None:
+        """A plain root handler left before setup_logging is replaced, not kept as a copy."""
+        root = logging.getLogger()
+        stray = logging.StreamHandler()
+        root.addHandler(stray)
+        kept = [h for h in root.handlers if type(h) is not logging.StreamHandler]
+        main_module.setup_logging()
+        main_module.setup_logging("debug")
+        with call_log.ids(session_id=SESSION_ID, call_id="c-1"):
+            logging.getLogger("agent").info("terms at https://example.org/terms/mechs")
+        assert stray not in root.handlers
+        assert all(h in root.handlers for h in kept)
+        assert len(root.handlers) == len(kept) + 2
+        lines = (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert re.fullmatch(
+            r"\[.+\] \[INFO\] \[agent\] terms at https://example\.org "
+            rf"\[session={SESSION_ID} call=c-1\]",
+            lines[0],
+        )
+
+    @pytest.mark.usefixtures("in_tmp_path")
+    def test_setup_logging_from_two_threads_installs_one_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The watchdog's call, racing main()'s past the check, adds no second pair."""
+        lock, real_install, real_check = (
+            main_module._LOGGING_SETUP,  # pylint: disable=protected-access
+            main_module.install_filters,
+            main_module.has_filters,
+        )
+        racer = threading.Thread(target=main_module.setup_logging)
+        arrived, unguarded = threading.Event(), threading.Event()
+
+        class SpyLock:  # pylint: disable=too-few-public-methods
+            """The lock, telling when the racer waits on it."""
+
+            def __enter__(self) -> None:
+                if threading.current_thread() is racer:
+                    arrived.set()
+                lock.acquire()  # pylint: disable=consider-using-with
+
+            def __exit__(self, *exc: object) -> None:
+                lock.release()
+
+        def check(handler: logging.Handler) -> bool:
+            if threading.current_thread() is racer:
+                unguarded.set()
+                arrived.set()
+            return real_check(handler)
+
+        def install_while_racing(handler: logging.Handler) -> logging.Handler:
+            if not arrived.is_set():  # the first handler only
+                racer.start()
+                assert arrived.wait(timeout=10)
+                if unguarded.is_set():  # no lock: the racer is past the check too
+                    racer.join()
+            return real_install(handler)
+
+        monkeypatch.setattr(main_module, "_LOGGING_SETUP", SpyLock())
+        monkeypatch.setattr(main_module, "has_filters", check)
+        monkeypatch.setattr(main_module, "install_filters", install_while_racing)
+        main_module.setup_logging()
+        racer.join()
+        assert sum(call_log.has_filters(h) for h in logging.getLogger().handlers) == 2
+        logging.getLogger("agent").info("once")
+        lines = (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert lines[0].endswith("once")
+
+    def test_setup_logging_after_importing_mech_client_writes_log_txt(
+        self, tmp_path: Path
+    ) -> None:
+        """In a fresh interpreter, mech-client imported first: one filtered copy of each line."""
+        script = (
+            "import logging, mech_client\n"
+            "from connect import call_log\n"
+            "from connect.__main__ import setup_logging\n"
+            "assert logging.getLogger().handlers, 'mech-client left no root handler'\n"
+            "setup_logging()\n"
+            f"with call_log.ids(session_id={str(SESSION_ID)!r}):\n"
+            "    logging.getLogger('agent').info('see https://example.org/a/b')\n"
+            "logging.getLogger('aea.ledger_apis.ethereum.rpc_rotation').warning(\n"
+            "    'RPC #0 error at https://rpc.example.org/v3/SECRET')\n"
+        )
+        done = subprocess.run(  # nosec B603 - fixed argv, our own interpreter
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        expected = f"see https://example.org [session={SESSION_ID}]"
+        logged = (tmp_path / "log.txt").read_text(encoding="utf-8")
+        assert logged.splitlines()[0].endswith(expected)
+        copies = [line for line in done.stderr.splitlines() if "example.org " in line]
+        assert len(copies) == 1
+        assert copies[0].endswith(expected)
+        assert "SECRET" not in done.stdout + done.stderr + logged
+        assert logged.splitlines()[1].endswith(
+            "RPC #0 error at https://rpc.example.org"
+        )
+
+    @pytest.mark.usefixtures("in_tmp_path")
     def test_mech_client_warnings_reach_connect_s_log(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """mech-client's own stdout-only logger is routed through the root handlers.
 
@@ -177,26 +300,18 @@ class TestMain:
         propagation off it would never reach log.txt. Re-running mech-client's
         setup afterwards must not undo the routing.
         """
-        monkeypatch.chdir(tmp_path)
         mech_logger = logging.getLogger("mech_client")
-        saved = (list(mech_logger.handlers), mech_logger.propagate)
-        root = logging.getLogger()
-        old_level = root.level
-        try:
-            main_module.setup_logging()
-            mech_client_logger.setup_logger()  # mech-client's own setup, again
-            with caplog.at_level(logging.WARNING):
-                logging.getLogger(
-                    "mech_client.mech_client.domain.identification"
-                ).warning("Could not look up x.mech.valory.xyz")
-            assert "Could not look up x.mech.valory.xyz" in caplog.text
-            assert mech_logger.propagate is True
-            assert not any(
-                isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        main_module.setup_logging()
+        mech_client_logger.setup_logger()  # mech-client's own setup, again
+        with caplog.at_level(logging.WARNING):
+            logging.getLogger("mech_client.mech_client.domain.identification").warning(
+                "Could not look up x.mech.valory.xyz"
             )
-        finally:
-            mech_logger.handlers, mech_logger.propagate = saved
-            root.setLevel(old_level)
+        assert "Could not look up x.mech.valory.xyz" in caplog.text
+        assert mech_logger.propagate is True
+        assert not any(
+            isinstance(h, logging.StreamHandler) for h in mech_logger.handlers
+        )
 
     def test_parse_args_both_forms(self) -> None:
         """Both --password forms parse."""
@@ -317,6 +432,7 @@ class TestMain:
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
         served: list[StubServer],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The stdin password path boots exactly like the argv path.
 
@@ -324,7 +440,10 @@ class TestMain:
         world-readable via /proc/<pid>/cmdline, stdin is not.
         """
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
+        caplog.set_level(logging.INFO, "agent")
         assert main_module.main(["--password-stdin"]) == 0
+        # the RPC hosts are named once at start, for open-aea's retry lines
+        assert any(m.startswith("rpc_hosts {") for m in caplog.messages)
         app = served[0].config.app
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
@@ -676,12 +795,17 @@ class TestMain:
         monkeypatch.setattr(
             state.workspace.ocb, "ensure", lambda wait: Path("/opt/ocb-agent")
         )
-        assert state.workspace.open_session("ocb_cli") == "ocb_cli"
+        assert (
+            state.workspace.open_session("ocb_cli", session_id=SESSION_ID) == "ocb_cli"
+        )
         assert opened == [
             ocb.ocb_command(
-                Path("/opt/ocb-agent"), mech, boot_env, workspace_module.skill_hashes()
+                Path("/opt/ocb-agent"),
+                mech,
+                boot_env,
+                workspace_module.skill_hashes(),
             ),
-        ]
+        ]  # the bundled OCB takes no --session-id/--log-dir yet
 
     def test_main_without_a_chat_mech_offers_no_ocb(
         self,

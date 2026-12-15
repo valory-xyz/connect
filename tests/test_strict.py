@@ -35,6 +35,7 @@ from connect.config import AppConfig
 from connect.input_errors import ADDRESS_ARGUMENTS, HEX_ARGUMENTS
 from connect.intent import parse_intent
 from connect.mech import MechService
+from connect.server import tool_schema
 from connect.server.chat_routes import FeedEventReport
 from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
@@ -445,6 +446,18 @@ async def test_a_decimal_string_amount_reaches_the_signer_exactly(
         "safe_transaction", {"chain": "testchain", "target": RECIPIENT, "value": 5}
     )
     assert seen == [exact, exact, exact, exact, 5]
+
+
+def test_the_listing_never_publishes_session_id() -> None:
+    """OCB sends it; the reference's listing stays the reference's."""
+    schema = {
+        "properties": {"prompt": {"type": "string"}, "session_id": {"type": "string"}},
+        "required": ["prompt"],
+    }
+    assert tool_schema.published("mech_request", schema)["properties"] == {
+        "prompt": {"type": "string"}
+    }
+    assert "session_id" in tool_schema.published("other", schema)["properties"]
 
 
 async def test_the_tool_schema_declares_intent_a_bare_object(mcp: FastMCP) -> None:

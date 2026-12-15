@@ -55,6 +55,7 @@ from mech_client.infrastructure.config.payment_config import PaymentType
 from mech_client.services.marketplace_service import MarketplaceService
 from safe_eth.eth import EthereumClient
 
+from connect import call_log
 from connect.activity import ActivityLog, MECH_REQUEST_KIND
 from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
@@ -81,12 +82,10 @@ from connect.mech_listing import (
 from connect.mech_queue import HardCancelRefused, MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
+from connect.mech_timing import TimedMechCalls
 from connect.mech_types import (
-    DEFAULT_DELIVERY_TIMEOUT,
-    DEFAULT_RESULT_TIMEOUT,
     ExplicitSend,
     MAX_DELIVERY_TIMEOUT,
-    MIN_DELIVERY_WAIT,
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
@@ -115,7 +114,7 @@ from connect.mech_types import (
 )
 from connect.signer import Signer, SignerError
 from connect.signer_errors import cause_of
-from connect.texts import MECH_NO_PENDING, MECH_OVER_CAP
+from connect.texts import MECH_OVER_CAP
 
 logger = logging.getLogger("agent")
 
@@ -130,13 +129,14 @@ def no_live_mechs(chain: str) -> str:
     return f"no live mechs found for '{chain}'"
 
 
-class MechService:  # pylint: disable=too-many-instance-attributes
+class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attributes
     """Per-chain mech-client marketplace services over the guarded signer."""
 
     def __init__(
         self, signer: Signer, config: AppConfig, activity: ActivityLog, guard: Guard
     ) -> None:
         """Initialize."""
+        super().__init__()
         self._signer = signer
         self._config = config
         self._activity = activity
@@ -272,6 +272,17 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """Read one mech's price and tool list, through the read-only service."""
         return detail_of(self._read_service(chain), address)
 
+    def priced_service_id(self, chain: str, mech: str) -> int:
+        """Read `mech`'s price on `chain`, a free marketplace read; return its service id."""
+        return price_mech(self._read_service(chain), chain, mech).service_id
+
+    def offchain_url(self, chain: str, service_id: int) -> str:
+        """Read a mech's metadata on `chain`; return its off-chain endpoint.
+
+        :raises ValueError: the metadata is unreadable or names no endpoint.
+        """
+        return self._read_service(chain).tool_manager.get_offchain_url(service_id)
+
     def _read_service(self, chain: str) -> MarketplaceService:
         """Lazily build the service the listing reads a mech's price and tools through.
 
@@ -296,41 +307,35 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                 self._readers[chain] = service
             return service
 
-    def request(  # pylint: disable=too-many-arguments,too-many-locals
+    def _request(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         prompt: str,
         tool: str,
         *,
-        chain: str | None = None,
-        legacy_on_chain: bool = False,
-        priority_mech: str | None = None,
-        auto_deposit: bool = True,
-        timeout: float = DEFAULT_DELIVERY_TIMEOUT,
-        min_wait: float = MIN_DELIVERY_WAIT,
-        max_payment: int | None = None,
-        request_id: str | None = None,
-        request_context: dict | None = None,
+        chain: str | None,
+        legacy_on_chain: bool,
+        priority_mech: str | None,
+        auto_deposit: bool,
+        timeout: float,
+        min_wait: float,
+        max_payment: int | None,
+        request_id: str | None,
+        request_context: dict | None,
         top_up_budget: TopUpBudget | None,
     ) -> dict:
-        """Send one mech request and wait for its delivery.
-
-        ``legacy_on_chain=False`` (default) uses the off-chain prepaid flow;
-        ``True`` sends the request on-chain through the marketplace. The
-        mech's per-request price must not exceed ``max_payment``, in the
-        mech's payment asset base units; left out, it is 0.1 of that asset.
-        A 402 top-up deposits at most ``max_payment`` too, and draws on the
-        required ``top_up_budget`` (the calling token's mech session budget;
-        None only for a caller with no token) as it is sent. ``timeout``
-        counts from this call: the reads before payment spend it too, and
-        nothing is paid with less than ``min_wait`` of it left.
-
-        Pass a ``request_id`` to make an attempt replayable — see README,
-        "Mech requests", for what that covers and what it does not.
-        """
+        """Send the request `request` times (`mech_timing`)."""
         started = time.monotonic()
-        check_chat_prompt(  # before anything is reserved, deposited or signed
-            prompt, tool, activity=self._activity, chain=chain, request_id=request_id
-        )
+        try:
+            check_chat_prompt(  # before anything is reserved, deposited or signed
+                prompt,
+                tool,
+                activity=self._activity,
+                chain=chain,
+                request_id=request_id,
+            )
+        except MechNotSent:
+            call_log.note(refused=True)
+            raise
         timeout = clamp_timeout(timeout)
         planned: RequestPlan | None = None
 
@@ -351,9 +356,11 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                 raise
             except MechError as e:  # every refusal in _prepare comes before payment
                 raise MechNotSent(str(e)) from e
+            call_log.note(chain=plan.chain, mech=plan.priced.mech)
             left = time_left(started + timeout, min_wait, self._activity, plan)
             # past this point a failure cannot be reported as "nothing was spent"
             planned = plan
+            call_log.note(planned=True)
             wait = clamp_timeout(left)
             return self._dispatch(
                 plan, prompt, timeout=wait, request_id=request_id, min_wait=min_wait
@@ -507,8 +514,10 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         """
         canonical_context(request_context)
         chain = self._resolve_chain(chain)
+        call_log.note(chain=chain)
         service = self._service(chain)
-        priced = self._priced_mech(service, chain, priority_mech)
+        with call_log.phase("price_lookup"):
+            priced = self._priced_mech(service, chain, priority_mech)
         priority_mech, service_id = priced.mech, priced.service_id
         if max_payment is None:
             max_payment = DEFAULT_MAX_PAYMENT.get(PaymentType(priced.payment_type))
@@ -527,7 +536,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             # a message about metadata, which reads as a transient gateway
             # problem. Most listed mechs publish no endpoint at all, so decide
             # it here, before any payment, and name the flow that does work.
-            read = service.tool_manager.read_tools_metadata(service_id)
+            with call_log.phase("price_lookup"):
+                read = service.tool_manager.read_tools_metadata(service_id)
             blocker = offchain_blocker(read)
             if blocker is not None:
                 self._blocked(chain, tool, "offchain-unreachable", blocker)
@@ -536,7 +546,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                     f"off-chain requests: {blocker}"
                 )
             try:
-                priced = offchain_priced(service, priced, tool, read.document)
+                with call_log.phase("price_lookup"):
+                    priced = offchain_priced(service, priced, tool, read.document)
             except MechNotSent as e:
                 self._blocked(chain, tool, "over-derived-cap", str(e))
                 raise
@@ -546,9 +557,10 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             raise MechNotSent(MECH_OVER_CAP(priced.rate, max_payment))
         if read is not None:
             # before any allowance is armed, so a failure here spends nothing
-            terms = service.tool_manager.mech_report_or_terms(
-                priority_mech, read.document
-            )
+            with call_log.phase("mech_report"):
+                terms = service.tool_manager.mech_report_or_terms(
+                    priority_mech, read.document
+                )
             # the pinned metadata salt: a resend of the allocator's nonce
             # signs the same request id
             extra_attributes = metadata_extras(request_context)
@@ -556,7 +568,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                 auto_deposit = self._allowances.keeps_auto_deposit(chain, priced)
         else:
             # nothing reads the document on-chain, so no operator link here
-            terms = service.tool_manager.terms_report(priority_mech, None)
+            with call_log.phase("mech_report"):
+                terms = service.tool_manager.terms_report(priority_mech, None)
             extra_attributes = (
                 None
                 if request_context is None
@@ -726,7 +739,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
         if not payload.get("pending_request_ids"):
             payload.pop("pending_request_ids", None)
 
-    def _send(  # pylint: disable=too-many-locals
+    # too-many-statements: the phase blocks of its timing record
+    def _send(  # pylint: disable=too-many-locals,too-many-statements
         self, plan: RequestPlan, prompt: str, timeout: float, min_wait: float
     ) -> dict:
         """Send the planned request, off-chain through mech-client's allocator."""
@@ -740,22 +754,26 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             if first_attempt:
                 time_left(deadline, min_wait, self._activity, plan)
                 first_attempt = False
-            return asyncio.run(
-                plan.service.send_request(
-                    prompts=(prompt,),
-                    tools=(plan.tool,),
-                    priority_mech=plan.priced.mech,
-                    use_offchain=plan.offchain,
-                    auto_deposit=plan.auto_deposit,
-                    extra_attributes=plan.extra_attributes,
-                    # a short wait under the queue's lock; _resume_watch
-                    # spends the rest
-                    timeout=min(timeout, ACK_WAIT_SECONDS),
-                    max_price=plan.max_payment,
-                    max_cost=plan.priced.rate,
-                    **extra,
+            with call_log.phase("request_id" if plan.offchain else "send"):
+                answer = asyncio.run(
+                    plan.service.send_request(
+                        prompts=(prompt,),
+                        tools=(plan.tool,),
+                        priority_mech=plan.priced.mech,
+                        use_offchain=plan.offchain,
+                        auto_deposit=plan.auto_deposit,
+                        extra_attributes=plan.extra_attributes,
+                        # a short wait under the queue's lock; _resume_watch
+                        # spends the rest
+                        timeout=min(timeout, ACK_WAIT_SECONDS),
+                        max_price=plan.max_payment,
+                        max_cost=plan.priced.rate,
+                        on_phase=call_log.on_phase(),
+                        **extra,
+                    )
                 )
-            )
+            call_log.note(request_ids=answer.get("request_ids") or [])
+            return answer
 
         try:
             contract = plan.service.marketplace_contract()
@@ -765,7 +783,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
         def read_map() -> int:
             try:
-                return read_map_nonces(contract, safe)
+                with call_log.phase("nonce_wait"):
+                    return read_map_nonces(contract, safe)
             except Exception as e:
                 what = f"could not read the marketplace nonce on {plan.chain}"
                 raise MechNotSent(
@@ -776,11 +795,15 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             return self.queue.in_flight(plan.chain, safe, read_map(), contract)
 
         time_left(deadline, min_wait, self._activity, plan)  # deposit nothing late
-        self._allowances.prefund(plan, safe, in_flight)
+        with call_log.phase("balance_read"):
+            self._allowances.prefund(plan, safe, in_flight)
 
         if not plan.offchain:  # on-chain takes mapNonces itself: none held
-            with self._nonces.exclusive(plan.chain, safe, read_map, timeout=timeout):
-                return send()
+            with call_log.phase("nonce_wait"):
+                with self._nonces.exclusive(
+                    plan.chain, safe, read_map, timeout=timeout
+                ):
+                    return send()
         chain_id = int(plan.service.mech_config.ledger_config.chain_id)
         armed: dict[int, bytes] = {}
         sent: list[tuple[int, PreSignHook]] = []
@@ -804,22 +827,23 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                 return send(nonces=[nonce], on_request_id=hook)
 
         try:
-            if self._config.mech_nonce_mode == MECH_NONCE_MODE_EXPLICIT:
-                explicit = ExplicitSend(arm, sent, self.queue, plan.chain)
-                with self._allowances.auto_deposit_armed(plan, explicit.hook):
-                    return explicit(send)
-            return send_with_nonce(
-                self._nonces,
-                chain=plan.chain,
-                sender=safe,
-                mech=plan.priced.mech,
-                salt=str((plan.extra_attributes or {})["nonce"]),
-                read_map_nonces=read_map,
-                send=send_one,
-                not_sent=(MechNotSent, SignerError, MechDepositUnknown),
-                timeout=timeout,
-                on_request_id=arm,
-            )
+            with call_log.phase("nonce_wait"):
+                if self._config.mech_nonce_mode == MECH_NONCE_MODE_EXPLICIT:
+                    explicit = ExplicitSend(arm, sent, self.queue, plan.chain)
+                    with self._allowances.auto_deposit_armed(plan, explicit.hook):
+                        return explicit(send)
+                return send_with_nonce(
+                    self._nonces,
+                    chain=plan.chain,
+                    sender=safe,
+                    mech=plan.priced.mech,
+                    salt=str((plan.extra_attributes or {})["nonce"]),
+                    read_map_nonces=read_map,
+                    send=send_one,
+                    not_sent=(MechNotSent, SignerError, MechDepositUnknown),
+                    timeout=timeout,
+                    on_request_id=arm,
+                )
         except MechPriceExceeded:
             raise
         except NonceRefused as e:
@@ -878,6 +902,8 @@ class MechService:  # pylint: disable=too-many-instance-attributes
                     nonce=held.get(key),
                     salt=salt,
                     rate=rate,
+                    session_id=call_log.SESSION_ID.get(),
+                    call_id=call_log.CALL_ID.get(),
                 )
         payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)
@@ -889,21 +915,13 @@ class MechService:  # pylint: disable=too-many-instance-attributes
             payload["pending_request_ids"] = waiting
         return {**payload, **delivery_outcomes(deliveries)}
 
-    def result(
-        self, request_id: str, *, timeout: float = DEFAULT_RESULT_TIMEOUT
-    ) -> dict:
-        """Resume watching for one request's delivery, without paying again.
-
-        Only ids this service is still waiting on can be polled: the watchers
-        need the flow, the chain and the request's own block to look in the
-        right place, and none of that survives a restart.
-        """
-        timeout = clamp_timeout(timeout)
-        key = request_key(request_id)
+    def _pending_for(self, key: str) -> PendingDelivery | None:
+        """Return the pending request under `key`, if this run still waits on it."""
         with self._lock:
-            pending = self._pending.get(key)
-        if pending is None:
-            raise MechUnknownRequest(MECH_NO_PENDING)
+            return self._pending.get(key)
+
+    def _result(self, pending: PendingDelivery, key: str, timeout: float) -> dict:
+        """Watch for `pending`'s delivery, for `result` (`mech_timing`)."""
         service = self._service(pending.chain)
         try:
             delivered = asyncio.run(self._watch(service, pending, key, timeout))
@@ -953,6 +971,7 @@ class MechService:  # pylint: disable=too-many-instance-attributes
 
     def _refused(self, request_id: str, reason: str, detail: str) -> None:
         """Audit a replay refused on its id, before raising it to the caller."""
+        call_log.note(refused=True)
         self._activity.record(
             "mech_request_refused",
             request_id=request_id,

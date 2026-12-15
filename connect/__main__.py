@@ -42,6 +42,7 @@ from mech_client import NonceRefused
 
 from connect import workspace
 from connect.activity import ActivityLog
+from connect.call_log import has_filters, install_filters
 from connect.chat import ChatAgent, ChatMech
 from connect.config import (
     AGENT_HTTP_PORT,
@@ -53,6 +54,7 @@ from connect.config import (
 from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.keystore import KeystoreError, load_account
+from connect.launch_check import log_rpc_hosts
 from connect.mech import MechService
 from connect.run_goal import RunGoal
 from connect.server.app import create_app
@@ -78,40 +80,50 @@ LOG_FORMAT = "[%(asctime)s] [%(levelname)s] [agent] %(message)s"
 # restart loop diagnosable instead of silent.
 PASSWORD_STDIN_WARN_SECONDS = 60.0
 
+# the stall watchdog's thread and main() may both run setup_logging at once
+_LOGGING_SETUP = threading.Lock()
+
+# libraries whose top logger prints to stdout itself, past Connect's filters
+LIBRARY_LOGGERS = ("mech_client", "aea")
+
 
 def setup_logging(level: str = "info") -> logging.Logger:
-    """Set up logging to log.txt in the SDK format.
-
-    Safe to call more than once: basicConfig only installs handlers on the
-    first call (and delay=True keeps a no-op call from opening a duplicate
-    log.txt fd), but the level is applied unconditionally — the stall
-    watchdog may configure logging before main() knows the operator's level,
-    and that early call must not pin it. Deliberately not basicConfig
-    (force=True): that would strip root handlers an embedder (or pytest's
-    caplog) installed.
-    """
-    handlers: list[logging.Handler] = [
-        logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True),
-        logging.StreamHandler(),
-    ]
-    logging.basicConfig(format=LOG_FORMAT, handlers=handlers)
-    logging.getLogger().setLevel(getattr(logging, level.upper()))
-    route_mech_client_logs()
+    """Install the filtered log.txt and stderr handlers once; set `level` each call."""
+    root = logging.getLogger()
+    with _LOGGING_SETUP:
+        _install_handlers(root)
+    root.setLevel(getattr(logging, level.upper()))
+    route_library_logs()
     return logging.getLogger("agent")
 
 
-def route_mech_client_logs() -> None:
-    """Send mech-client's log records through the root handlers into log.txt.
+def _install_handlers(root: logging.Logger) -> None:
+    """Put Connect's two filtered handlers on `root` once, replacing plain ones."""
+    if any(has_filters(h) for h in root.handlers):
+        return
+    # the exact type: caplog's and other embedders' handlers subclass it
+    plain = [
+        h
+        for h in root.handlers
+        if type(h) is logging.StreamHandler  # pylint: disable=unidiomatic-typecheck
+    ]
+    for stray in plain:
+        root.removeHandler(stray)
+    formatter = logging.Formatter(LOG_FORMAT)
+    for handler in (
+        logging.FileHandler(Path.cwd() / "log.txt", encoding="utf-8", delay=True),
+        logging.StreamHandler(),
+    ):
+        handler.setFormatter(formatter)
+        root.addHandler(install_filters(handler))
 
-    mech-client gives its ``mech_client`` logger its own stdout handler and
-    turns propagation off, so its warnings (a failed Valory Mech Check among
-    them) would never reach log.txt. Its handler is swapped for a
-    NullHandler rather than removed: mech-client's own setup skips a logger
-    that already has handlers, so a later call cannot undo this.
-    """
-    mech_logger = logging.getLogger("mech_client")
-    mech_logger.handlers = [logging.NullHandler()]
-    mech_logger.propagate = True
+
+def route_library_logs() -> None:
+    """Propagate each library logger; its NullHandler stops mech-client adding one."""
+    for name in LIBRARY_LOGGERS:
+        library_logger = logging.getLogger(name)
+        library_logger.handlers = [logging.NullHandler()]
+        library_logger.propagate = True
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -258,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         return 1
     logger.info("agent EOA: %s", account.address)
     logger.info("configured chains: %s", sorted(config.chains) or "none")
+    log_rpc_hosts(config)
 
     activity = ActivityLog(config.store_path, RunGoal(config.minutes_per_run))
     feed = Feed(config.store_path, LifetimeCount(config.store_path))

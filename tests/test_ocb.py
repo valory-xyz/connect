@@ -42,6 +42,7 @@ from connect import ocb
 from connect import settings as settings_module
 from connect import workspace
 from connect.activity import ActivityLog
+from connect.call_log import valid_session_id
 from connect.config import AppConfig
 from connect.launch_errors import (
     HarnessUnusable,
@@ -67,7 +68,9 @@ from connect.settings import (
 from connect.signer import Signer
 from connect.workspace import Workspace
 
-from tests.conftest import audit_entries
+from tests.conftest import SESSION_ID, audit_entries
+
+pytestmark = pytest.mark.usefixtures("deployment")
 
 MECH = "0x" + "ab" * 20
 VERSION = "0.4.1"
@@ -327,7 +330,12 @@ def test_patching_to_an_unavailable_ocb_is_refused(
 def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
     """--dir names this instance; the mech is the model, at OCB's own budget."""
     command = ocb.ocb_command(
-        Path("/opt/my tools/ocb-agent"), MECH, Path("/home/op/.operate/svc a/data")
+        Path("/opt/my tools/ocb-agent"),
+        MECH,
+        Path("/home/op/.operate/svc a/data"),
+        session=ocb.OcbSession(
+            SESSION_ID, Path("/home/op/.operate/svc a/deployment/agent/ocb")
+        ),
     )
     assert shlex.split(command) == [
         "/opt/my tools/ocb-agent",
@@ -337,15 +345,47 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         f"mech:chat@{MECH}",
         "--model-budget",
         "1",
+        "--session-id",
+        SESSION_ID,
+        "--log-dir",
+        "/home/op/.operate/svc a/deployment/agent/ocb",
     ]
     with_skills = ocb.ocb_command(
-        Path("/opt/ocb-agent"), MECH, Path("/d"), ["a" * 64, "b" * 64]
+        Path("/opt/ocb-agent"),
+        MECH,
+        Path("/d"),
+        ["a" * 64, "b" * 64],
     )
+    # with no session, the line ends at the skills: no flag an OCB may refuse
     assert shlex.split(with_skills)[-4:] == [
         "--trusted-skill-hash",
         "a" * 64,
         "--trusted-skill-hash",
         "b" * 64,
+    ]
+    both = ocb.ocb_command(
+        Path("/opt/ocb-agent"),
+        MECH,
+        Path("/d"),
+        ["a" * 64, "b" * 64],
+        session=ocb.OcbSession(SESSION_ID, Path("/d/ocb")),
+    )
+    assert shlex.split(both) == [
+        "/opt/ocb-agent",
+        "--dir",
+        "/d",
+        "--model",
+        f"mech:chat@{MECH}",
+        "--model-budget",
+        "1",
+        "--trusted-skill-hash",
+        "a" * 64,
+        "--trusted-skill-hash",
+        "b" * 64,
+        "--session-id",
+        SESSION_ID,
+        "--log-dir",
+        "/d/ocb",
     ]
 
 
@@ -370,7 +410,7 @@ def test_ocb_is_never_launched_or_installed_without_a_mech(store_path: Path) -> 
     )  # nosec B106
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
     with pytest.raises(HarnessUnusable, match="chat mech"):
-        agent_workspace.open_session(HARNESS_OCB_CLI)
+        agent_workspace.open_session(HARNESS_OCB_CLI, session_id=SESSION_ID)
 
 
 # --- install ---------------------------------------------------------------
@@ -1047,23 +1087,112 @@ def ocb_workspace(store_path: Path, path: Path | None) -> Workspace:
     return agent_workspace
 
 
+@pytest.mark.parametrize("takes_flags", [False, True])
 def test_ocb_opens_a_terminal_running_the_installed_agent(
-    store_path: Path, monkeypatch: pytest.MonkeyPatch
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: Path,
+    takes_flags: bool,
 ) -> None:
-    """By path, in this workspace, with no PATH probe and no opening prompt."""
-    opened: list[tuple[Path, str]] = []
+    """By path, with no PATH probe or prompt; session flags and log folder only for an OCB that takes them."""
+    if takes_flags:
+        monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 1, 0))
+    opened: list[tuple[Path, str, bool]] = []
+    log_dir = deployment / ocb.OCB_LOG_SUBDIR
     monkeypatch.setattr(workspace, "_resolves", pytest.fail)
 
     def terminal(path: Path, command: str) -> bool:
-        opened.append((path, command))
+        opened.append((path, command, log_dir.is_dir()))
         return True
 
     monkeypatch.setattr(workspace, "_open_terminal", terminal)
     agent = Path("/opt/ocb/bin/ocb-agent")
-    assert ocb_workspace(store_path, agent).open_session(HARNESS_OCB_CLI) == "ocb_cli"
-    assert opened == [
-        (store_path, ocb.ocb_command(agent, MECH, store_path, workspace.skill_hashes()))
+    assert (
+        ocb_workspace(store_path, agent).open_session(
+            HARNESS_OCB_CLI, session_id=SESSION_ID
+        )
+        == "ocb_cli"
+    )
+    trusted = [
+        arg
+        for digest in workspace.skill_hashes()
+        for arg in ("--trusted-skill-hash", digest)
     ]
+    flags = (
+        ["--session-id", SESSION_ID, "--log-dir", str(log_dir)] if takes_flags else []
+    )
+    [(path, command, made_log_dir)] = opened
+    assert (path, made_log_dir) == (store_path, takes_flags)
+    assert shlex.split(command) == [
+        str(agent),
+        "--dir",
+        str(store_path),
+        "--model",
+        f"mech:chat@{MECH}",
+        "--model-budget",
+        "1",
+        *trusted,
+        *flags,
+    ]
+
+
+# each bundled release and whether it takes the session flags; a VERSION bump adds its row
+BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
+
+
+def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
+    store_path: Path,
+) -> None:
+    """Whether the bundled OCB takes the session flags matches its release's row."""
+    bundled = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_VERSION_FILE
+    version = bundled.read_text(encoding="utf-8").strip().removeprefix("v")
+    installer = ocb_workspace(store_path, None).ocb
+    assert installer.takes_session_flags() is BUNDLED_TAKES_SESSION_FLAGS[version]
+
+
+@pytest.mark.parametrize(
+    ("since", "version", "takes"),
+    [
+        (None, "9.9.9", False),
+        ((0, 2, 0), "0.1.0", False),
+        ((0, 2, 0), "0.2.0", True),
+        ((0, 2, 0), "0.10.1", True),
+        ((0, 2, 0), "0.2.0rc1", False),
+    ],
+)
+def test_takes_session_flags_from_the_first_release_that_does(
+    monkeypatch: pytest.MonkeyPatch,
+    since: tuple[int, ...] | None,
+    version: str,
+    takes: bool,
+) -> None:
+    """Released numbers at or past the first one; anything else gets none."""
+    monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", since)
+    assert ocb.release_takes_session_flags(version) is takes
+
+
+def test_an_unreadable_bundle_takes_no_flags(
+    store_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No bundle to read is no release that takes them, and the log says why."""
+    installer = OcbInstaller(
+        store_path,
+        store_path.parent,
+        bundle_dir=lambda: store_path / "no-bundle",
+        env=dict,
+        record_key=b"k" * 32,
+    )
+    assert installer.takes_session_flags() is False
+    assert "OCB gets no session flags" in caplog.text
+
+
+def test_a_version_that_is_no_release_number_is_warned_about(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Once flags exist, a bundled pre-release is handed none, and the log says so."""
+    monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 2, 0))
+    assert ocb.release_takes_session_flags("0.3.0rc1") is False
+    assert "'0.3.0rc1' is not a release number" in caplog.text
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -1074,10 +1203,12 @@ def test_a_failed_ocb_launch_never_falls_back(
     monkeypatch.setattr(workspace, "_open_url", pytest.fail)
     monkeypatch.setattr(workspace, "_open_terminal", lambda p, c: False)
     with pytest.raises(InstallError, match="offline"):
-        ocb_workspace(store_path, None).open_session(HARNESS_OCB_CLI, fallback=fallback)
+        ocb_workspace(store_path, None).open_session(
+            HARNESS_OCB_CLI, fallback=fallback, session_id=SESSION_ID
+        )
     with pytest.raises(OcbLaunchError) as raised:
         ocb_workspace(store_path, Path("/bin/ocb")).open_session(
-            HARNESS_OCB_CLI, fallback=fallback
+            HARNESS_OCB_CLI, fallback=fallback, session_id=SESSION_ID
         )
     assert raised.value.reason == "launch_failed"
 
@@ -1098,7 +1229,7 @@ def test_ocb_is_never_a_fallback(
     agent_workspace = ocb_workspace(store_path, None)
     agent_workspace.ocb.ensure = pytest.fail  # type: ignore[method-assign]
     with pytest.raises(workspace.LaunchError) as raised:
-        agent_workspace.open_session(fallback=True)
+        agent_workspace.open_session(fallback=True, session_id=SESSION_ID)
     assert raised.value.reason == "none_opened"
     assert raised.value.message == (
         "None of the coding tools would open. Is Claude Code or Codex installed?"
@@ -1292,13 +1423,58 @@ def test_ocb_session_failures_carry_their_reason(
     monkeypatch.setattr(Workspace, "open_session", refuse)
     client.patch("/settings", json={"harness": "ocb_cli"})
     response = client.post("/session")
-    assert response.json() == {
+    answer = response.json()
+    assert answer == {
         "launched": False,
         "harness": "ocb_cli",
         "requested": "ocb_cli",
         "reason": reason,
         "error": WORDS[reason],
+        "session_id": answer["session_id"],
     }
     entry = audit_entries(store_path)[-1]
     assert (entry["kind"], entry["reason"]) == ("session_launch_failed", reason)
+    assert valid_session_id(answer["session_id"])
+    assert entry["session_id"] == answer["session_id"]
     assert entry["error"] == str(error)  # the trail keeps the cause
+
+
+def test_a_log_folder_that_cannot_be_made_never_stops_the_launch(
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deployment: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A file where the folder should be is logged; OCB opens with its old command line."""
+    monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 1, 0))
+    (deployment / ocb.OCB_LOG_SUBDIR).write_text("not a folder")
+    commands: list[str] = []
+
+    def terminal(path: Path, command: str) -> bool:
+        commands.append(command)
+        return True
+
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
+    agent = Path("/opt/ocb/bin/ocb-agent")
+    opened = ocb_workspace(store_path, agent).open_session(
+        HARNESS_OCB_CLI, session_id=SESSION_ID
+    )
+    assert opened == "ocb_cli"
+    assert "could not create OCB's log folder" in caplog.text
+    trusted = [
+        arg
+        for digest in workspace.skill_hashes()
+        for arg in ("--trusted-skill-hash", digest)
+    ]
+    assert [shlex.split(command) for command in commands] == [
+        [
+            str(agent),
+            "--dir",
+            str(store_path),
+            "--model",
+            f"mech:chat@{MECH}",
+            "--model-budget",
+            "1",
+            *trusted,
+        ]
+    ]

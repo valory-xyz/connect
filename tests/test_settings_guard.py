@@ -92,6 +92,7 @@ from connect import settings as settings_module
 from connect import texts
 from connect import workspace as workspace_module
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
+from connect.call_log import valid_session_id
 from connect.chains import MECH_MARKETPLACES, SUPPORTED_CHAINS
 from connect.config import (
     AppConfig,
@@ -104,7 +105,6 @@ from connect.config import (
 from connect.guard import ALLOWANCE_TTL, Guard, GuardError
 from connect.idempotency import RequestLedger
 from connect.mech import (
-    DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_MECH_CHAIN,
     MAX_DELIVERY_TIMEOUT,
     MechError,
@@ -116,6 +116,7 @@ from connect.mech import (
 )
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
 from connect.mech_types import (
+    DEFAULT_DELIVERY_TIMEOUT,
     ExplicitSend,
     MechAnswerUnknown,
     MechDepositUnknown,
@@ -3318,7 +3319,7 @@ class TestMech:
         """Build mech-client's real MarketplaceService, its chain, mech, POST, watch faked."""
 
         class _Watcher:
-            def __init__(self, *args: object) -> None:
+            def __init__(self, *args: object, **kwargs: object) -> None:
                 pass
 
             async def watch(self, request_ids: list) -> dict:
@@ -4717,8 +4718,9 @@ class TestMech:
         seen: dict = {}
 
         class _Watcher:
-            def __init__(self, *args: object) -> None:
+            def __init__(self, *args: object, on_phase: object = None) -> None:
                 seen["args"] = args
+                seen["on_phase"] = on_phase
 
             async def watch(self, request_ids: list, **kwargs: object) -> dict:
                 seen["request_ids"] = request_ids
@@ -4739,6 +4741,7 @@ class TestMech:
         out = asyncio.run(MechService._watch(service, pending, "ab", 5.0))
         assert out == {"ab": "delivered"}
         assert seen["request_ids"] == ["ab"]
+        assert seen["on_phase"] is None  # no call being timed here
         if offchain:
             assert seen["args"] == ("https://mech.example/offchain", 5.0)
             assert "from_block" not in seen
@@ -10469,6 +10472,7 @@ class TestSettingsEndpoints:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -10478,11 +10482,16 @@ class TestSettingsEndpoints:
         client.patch("/settings", json={"harness": "codex_desktop"})
         response = client.post("/session")
         assert response.status_code == 200
-        assert response.json() == {
+        answer = response.json()
+        assert answer == {
             "launched": True,
             "harness": "codex_desktop",
             "requested": "codex_desktop",
+            "session_id": answer["session_id"],
         }
+        assert valid_session_id(answer["session_id"])
+        launched = audit_entries(store_path)[-1]
+        assert launched["session_id"] == answer["session_id"]
         # nobody named a harness on the call, so the saved preference is ours
         # to fall back from — see test_session_reports_the_harness_it_opened
         assert opened == [("codex_desktop", True)]
@@ -10503,6 +10512,7 @@ class TestSettingsEndpoints:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             prompts.append(prompt)
             return harness
@@ -10510,7 +10520,12 @@ class TestSettingsEndpoints:
         monkeypatch.setattr(workspace_module.Workspace, "open_session", record)
         response = client.post("/session", json={"prompt": "Buy 10 USDG of TSLA"})
         assert response.status_code == 200
-        assert set(response.json()) == {"launched", "harness", "requested"}
+        assert set(response.json()) == {
+            "launched",
+            "harness",
+            "requested",
+            "session_id",
+        }
         assert prompts == ["Buy 10 USDG of TSLA"]
         assert audit_entries(store_path)[-1]["prompted"] is True
         too_long = client.post("/session", json={"prompt": "x" * 2001})
@@ -10544,7 +10559,9 @@ class TestSettingsEndpoints:
         monkeypatch.setattr(
             workspace_module.Workspace,
             "open_session",
-            lambda self, harness, *, fallback=False, prompt=None: "claude_code_desktop",
+            lambda self, harness, *, fallback=False, prompt=None, session_id=None: (
+                "claude_code_desktop"
+            ),
         )
         response = client.post("/session")
         assert response.status_code == 200
@@ -10552,6 +10569,7 @@ class TestSettingsEndpoints:
             "launched": True,
             "harness": "claude_code_desktop",
             "requested": "claude_code_cli",
+            "session_id": response.json()["session_id"],
         }
         entry = audit_entries(store_path)[-1]
         assert entry["kind"] == "session_launched"
@@ -10578,6 +10596,7 @@ class TestSettingsEndpoints:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             raise workspace_module.LaunchError(f"could not open {harness}")
 
@@ -10596,6 +10615,7 @@ class TestSettingsEndpoints:
                 "Could not open the coding tool. Is it installed? If you use "
                 "another one, change the coding tool in the agent UI."
             ),
+            "session_id": response.json()["session_id"],
         }
         # the trail carries both harnesses on this outcome too
         entry = audit_entries(store_path)[-1]
@@ -10605,6 +10625,7 @@ class TestSettingsEndpoints:
             "claude_code_cli",
         )
         assert entry["error"] == "could not open claude_code_cli"  # the cause, kept
+        assert entry["session_id"] == response.json()["session_id"]
 
     def test_session_rejects_cross_origin(self, client: TestClient) -> None:
         """A webpage must not be able to spawn agent sessions."""
@@ -10623,6 +10644,7 @@ class TestSettingsEndpoints:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             opened.append((harness, fallback))
             return harness
@@ -10636,6 +10658,7 @@ class TestSettingsEndpoints:
             "launched": True,
             "harness": "codex_desktop",
             "requested": "codex_desktop",
+            "session_id": response.json()["session_id"],
         }
         # named, so it opens there or nowhere: no fallback to the others
         assert opened == [("codex_desktop", False)]
@@ -10660,6 +10683,7 @@ class TestSettingsEndpoints:
             *,
             fallback: bool = False,
             prompt: str | None = None,
+            session_id: str | None = None,
         ) -> str:
             opened.append(harness)
             return harness

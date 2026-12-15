@@ -50,6 +50,7 @@ from mech_client.services.marketplace_service import (
     NONCE_MODE_EXPLICIT,
 )
 
+from connect import call_log
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
 from connect.signer_errors import (
     SendUnknown,
@@ -279,6 +280,9 @@ class PendingDelivery(t.NamedTuple):
     salt: str | None
     # the rate the request was signed at (off-chain: its cap), bounding `payment`
     rate: int | None = None
+    # the ids its call ran under, for the record a later mech_result logs
+    session_id: call_log.SessionId | None = None
+    call_id: str | None = None
 
 
 def published_tools(document: t.Any) -> list[str]:
@@ -558,10 +562,17 @@ def answer_lost(error: Exception, held: str, what: str, note: str) -> MechAnswer
 async def watch_delivery(
     service: MarketplaceService, pending: PendingDelivery, key: str, timeout: float
 ) -> dict:
-    """Run the watcher for the flow this request was sent through."""
+    """Run the watcher for the flow this request was sent through, timed."""
+    on_phase = call_log.on_phase()
     if pending.offchain:
-        url = service.tool_manager.get_offchain_url(pending.service_id)
-        return await OffchainDeliveryWatcher(url, timeout).watch([key])
+        with call_log.phase("delivery_setup"):
+            url = service.tool_manager.get_offchain_url(pending.service_id)
+        call_log.watch_started()
+        watcher = OffchainDeliveryWatcher(url, timeout, on_phase=on_phase)
+        return await watcher.watch([key])
     contract = service.marketplace_contract()
-    watcher = OnchainDeliveryWatcher(contract, service.ledger_api, timeout)
-    return await watcher.watch([key], from_block=pending.from_block)
+    call_log.watch_started()
+    onchain = OnchainDeliveryWatcher(
+        contract, service.ledger_api, timeout, on_phase=on_phase
+    )
+    return await onchain.watch([key], from_block=pending.from_block)

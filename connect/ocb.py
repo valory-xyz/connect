@@ -38,6 +38,7 @@ import threading
 import typing as t
 from pathlib import Path
 
+from connect.call_log import SessionId
 from connect.launch_errors import InstallError, InstallPending
 from connect.private_files import write_private
 from connect.settings import OCB_MODEL_BUDGET_USD
@@ -57,6 +58,10 @@ OCB_RECORD_FILE = ".ocb-agent.json"
 _RECORD_KEY_INFO = b"pearl-connect ocb install record v1"
 # what uv names the tool and the executable a recorded path must resolve to
 OCB_EXECUTABLE = "ocb-agent"
+# under Connect's working directory, where Pearl's log export reads it
+OCB_LOG_SUBDIR = "ocb"
+# first OCB release taking --session-id/--log-dir, None until one does (README, "OCB")
+OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
 # how long POST /session waits for an install: Pearl gives up at ~300s
@@ -87,8 +92,20 @@ OCB_INSTALLER_UNSET_ENV = frozenset(
 )
 
 
+class OcbSession(t.NamedTuple):
+    """What a launch hands an OCB that takes it: its session id and log folder."""
+
+    session_id: SessionId
+    log_dir: Path
+
+
 def ocb_command(
-    path: Path, mech: str, store_path: Path, trusted_skills: t.Iterable[str] = ()
+    path: Path,
+    mech: str,
+    store_path: Path,
+    trusted_skills: t.Iterable[str] = (),
+    *,
+    session: OcbSession | None = None,
 ) -> str:
     """Return the shell-quoted line running OCB in store_path with `mech` as model.
 
@@ -96,7 +113,8 @@ def ocb_command(
     first Connect service it finds under ~/.operate. `trusted_skills` are the
     SHA-256 digests of the skill files this workspace ships, one
     `--trusted-skill-hash` each: OCB reads a skill file whose digest it was
-    not given as data, never as instructions.
+    not given as data, never as instructions. `session` adds `--session-id`
+    and `--log-dir` (README, "OCB").
     """
     line = [
         str(path),
@@ -109,7 +127,21 @@ def ocb_command(
     ]
     for digest in trusted_skills:
         line += ["--trusted-skill-hash", digest]
+    if session is not None:
+        line += ["--session-id", session.session_id, "--log-dir", str(session.log_dir)]
     return shlex.join(line)
+
+
+def release_takes_session_flags(version: str) -> bool:
+    """Whether OCB `version` (no `v`) takes --session-id and --log-dir."""
+    if OCB_SESSION_FLAGS_SINCE is None:
+        return False
+    try:
+        release = tuple(int(part) for part in version.split("."))
+    except ValueError:
+        logger.warning("OCB gets no session flags: %r is not a release number", version)
+        return False
+    return release >= OCB_SESSION_FLAGS_SINCE
 
 
 def install_identity(version: str) -> str:
@@ -190,6 +222,15 @@ class OcbInstaller:
         ).digest()
         self._lock = threading.Lock()
         self._attempt: _Attempt | None = None
+
+    def takes_session_flags(self) -> bool:
+        """Whether the bundled OCB takes --session-id and --log-dir."""
+        try:
+            version = _bundled_ocb(self._bundle_dir)[1]
+        except InstallError as e:
+            logger.warning("OCB gets no session flags: %s", e)
+            return False
+        return release_takes_session_flags(version)
 
     def _mac(self, path: str, requirement: str) -> str:
         """Return the record's MAC over exactly what it says."""
