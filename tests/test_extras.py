@@ -206,6 +206,30 @@ class TestMain:
             lines[0],
         )
 
+    @pytest.mark.usefixtures("in_tmp_path")
+    def test_setup_logging_from_two_threads_installs_one_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The watchdog's call, racing main()'s past the check, adds no second pair."""
+        real = main_module.install_filters
+        racers: list[threading.Thread] = []
+
+        def install_while_racing(handler: logging.Handler) -> logging.Handler:
+            if not racers:
+                racers.append(threading.Thread(target=main_module.setup_logging))
+                racers[0].start()
+                racers[0].join(timeout=0.5)  # blocked on the lock, if there is one
+            return real(handler)
+
+        monkeypatch.setattr(main_module, "install_filters", install_while_racing)
+        main_module.setup_logging()
+        racers[0].join()
+        assert sum(call_log.has_filters(h) for h in logging.getLogger().handlers) == 2
+        logging.getLogger("agent").info("once")
+        lines = (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert lines[0].endswith("once")
+
     def test_setup_logging_after_importing_mech_client_writes_log_txt(
         self, tmp_path: Path
     ) -> None:
