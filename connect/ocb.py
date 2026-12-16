@@ -73,6 +73,9 @@ OCB_EXTRA = "facilitator"
 OCB_INSTALL_LOG_CHARS = 2000
 # install.sh's stderr on success is progress, except lines with this prefix
 OCB_INSTALL_WARNING_PREFIX = "ocb-install: warning:"
+# set for the installer: uv's user and system uv.toml can redirect it as the unset
+# variables can (README, "OCB")
+OCB_INSTALLER_SET_ENV = {"UV_NO_CONFIG": "1"}
 # unset for the installer: the spec, uv's index and sources, where its Python
 # comes from, and what weakens uv's checks (README, "OCB", lists them)
 OCB_INSTALLER_UNSET_ENV = frozenset(
@@ -390,7 +393,10 @@ class OcbInstaller:
         returncode, stdout, stderr = _run_installer(
             ["sh", str(script), version],
             cwd=self._store_path,
-            env={k: v for k, v in env.items() if k not in OCB_INSTALLER_UNSET_ENV},
+            env={
+                **{k: v for k, v in env.items() if k not in OCB_INSTALLER_UNSET_ENV},
+                **OCB_INSTALLER_SET_ENV,
+            },
             timeout=timeout,
         )
         installed = None if returncode else self._ocb_agent(_last_line(stdout))

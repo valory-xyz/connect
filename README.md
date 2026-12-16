@@ -652,6 +652,10 @@ sorted, never their values. The variables it drops:
 - what weakens uv's checks: `UV_INSECURE_HOST`,
   `UV_INSECURE_NO_ZIP_VALIDATION`, `UV_SKIP_WHEEL_FILENAME_CHECK`
 
+The installer also gets `UV_NO_CONFIG=1` (`OCB_INSTALLER_SET_ENV`), whatever
+Connect's own environment holds, so uv reads no `uv.toml`: a user-level
+(`~/.config/uv/uv.toml`) or system-level (`/etc/uv/uv.toml`) file could set
+the same index, Python source or check-weakening settings.
 uv's own locations (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `UV_PYTHON_INSTALL_DIR`,
 `UV_CACHE_DIR`) still reach it. The script brings uv and a Python of its own,
 prints the absolute path of `ocb-agent` on success, and a one-line reason on

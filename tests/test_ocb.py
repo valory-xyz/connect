@@ -474,10 +474,14 @@ def test_what_connect_unsets_does_not_reach_the_installer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """OCB and its Python come from where install.sh says, checked as uv checks."""
+    """OCB and its Python come from where install.sh says, checked as uv checks.
+
+    Neither Connect's environment nor a uv.toml can point uv elsewhere.
+    """
     unset = (ocb.OCB_INSTALLER_UNSET_ENV | UNSET_UV_ENV) - {"OCB_AGENT_SPEC"}
     for name in unset:
         monkeypatch.setenv(name, "https://example.com/simple")
+    monkeypatch.setenv("UV_NO_CONFIG", "0")
     locations = {
         name: str(tmp_path / name.lower())
         for name in ("UV_TOOL_BIN_DIR", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR")
@@ -496,6 +500,7 @@ def test_what_connect_unsets_does_not_reach_the_installer(
         if "=" in line
     )
     assert not unset & set(seen)
+    assert seen["UV_NO_CONFIG"] == "1"  # uv.toml files are not read either
     assert seen["UV_TOOL_DIR"] == str(tmp_path / "tools")  # uv's locations stay
     for name, value in locations.items():
         assert seen[name] == value
