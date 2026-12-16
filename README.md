@@ -621,30 +621,41 @@ default, logged once.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
-what goes there); the OCB team supplies the script, committed as given. It
-must pin `olas-ocb-agent` to its own release time as well as its
-dependencies to the release date, so a file published for that version
-afterwards is never installed: a bundle whose script does not fails
-`test_the_bundled_script_pins_ocb_to_its_release_time`.
-Without both, every install fails with `install_failed`. Selecting `ocb_cli`
+what goes there); the OCB team supplies the script, committed as given.
+Without `install.sh` and `VERSION`, every install fails with `install_failed`.
+The script must give `olas-ocb-agent` a date of its own
+(`--exclude-newer-package olas-ocb-agent=<release time>`, never `=false`), so
+a file published for that version afterwards is never installed:
+`test_the_bundled_script_pins_ocb_to_its_release_time` runs it as Connect does
+and fails otherwise. Selecting `ocb_cli`
 in `PATCH /settings` starts the install in the background and returns.
 `POST /session` with `ocb_cli` joins an install already running, or starts
 one, and waits for it at most `OCB_SESSION_WAIT_SECONDS` (240 s, inside
 Pearl's ~300 s request): past that it answers `install_pending` ("still being
 installed") while the install goes on, so a Retry finds it done. The script
 runs as `sh install.sh <VERSION>` in STORE_PATH, in its own session, with
-stdin closed, `harness_env()` without `OCB_AGENT_SPEC`, uv's index and
-source variables, the ones that choose where its Python comes from
-(`UV_PYTHON_DOWNLOADS_JSON_URL` and the interpreter mirrors) and the ones that
-weaken uv's checks (all of them `OCB_INSTALLER_UNSET_ENV`, so it installs
+stdin closed, `harness_env()` without the variables in
+`OCB_INSTALLER_UNSET_ENV` (so it installs
 `olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the extra has been
 empty since OCB 0.1.1 and is kept so the recorded requirement stays the same),
-and the
-`OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
+and the `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
 whole process group is killed, uv and curl included. When Connect drops any
 of those variables, the log has one line per install attempt naming them,
-sorted, never their values. It brings uv and a Python of its own, prints the absolute path of `ocb-agent` on success, and a
-one-line reason on stderr otherwise; that line goes to the log and the
+sorted, never their values. The variables it drops:
+
+- the requirement: `OCB_AGENT_SPEC`
+- uv's index and sources: `UV_INDEX`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`,
+  `UV_EXTRA_INDEX_URL`, `UV_FIND_LINKS`, `UV_NO_INDEX`, `UV_INDEX_STRATEGY`,
+  `UV_OVERRIDE`, `UV_CONSTRAINT`, `UV_BUILD_CONSTRAINT`, `UV_CONFIG_FILE`
+- where its Python comes from: `UV_PYTHON_DOWNLOADS_JSON_URL`,
+  `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`, `UV_ASTRAL_MIRROR_URL`
+- what weakens uv's checks: `UV_INSECURE_HOST`,
+  `UV_INSECURE_NO_ZIP_VALIDATION`, `UV_SKIP_WHEEL_FILENAME_CHECK`
+
+uv's own locations (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `UV_PYTHON_INSTALL_DIR`,
+`UV_CACHE_DIR`) still reach it. The script brings uv and a Python of its own,
+prints the absolute path of `ocb-agent` on success, and a one-line reason on
+stderr otherwise; that line goes to the log and the
 `session_launch_failed` record, and `/session` answers `install_failed` in
 fixed words.
 Connect records the path, with the requirement it installed

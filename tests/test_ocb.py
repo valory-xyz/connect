@@ -441,10 +441,21 @@ def test_install_runs_the_bundled_script_once(
     assert log == [VERSION]
 
 
-# where uv gets a Python from, and what weakens its checks: named here too, so
+# every uv variable Connect keeps from the installer, named here too, so
 # dropping one from OCB_INSTALLER_UNSET_ENV fails the test below
-INTERPRETER_AND_CHECK_ENV = frozenset(
+UNSET_UV_ENV = frozenset(
     {
+        "UV_INDEX",
+        "UV_INDEX_URL",
+        "UV_DEFAULT_INDEX",
+        "UV_EXTRA_INDEX_URL",
+        "UV_FIND_LINKS",
+        "UV_NO_INDEX",
+        "UV_INDEX_STRATEGY",
+        "UV_OVERRIDE",
+        "UV_CONSTRAINT",
+        "UV_BUILD_CONSTRAINT",
+        "UV_CONFIG_FILE",
         "UV_PYTHON_DOWNLOADS_JSON_URL",
         "UV_PYTHON_INSTALL_MIRROR",
         "UV_PYPY_INSTALL_MIRROR",
@@ -465,9 +476,7 @@ def test_what_connect_unsets_does_not_reach_the_installer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OCB and its Python come from where install.sh says, checked as uv checks."""
-    unset = (ocb.OCB_INSTALLER_UNSET_ENV | INTERPRETER_AND_CHECK_ENV) - {
-        "OCB_AGENT_SPEC"
-    }
+    unset = (ocb.OCB_INSTALLER_UNSET_ENV | UNSET_UV_ENV) - {"OCB_AGENT_SPEC"}
     for name in unset:
         monkeypatch.setenv(name, "https://example.com/simple")
     script = (bundle / ocb.OCB_INSTALL_SCRIPT).read_text(encoding="utf-8")

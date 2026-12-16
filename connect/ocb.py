@@ -71,7 +71,8 @@ OCB_PACKAGE = "olas-ocb-agent"
 OCB_EXTRA = "facilitator"
 # how much of the installer's output a failure log keeps
 OCB_INSTALL_LOG_CHARS = 2000
-# unset for the installer: each changes what or how it installs (README, "OCB")
+# unset for the installer: the spec, uv's index and sources, where its Python
+# comes from, and what weakens uv's checks (README, "OCB", lists them)
 OCB_INSTALLER_UNSET_ENV = frozenset(
     {
         "OCB_AGENT_SPEC",
