@@ -37,6 +37,7 @@ import subprocess  # nosec B404
 import threading
 import typing as t
 from pathlib import Path
+from types import MappingProxyType
 
 from connect.call_log import SessionId
 from connect.launch_errors import InstallError, InstallPending
@@ -73,9 +74,8 @@ OCB_EXTRA = "facilitator"
 OCB_INSTALL_LOG_CHARS = 2000
 # install.sh's stderr on success is progress, except lines with this prefix
 OCB_INSTALL_WARNING_PREFIX = "ocb-install: warning:"
-# set for the installer: uv's user and system uv.toml can redirect it as the unset
-# variables can (README, "OCB")
-OCB_INSTALLER_SET_ENV = {"UV_NO_CONFIG": "1"}
+# a user or system uv.toml can redirect the installer as the unset variables can
+OCB_INSTALLER_SET_ENV: t.Mapping[str, str] = MappingProxyType({"UV_NO_CONFIG": "1"})
 # unset for the installer: the spec, uv's index and sources, where its Python
 # comes from, and what weakens uv's checks (README, "OCB", lists them)
 OCB_INSTALLER_UNSET_ENV = frozenset(
