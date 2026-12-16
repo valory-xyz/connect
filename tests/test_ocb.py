@@ -569,6 +569,42 @@ def test_a_successful_install_logs_the_installer_s_warnings(
 
 
 @POSIX_ONLY
+def test_a_failed_install_logs_its_warnings_only_with_its_error(
+    tmp_path: Path,
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure's stderr, warnings included, goes to the one ERROR line."""
+    script = (
+        "#!/bin/sh\n"
+        "echo 'ocb-install: warning: bubblewrap (bwrap) is not installed' >&2\n"
+        "echo 'ocb-install: error: uv failed' >&2\n"
+        "exit 1\n"
+    )
+    bundle = write_bundle(tmp_path, script)
+    monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
+    with (
+        caplog.at_level(logging.INFO, logger="agent"),
+        pytest.raises(InstallError, match="uv failed"),
+    ):
+        installer.ensure(30)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("bubblewrap" in message for message in errors)
+
+
+def test_the_bundled_script_warns_with_the_prefix_connect_logs() -> None:
+    """A bump whose install.sh words its warnings otherwise fails here."""
+    script = (
+        workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_INSTALL_SCRIPT
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        rf"printf '{re.escape(ocb.OCB_INSTALL_WARNING_PREFIX)} %s\\n' .*>&2", script
+    )
+
+
+@POSIX_ONLY
 def test_the_install_record_stays_out_of_the_workspace(
     bundle: Path, installer: OcbInstaller, store_path: Path, record_dir: Path
 ) -> None:
