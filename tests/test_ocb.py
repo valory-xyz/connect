@@ -194,7 +194,7 @@ def _fixture_bwrap_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(workspace.sys, "platform", "linux")
 
 
-def counting_probe(answers: list[t.Any]) -> t.Callable[[str], bool]:
+def scripted_probe(answers: list[t.Any]) -> t.Callable[[str], bool]:
     """Return a login-shell probe that gives each answer in turn, raising errors."""
     calls = iter(answers)
 
@@ -261,13 +261,12 @@ def test_a_login_shell_hit_is_remembered_and_a_miss_asked_again(
     """After the shell has found bwrap, no later check starts a shell."""
     monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
     # a third probe would raise StopIteration: the hit must end the asking
-    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe([False, True]))
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe([False, True]))
     assert not workspace.bubblewrap_found()
     assert workspace.bubblewrap_found()
     assert workspace.bubblewrap_found()
 
 
-@pytest.mark.usefixtures("bwrap_lookup")
 def test_bubblewrap_on_windows_looks_on_path_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -289,7 +288,7 @@ def test_a_login_shell_that_cannot_answer_counts_bubblewrap_missing(
 ) -> None:
     """OCB is not offered when neither PATH can be shown to hold bwrap."""
     monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
-    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe([error]))
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe([error]))
     with caplog.at_level(logging.WARNING, logger="agent"):
         assert not workspace.bubblewrap_found()
     assert "treating it as missing" in caplog.text
@@ -302,15 +301,24 @@ def test_a_probe_failure_is_logged_once_per_condition(
     """A repeat is quiet; a new failure, or one after an answer, is logged."""
     monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
     timeout = subprocess.TimeoutExpired("bash", 10)
-    answers = [timeout, timeout, OSError("no shell"), False, OSError("no shell")]
-    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe(answers))
+    answers = [
+        timeout,
+        timeout,
+        OSError("no shell"),
+        OSError("permission denied"),
+        False,
+        OSError("permission denied"),
+    ]
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe(answers))
     with caplog.at_level(logging.WARNING, logger="agent"):
         for _ in answers:
             assert not workspace.bubblewrap_found()
     logged = [r.getMessage() for r in caplog.records if "treating it" in r.getMessage()]
-    assert len(logged) == 3
+    assert len(logged) == 4
     assert "TimeoutExpired" in logged[0]
-    assert "OSError" in logged[1]
+    assert "OSError: no shell" in logged[1]
+    assert "OSError: permission denied" in logged[2]
+    assert "OSError: permission denied" in logged[3]
 
 
 def test_the_deployed_chat_mechs_ship() -> None:
