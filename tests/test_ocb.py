@@ -190,9 +190,7 @@ STAND_IN_BWRAP = "connect-test-bwrap"
 
 @pytest.fixture(name="bwrap_lookup")
 def _fixture_bwrap_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start with no remembered hit or logged failure, as on Linux."""
-    monkeypatch.setattr(workspace, "_LOGIN_SHELL_HITS", set())
-    monkeypatch.setattr(workspace, "_PROBE_PROBLEMS", {})
+    """Look bwrap up as on Linux (conftest resets what was learnt)."""
     monkeypatch.setattr(workspace.sys, "platform", "linux")
 
 

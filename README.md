@@ -629,7 +629,7 @@ has found it, that answer is kept for the life of the process and no shell is
 started again; a miss is asked again on every check, so each one, while
 `bwrap` is missing from both, starts a shell waiting at most
 `LAUNCH_PROBE_SECONDS`. A shell that cannot answer counts as missing, logged
-once per failure until the shell answers again. The distro packages below
+unless it is the failure last logged (again once the shell has answered). The distro packages below
 install it in `/usr/bin`, so the probe is not needed there. That reason is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
 installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
