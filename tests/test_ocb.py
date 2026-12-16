@@ -162,21 +162,37 @@ def bundle_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("harness", "mech", "platform", "expected"),
+    ("harness", "mech", "platform", "bwrap", "expected"),
     [
-        (HARNESS_CODEX_DESKTOP, None, "win32", None),
-        (HARNESS_OCB_CLI, MECH, "linux", None),
-        (HARNESS_OCB_CLI, MECH, "darwin", None),
-        (HARNESS_OCB_CLI, MECH, "win32", "windows_unsupported"),
-        (HARNESS_OCB_CLI, None, "win32", "windows_unsupported"),
-        (HARNESS_OCB_CLI, None, "linux", "model_unavailable"),
+        (HARNESS_CODEX_DESKTOP, None, "win32", False, None),
+        (HARNESS_CODEX_DESKTOP, None, "linux", False, None),
+        (HARNESS_OCB_CLI, MECH, "linux", True, None),
+        (HARNESS_OCB_CLI, MECH, "darwin", False, None),  # bubblewrap is Linux's
+        (HARNESS_OCB_CLI, MECH, "win32", True, "windows_unsupported"),
+        (HARNESS_OCB_CLI, None, "win32", False, "windows_unsupported"),
+        (HARNESS_OCB_CLI, None, "linux", True, "model_unavailable"),
+        # never advise installing bubblewrap where OCB stays unavailable
+        (HARNESS_OCB_CLI, None, "linux", False, "model_unavailable"),
+        (HARNESS_OCB_CLI, MECH, "linux", False, "bubblewrap_missing"),
     ],
 )
-def test_ocb_needs_a_chat_mech_and_not_windows(
-    harness: str, mech: str | None, platform: str, expected: str | None
+def test_ocb_needs_a_chat_mech_not_windows_and_bubblewrap_on_linux(
+    harness: str, mech: str | None, platform: str, bwrap: bool, expected: str | None
 ) -> None:
-    """Windows is ruled out first; then the chain must have a chat mech."""
-    assert harness_unavailable_reason(harness, mech, platform) == expected
+    """Windows is ruled out first, then a chain with no chat mech, then no bwrap."""
+    assert (
+        harness_unavailable_reason(harness, mech, platform, lambda: bwrap) == expected
+    )
+
+
+def test_bubblewrap_is_looked_up_on_path_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installing it while Connect runs makes OCB available without a restart."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert not settings_module.bubblewrap_found()
+    make_agent(tmp_path / "bwrap")
+    assert settings_module.bubblewrap_found()
 
 
 def test_the_deployed_chat_mechs_ship() -> None:
@@ -293,7 +309,9 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
     assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
 
 
-@pytest.mark.parametrize("reason", ["windows_unsupported", "model_unavailable"])
+@pytest.mark.parametrize(
+    "reason", ["windows_unsupported", "model_unavailable", "bubblewrap_missing"]
+)
 def test_require_available_names_why_a_harness_is_unusable(
     store_path: Path,
     account: LocalAccount,
@@ -306,6 +324,31 @@ def test_require_available_names_why_a_harness_is_unusable(
         store.require_available(HARNESS_OCB_CLI)
     assert issubclass(HarnessUnusable, ValueError)
     store.require_available(DEFAULT_HARNESS)  # an available one passes
+
+
+def test_a_missing_bubblewrap_says_how_to_install_it(
+    store_path: Path,
+    account: LocalAccount,
+    activity: ActivityLog,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The refusal and the log line both carry the apt and dnf commands."""
+    hint = (
+        "bubblewrap_missing; install bubblewrap (e.g. `sudo apt-get install"
+        " bubblewrap` or `sudo dnf install bubblewrap`)"
+    )
+    store_with(store_path, account, activity, None).save(
+        Settings(
+            protected=Protected(mode=MODE_UNRESTRICTED, whitelist={}),
+            harness=HARNESS_OCB_CLI,
+        )
+    )
+    store = store_with(store_path, account, activity, "bubblewrap_missing")
+    with pytest.raises(HarnessUnusable) as refused:
+        store.require_available(HARNESS_OCB_CLI)
+    assert str(refused.value) == f"harness ocb_cli is unavailable: {hint}"
+    assert store.load().harness == DEFAULT_HARNESS
+    assert f"saved harness ocb_cli is unavailable here ({hint})" in caplog.text
 
 
 def test_patching_to_an_unavailable_ocb_is_refused(
@@ -1542,22 +1585,29 @@ def test_settings_list_ocb_with_its_reason(
     }
 
 
+@pytest.mark.parametrize("reason", ["model_unavailable", "bubblewrap_missing"])
 def test_selecting_an_unavailable_ocb_is_a_400(
     client: TestClient,
     ocb_reason: dict[str, UnavailableReason | None],
     monkeypatch: pytest.MonkeyPatch,
+    reason: UnavailableReason,
 ) -> None:
     """Neither the preference nor a one-off launch can reach it, nor install it."""
     started: list[bool] = []
     monkeypatch.setattr(OcbInstaller, "start", lambda self: started.append(True))
-    ocb_reason["reason"] = "model_unavailable"
+    ocb_reason["reason"] = reason
     patched = client.patch("/settings", json={"harness": "ocb_cli"})
     assert patched.status_code == 400
-    assert "model_unavailable" in patched.json()["detail"]
+    assert reason in patched.json()["detail"]
     assert started == []
     launched = client.post("/session", json={"harness": "ocb_cli"})
     assert launched.status_code == 400
-    assert "model_unavailable" in launched.json()["detail"]
+    assert reason in launched.json()["detail"]
+    assert client.get("/settings").json()["harnesses"][-1] == {
+        "id": "ocb_cli",
+        "available": False,
+        "unavailable_reason": reason,
+    }
 
 
 def test_selecting_ocb_starts_its_install(

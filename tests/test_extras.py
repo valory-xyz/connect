@@ -779,6 +779,8 @@ class TestMain:
             "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
         )
         monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
+        # on Linux, bwrap must be found too: its own test covers a missing one
+        monkeypatch.setattr(main_module, "bubblewrap_found", lambda: True)
         assert main_module.main(["--password", TEST_PASSWORD]) == 0
         state = served[0].config.app.state
         assert state.settings_store.harnesses()[-1] == {
@@ -862,6 +864,36 @@ class TestMain:
         assert main_module.main(["--password", TEST_PASSWORD]) == 0
         assert "gnosis has no confirmed one" in caplog.text
         assert "OCB_CHAT_MECH_GNOSIS is not set" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("bwrap", "reason"), [(False, "bubblewrap_missing"), (True, None)]
+    )
+    def test_main_keeps_ocb_off_linux_without_bubblewrap(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        served: list[StubServer],
+        tmp_path: Path,
+        bwrap: bool,
+        reason: str | None,
+    ) -> None:
+        """Connect's own PATH decides, and a confirmed mech does not override it."""
+        monkeypatch.setattr(main_module.sys, "platform", "linux")
+        monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", "0x" + "ab" * 20)
+        monkeypatch.setenv(
+            "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
+        )
+        monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        if bwrap:
+            (bin_dir / "bwrap").write_text("#!/bin/sh\n", encoding="utf-8")
+            (bin_dir / "bwrap").chmod(0o755)
+        monkeypatch.setenv("PATH", str(bin_dir))
+        assert main_module.main(["--password", TEST_PASSWORD]) == 0
+        harnesses = served[0].config.app.state.settings_store.harnesses()
+        assert harnesses[-1].get("unavailable_reason") == reason
+        assert harnesses[-1]["available"] is (reason is None)
 
     def test_main_keeps_ocb_off_native_windows(
         self, monkeypatch: pytest.MonkeyPatch, boot_env: Path, served: list[StubServer]

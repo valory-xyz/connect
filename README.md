@@ -618,6 +618,15 @@ effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /s
 refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
 become unavailable (a settings file copied between machines) loads as the
 default, logged once.
+On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
+not on Connect's PATH: from OCB 0.1.2 its default `--sandbox auto` refuses to
+start without bubblewrap, and Connect passes no `--sandbox` flag (so there is
+no unsandboxed fallback). That reason is checked last, so a chain with no chat
+mech still reads `model_unavailable`, and it is read again on every check, so
+installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
+loads as the default meanwhile, as above. The 400 and the log line add the
+fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
+`sudo dnf install bubblewrap`.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
