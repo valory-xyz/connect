@@ -865,19 +865,15 @@ class TestMain:
         assert "gnosis has no confirmed one" in caplog.text
         assert "OCB_CHAT_MECH_GNOSIS is not set" in caplog.text
 
-    @pytest.mark.parametrize(
-        ("bwrap", "reason"), [(False, "bubblewrap_missing"), (True, None)]
-    )
-    def test_main_keeps_ocb_off_linux_without_bubblewrap(
+    @pytest.mark.skipif(sys.platform == "win32", reason="an extensionless bwrap")
+    def test_main_keeps_ocb_off_linux_until_bubblewrap_is_installed(
         self,
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
         served: list[StubServer],
         tmp_path: Path,
-        bwrap: bool,
-        reason: str | None,
     ) -> None:
-        """Connect's own PATH decides, and a confirmed mech does not override it."""
+        """Connect's own PATH decides, read on every check: no restart needed."""
         monkeypatch.setattr(main_module.sys, "platform", "linux")
         monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", "0x" + "ab" * 20)
         monkeypatch.setenv(
@@ -886,14 +882,17 @@ class TestMain:
         monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        if bwrap:
-            (bin_dir / "bwrap").write_text("#!/bin/sh\n", encoding="utf-8")
-            (bin_dir / "bwrap").chmod(0o755)
         monkeypatch.setenv("PATH", str(bin_dir))
         assert main_module.main(["--password", TEST_PASSWORD]) == 0
-        harnesses = served[0].config.app.state.settings_store.harnesses()
-        assert harnesses[-1].get("unavailable_reason") == reason
-        assert harnesses[-1]["available"] is (reason is None)
+        store = served[0].config.app.state.settings_store
+        assert store.harnesses()[-1] == {
+            "id": "ocb_cli",
+            "available": False,
+            "unavailable_reason": "bubblewrap_missing",
+        }
+        (bin_dir / "bwrap").write_text("#!/bin/sh\n", encoding="utf-8")
+        (bin_dir / "bwrap").chmod(0o755)
+        assert store.harnesses()[-1] == {"id": "ocb_cli", "available": True}
 
     def test_main_keeps_ocb_off_native_windows(
         self, monkeypatch: pytest.MonkeyPatch, boot_env: Path, served: list[StubServer]

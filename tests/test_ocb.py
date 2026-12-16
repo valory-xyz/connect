@@ -171,7 +171,6 @@ def bundle_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (HARNESS_OCB_CLI, MECH, "win32", True, "windows_unsupported"),
         (HARNESS_OCB_CLI, None, "win32", False, "windows_unsupported"),
         (HARNESS_OCB_CLI, None, "linux", True, "model_unavailable"),
-        # never advise installing bubblewrap where OCB stays unavailable
         (HARNESS_OCB_CLI, None, "linux", False, "model_unavailable"),
         (HARNESS_OCB_CLI, MECH, "linux", False, "bubblewrap_missing"),
     ],
@@ -185,6 +184,7 @@ def test_ocb_needs_a_chat_mech_not_windows_and_bubblewrap_on_linux(
     )
 
 
+@POSIX_ONLY
 def test_bubblewrap_is_looked_up_on_path_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

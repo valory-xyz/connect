@@ -621,7 +621,10 @@ default, logged once.
 On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
 not on Connect's PATH: from OCB 0.1.2 its default `--sandbox auto` refuses to
 start without bubblewrap, and Connect passes no `--sandbox` flag (so there is
-no unsandboxed fallback). That reason is checked last, so a chain with no chat
+no unsandboxed fallback). It is Connect's PATH that is read, not the login
+shell's that OCB's terminal runs: a `bwrap` only the shell's profile puts on
+PATH (e.g. `~/.local/bin`) is not seen, and the distro packages below install
+it in `/usr/bin`, on both. That reason is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
 installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
 loads as the default meanwhile, as above. The 400 and the log line add the

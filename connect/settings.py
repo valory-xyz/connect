@@ -222,8 +222,6 @@ def harness_unavailable_reason(
 
     OCB runs unsandboxed on native Windows, where a session could read the
     keys under ~/.operate, so Windows is ruled out before the chain is asked.
-    Bubblewrap is asked last, so installing it is never advised where OCB
-    would stay unavailable.
     """
     if harness != HARNESS_OCB_CLI:
         return None
