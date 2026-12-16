@@ -22,6 +22,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -447,20 +448,8 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """OCB comes from PyPI whatever index Connect's environment names."""
-    redirects = [
-        "UV_INDEX",
-        "UV_INDEX_URL",
-        "UV_DEFAULT_INDEX",
-        "UV_EXTRA_INDEX_URL",
-        "UV_FIND_LINKS",
-        "UV_NO_INDEX",
-        "UV_INDEX_STRATEGY",
-        "UV_OVERRIDE",
-        "UV_CONSTRAINT",
-        "UV_BUILD_CONSTRAINT",
-        "UV_CONFIG_FILE",
-    ]
+    """OCB and its Python come from where install.sh says, checked as uv checks."""
+    redirects = ocb.OCB_INSTALLER_UNSET_ENV - {"OCB_AGENT_SPEC"}
     for name in redirects:
         monkeypatch.setenv(name, "https://example.com/simple")
     script = (bundle / ocb.OCB_INSTALL_SCRIPT).read_text(encoding="utf-8")
@@ -474,8 +463,50 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
         for line in (store_path / "installer.env").read_text().splitlines()
         if "=" in line
     )
-    assert not set(redirects) & set(seen)
+    assert not redirects & set(seen)
     assert seen["UV_TOOL_DIR"] == str(tmp_path / "tools")  # uv's locations stay
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bundle")
+def test_the_log_names_what_the_installer_lost_and_never_its_value(
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One line names each dropped variable, sorted; no value reaches the log."""
+    secrets = {
+        "UV_INDEX_URL": "https://user:index-secret@example.com/simple",
+        "UV_PYTHON_INSTALL_MIRROR": "https://mirror-secret.example.com",
+        "OCB_AGENT_SPEC": "olas-ocb-agent @ https://spec-secret.example.com/x",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    removed = [r.getMessage() for r in caplog.records if "removed" in r.getMessage()]
+    assert removed == [
+        "OCB installer: removed OCB_AGENT_SPEC, UV_INDEX_URL, "
+        "UV_PYTHON_INSTALL_MIRROR from its environment"
+    ]
+    for value in secrets.values():
+        assert value not in caplog.text
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bundle")
+def test_nothing_is_logged_as_removed_when_nothing_was(
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With none of the unset variables in Connect's environment, no such line."""
+    for name in ocb.OCB_INSTALLER_UNSET_ENV:
+        monkeypatch.delenv(name, raising=False)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    assert "installing OCB" in caplog.text
+    assert "removed" not in caplog.text
 
 
 @POSIX_ONLY

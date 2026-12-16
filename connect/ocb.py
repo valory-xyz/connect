@@ -73,7 +73,8 @@ OCB_EXTRA = "facilitator"
 # how much of the installer's output a failure log keeps
 OCB_INSTALL_LOG_CHARS = 2000
 # unset for the installer: each would replace the PyPI requirement the record
-# names, or the index or files it comes from
+# names, the index or files it comes from, or where the Python it runs on
+# comes from, or would weaken uv's checks of what it downloads
 OCB_INSTALLER_UNSET_ENV = frozenset(
     {
         "OCB_AGENT_SPEC",
@@ -88,6 +89,13 @@ OCB_INSTALLER_UNSET_ENV = frozenset(
         "UV_CONSTRAINT",
         "UV_BUILD_CONSTRAINT",
         "UV_CONFIG_FILE",
+        "UV_PYTHON_DOWNLOADS_JSON_URL",
+        "UV_PYTHON_INSTALL_MIRROR",
+        "UV_PYPY_INSTALL_MIRROR",
+        "UV_ASTRAL_MIRROR_URL",
+        "UV_INSECURE_HOST",
+        "UV_INSECURE_NO_ZIP_VALIDATION",
+        "UV_SKIP_WHEEL_FILENAME_CHECK",
     }
 )
 
@@ -372,12 +380,17 @@ class OcbInstaller:
         """Run the bundled script and record the path it reports."""
         script, version = _bundled_ocb(self._bundle_dir)
         logger.info("installing OCB %s from PyPI", version)
+        env = self._env()
+        dropped = sorted(OCB_INSTALLER_UNSET_ENV & env.keys())
+        if dropped:
+            # names only: a value may carry an index's credentials
+            logger.info(
+                "OCB installer: removed %s from its environment", ", ".join(dropped)
+            )
         returncode, stdout, stderr = _run_installer(
             ["sh", str(script), version],
             cwd=self._store_path,
-            env={
-                k: v for k, v in self._env().items() if k not in OCB_INSTALLER_UNSET_ENV
-            },
+            env={k: v for k, v in env.items() if k not in OCB_INSTALLER_UNSET_ENV},
             timeout=timeout,
         )
         installed = None if returncode else self._ocb_agent(_last_line(stdout))

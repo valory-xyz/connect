@@ -629,13 +629,16 @@ one, and waits for it at most `OCB_SESSION_WAIT_SECONDS` (240 s, inside
 Pearl's ~300 s request): past that it answers `install_pending` ("still being
 installed") while the install goes on, so a Retry finds it done. The script
 runs as `sh install.sh <VERSION>` in STORE_PATH, in its own session, with
-stdin closed, `harness_env()` without `OCB_AGENT_SPEC` or uv's index and
-source variables (`OCB_INSTALLER_UNSET_ENV`, so it installs
+stdin closed, `harness_env()` without `OCB_AGENT_SPEC`, uv's index and
+source variables, the ones that choose where its Python comes from
+(`UV_PYTHON_DOWNLOADS_JSON_URL` and the interpreter mirrors) and the ones that
+weaken uv's checks (all of them `OCB_INSTALLER_UNSET_ENV`, so it installs
 `olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the CLI imports the
 facilitator at startup, so the extra is required), and the
 `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
-whole process group is killed, uv and curl included. It brings uv and a
-Python of its own, prints the absolute path of `ocb-agent` on success, and a
+whole process group is killed, uv and curl included. When Connect drops any
+of those variables, the log has one line per install attempt naming them,
+sorted, never their values. It brings uv and a Python of its own, prints the absolute path of `ocb-agent` on success, and a
 one-line reason on stderr otherwise; that line goes to the log and the
 `session_launch_failed` record, and `/session` answers `install_failed` in
 fixed words.
