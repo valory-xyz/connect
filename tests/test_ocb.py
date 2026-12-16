@@ -509,10 +509,10 @@ def test_the_log_names_what_the_installer_lost_and_never_its_value(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One line names each dropped variable, sorted; no value reaches the log."""
+    # all 19, so a set's hash order is never alphabetical by chance
+    names = UNSET_UV_ENV | {"OCB_AGENT_SPEC"}
     secrets = {
-        "UV_INDEX_URL": "https://user:index-secret@example.com/simple",
-        "UV_PYTHON_INSTALL_MIRROR": "https://mirror-secret.example.com",
-        "OCB_AGENT_SPEC": "olas-ocb-agent @ https://spec-secret.example.com/x",
+        name: f"https://user:{name.lower()}-secret@example.com/simple" for name in names
     }
     for name, value in secrets.items():
         monkeypatch.setenv(name, value)
@@ -520,8 +520,7 @@ def test_the_log_names_what_the_installer_lost_and_never_its_value(
         installer.ensure(30)
     removed = [r.getMessage() for r in caplog.records if "removed" in r.getMessage()]
     assert removed == [
-        "OCB installer: removed OCB_AGENT_SPEC, UV_INDEX_URL, "
-        "UV_PYTHON_INSTALL_MIRROR from its environment"
+        f"OCB installer: removed {', '.join(sorted(names))} from its environment"
     ]
     for value in secrets.values():
         assert value not in caplog.text
@@ -1406,10 +1405,9 @@ def test_the_bundled_script_pins_ocb_to_its_release_time(tmp_path: Path) -> None
     assert done.returncode == 0, done.stderr
     argv = args.read_text(encoding="utf-8").splitlines()
     pins = [
-        argv[i + 1]
-        for i, arg in enumerate(argv[:-1])
-        if arg == "--exclude-newer-package"
-        and argv[i + 1].startswith(f"{ocb.OCB_PACKAGE}=")
+        value
+        for flag, value in zip(argv, argv[1:])
+        if flag == "--exclude-newer-package" and value.startswith(f"{ocb.OCB_PACKAGE}=")
     ]
     assert len(pins) == 1
     pinned = pins[0].split("=", 1)[1]
