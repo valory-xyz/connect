@@ -62,7 +62,6 @@ from connect.settings import (
     CHAT_MECH_MAX_PAYMENT,
     SETTINGS_FILE,
     SettingsStore,
-    bubblewrap_found,
     derive_mac_key,
     harness_unavailable_reason,
     ocb_chat_mech,
@@ -281,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         derive_mac_key(account),
         activity,
         unavailable=lambda harness: harness_unavailable_reason(
-            harness, ocb_mech, sys.platform, bubblewrap_found
+            harness, ocb_mech, sys.platform, workspace.bubblewrap_found
         ),
     )
     guard = Guard(settings_store, config, agent_signer=account.address)

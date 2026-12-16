@@ -184,15 +184,61 @@ def test_ocb_needs_a_chat_mech_not_windows_and_bubblewrap_on_linux(
     )
 
 
+# a name no host has, so a real bubblewrap on the test host is never found
+STAND_IN_BWRAP = "connect-test-bwrap"
+
+
 @POSIX_ONLY
 def test_bubblewrap_is_looked_up_on_path_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Installing it while Connect runs makes OCB available without a restart."""
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    monkeypatch.setattr(workspace, "_login_shell_finds", lambda command: False)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert not settings_module.bubblewrap_found()
-    make_agent(tmp_path / "bwrap")
-    assert settings_module.bubblewrap_found()
+    assert not workspace.bubblewrap_found()
+    make_agent(tmp_path / STAND_IN_BWRAP)
+    assert workspace.bubblewrap_found()
+
+
+@POSIX_ONLY
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_bwrap_only_the_profile_puts_on_path_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login shell OCB's terminal runs counts, so its profile's PATH does too."""
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    bash = shutil.which("bash")
+    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin"))
+    assert not workspace.bubblewrap_found()
+    profile_bin = tmp_path / "profile-bin"
+    make_agent(profile_bin / STAND_IN_BWRAP)
+    (tmp_path / ".bash_profile").write_text(
+        f'export PATH="{profile_bin}:$PATH"\n', encoding="utf-8"
+    )
+    assert shutil.which(STAND_IN_BWRAP) is None
+    assert workspace.bubblewrap_found()
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("no shell"), subprocess.TimeoutExpired("bash", 10)]
+)
+def test_a_login_shell_that_cannot_answer_counts_bubblewrap_missing(
+    error: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """OCB is not offered when neither PATH can be shown to hold bwrap."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+
+    def fail(command: str) -> bool:
+        """Stand in for a shell that cannot be started or never answers."""
+        raise error
+
+    monkeypatch.setattr(workspace, "_login_shell_finds", fail)
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert not workspace.bubblewrap_found()
+    assert "treating it as missing" in caplog.text
 
 
 def test_the_deployed_chat_mechs_ship() -> None:

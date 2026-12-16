@@ -780,7 +780,7 @@ class TestMain:
         )
         monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
         # on Linux, bwrap must be found too: its own test covers a missing one
-        monkeypatch.setattr(main_module, "bubblewrap_found", lambda: True)
+        monkeypatch.setattr(main_module.workspace, "bubblewrap_found", lambda: True)
         assert main_module.main(["--password", TEST_PASSWORD]) == 0
         state = served[0].config.app.state
         assert state.settings_store.harnesses()[-1] == {
@@ -873,8 +873,12 @@ class TestMain:
         served: list[StubServer],
         tmp_path: Path,
     ) -> None:
-        """Connect's own PATH decides, read on every check: no restart needed."""
+        """Connect's PATH is read on every check: no restart needed."""
         monkeypatch.setattr(main_module.sys, "platform", "linux")
+        # the host's own login shell may find a bwrap: its own test covers it
+        monkeypatch.setattr(
+            main_module.workspace, "_login_shell_finds", lambda command: False
+        )
         monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", "0x" + "ab" * 20)
         monkeypatch.setenv(
             "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"

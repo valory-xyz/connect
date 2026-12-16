@@ -67,6 +67,7 @@ from connect.ocb import (
 )
 from connect.private_files import write_private
 from connect.settings import (
+    BUBBLEWRAP,
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
     HARNESS_CLAUDE_CODE_DESKTOP,
@@ -758,12 +759,13 @@ def _command_file(argv: list[str]) -> str:
     return path
 
 
-def _resolves(command: str) -> bool:
-    """Whether `command` resolves where a terminal session would run it."""
-    if sys.platform == "win32":
-        return shutil.which(command) is not None
-    try:
-        code = subprocess.run(  # nosec B603
+def _login_shell_finds(command: str) -> bool:
+    """Whether the login shell a terminal session runs finds `command`.
+
+    :raises OSError: or subprocess.TimeoutExpired when the shell cannot answer.
+    """
+    return (
+        subprocess.run(  # nosec B603
             [_login_shell(), "-lic", f"command -v {command}"],
             env=harness_env(),
             stdin=subprocess.DEVNULL,
@@ -772,16 +774,47 @@ def _resolves(command: str) -> bool:
             timeout=LAUNCH_PROBE_SECONDS,
             check=False,
         ).returncode
+        == 0
+    )
+
+
+def _resolves(command: str) -> bool:
+    """Whether `command` resolves where a terminal session would run it."""
+    if sys.platform == "win32":
+        return shutil.which(command) is not None
+    try:
+        found = _login_shell_finds(command)
     except (OSError, subprocess.TimeoutExpired) as e:
         logger.warning(
             "could not check that %s resolves (%s); trying anyway", command, e
         )
         return True
-    if code:
+    if not found:
         logger.warning(
             "%s is not on the login shell's PATH; not opening a terminal", command
         )
-    return code == 0
+    return found
+
+
+def bubblewrap_found() -> bool:
+    """Whether OCB's terminal would find `bwrap`, looked up again on every call.
+
+    Connect's PATH is read first; only when it lacks `bwrap` is the login shell
+    asked, which starts a shell. A shell that cannot answer counts as missing,
+    so OCB is never offered on a host where it may refuse to start.
+    """
+    if shutil.which(BUBBLEWRAP) is not None:
+        return True
+    try:
+        return _login_shell_finds(BUBBLEWRAP)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.warning(
+            "could not check that %s resolves in the login shell (%s);"
+            " treating it as missing",
+            BUBBLEWRAP,
+            e,
+        )
+        return False
 
 
 def _launch(

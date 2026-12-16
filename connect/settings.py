@@ -45,7 +45,6 @@ import hashlib
 import hmac
 import json
 import logging
-import shutil
 import threading
 import typing as t
 from dataclasses import dataclass
@@ -232,11 +231,6 @@ def harness_unavailable_reason(
     if platform.startswith("linux") and not sandbox_found():
         return UNAVAILABLE_BUBBLEWRAP
     return None
-
-
-def bubblewrap_found() -> bool:
-    """Whether `bwrap` is on Connect's PATH, read again on every call."""
-    return shutil.which(BUBBLEWRAP) is not None
 
 
 def unavailable_text(reason: UnavailableReason) -> str:

@@ -619,12 +619,16 @@ refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
 become unavailable (a settings file copied between machines) loads as the
 default, logged once.
 On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
-not on Connect's PATH: from OCB 0.1.2 its default `--sandbox auto` refuses to
-start without bubblewrap, and Connect passes no `--sandbox` flag (so there is
-no unsandboxed fallback). It is Connect's PATH that is read, not the login
-shell's that OCB's terminal runs: a `bwrap` only the shell's profile puts on
-PATH (e.g. `~/.local/bin`) is not seen, and the distro packages below install
-it in `/usr/bin`, on both. That reason is checked last, so a chain with no chat
+found neither on Connect's PATH nor where OCB's terminal runs it: from OCB
+0.1.2 its default `--sandbox auto` refuses to start without bubblewrap, and
+Connect passes no `--sandbox` flag (so there is no unsandboxed fallback).
+Connect's PATH is read first; only when it has no `bwrap` is the login shell
+asked (`command -v bwrap`, as for `codex`), so a `bwrap` only the shell's
+profile puts on PATH (e.g. `~/.local/bin`) is found. That probe starts a shell
+on every check while `bwrap` is missing from Connect's PATH, waits at most
+`LAUNCH_PROBE_SECONDS`, and a shell that cannot answer counts as missing
+(logged). The distro packages below install it in `/usr/bin`, so the probe is
+not needed there. That reason is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
 installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
 loads as the default meanwhile, as above. The 400 and the log line add the
