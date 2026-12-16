@@ -71,6 +71,8 @@ OCB_PACKAGE = "olas-ocb-agent"
 OCB_EXTRA = "facilitator"
 # how much of the installer's output a failure log keeps
 OCB_INSTALL_LOG_CHARS = 2000
+# a successful install's stderr line that is logged: e.g. bubblewrap missing on Linux
+OCB_INSTALL_WARNING = "ocb-install: warning:"
 # unset for the installer: the spec, uv's index and sources, where its Python
 # comes from, and what weakens uv's checks (README, "OCB", lists them)
 OCB_INSTALLER_UNSET_ENV = frozenset(
@@ -406,6 +408,9 @@ class OcbInstaller:
             )
         if installed is None:
             raise InstallError("the OCB installer reported no ocb-agent executable")
+        for line in stderr.splitlines():
+            if line.startswith(OCB_INSTALL_WARNING):
+                logger.warning("%s", line[:OCB_INSTALL_LOG_CHARS])
         try:
             write_private(
                 self._record,

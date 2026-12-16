@@ -658,6 +658,10 @@ prints the absolute path of `ocb-agent` on success, and a one-line reason on
 stderr otherwise; that line goes to the log and the
 `session_launch_failed` record, and `/session` answers `install_failed` in
 fixed words.
+On success, each `ocb-install: warning:` line it writes to stderr goes to
+the log at WARNING (on Linux without bubblewrap, the one saying `ocb-agent`'s
+default `--sandbox auto` will refuse to start); the rest of its stderr is not
+logged.
 Connect records the path, with the requirement it installed
 (`olas-ocb-agent[facilitator]==<VERSION>`), in `.ocb-agent.json` in
 STORE_PATH's parent (the service's own folder), outside the workspace and

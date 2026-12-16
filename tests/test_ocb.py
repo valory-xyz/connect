@@ -544,6 +544,31 @@ def test_nothing_is_logged_as_removed_when_nothing_was(
 
 
 @POSIX_ONLY
+def test_a_successful_install_logs_the_installer_s_warnings(
+    tmp_path: Path,
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its `ocb-install: warning:` lines reach the log at WARNING; other stderr does not."""
+    warning = "ocb-install: warning: bubblewrap (bwrap) is not installed"
+    script = installer_script(tool_agent(tmp_path)).replace(
+        "#!/bin/sh\n",
+        f"#!/bin/sh\necho {shlex.quote(warning)} >&2\necho 'uv: progress' >&2\n",
+        1,
+    )
+    bundle = write_bundle(tmp_path, script)
+    tool_agent(tmp_path).parent.mkdir(parents=True)
+    monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    assert installer.path() == tool_agent(tmp_path)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [warning]
+    assert "uv: progress" not in caplog.text
+
+
+@POSIX_ONLY
 def test_the_install_record_stays_out_of_the_workspace(
     bundle: Path, installer: OcbInstaller, store_path: Path, record_dir: Path
 ) -> None:
