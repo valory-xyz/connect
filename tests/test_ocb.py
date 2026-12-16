@@ -222,6 +222,15 @@ def test_a_bwrap_only_the_profile_puts_on_path_is_found(
     assert workspace.bubblewrap_found()
 
 
+def test_bwrap_on_connect_s_path_starts_no_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The login shell is asked only when Connect's own PATH has no bwrap."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(workspace, "_login_shell_finds", pytest.fail)
+    assert workspace.bubblewrap_found()
+
+
 @pytest.mark.parametrize(
     "error", [OSError("no shell"), subprocess.TimeoutExpired("bash", 10)]
 )

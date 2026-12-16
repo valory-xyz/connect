@@ -797,12 +797,7 @@ def _resolves(command: str) -> bool:
 
 
 def bubblewrap_found() -> bool:
-    """Whether OCB's terminal would find `bwrap`, looked up again on every call.
-
-    Connect's PATH is read first; only when it lacks `bwrap` is the login shell
-    asked, which starts a shell. A shell that cannot answer counts as missing,
-    so OCB is never offered on a host where it may refuse to start.
-    """
+    """Whether OCB's terminal would find `bwrap`; an unanswered probe is a miss."""
     if shutil.which(BUBBLEWRAP) is not None:
         return True
     try:
