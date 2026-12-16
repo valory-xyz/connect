@@ -188,7 +188,30 @@ def test_ocb_needs_a_chat_mech_not_windows_and_bubblewrap_on_linux(
 STAND_IN_BWRAP = "connect-test-bwrap"
 
 
+@pytest.fixture(name="bwrap_lookup")
+def _fixture_bwrap_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start with no remembered hit or logged failure, as on Linux."""
+    monkeypatch.setattr(workspace, "_LOGIN_SHELL_HITS", set())
+    monkeypatch.setattr(workspace, "_PROBE_PROBLEMS", {})
+    monkeypatch.setattr(workspace.sys, "platform", "linux")
+
+
+def counting_probe(answers: list[t.Any]) -> t.Callable[[str], bool]:
+    """Return a login-shell probe that gives each answer in turn, raising errors."""
+    calls = iter(answers)
+
+    def probe(command: str) -> bool:
+        """Give the next answer."""
+        answer = next(calls)
+        if isinstance(answer, Exception):
+            raise answer
+        return bool(answer)
+
+    return probe
+
+
 @POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
 def test_bubblewrap_is_looked_up_on_path_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -202,6 +225,7 @@ def test_bubblewrap_is_looked_up_on_path_each_time(
 
 
 @POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_a_bwrap_only_the_profile_puts_on_path_is_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -222,6 +246,7 @@ def test_a_bwrap_only_the_profile_puts_on_path_is_found(
     assert workspace.bubblewrap_found()
 
 
+@pytest.mark.usefixtures("bwrap_lookup")
 def test_bwrap_on_connect_s_path_starts_no_shell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -231,6 +256,33 @@ def test_bwrap_on_connect_s_path_starts_no_shell(
     assert workspace.bubblewrap_found()
 
 
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_a_login_shell_hit_is_remembered_and_a_miss_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the shell has found bwrap, no later check starts a shell."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    # a third probe would raise StopIteration: the hit must end the asking
+    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe([False, True]))
+    assert not workspace.bubblewrap_found()
+    assert workspace.bubblewrap_found()
+    assert workspace.bubblewrap_found()
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_bubblewrap_on_windows_looks_on_path_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows has no login shell to ask, as for codex."""
+    monkeypatch.setattr(workspace.sys, "platform", "win32")
+    monkeypatch.setattr(workspace, "_login_shell_finds", pytest.fail)
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    assert not workspace.bubblewrap_found()
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: "C:/bwrap.exe")
+    assert workspace.bubblewrap_found()
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
 @pytest.mark.parametrize(
     "error", [OSError("no shell"), subprocess.TimeoutExpired("bash", 10)]
 )
@@ -239,15 +291,28 @@ def test_a_login_shell_that_cannot_answer_counts_bubblewrap_missing(
 ) -> None:
     """OCB is not offered when neither PATH can be shown to hold bwrap."""
     monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
-
-    def fail(command: str) -> bool:
-        """Stand in for a shell that cannot be started or never answers."""
-        raise error
-
-    monkeypatch.setattr(workspace, "_login_shell_finds", fail)
+    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe([error]))
     with caplog.at_level(logging.WARNING, logger="agent"):
         assert not workspace.bubblewrap_found()
     assert "treating it as missing" in caplog.text
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_a_probe_failure_is_logged_once_per_condition(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A repeat is quiet; a new failure, or one after an answer, is logged."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    timeout = subprocess.TimeoutExpired("bash", 10)
+    answers = [timeout, timeout, OSError("no shell"), False, OSError("no shell")]
+    monkeypatch.setattr(workspace, "_login_shell_finds", counting_probe(answers))
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        for _ in answers:
+            assert not workspace.bubblewrap_found()
+    logged = [r.getMessage() for r in caplog.records if "treating it" in r.getMessage()]
+    assert len(logged) == 3
+    assert "TimeoutExpired" in logged[0]
+    assert "OSError" in logged[1]
 
 
 def test_the_deployed_chat_mechs_ship() -> None:

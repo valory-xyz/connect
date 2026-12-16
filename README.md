@@ -623,12 +623,14 @@ found neither on Connect's PATH nor where OCB's terminal runs it: from OCB
 0.1.2 its default `--sandbox auto` refuses to start without bubblewrap, and
 Connect passes no `--sandbox` flag (so there is no unsandboxed fallback).
 Connect's PATH is read first; only when it has no `bwrap` is the login shell
-asked (`command -v bwrap`, as for `codex`), so a `bwrap` only the shell's
-profile puts on PATH (e.g. `~/.local/bin`) is found. That probe starts a shell
-on every check while `bwrap` is missing from Connect's PATH, waits at most
-`LAUNCH_PROBE_SECONDS`, and a shell that cannot answer counts as missing
-(logged). The distro packages below install it in `/usr/bin`, so the probe is
-not needed there. That reason is checked last, so a chain with no chat
+asked (`command -v bwrap`, as for `codex`; not on Windows), so a `bwrap` only
+the shell's profile puts on PATH (e.g. `~/.local/bin`) is found. Once the shell
+has found it, that answer is kept for the life of the process and no shell is
+started again; a miss is asked again on every check, so each one, while
+`bwrap` is missing from both, starts a shell waiting at most
+`LAUNCH_PROBE_SECONDS`. A shell that cannot answer counts as missing, logged
+once per failure until the shell answers again. The distro packages below
+install it in `/usr/bin`, so the probe is not needed there. That reason is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
 installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
 loads as the default meanwhile, as above. The 400 and the log line add the

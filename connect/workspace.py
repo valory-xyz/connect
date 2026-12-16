@@ -796,20 +796,35 @@ def _resolves(command: str) -> bool:
     return found
 
 
+# commands the login shell has found: a hit is kept, a miss is asked again
+_LOGIN_SHELL_HITS: set[str] = set()
+# the probe failure last logged per command, so each one is logged once
+_PROBE_PROBLEMS: dict[str, str] = {}
+
+
 def bubblewrap_found() -> bool:
     """Whether OCB's terminal would find `bwrap`; an unanswered probe is a miss."""
-    if shutil.which(BUBBLEWRAP) is not None:
+    if sys.platform == "win32":
+        return shutil.which(BUBBLEWRAP) is not None
+    if shutil.which(BUBBLEWRAP) is not None or BUBBLEWRAP in _LOGIN_SHELL_HITS:
         return True
     try:
-        return _login_shell_finds(BUBBLEWRAP)
+        found = _login_shell_finds(BUBBLEWRAP)
     except (OSError, subprocess.TimeoutExpired) as e:
-        logger.warning(
-            "could not check that %s resolves in the login shell (%s);"
-            " treating it as missing",
-            BUBBLEWRAP,
-            e,
-        )
+        problem = f"{type(e).__name__}: {e}"
+        if _PROBE_PROBLEMS.get(BUBBLEWRAP) != problem:
+            _PROBE_PROBLEMS[BUBBLEWRAP] = problem
+            logger.warning(
+                "could not check that %s resolves in the login shell (%s);"
+                " treating it as missing",
+                BUBBLEWRAP,
+                problem,
+            )
         return False
+    _PROBE_PROBLEMS.pop(BUBBLEWRAP, None)
+    if found:
+        _LOGIN_SHELL_HITS.add(BUBBLEWRAP)
+    return found
 
 
 def _launch(
