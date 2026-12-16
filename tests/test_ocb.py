@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import typing as t
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -418,7 +419,7 @@ def test_ocb_is_never_launched_or_installed_without_a_mech(store_path: Path) -> 
 
 
 def test_an_install_is_recorded_as_install_sh_s_pypi_requirement() -> None:
-    """ocb-agent's CLI imports the facilitator at startup; a plain install crashes."""
+    """The record names what install.sh installs: the facilitator extra, from PyPI."""
     assert ocb.install_identity("0.4.1") == "olas-ocb-agent[facilitator]==0.4.1"
 
 
@@ -1168,7 +1169,7 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 
 
 # each bundled release and whether it takes the session flags; a VERSION bump adds its row
-BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
+BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False, "0.1.2": False}
 
 
 def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
@@ -1320,6 +1321,70 @@ def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> 
     )
     assert done.returncode != 0
     assert "not a version: 'bad;ver'" in done.stderr
+
+
+# a stand-in for the script's own uv: answers what install.sh asks of it, and
+# for `tool install` writes its arguments, one per line, and an ocb-agent
+FAKE_UV = """#!/bin/sh
+case "$1 $2" in
+    "--version "*) echo "uv $FAKE_UV_VERSION" ;;
+    "tool dir") if [ "$3" = --bin ]; then echo "$FAKE_BIN"; else echo "$FAKE_TOOLS"; fi ;;
+    "python dir") echo "$FAKE_TOOLS/python" ;;
+    "tool install")
+        shift 2
+        printf '%s\\n' "$@" > "$FAKE_ARGS"
+        mkdir -p "$FAKE_BIN"
+        printf '#!/bin/sh\\necho ocb-agent\\n' > "$FAKE_BIN/ocb-agent"
+        chmod +x "$FAKE_BIN/ocb-agent" ;;
+esac
+"""
+
+
+@POSIX_ONLY
+def test_the_bundled_script_pins_ocb_to_its_release_time(tmp_path: Path) -> None:
+    """Run as Connect runs it, the real script gives olas-ocb-agent a date of its own."""
+    bundle = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR
+    script, version = ocb._bundled_ocb(lambda: bundle)  # pylint: disable=W0212
+    uv_version = re.search(
+        r'^UV_VERSION="([^"]+)"', script.read_text(encoding="utf-8"), re.M
+    )
+    assert uv_version is not None
+    data = tmp_path / "data"
+    make_agent(data / "olas-ocb-agent" / "bin" / "uv").write_text(
+        FAKE_UV, encoding="utf-8"
+    )
+    args = tmp_path / "uv-args"
+    env = {
+        k: v for k, v in os.environ.items() if k not in ocb.OCB_INSTALLER_UNSET_ENV
+    }
+    done = subprocess.run(  # nosec B603 B607
+        ["sh", str(script), version],
+        env={
+            **env,
+            "TMPDIR": str(tmp_path),
+            "XDG_DATA_HOME": str(data),
+            "FAKE_UV_VERSION": uv_version.group(1),
+            "FAKE_BIN": str(tmp_path / "bin"),
+            "FAKE_TOOLS": str(tmp_path / "tools"),
+            "FAKE_ARGS": str(args),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    argv = args.read_text(encoding="utf-8").splitlines()
+    pins = [
+        argv[i + 1]
+        for i, arg in enumerate(argv[:-1])
+        if arg == "--exclude-newer-package"
+        and argv[i + 1].startswith(f"{ocb.OCB_PACKAGE}=")
+    ]
+    assert len(pins) == 1
+    pinned = pins[0].split("=", 1)[1]
+    assert pinned != "false", "the bundled install.sh exempts olas-ocb-agent"
+    assert datetime.fromisoformat(pinned).tzinfo is not None
 
 
 def test_the_bundle_directory_says_what_goes_in_it() -> None:

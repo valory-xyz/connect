@@ -621,7 +621,11 @@ default, logged once.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
-what goes there); the OCB team supplies the script, committed as given.
+what goes there); the OCB team supplies the script, committed as given. It
+must pin `olas-ocb-agent` to its own release time as well as its
+dependencies to the release date, so a file published for that version
+afterwards is never installed: a bundle whose script does not fails
+`test_the_bundled_script_pins_ocb_to_its_release_time`.
 Without both, every install fails with `install_failed`. Selecting `ocb_cli`
 in `PATCH /settings` starts the install in the background and returns.
 `POST /session` with `ocb_cli` joins an install already running, or starts
@@ -633,8 +637,9 @@ stdin closed, `harness_env()` without `OCB_AGENT_SPEC`, uv's index and
 source variables, the ones that choose where its Python comes from
 (`UV_PYTHON_DOWNLOADS_JSON_URL` and the interpreter mirrors) and the ones that
 weaken uv's checks (all of them `OCB_INSTALLER_UNSET_ENV`, so it installs
-`olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the CLI imports the
-facilitator at startup, so the extra is required), and the
+`olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the extra has been
+empty since OCB 0.1.1 and is kept so the recorded requirement stays the same),
+and the
 `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
 whole process group is killed, uv and curl included. When Connect drops any
 of those variables, the log has one line per install attempt naming them,

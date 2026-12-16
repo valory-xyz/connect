@@ -14,7 +14,8 @@
 #
 # Output: on success the only stdout line is the absolute path of `ocb-agent`. On failure, stderr
 # gets exactly one `ocb-install: error: ...` line (naming the log with uv's details) and the exit
-# code is non-zero. Progress goes to the log, and to stderr only when stderr is a terminal.
+# code is non-zero. Progress goes to the log, and to stderr only when stderr is a terminal. On Linux
+# without bubblewrap, stderr also gets one `ocb-install: warning: ...` line (the install goes on).
 #
 # Environment overrides:
 #   OCB_AGENT_VERSION   the release to install (the argument wins)
@@ -23,9 +24,12 @@
 #   UV_TOOL_DIR, UV_TOOL_BIN_DIR, UV_PYTHON_INSTALL_DIR, UV_CACHE_DIR   uv's own locations
 set -eu
 
-DEFAULT_VERSION="0.1.0"  # keep in step with pyproject.toml (tests/test_install_scripts.py checks)
+DEFAULT_VERSION="0.1.2"  # keep in step with pyproject.toml (tests/test_install_scripts.py checks)
 # Its dependencies resolve as PyPI stood at its release: bump with DEFAULT_VERSION.
-EXCLUDE_NEWER="2026-11-17T18:00:00Z"
+EXCLUDE_NEWER="2026-12-15T14:43:00Z"
+# olas-ocb-agent itself resolves as PyPI stood just after DEFAULT_VERSION's upload: bump with DEFAULT_VERSION, set at
+# release to a time after the upload (release.yml refuses to upload once it has passed).
+RELEASE_TIME="2026-12-16T12:00:00Z"
 UV_VERSION="0.13.8"
 UV_INSTALLER_SHA256="4d8fa56e00f16b66feecacbd943773c61d61ab768b13856de350d86fd8740e2f"  # astral.sh/uv/0.13.8/install.sh
 
@@ -50,14 +54,26 @@ case "$(uname -s)" in
     Linux | Darwin) ;;
     *) fail "unsupported OS $(uname -s); on Windows, run it in WSL2" ;;
 esac
+# The agent's Linux sandbox: without it the default --sandbox auto refuses to start. A warning, not an error: the
+# install itself works, and bubblewrap can be added afterwards.
+if [ "$(uname -s)" = Linux ] && ! command -v bwrap >/dev/null 2>&1; then
+    warning="bubblewrap (bwrap) is not installed, and ocb-agent's default --sandbox auto refuses to start without it:"
+    warning="$warning install it with 'sudo apt-get install bubblewrap' or 'sudo dnf install bubblewrap'"
+    printf 'ocb-install: warning: %s\n' "$warning" >>"$log"
+    printf 'ocb-install: warning: %s\n' "$warning" >&2
+fi
 
 version="${1:-${OCB_AGENT_VERSION:-$DEFAULT_VERSION}}"
 version="${version#v}"
 case "$version" in
     "" | *[!0-9A-Za-z.+-]*) fail "not a version: '$version' (expected X.Y.Z)" ;;
 esac
-# Only the facilitator extra: the default model needs it. The `mcp` dependency lives in the `litellm` extra.
+# Only the facilitator extra, now empty and kept so the installed spec stays the same. The `mcp` dependency lives in
+# the `litellm` extra.
 spec="${OCB_AGENT_SPEC:-olas-ocb-agent[facilitator]==$version}"
+# Another release or a custom spec isn't held to this one's upload time: it may be newer.
+self_pin="$RELEASE_TIME"
+[ "$version" = "$DEFAULT_VERSION" ] && [ -z "${OCB_AGENT_SPEC:-}" ] || self_pin=false
 
 # ---- uv ------------------------------------------------------------------------------------------
 uv_dir="${XDG_DATA_HOME:-$HOME/.local/share}/olas-ocb-agent/bin"
@@ -141,9 +157,9 @@ fi
 
 say "installing $spec"
 # No --force: an ocb-agent or pearl that the user or another tool put in the bin directory is never
-# replaced (uv refuses, and that is the error). olas-ocb-agent itself is pinned by version, not by date.
+# replaced (uv refuses, and that is the error). olas-ocb-agent itself is pinned by version and by its release time.
 if ! "$uv" tool install --python 3.12 --reinstall-package olas-ocb-agent \
-    --exclude-newer "$EXCLUDE_NEWER" --exclude-newer-package olas-ocb-agent=false "$spec" >>"$log" 2>&1; then
+    --exclude-newer "$EXCLUDE_NEWER" --exclude-newer-package "olas-ocb-agent=$self_pin" "$spec" >>"$log" 2>&1; then
     reason="$(grep -m1 '^error: ' "$log" | cut -c8-)" || true
     taken="$(printf '%s\n' "$reason" | sed -n 's/^Executable already exists: \([^ ]*\).*/\1/p')"
     if [ -n "$taken" ]; then
