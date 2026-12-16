@@ -441,8 +441,7 @@ def test_install_runs_the_bundled_script_once(
     assert log == [VERSION]
 
 
-# every uv variable Connect keeps from the installer, named here too, so
-# dropping one from OCB_INSTALLER_UNSET_ENV fails the test below
+# a second copy, so dropping a name from OCB_INSTALLER_UNSET_ENV fails a test
 UNSET_UV_ENV = frozenset(
     {
         "UV_INDEX",
@@ -479,6 +478,12 @@ def test_what_connect_unsets_does_not_reach_the_installer(
     unset = (ocb.OCB_INSTALLER_UNSET_ENV | UNSET_UV_ENV) - {"OCB_AGENT_SPEC"}
     for name in unset:
         monkeypatch.setenv(name, "https://example.com/simple")
+    locations = {
+        name: str(tmp_path / name.lower())
+        for name in ("UV_TOOL_BIN_DIR", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR")
+    }
+    for name, value in locations.items():
+        monkeypatch.setenv(name, value)
     script = (bundle / ocb.OCB_INSTALL_SCRIPT).read_text(encoding="utf-8")
     (bundle / ocb.OCB_INSTALL_SCRIPT).write_text(
         script.replace("#!/bin/sh\n", "#!/bin/sh\nenv > installer.env\n", 1),
@@ -492,6 +497,8 @@ def test_what_connect_unsets_does_not_reach_the_installer(
     )
     assert not unset & set(seen)
     assert seen["UV_TOOL_DIR"] == str(tmp_path / "tools")  # uv's locations stay
+    for name, value in locations.items():
+        assert seen[name] == value
 
 
 @POSIX_ONLY

@@ -622,7 +622,7 @@ default, logged once.
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
 what goes there); the OCB team supplies the script, committed as given.
-Without `install.sh` and `VERSION`, every install fails with `install_failed`.
+Without either `install.sh` or `VERSION`, every install fails with `install_failed`.
 The script must give `olas-ocb-agent` a date of its own
 (`--exclude-newer-package olas-ocb-agent=<release time>`, never `=false`), so
 a file published for that version afterwards is never installed:
