@@ -6,10 +6,8 @@ PyPI; no wheel is bundled:
 - `install.sh` — the OCB team's installer, committed exactly as given, never
   edited here. Connect runs it as `sh install.sh <VERSION>`, without the
   variables the root README's "OCB" section lists as unset, so it installs
-  `olas-ocb-agent[facilitator]==<VERSION>` from PyPI (contract: that section).
-  Its `uv tool install` must give `olas-ocb-agent` a date of its own
-  (`--exclude-newer-package olas-ocb-agent=<date>`, never `=false`):
-  `test_the_bundled_script_pins_ocb_to_its_release_time` checks
+  `olas-ocb-agent[facilitator]==<VERSION>` from PyPI (contract, including
+  the release-time pin the script must carry: that section)
 - `VERSION` — the `olas-ocb-agent` release to install (a leading `v` is
   dropped). Keep it equal to install.sh's `DEFAULT_VERSION`
   (`test_this_build_bundles_ocb` checks)

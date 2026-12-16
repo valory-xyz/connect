@@ -442,7 +442,7 @@ def test_install_runs_the_bundled_script_once(
 
 
 @POSIX_ONLY
-def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
+def test_what_connect_unsets_does_not_reach_the_installer(
     bundle: Path,
     installer: OcbInstaller,
     store_path: Path,
@@ -450,8 +450,8 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OCB and its Python come from where install.sh says, checked as uv checks."""
-    redirects = ocb.OCB_INSTALLER_UNSET_ENV - {"OCB_AGENT_SPEC"}
-    for name in redirects:
+    unset = ocb.OCB_INSTALLER_UNSET_ENV - {"OCB_AGENT_SPEC"}
+    for name in unset:
         monkeypatch.setenv(name, "https://example.com/simple")
     script = (bundle / ocb.OCB_INSTALL_SCRIPT).read_text(encoding="utf-8")
     (bundle / ocb.OCB_INSTALL_SCRIPT).write_text(
@@ -464,7 +464,7 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
         for line in (store_path / "installer.env").read_text().splitlines()
         if "=" in line
     )
-    assert not redirects & set(seen)
+    assert not unset & set(seen)
     assert seen["UV_TOOL_DIR"] == str(tmp_path / "tools")  # uv's locations stay
 
 
@@ -1323,8 +1323,7 @@ def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> 
     assert "not a version: 'bad;ver'" in done.stderr
 
 
-# a stand-in for the script's own uv: answers what install.sh asks of it, and
-# for `tool install` writes its arguments, one per line, and an ocb-agent
+# stands in for install.sh's own uv, so the real script runs with no network
 FAKE_UV = """#!/bin/sh
 case "$1 $2" in
     "--version "*) echo "uv $FAKE_UV_VERSION" ;;

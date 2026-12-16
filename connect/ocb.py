@@ -66,15 +66,12 @@ OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
 # how long POST /session waits for an install: Pearl gives up at ~300s
 OCB_SESSION_WAIT_SECONDS = 240.0
-# install.sh installs the package with this extra, empty since OCB 0.1.1 and
-# kept so the requirement it installs, and Connect records, stays the same
+# the extra install.sh installs, empty but kept (README, "OCB")
 OCB_PACKAGE = "olas-ocb-agent"
 OCB_EXTRA = "facilitator"
 # how much of the installer's output a failure log keeps
 OCB_INSTALL_LOG_CHARS = 2000
-# unset for the installer: each would replace the PyPI requirement the record
-# names, the index or files it comes from, or where the Python it runs on
-# comes from, or would weaken uv's checks of what it downloads
+# unset for the installer: each changes what or how it installs (README, "OCB")
 OCB_INSTALLER_UNSET_ENV = frozenset(
     {
         "OCB_AGENT_SPEC",
