@@ -614,24 +614,32 @@ def test_a_successful_install_logs_the_installer_s_warnings(
 
 
 @POSIX_ONLY
+@pytest.mark.parametrize(
+    ("ending", "error"),
+    [
+        ("echo 'ocb-install: error: uv failed' >&2\nexit 1\n", "uv failed"),
+        ("exit 0\n", "reported no ocb-agent executable"),  # exits 0, no path
+    ],
+)
 def test_a_failed_install_logs_its_warnings_only_with_its_error(
     tmp_path: Path,
     installer: OcbInstaller,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    ending: str,
+    error: str,
 ) -> None:
     """A failure's stderr, warnings included, goes to the one ERROR line."""
     script = (
         "#!/bin/sh\n"
         "echo 'ocb-install: warning: bubblewrap (bwrap) is not installed' >&2\n"
-        "echo 'ocb-install: error: uv failed' >&2\n"
-        "exit 1\n"
+        + ending
     )
     bundle = write_bundle(tmp_path, script)
     monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
     with (
         caplog.at_level(logging.INFO, logger="agent"),
-        pytest.raises(InstallError, match="uv failed"),
+        pytest.raises(InstallError, match=error),
     ):
         installer.ensure(30)
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
