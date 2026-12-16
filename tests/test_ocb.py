@@ -509,8 +509,10 @@ def test_the_log_names_what_the_installer_lost_and_never_its_value(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One line names each dropped variable, sorted; no value reaches the log."""
-    # all 19, so a set's hash order is never alphabetical by chance
-    names = UNSET_UV_ENV | {"OCB_AGENT_SPEC"}
+    # nearly every dropped variable, so hash order is almost never already sorted;
+    # one left unset, which the line must not name
+    names = (UNSET_UV_ENV | {"OCB_AGENT_SPEC"}) - {"UV_INDEX"}
+    monkeypatch.delenv("UV_INDEX", raising=False)
     secrets = {
         name: f"https://user:{name.lower()}-secret@example.com/simple" for name in names
     }
