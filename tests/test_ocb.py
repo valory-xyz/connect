@@ -1277,10 +1277,7 @@ def test_this_build_bundles_ocb() -> None:
 
 @POSIX_ONLY
 def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> None:
-    """Connect runs `sh install.sh <VERSION>`; the real script must read it there.
-
-    A bad version is refused before any download, so this needs no network.
-    """
+    """Connect runs `sh install.sh <VERSION>`; the real script must read it there."""
     script = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_INSTALL_SCRIPT
     done = subprocess.run(  # nosec B603 B607
         ["sh", str(script), "bad;ver"],
