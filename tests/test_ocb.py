@@ -1353,9 +1353,7 @@ def test_the_bundled_script_pins_ocb_to_its_release_time(tmp_path: Path) -> None
         FAKE_UV, encoding="utf-8"
     )
     args = tmp_path / "uv-args"
-    env = {
-        k: v for k, v in os.environ.items() if k not in ocb.OCB_INSTALLER_UNSET_ENV
-    }
+    env = {k: v for k, v in os.environ.items() if k not in ocb.OCB_INSTALLER_UNSET_ENV}
     done = subprocess.run(  # nosec B603 B607
         ["sh", str(script), version],
         env={
