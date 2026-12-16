@@ -145,7 +145,7 @@ CHAT_MECH_MAX_PAYMENT: dict[tuple[str, str], int] = {
     (chain, default.mech.lower()): default.max_payment
     for chain, default in CHAT_MECHS.items()
 }
-# the only reasons GET /settings may give; connect-ui renders each one
+# the only reasons GET /settings may give; connect-ui falls back for an unknown one
 UnavailableReason = t.Literal[
     "windows_unsupported", "model_unavailable", "bubblewrap_missing"
 ]
