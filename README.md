@@ -634,7 +634,8 @@ only the mode and whitelist (`SettingsStore.protected`), never whether the
 saved harness is available, and no read holds the settings lock while a
 shell runs, so one waiting on it does not hold up a send. The probe prints
 `connect-probe:found` or `connect-probe:missing` (`PROBE_FOUND` /
-`PROBE_MISSING`), and only that line answers: exit codes cannot tell a miss
+`PROBE_MISSING`) on a line of its own (a blank line first, as a profile's
+output may not end in one), and only its last such line answers: exit codes cannot tell a miss
 from a profile that exits before the probe runs (`[ -t 0 ] || exit 1` would
 read as missing, `exit 0` as found, and kept). A shell that prints neither,
 fails to start or times out has not answered (`ProbeUnanswered` among

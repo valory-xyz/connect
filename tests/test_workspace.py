@@ -887,6 +887,8 @@ def test_a_missing_codex_never_opens_a_terminal(
         (f"motd\n{workspace.PROBE_FOUND}\n", True),
         (f"{workspace.PROBE_MISSING}\n", False),
         ("", True),  # the profile exited before the probe ran
+        # a profile's own marker-like output: the probe's last line answers
+        (f"{workspace.PROBE_FOUND}\n{workspace.PROBE_MISSING}\n", False),
         (workspace.subprocess.TimeoutExpired("sh", 10), True),
         (OSError("no shell"), True),
     ],

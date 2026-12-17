@@ -123,8 +123,7 @@ GITIGNORE_ENTRIES = (
 # picked, not tuned: refusals seen exit in ms; still running by then means launching
 LAUNCH_SETTLE_SECONDS = 2.0
 LAUNCH_PROBE_SECONDS = 10.0
-# what the login-shell probe prints: exit codes cannot tell a miss (1 in bash
-# and zsh, 127 in dash) from a profile that exits before the probe runs
+# the probe's answer: an exit code cannot tell a miss from a profile that exits
 PROBE_FOUND = "connect-probe:found"
 PROBE_MISSING = "connect-probe:missing"
 # xdg-open's generic fallback runs the handler in the foreground until it exits
@@ -768,7 +767,6 @@ class ProbeUnanswered(Exception):
     """The login shell exited without saying whether it found the command."""
 
 
-# every way the login shell can fail to answer the probe
 PROBE_FAILURES = (OSError, subprocess.TimeoutExpired, ProbeUnanswered)
 
 
@@ -778,9 +776,10 @@ def _login_shell_finds(command: str) -> bool:
     :raises ProbeUnanswered: or OSError, or subprocess.TimeoutExpired, when
         the shell cannot answer (`PROBE_FAILURES`).
     """
+    # the leading newline: a profile's output may not end in one
     probe = (
         f"if command -v {command} >/dev/null 2>&1;"
-        f" then echo {PROBE_FOUND}; else echo {PROBE_MISSING}; fi"
+        f" then echo; echo {PROBE_FOUND}; else echo; echo {PROBE_MISSING}; fi"
     )
     # a file, not a pipe: a daemon the profile starts would hold a pipe open
     with tempfile.TemporaryFile() as said:
