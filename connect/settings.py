@@ -502,14 +502,12 @@ class SettingsStore:
     def load(self) -> Settings:
         """Return the verified settings, restoring defaults on any problem."""
         with self._lock:
-            return self._usable(self._load())
+            settings = self._load()
+        # outside the lock: the check may start a login shell (bubblewrap_found)
+        return self._usable(settings)
 
     def protected(self) -> Protected:
-        """Return the verified guardrail settings, restoring defaults on any problem.
-
-        The guard's read: it never needs the harness, so it skips the
-        availability check, which may start a login shell (`bubblewrap_found`).
-        """
+        """Return the verified mode and whitelist, without the harness check."""
         with self._lock:
             return self._load().protected
 
@@ -541,7 +539,7 @@ class SettingsStore:
         """
         reason = self.unavailable_reason(settings.harness)
         unusable = None if reason is None else f"{settings.harness}:{reason}"
-        # load() runs on every guarded request: say it once per condition
+        # load() runs on every settings read and launch: say it once per condition
         if reason is not None and unusable != self._unusable:
             logger.warning(
                 "saved harness %s is unavailable here (%s); using %s",
@@ -582,9 +580,7 @@ class SettingsStore:
                     "settings_persist_failed", path=str(self._path), error=str(e)
                 )
                 raise SettingsPersistError(str(e)) from e
-            return PatchResult(
-                previous=self._usable(stored), updated=self._usable(updated)
-            )
+        return PatchResult(previous=self._usable(stored), updated=self._usable(updated))
 
     def _record_once(self, condition: str, kind: str, **fields: object) -> None:
         """Audit a degraded-state transition once per episode, not per read.

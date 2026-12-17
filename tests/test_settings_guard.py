@@ -1017,11 +1017,7 @@ class TestGuard:
         store_path: Path,
         activity: ActivityLog,
     ) -> None:
-        """A guarded request reads the mode and whitelist, not the harness.
-
-        The availability check may start a login shell (OCB's bubblewrap
-        probe), so signing must never wait on it.
-        """
+        """The availability check may start a login shell: signing never runs it."""
         asked: list[str] = []
 
         def unavailable(harness: str) -> None:
@@ -1039,12 +1035,44 @@ class TestGuard:
         )
         with pytest.raises(GuardError, match="digest signing is disabled"):
             guard.check_sign_digest(b"\x11" * 32, extra_rules=True)
-        guard.allow_digest_once(b"\xab" * 32)
         assert guard.mode() == MODE_RESTRICTED
         assert not asked
         # the store's own load still applies it
         store.load()
         assert asked
+
+    def test_a_slow_availability_check_holds_no_guarded_read(
+        self,
+        account: LocalAccount,
+        store_path: Path,
+        activity: ActivityLog,
+    ) -> None:
+        """A settings read waiting on the login shell does not hold the store lock."""
+        probing, release = threading.Event(), threading.Event()
+
+        def unavailable(_: str) -> None:
+            probing.set()
+            release.wait(5)
+
+        store = SettingsStore(
+            store_path / "pearl-connect.settings.json",
+            derive_mac_key(account),
+            activity,
+            unavailable=unavailable,
+        )
+        guard = make_guard(store, MODE_RESTRICTED)
+        reader = threading.Thread(target=store.load)
+        reader.start()
+        try:
+            assert probing.wait(5)
+            answered: list[str] = []
+            check = threading.Thread(target=lambda: answered.append(guard.mode()))
+            check.start()
+            check.join(1)
+            assert answered == [MODE_RESTRICTED]
+        finally:
+            release.set()
+            reader.join()
 
     def test_restricted_blocks_sign_digest(self, store: SettingsStore) -> None:
         """Raw digest signing is off in restricted mode."""
