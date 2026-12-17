@@ -10619,11 +10619,7 @@ class TestSettingsEndpoints:
         assert (body["harness"], body["minutes_per_run"]) == ("codex_desktop", 7)
 
     def test_a_refused_harness_changes_nothing(self, client: TestClient) -> None:
-        """A patch is atomic: a harness the handler refuses drops the minutes half.
-
-        The harness is the only half the schema accepts and the handler can
-        still refuse, so this is the request that catches a partial write.
-        """
+        """A patch is atomic: a harness the handler refuses drops the minutes half."""
         before = client.get("/settings").json()
         response = client.patch(
             "/settings", json={"harness": "cursor", "minutes_per_run": 3}

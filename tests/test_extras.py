@@ -438,8 +438,7 @@ class TestMain:
         """The stdin password path boots exactly like the argv path.
 
         This is the launch shape the middleware moves to for OPE-1832: argv is
-        world-readable via /proc/<pid>/cmdline, stdin is not. The piped secret
-        opens the keystore, and the signer is that keystore's account.
+        world-readable via /proc/<pid>/cmdline, stdin is not.
         """
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
         caplog.set_level(logging.INFO, "agent")
