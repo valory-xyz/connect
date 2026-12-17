@@ -72,7 +72,6 @@ def unknown_parameters_message(
 
 UNKNOWN_PARAMETER_RULE = "unknown-parameter"
 PROTECTED_FROZEN_RULE = "protected-frozen"
-# the typed body refusals the HTTP audit records
 AUDITED_RULES = frozenset({UNKNOWN_PARAMETER_RULE, PROTECTED_FROZEN_RULE})
 
 

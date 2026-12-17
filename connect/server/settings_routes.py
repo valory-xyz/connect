@@ -53,8 +53,7 @@ class SettingsPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # named so the patch covers the settings shape; `_protected_is_frozen`
-    # refuses the key before it is ever set
+    # declared so the patch mirrors the settings shape; never accepted
     protected: object = None
     harness: str | None = None
     minutes_per_run: StrictInt | None = None

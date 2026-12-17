@@ -527,12 +527,7 @@ class TestSettingsStore:
     def test_patch_with_explicit_nones_keeps_current_values(
         self, store: SettingsStore
     ) -> None:
-        """None means "keep", at both levels — for every caller.
-
-        The store owns this rule alone: the route hands the request body
-        through as dumped, Nones and all, so HTTP callers and direct store
-        callers cannot drift onto two different merge semantics.
-        """
+        """None means "keep" at both levels of a store patch."""
         store.save(
             Settings(
                 protected=Protected(
