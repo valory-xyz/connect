@@ -643,7 +643,7 @@ fails to start or times out has not answered (`ProbeUnanswered` among
 `bwrap` it counts as missing and nothing is kept, logged
 unless it is the failure last logged (again once the shell has answered). The
 distro packages below install it in `/usr/bin`, so the probe is not needed
-there. That reason is checked last, so a chain with no chat
+there. `bubblewrap_missing` is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
 installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
 loads as the default meanwhile, as above. The 400 and the log line add the
