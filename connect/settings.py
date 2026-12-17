@@ -504,6 +504,15 @@ class SettingsStore:
         with self._lock:
             return self._usable(self._load())
 
+    def protected(self) -> Protected:
+        """Return the verified guardrail settings, restoring defaults on any problem.
+
+        The guard's read: it never needs the harness, so it skips the
+        availability check, which may start a login shell (`bubblewrap_found`).
+        """
+        with self._lock:
+            return self._load().protected
+
     def unavailable_reason(self, harness: str) -> UnavailableReason | None:
         """Why this instance cannot use `harness`, or None when it can."""
         return self._unavailable(harness)

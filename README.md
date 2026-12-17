@@ -628,7 +628,9 @@ the shell's profile puts on PATH (e.g. `~/.local/bin`) is found. Once the shell
 has found it, that answer is kept for the life of the process and no shell is
 started again; a miss is asked again on every check, so each one, while
 `bwrap` is missing from both, starts a shell waiting at most
-`LAUNCH_PROBE_SECONDS`. A shell that cannot answer counts as missing, logged
+`LAUNCH_PROBE_SECONDS`. A signing request never starts one: the guard reads
+only the mode and whitelist (`SettingsStore.protected`), never whether the
+saved harness is available. A shell that cannot answer counts as missing, logged
 unless it is the failure last logged (again once the shell has answered). The
 distro packages below install it in `/usr/bin`, so the probe is not needed
 there. That reason is checked last, so a chain with no chat

@@ -1011,6 +1011,41 @@ class TestGuard:
         )  # any digest, no allowance needed
         assert guard.mode() == MODE_UNRESTRICTED
 
+    def test_the_guard_never_asks_whether_the_harness_is_available(
+        self,
+        account: LocalAccount,
+        store_path: Path,
+        activity: ActivityLog,
+    ) -> None:
+        """A guarded request reads the mode and whitelist, not the harness.
+
+        The availability check may start a login shell (OCB's bubblewrap
+        probe), so signing must never wait on it.
+        """
+        asked: list[str] = []
+
+        def unavailable(harness: str) -> None:
+            asked.append(harness)
+
+        store = SettingsStore(
+            store_path / "pearl-connect.settings.json",
+            derive_mac_key(account),
+            activity,
+            unavailable=unavailable,
+        )
+        guard = make_guard(store, MODE_RESTRICTED, {"testchain": (OTHER.lower(),)})
+        guard.check_transaction(
+            "testchain", OTHER, 0, "0xdeadbeef", extra_rules=True, via_safe=True
+        )
+        with pytest.raises(GuardError, match="digest signing is disabled"):
+            guard.check_sign_digest(b"\x11" * 32, extra_rules=True)
+        guard.allow_digest_once(b"\xab" * 32)
+        assert guard.mode() == MODE_RESTRICTED
+        assert not asked
+        # the store's own load still applies it
+        store.load()
+        assert asked
+
     def test_restricted_blocks_sign_digest(self, store: SettingsStore) -> None:
         """Raw digest signing is off in restricted mode."""
         guard = make_guard(store, MODE_RESTRICTED)
