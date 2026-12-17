@@ -140,7 +140,7 @@ from connect.safe import (
 )
 from connect.server import auth as auth_module
 from connect.server import settings_routes
-from connect.server.settings_routes import PROTECTED_FROZEN, SettingsPatch
+from connect.server.settings_routes import SettingsPatch
 from connect.settings import (
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
@@ -10082,7 +10082,7 @@ class TestSettingsEndpoints:
         before = client.get("/settings").json()
         refused = client.patch("/settings", json=body)
         assert refused.status_code == 422
-        assert PROTECTED_FROZEN in refused.text
+        assert "protected settings cannot be changed" in refused.text
         assert client.get("/settings").json() == before
         kinds = audit_kinds(store_path)
         assert "harness_changed" not in kinds

@@ -760,7 +760,7 @@ def test_a_stalled_mech_queue_is_reported_only_in_pearl(
     queue = MechQueue(
         app_config,
         activity,
-        clock=lambda: stalled_since + 60,
+        clock=lambda: stalled_since + 30 * 24 * 3600,  # however long
         reports=switches.mech_queue_reports,
     )
     monkeypatch.setattr(
