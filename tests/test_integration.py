@@ -740,8 +740,8 @@ def test_mech_request_on_fork_restricted_mode(
     fork_config.chains["gnosis"].safe_address = safe_address
 
     activity = ActivityLog(store_path)
-    # restricted mode is an operator opt-in now; set it explicitly, keeping
-    # the default whitelist so the marketplace flow stays reachable
+    # restricted, keeping the default whitelist so the marketplace flow stays
+    # reachable
     fork_store.patch({"protected": {"mode": "restricted"}})
     guard = Guard(fork_store, fork_config, agent_signer=funded_signer.address)
     assert guard.mode() == "restricted"
@@ -980,8 +980,8 @@ def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-
     """
     _set_balance(rpc_url, account.address, 10**18)
     activity = ActivityLog(store_path)
-    # restricted mode is an operator opt-in now; set it explicitly, keeping
-    # the default whitelist so the marketplace flow stays reachable
+    # restricted, keeping the default whitelist so the marketplace flow stays
+    # reachable
     fork_store.patch({"protected": {"mode": "restricted"}})
     guard = Guard(fork_store, fork_config, agent_signer=account.address)
     signer = Signer(account=account, config=fork_config, activity=activity, guard=guard)

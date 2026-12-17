@@ -65,12 +65,7 @@ class SettingsPatch(BaseModel):
     @field_validator("protected")
     @classmethod
     def _protected_is_frozen(cls, value: object) -> object:
-        """Refuse a `protected` write: no caller may change mode or whitelist.
-
-        Declared rather than left to extra="forbid", so a caller is told why
-        instead of "extra inputs are not permitted". An explicit null is the
-        merge-patch "keep", not an edit.
-        """
+        """Refuse a `protected` write by name, not as "extra inputs are not permitted"."""
         if value is not None:
             raise ValueError(PROTECTED_FROZEN)
         return value

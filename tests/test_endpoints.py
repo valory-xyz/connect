@@ -199,11 +199,7 @@ class TestOpenEndpoints:
     ) -> None:
         """A rewrite of index.html after boot does not reach the operator.
 
-        The bundle lives in PyInstaller's extraction dir, writable by the same
-        user the agent session runs as — and this is the page where the
-        operator types the keystore password, the one secret the whole design
-        keeps from the agent. Serving from disk would let a compromised session
-        swap the page between two visits, with no restart to notice.
+        Why it matters is `workspace.load_ui_bundle`'s docstring.
         """
         assets = tmp_path / "assets"
         ui = assets / "ui"
@@ -282,10 +278,7 @@ class TestOpenEndpoints:
     def test_ui_has_no_password_field(self) -> None:
         """The shipped page renders no password input: Connect takes none.
 
-        Nothing in the Python suite runs the UI, so this reads the bundle for
-        the two ways a password field reaches the page: an input typed
-        "password" and antd's Input.Password (a read of `.Password`; the
-        library's own `X.Password=` definition is not a use).
+        Reads the bundle, since nothing in the Python suite runs the UI.
         """
         ui_dir = workspace.assets_dir() / workspace.UI_SUBDIR
         page = (ui_dir / "index.html").read_text(encoding="utf-8")

@@ -459,12 +459,7 @@ class TestMain:
         account: LocalAccount,
         served: list[StubServer],
     ) -> None:
-        """Whatever secret the keystore was encrypted with opens it from stdin.
-
-        Pearl re-encrypts the key copy with a fresh random secret each start
-        and pipes that, not the user's password: Connect only opens the
-        keystore with it and checks it against nothing else.
-        """
+        """Connect opens the keystore with whatever secret is piped, checked against nothing else."""
         key_secret = secrets.token_urlsafe(32)
         keystore = Account.encrypt(account.key, key_secret)
         (keystore_dir / "ethereum_private_key.txt").write_text(json.dumps(keystore))
