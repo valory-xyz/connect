@@ -72,7 +72,7 @@ OCB_PACKAGE = "olas-ocb-agent"
 OCB_EXTRA = "facilitator"
 # how much of the installer's output a log line keeps
 OCB_INSTALL_LOG_CHARS = 2000
-# install.sh's stderr on success is progress, except lines with this prefix
+# on success, install.sh's stderr holds only its warnings
 OCB_INSTALL_WARNING_PREFIX = "ocb-install: warning:"
 # a user or system uv.toml can redirect the installer as the unset variables can
 OCB_INSTALLER_SET_ENV: t.Mapping[str, str] = MappingProxyType({"UV_NO_CONFIG": "1"})
