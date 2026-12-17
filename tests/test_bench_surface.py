@@ -746,7 +746,6 @@ def test_the_operator_s_mech_queue_surfaces_only_in_pearl(
 )
 def test_a_stalled_mech_queue_is_reported_only_in_pearl(
     app_config: AppConfig,
-    activity: ActivityLog,
     switches: Switches,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -757,12 +756,7 @@ def test_a_stalled_mech_queue_is_reported_only_in_pearl(
     own to report (README, "Bench parity").
     """
     stalled_since = 1_000.0
-    queue = MechQueue(
-        app_config,
-        activity,
-        clock=lambda: stalled_since + 30 * 24 * 3600,  # however long
-        reports=switches.mech_queue_reports,
-    )
+    queue = MechQueue(app_config, reports=switches.mech_queue_reports)
     monkeypatch.setattr(
         queue.allocator, "stalled_since", lambda chain, safe: stalled_since
     )

@@ -31,7 +31,6 @@ from mech_client import NonceAllocator
 from mech_client.nonces import DELIVERY_REJECTED
 from mech_client.services.marketplace_service import EXPLICIT_NONCE_DEADLINE_SECONDS
 
-from connect.activity import ActivityLog
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.mech_types import request_key
 from connect.signer_errors import cause_of
@@ -53,7 +52,6 @@ class MechQueue:
     def __init__(
         self,
         config: AppConfig,
-        activity: ActivityLog,
         clock: t.Callable[[], float] = time.time,
         reports: bool = True,
     ) -> None:
@@ -67,7 +65,6 @@ class MechQueue:
         :raises NonceRefused: mech-queue-locked, if another allocator holds it.
         """
         self._config = config
-        self._activity = activity
         self._clock = clock
         self._reports = reports
         self.allocator = NonceAllocator(

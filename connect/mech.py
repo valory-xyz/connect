@@ -152,9 +152,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         self._requests = RequestLedger()
         self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
-        self.queue = MechQueue(
-            config, activity, reports=signer.switches.mech_queue_reports
-        )
+        self.queue = MechQueue(config, reports=signer.switches.mech_queue_reports)
         self._nonces = self.queue.allocator
 
     def _resolve_chain(self, chain: str | None, *, needs_safe: bool = True) -> str:
