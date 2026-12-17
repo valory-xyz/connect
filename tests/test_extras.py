@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import subprocess  # nosec B404 - runs our own interpreter under test
 import sys
 import threading
@@ -35,6 +36,7 @@ import pytest
 import uvicorn
 from aea_ledger_ethereum import rpc_rotation
 from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider
+from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
@@ -448,6 +450,30 @@ class TestMain:
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
         assert app.state.chat.mech is None  # no instance chain, no chat mech
+
+    def test_starts_with_piped_key_secret(  # pylint: disable=too-many-arguments
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        keystore_dir: Path,
+        account: LocalAccount,
+        served: list[StubServer],
+    ) -> None:
+        """Whatever secret the keystore was encrypted with opens it from stdin.
+
+        Pearl re-encrypts the key copy with a fresh random secret each start
+        and pipes that, not the user's password: Connect only opens the
+        keystore with it and checks it against nothing else.
+        """
+        key_secret = secrets.token_urlsafe(32)
+        keystore = Account.encrypt(account.key, key_secret)
+        (keystore_dir / "ethereum_private_key.txt").write_text(json.dumps(keystore))
+        monkeypatch.setattr("sys.stdin", io.StringIO(key_secret + "\n"))
+        assert main_module.main(["--password-stdin"]) == 0
+        app = served[0].config.app
+        assert app.state.signer.address == account.address
+        with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+            assert client.get("/healthcheck").json() == {"is_healthy": True}
 
     @pytest.mark.parametrize(
         ("chain", "mech", "uncapped"),

@@ -369,7 +369,6 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.guard = guard
     app.state.settings_store = settings_store
     app.state.mech = mech
-    app.state.auth_limiter = limiter
     app.state.workspace = workspace
     app.state.feed = feed
     app.state.cards = cards

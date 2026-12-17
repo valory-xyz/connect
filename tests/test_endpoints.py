@@ -279,6 +279,36 @@ class TestOpenEndpoints:
         assert set(served) == {"protected", "harness", "harnesses", "minutes_per_run"}
         assert set(served["protected"]) == {"mode", "whitelist"}
 
+    def test_ui_has_no_password_field(self) -> None:
+        """The shipped page renders no password input: Connect takes none.
+
+        Nothing in the Python suite runs the UI, so this reads the bundle for
+        the two ways a password field reaches the page: an input typed
+        "password" and antd's Input.Password (a read of `.Password`; the
+        library's own `X.Password=` definition is not a use).
+        """
+        ui_dir = workspace.assets_dir() / workspace.UI_SUBDIR
+        page = (ui_dir / "index.html").read_text(encoding="utf-8")
+        assert not re.search(r"type=[\"']?password", page, re.IGNORECASE)
+        bundle = "".join(
+            path.read_text(encoding="utf-8", errors="ignore")
+            for path in sorted((ui_dir / "assets").glob("*.js"))
+        )
+        assert 'type:"password"' not in bundle
+        assert not re.search(r"\.Password\b(?!\s*=)", bundle), (
+            "the bundled UI renders a password field: bundle a connect-ui "
+            "release without one (docs/agent-ui.md)"
+        )
+
+    def test_no_route_takes_a_password(self, client: TestClient) -> None:
+        """No request body the API accepts has a password field."""
+        schemas = client.app.openapi()["components"]["schemas"]  # type: ignore[attr-defined]
+        assert not [
+            name
+            for name, schema in schemas.items()
+            if any("password" in field for field in schema.get("properties", {}))
+        ]
+
     def test_api_survives_a_bundle_without_a_ui(
         self,
         make_app: t.Callable,

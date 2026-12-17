@@ -52,7 +52,7 @@ never be embedded in the UI.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /settings` | current settings: `{"protected": {"mode", "whitelist"}, "harness", "harnesses", "minutes_per_run"}` (hide the Minutes per run field when a Connect answers without `minutes_per_run`). `harness` is one of `claude_code_cli`, `codex_desktop`, `claude_code_desktop`, `codex_cli`, `ocb_cli`, and the harness select must offer each — a test pins every value against the bundle. `harnesses` lists every harness in display order as `{id, available, unavailable_reason?}`, `unavailable_reason` being `windows_unsupported`, `model_unavailable` or `bubblewrap_missing` (Linux without `bwrap`); a connect-ui that does not know a code shows its fallback, so the bundle must have text for each (a test checks every `UnavailableReason` against the bundle); an unavailable one is shown disabled |
-| `PATCH /settings` | merge-patch, answered with the same shape as `GET`. A harness that is unavailable is refused with a 400 naming the reason. The keystore password is required **only** when the body touches `protected`; a `harness`-only change needs none, nor does `minutes_per_run` (a whole number >= 0, else a 422). **The whitelist is frozen:** a `whitelist` key in the patch is refused with a 422, password or not — send `protected: {mode}` alone |
+| `PATCH /settings` | merge-patch of `harness` and `minutes_per_run` (a whole number >= 0, else a 422), answered with the same shape as `GET`. A harness that is unavailable is refused with a 400 naming the reason. **The protected settings are read-only:** a `protected` key (mode or whitelist) is refused with a 422, and so is a `password` key — no route takes one |
 | `POST /session` | open an agent session → `{launched, harness, requested, reason?, error?}` (`reason` only when nothing opened: `not_installed`, `none_opened`, `install_failed`, `install_pending` or `launch_failed`, with `error` in fixed words): `requested` is the harness asked for, `harness` the one that opened — they differ when a launch falls back to another harness, and are equal when nothing opened. An optional `{"harness": …}` overrides the preference for that launch alone, and opens there or not at all; an optional `{"prompt": …}` (its limit in the README's `POST /session`; a longer one is a 400) is typed into the session |
 | `GET /healthcheck` | `{"is_healthy": bool}` — false until the workspace is provisioned |
 | `GET /funds-status` | balances against the funding requirements |
@@ -69,17 +69,16 @@ allowed to call exposes them.
 
 Both are `{"detail": …}`, but `detail` is not always a string:
 
-- **4xx we raise** (401, 403, 503, and a 400 for an unknown mode) — `detail` is a
-  plain string, safe to show.
-- **422 from request validation** (a frozen `whitelist`, an unknown field) —
+- **4xx we raise** (403, 503, and a 400 for an unavailable harness) — `detail`
+  is a plain string, safe to show.
+- **422 from request validation** (a `protected` key, an unknown field) —
   `detail` is a *list* of pydantic error objects. Rendering it directly gives
   the operator `[object Object]`; read `msg` off each entry.
 
 ## Conventions worth keeping
 
-- Ask for the keystore password only when changing `protected`, and never store
-  it. It is the one secret the agent session does not have, and it is what stops
-  the agent from lifting its own guardrail.
+- Never ask for a password: Connect takes none. Show `protected` read-only;
+  nothing the page sends can change it.
 - Show a failed `POST /session` (`launched: false`) as a dismissable error: a
   deep link that will not open is the operator's environment, not a server
   fault.

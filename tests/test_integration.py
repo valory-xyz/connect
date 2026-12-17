@@ -63,6 +63,7 @@ from connect.mech import MechError, MechService
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
 from connect.server.app import create_app
 from connect.settings import (
+    MODE_RESTRICTED,
     MODE_UNRESTRICTED,
     Protected,
     SETTINGS_FILE,
@@ -74,7 +75,7 @@ from connect.signer import Signer
 from connect.wallet_value import WalletValuer
 from connect.workspace import Workspace
 
-from tests.conftest import TEST_PASSWORD, audit_entries, audit_kinds, no_prices
+from tests.conftest import audit_entries, audit_kinds, no_prices
 from tests.forks import AnvilFork, json_rpc
 
 RPC_ENV = "GNOSIS_RPC"
@@ -456,34 +457,25 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
     fork_config: AppConfig,
     fork_store: SettingsStore,
     store_path: Path,
-    keystore_dir: Path,
     account: LocalAccount,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fresh settings boot unrestricted; the password-authed endpoint flips them.
+    """A restricted install stays restricted; only a settings reset lifts it.
 
-    Covers: the unrestricted default, the live effect of an operator opt-in
-    to restricted (blocked arbitrary transfer, blocked bare transfer to the
-    safe, blocked raw digest signing — refusals that never name a mode
-    system), wrong password 401, the flip back — and the floor surviving it.
+    Covers: the live effect of restricted mode saved by an earlier version
+    (blocked arbitrary transfer, blocked bare transfer to the safe, blocked
+    raw digest signing — refusals that never name a mode system), the API
+    refusing a mode change, the documented reset (the settings file deleted)
+    landing on the unrestricted defaults — and the floor surviving it.
     """
-    monkeypatch.chdir(keystore_dir)  # POST /settings re-decrypts the keystore
     fork_config.chains["gnosis"].safe_address = "0x" + "33" * 20
+    fork_store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
     token = secrets.token_urlsafe(16)
     app = _fork_app(funded_signer, fork_config, fork_store, store_path, token)
     headers = {"Authorization": f"Bearer {token}"}
     with TestClient(app, base_url="http://127.0.0.1:8716") as client:
-        assert client.get("/settings").json()["protected"]["mode"] == "unrestricted"
+        assert client.get("/settings").json()["protected"]["mode"] == "restricted"
         # the agent-facing wallet endpoint says nothing about modes
         assert "mode" not in client.get("/wallet", headers=headers).json()
-
-        # the operator opts into restricted mode with their password
-        restricted = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-        )
-        assert restricted.status_code == 200, restricted.text
-        assert restricted.json()["protected"]["mode"] == "restricted"
 
         # arbitrary transfer: blocked with the violated rule in the message —
         # which names the guardrail, never the mode system
@@ -518,21 +510,16 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
         assert "digest signing is disabled" in digest_denied.json()["detail"]
         assert "restricted" not in digest_denied.json()["detail"]
 
-        # settings write: wrong password rejected, right one applies live
-        denied = client.patch(
-            "/settings",
-            json={
-                "password": "wrong",
-                "protected": {"mode": "unrestricted"},
-            },  # nosec B105
+        # no route lifts it: a protected write is refused and changes nothing
+        refused = client.patch(
+            "/settings", json={"protected": {"mode": "unrestricted"}}
         )
-        assert denied.status_code == 401
-        flipped = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "unrestricted"}},
-        )
-        assert flipped.status_code == 200, flipped.text
-        assert flipped.json()["protected"]["mode"] == "unrestricted"
+        assert refused.status_code == 422
+        assert client.get("/settings").json()["protected"]["mode"] == "restricted"
+
+        # the documented reset: the settings file deleted lands on the defaults
+        (store_path / SETTINGS_FILE).unlink()
+        assert client.get("/settings").json()["protected"]["mode"] == "unrestricted"
 
         allowed = client.post(
             "/sign-and-send",

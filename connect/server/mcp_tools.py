@@ -716,8 +716,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         async def settings() -> dict:
             """Read the enforced settings in their canonical shape.
 
-            "protected" is the guardrail state. Read-only: changes go through
-            the operator's agent UI, never this surface.
+            "protected" is the guardrail state. Read-only: no surface
+            changes it.
             """
             return await asyncio.to_thread(lambda: settings_store.load().to_dict())
 

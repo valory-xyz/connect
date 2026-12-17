@@ -175,8 +175,8 @@ yet", never "no position".
   and relayer challenges are all raw-digest signatures, and the safe legs
   (wrap, top-up, redeem) are safe calls — any of them may be refused by the
   operator's guardrail settings, with the violated rule named. You cannot
-  lift a restriction — the operator changes it in the agent UI with their
-  keystore password; never ask for the password in chat.
+  lift a restriction, and never ask the user for a password: Connect takes
+  none.
 - **Polygon actionable.** The step-zero check above.
 - **Funding.** The operator funds the safe (USDC.e or pUSD) through Pearl.
 - **Relayer proxy reachable.** DW operations go through Valory's predict-api

@@ -30,14 +30,16 @@ narrower fail-closed state) is deliberate: a mistaken edit or deletion of
 the file must not brick the agent, and the defaults are exactly what a
 fresh install ships with — so the reset adds no exposure a new install does
 not already accept. Every reset-to-defaults transition is audited once per episode.
-The harness is a preference (a harness-only PATCH needs no password), but it
+The harness is a preference (the settings PATCH may change it), but it
 is under the MAC too: with OCB it decides what an unnamed launch installs and
 runs, with no fallback, so an edited one must not apply. A version-1 file
 (MAC'd before the harness was) verifies its protected object once and keeps
 its harness unless it is ocb_cli, which no released version-1 file holds; it
 is then rewritten under the current MAC.
-Legitimate protected changes go through the password-gated settings PATCH,
-never through the agent session.
+No route changes the protected object: the settings PATCH refuses it. An
+install that saved restricted mode keeps it across upgrades; deleting the file
+(Connect stopped) is the way back to the unrestricted defaults, and that reset
+is audited like any other.
 """
 
 import contextlib

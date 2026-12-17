@@ -173,10 +173,9 @@ safe may not delegatecall, and the safe may not call itself. Don't plan
 around them — if you think you need one, you need the operator, not a
 workaround.
 
-The operator controls what else the guardrail allows. Any blocked request
-fails with the violated rule named; you cannot lift a restriction yourself —
-the operator manages the guardrail in the agent UI with their keystore
-password. Never ask for the password in chat — point them at the UI.
+Any blocked request fails with the violated rule named; you cannot lift a
+restriction yourself, and neither the agent UI nor any route changes the
+guardrail. Never ask the user for a password: Connect takes none.
 
 ## Mech requests
 

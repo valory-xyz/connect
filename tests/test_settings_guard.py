@@ -140,11 +140,7 @@ from connect.safe import (
 )
 from connect.server import auth as auth_module
 from connect.server import settings_routes
-from connect.server.settings_routes import (
-    ProtectedPatch,
-    SettingsPatch,
-    WHITELIST_FROZEN,
-)
+from connect.server.settings_routes import PROTECTED_FROZEN, SettingsPatch
 from connect.settings import (
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
@@ -177,7 +173,6 @@ from tests.conftest import (
 )
 from tests.conftest import MARKETPLACE as FLOOR_MARKETPLACE
 from tests.conftest import (
-    TEST_PASSWORD,
     TOKEN_EXPIRES_AT,
     audit_entries,
     audit_kinds,
@@ -382,7 +377,7 @@ class TestSettingsStore:
         The MAC covers an allowlist (MAC_FIELDS), so a field added to the
         canonical shape ships *unprotected* by default, silently. This test is
         the reminder: if it fails because you added a field, decide whether it
-        belongs under "protected" (integrity-checked, password-gated), under the
+        belongs under "protected" (integrity-checked, set by no route), under the
         MAC as a preference like the harness, or outside it, then pin that
         choice here.
         """
@@ -10023,17 +10018,14 @@ class TestSettingsEndpoints:
     """GET/POST /settings and the UI wiring."""
 
     @pytest.fixture(name="client")
-    def client_fixture(  # pylint: disable=too-many-arguments
+    def client_fixture(
         self,
         test_signer: Signer,
         app_config: AppConfig,
         activity: ActivityLog,
         make_app: t.Callable,
-        keystore_dir: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> t.Iterator[TestClient]:
-        """Client with the keystore reachable at cwd (as in production)."""
-        monkeypatch.chdir(keystore_dir)
+        """Client for the settings routes: a local origin, no bearer token."""
         with TestClient(
             make_app(test_signer, app_config, activity),
             base_url="http://127.0.0.1:8716",
@@ -10056,69 +10048,115 @@ class TestSettingsEndpoints:
             "minutes_per_run": 15,
         }
 
-    def test_wrong_password_is_throttled_401(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"protected": {"mode": "unrestricted"}},
+            {"protected": {"mode": "restricted"}},
+            {"protected": {"whitelist": {"testchain": [OTHER]}}},
+            {"protected": {"whitelist": {}}},
+            {"protected": {}},
+            {"protected": {"mode": "unrestricted"}, "harness": "codex_desktop"},
+            {"protected": {"mode": "unrestricted"}, "minutes_per_run": 3},
+        ],
+    )
+    def test_patch_protected_is_refused(
+        self,
+        store_path: Path,
+        client: TestClient,
+        settings_store: SettingsStore,
+        body: dict,
     ) -> None:
-        """Bad passwords burn a second and reveal nothing."""
-        sleeps: list[float] = []
-        monkeypatch.setattr(settings_routes.time, "sleep", sleeps.append)
-        response = client.patch(
-            "/settings",
-            json={
-                "password": "nope",
-                "protected": {"mode": "restricted"},
-            },  # nosec B105
-        )
-        assert response.status_code == 401
-        assert sleeps == [settings_routes.WRONG_PASSWORD_DELAY_SECONDS]
+        """A `protected` key is a 422 naming why, and changes nothing.
 
-    def test_foreign_keystore_is_rejected(  # pylint: disable=too-many-arguments
+        No route takes the mode or the whitelist: the agent session can reach
+        this one, and nothing it could send proves an operator sent it.
+        """
+        settings_store.save(
+            Settings(
+                protected=Protected(
+                    mode=MODE_RESTRICTED, whitelist={"testchain": (WHITELISTED,)}
+                )
+            )
+        )
+        before = client.get("/settings").json()
+        refused = client.patch("/settings", json=body)
+        assert refused.status_code == 422
+        assert PROTECTED_FROZEN in refused.text
+        assert client.get("/settings").json() == before
+        kinds = audit_kinds(store_path)
+        assert "harness_changed" not in kinds
+        assert "auth_failed" not in kinds
+
+    def test_restricted_install_stays_restricted(
+        self,
+        account: LocalAccount,
+        store_path: Path,
+        activity: ActivityLog,
+    ) -> None:
+        """A file an earlier version saved restricted loads restricted after upgrade.
+
+        The upgraded process is a fresh store over the same file: its first
+        load trusts the file's MAC, resets nothing and keeps the mode, and the
+        guard over it still refuses what restricted mode refuses.
+        """
+        path = store_path / settings_module.SETTINGS_FILE
+        key = derive_mac_key(account)
+        SettingsStore(path, key, activity).save(
+            Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={}))
+        )
+        upgraded = SettingsStore(path, key, activity)
+        assert upgraded.load().protected.mode == MODE_RESTRICTED
+        kinds = audit_kinds(store_path)
+        assert "settings_reset" not in kinds
+        assert "settings_tampered" not in kinds
+        guard = Guard(
+            upgraded,
+            AppConfig(
+                chains={
+                    "testchain": ChainConfig(
+                        rpc_url="http://127.0.0.1:9", safe_address=SAFE
+                    )
+                },
+                store_path=store_path,
+            ),
+            agent_signer=AGENT,
+        )
+        with pytest.raises(GuardError, match="do not allow the safe to call"):
+            guard.check_transaction(
+                "testchain", OTHER, 1, "0x", extra_rules=True, via_safe=True
+            )
+        assert json.loads(path.read_text())["protected"]["mode"] == MODE_RESTRICTED
+
+    def test_missing_settings_file_resets_to_unrestricted(  # pylint: disable=too-many-arguments
         self,
         test_signer: Signer,
         app_config: AppConfig,
         activity: ActivityLog,
         make_app: t.Callable,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        settings_store: SettingsStore,
+        store_path: Path,
     ) -> None:
-        """A keystore for a different EOA does not authorize changes."""
-        other_dir = tmp_path / "other"
-        other_dir.mkdir()
-        keystore = Account.encrypt(Account.create().key, TEST_PASSWORD)
-        (other_dir / "ethereum_private_key.txt").write_text(json.dumps(keystore))
-        monkeypatch.chdir(other_dir)
-        monkeypatch.setattr("connect.server.settings_routes.time.sleep", lambda _: None)
+        """Deleting the file while Connect is stopped is the way out of restricted.
+
+        The next start finds no file, writes the unrestricted defaults and
+        audits the reset.
+        """
+        settings_store.save(
+            Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={}))
+        )
+        (store_path / settings_module.SETTINGS_FILE).unlink()
         with TestClient(
             make_app(test_signer, app_config, activity),
             base_url="http://127.0.0.1:8716",
         ) as client:
-            response = client.patch(
-                "/settings",
-                json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-            )
-        assert response.status_code == 401
-
-    def test_valid_password_applies_live(
-        self, store_path: Path, client: TestClient, activity: ActivityLog
-    ) -> None:
-        """A mode flip takes effect on the very next signing request."""
-        response = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-        )
-        assert response.status_code == 200
-        assert response.json()["protected"]["mode"] == "restricted"
-        assert "settings_changed" in audit_kinds(store_path)
-
-        blocked = client.post(
-            "/sign-and-send",
-            json={"chain": "testchain", "to": OTHER, "value": 1},
-            headers={"Authorization": "Bearer tok"},
-        )
-        assert blocked.status_code == 400
-        # the refusal names the rule, never the mode system
-        assert "do not allow the safe to call" in blocked.json()["detail"]
-        assert "restricted" not in blocked.json()["detail"]
+            mode = client.get("/settings").json()["protected"]["mode"]
+        assert mode == "unrestricted"
+        (reset,) = [
+            e for e in audit_entries(store_path) if e["kind"] == "settings_reset"
+        ]
+        assert reset["reason"] == "missing"
+        assert (store_path / settings_module.SETTINGS_FILE).exists()
 
     def test_harness_updates_and_validates(self, client: TestClient) -> None:
         """The harness is updatable from the UI endpoint and validated."""
@@ -10382,47 +10420,19 @@ class TestSettingsEndpoints:
         # and a typo'd field is refused outright
         assert client.post("/session", json={"harnes": "x"}).status_code == 422
 
-    def test_whitelist_editing_is_refused(self, client: TestClient) -> None:
-        """The whitelist is frozen at the API: an attempt is loud, not ignored.
-
-        A patch replaces the whitelist wholesale across all chains, and only
-        the address format can be checked here — so until those semantics are
-        specced, writing one is a 422 naming the reason. Silently dropping the
-        field would let a caller believe an edit landed.
-        """
-        store = client.app.state.settings_store  # type: ignore[attr-defined]
-        store.patch({"protected": {"whitelist": {"testchain": [WHITELISTED]}}})
-
-        for whitelist in ({"testchain": [OTHER]}, {}):  # replacing and clearing
-            refused = client.patch(
-                "/settings",
-                json={
-                    "password": TEST_PASSWORD,
-                    "protected": {"whitelist": whitelist},
-                },
-            )
-            assert refused.status_code == 422
-            assert WHITELIST_FROZEN in refused.text
-
-        # an explicit null is not an edit — it is the merge-patch "keep"
+    def test_an_explicit_null_protected_is_a_keep(self, client: TestClient) -> None:
+        """`"protected": null` is the merge-patch "keep", not an edit."""
         kept = client.patch(
-            "/settings",
-            json={
-                "password": TEST_PASSWORD,
-                "protected": {"mode": "restricted", "whitelist": None},
-            },
+            "/settings", json={"protected": None, "harness": "codex_desktop"}
         )
         assert kept.status_code == 200
+        assert kept.json()["harness"] == "codex_desktop"
+        assert kept.json()["protected"]["mode"] == "unrestricted"
 
-        # the stored whitelist is untouched throughout
-        assert client.get("/settings").json()["protected"]["whitelist"] == {
-            "testchain": [WHITELISTED.lower()]
-        }
-
-    def test_harness_patch_needs_no_password(
+    def test_patch_harness_still_applies(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
-        """The harness is a preference: changing it never asks for the password."""
+        """The harness is a preference: it applies, validated, with nothing else."""
         # away from the default: patch_settings audits harness_changed only
         # when the value actually moved, so a no-op would prove nothing here
         response = client.patch("/settings", json={"harness": "codex_desktop"})
@@ -10437,82 +10447,26 @@ class TestSettingsEndpoints:
         bad = client.patch("/settings", json={"harness": "cursor"})
         assert bad.status_code == 400
 
-    def test_protected_patch_requires_the_password(self, client: TestClient) -> None:
-        """Touching the protected object without a password is a clean 401."""
-        response = client.patch("/settings", json={"protected": {"mode": "restricted"}})
-        assert response.status_code == 401
-        assert "password" in response.json()["detail"]
-        # nothing changed, and the missing password did not feed the brake
-        assert client.get("/settings").json()["protected"]["mode"] == "unrestricted"
-
-    def test_missing_password_is_audited_but_never_brakes(
-        self, store_path: Path, client: TestClient, activity: ActivityLog
-    ) -> None:
-        """Password-less probes are visible in the log but cost no brake count.
-
-        No guess was made, so feeding the brake would let any local process
-        429-lock every authenticated surface with free requests.
-        """
-        for _ in range(auth_module.MAX_AUTH_FAILURES * 2):
-            response = client.patch(
-                "/settings", json={"protected": {"mode": "restricted"}}
-            )
-            assert response.status_code == 401  # never 429
-        reasons = [
-            e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
-        ]
-        assert "missing password" in reasons
-        # the real password still works immediately
-        flipped = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-        )
-        assert flipped.status_code == 200
-
     def test_empty_patch_is_rejected(self, client: TestClient) -> None:
         """A patch with nothing to update is an explicit 400, not a silent 200."""
         assert client.patch("/settings", json={}).status_code == 400
 
-    def test_partial_protected_patch_keeps_other_fields(
-        self, client: TestClient
-    ) -> None:
-        """Merge-patch semantics: omitted fields keep their current values."""
-        store = client.app.state.settings_store  # type: ignore[attr-defined]
-        store.patch({"protected": {"whitelist": {"testchain": [WHITELISTED]}}})
-        client.patch("/settings", json={"harness": "codex_desktop"})
-        # mode-only patch: the whitelist and the harness survive it
-        response = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["protected"]["mode"] == "restricted"
-        assert body["protected"]["whitelist"] == {"testchain": [WHITELISTED.lower()]}
-        assert body["harness"] == "codex_desktop"  # preference not reset
-
     def test_a_patch_that_changes_nothing_is_audited_as_nothing(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
-        """Restating the stored values records no change — it made none.
+        """Restating the stored value records no change — it made none.
 
-        An audit trail that reports guardrail changes which never happened is
-        worse than one that stays quiet: it is the record an operator reaches
-        for when something has gone wrong.
+        An audit trail that reports changes which never happened is worse than
+        one that stays quiet: it is the record an operator reaches for when
+        something has gone wrong.
         """
         assert client.get("/settings").json()["harness"] == "claude_code_cli"
         noop = client.patch(
             "/settings",
-            json={
-                "password": TEST_PASSWORD,
-                "protected": {},  # every field None: merges nothing
-                "harness": "claude_code_cli",  # already the stored value
-            },
+            json={"harness": "claude_code_cli"},  # already the stored value
         )
         assert noop.status_code == 200
-        kinds = audit_kinds(store_path)
-        assert "settings_changed" not in kinds
-        assert "harness_changed" not in kinds
+        assert "harness_changed" not in audit_kinds(store_path)
 
         # a real change still lands — one that moves the value, since that is
         # the only kind patch_settings audits
@@ -10529,9 +10483,7 @@ class TestSettingsEndpoints:
         headers = {"Origin": "https://evil.example"}
         assert client.get("/settings", headers=headers).status_code == 403
         response = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-            headers=headers,
+            "/settings", json={"minutes_per_run": 3}, headers=headers
         )
         assert response.status_code == 403
         harness = client.patch(
@@ -10555,23 +10507,13 @@ class TestSettingsEndpoints:
         activity: ActivityLog,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Probing is recorded and, past the threshold, answered with 429."""
-        monkeypatch.setattr(settings_routes.time, "sleep", lambda _: None)
-
-        # a failed token and a failed password both land in the audit log
+        """Bearer-token probing is recorded and, past the threshold, answered 429."""
+        # a failed token lands in the audit log
         assert client.get("/wallet").status_code == 401
-        client.patch(
-            "/settings",
-            json={
-                "password": "wrong",
-                "protected": {"mode": "restricted"},
-            },  # nosec B105
-        )
         reasons = [
             e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
         ]
-        assert "bad token" in reasons
-        assert "bad password" in reasons
+        assert reasons == ["bad token"]
 
         # cross the threshold: every authenticated surface goes 429
         for _ in range(auth_module.MAX_AUTH_FAILURES):
@@ -10579,16 +10521,6 @@ class TestSettingsEndpoints:
         assert client.get("/wallet").status_code == 429
         assert (
             client.get("/wallet", headers={"Authorization": "Bearer tok"}).status_code
-            == 429
-        )
-        assert (
-            client.patch(
-                "/settings",
-                json={
-                    "password": TEST_PASSWORD,
-                    "protected": {"mode": "restricted"},
-                },
-            ).status_code
             == 429
         )
         assert client.post("/mcp/", json={}).status_code == 429
@@ -10630,66 +10562,18 @@ class TestSettingsEndpoints:
             == 200
         )
 
-    def test_invalid_mode_is_400(self, client: TestClient) -> None:
-        """Validation errors name the offending value."""
-        bad_mode = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "yolo"}},
-        )
-        assert bad_mode.status_code == 400
-        assert "yolo" in bad_mode.json()["detail"] or "mode must be" in (
-            bad_mode.json()["detail"]
-        )
-
-    def test_a_blank_password_never_brakes(
-        self,
-        store_path: Path,
-        client: TestClient,
-        activity: ActivityLog,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """An empty password is no guess: it costs no decrypt, delay or brake.
-
-        The UI's form always sends the field, so a blank submit arrives as ""
-        rather than as an omission. Treating that as a wrong guess would let a
-        handful of stray clicks (or any local process, for free) trip the
-        global limiter and 429-lock every authenticated surface.
-        """
-        slept: list[float] = []
-        monkeypatch.setattr(settings_routes.time, "sleep", slept.append)
-
-        blank = {"password": "", "protected": {"mode": "restricted"}}  # nosec B105
-        for _ in range(auth_module.MAX_AUTH_FAILURES * 2):
-            response = client.patch("/settings", json=blank)
-            assert response.status_code == 401  # never 429
-        assert slept == []  # no throttle burned either
-        reasons = [
-            e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
-        ]
-        assert "missing password" in reasons
-        assert "bad password" not in reasons
-
-        # and the real password still works immediately
-        flipped = client.patch(
-            "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mode": "restricted"}},
-        )
-        assert flipped.status_code == 200
-
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
         """The API's shape tracks the persisted one, field for field.
 
         The patch models mirror the dataclasses by hand, so a field added to
         Settings/Protected would be enforced and MAC'd but unsettable over the
         API — a 422 the operator cannot explain. If this fails, add the field
-        to the matching patch model (or freeze it deliberately, as the
-        whitelist is).
+        to the patch model (or freeze it deliberately, as `protected` is).
         """
         # minutes_per_run lives in agent_performance.json, not the settings file
-        assert set(SettingsPatch.model_fields) - {"password", "minutes_per_run"} == {
+        assert set(SettingsPatch.model_fields) - {"minutes_per_run"} == {
             f.name for f in fields(Settings)
         }
-        assert set(ProtectedPatch.model_fields) == {f.name for f in fields(Protected)}
 
     def test_minutes_per_run_is_patched_with_no_password(
         self, client: TestClient, store_path: Path
@@ -10765,27 +10649,24 @@ class TestSettingsEndpoints:
         assert client.get("/settings").json()["minutes_per_run"] == 15
 
     def test_failed_patch_changes_nothing(self, client: TestClient) -> None:
-        """A patch is atomic: an invalid protected half also drops the harness half."""
+        """A patch is atomic: an invalid half also drops the harness half."""
         before = client.get("/settings").json()
         assert before["harness"] != "codex_desktop"
         response = client.patch(
             "/settings",
-            json={
-                "password": TEST_PASSWORD,
-                "protected": {"mode": "yolo"},
-                "harness": "codex_desktop",
-            },
+            json={"minutes_per_run": -1, "harness": "codex_desktop"},
         )
-        assert response.status_code == 400
+        assert response.status_code == 422
         assert client.get("/settings").json() == before
 
     def test_unknown_patch_fields_are_rejected(self, client: TestClient) -> None:
-        """A typo'd field name is a 422, not a silently-dropped no-op."""
-        typoed_protected = client.patch(
+        """A typo'd or retired field name is a 422, not a silently-dropped no-op."""
+        password = client.patch(
             "/settings",
-            json={"password": TEST_PASSWORD, "protected": {"mdoe": "restricted"}},
+            json={"password": "x", "harness": "codex_desktop"},  # nosec B105
         )
-        assert typoed_protected.status_code == 422
+        assert password.status_code == 422
+        assert client.get("/settings").json()["harness"] == "claude_code_cli"
         typoed_top_level = client.patch("/settings", json={"harnes": "cursor"})
         assert typoed_top_level.status_code == 422
 
@@ -10822,8 +10703,6 @@ class TestSettingsEndpoints:
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
         """A disk-refused write is an audited 503, not an opaque 500."""
-        # a scoped context, NOT the shared monkeypatch fixture: undoing that
-        # one would also undo the client fixture's chdir to the keystore
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(
                 SettingsStore,

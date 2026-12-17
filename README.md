@@ -5,7 +5,8 @@ Pearl Connect agent. When a user starts the BYOA agent in
 other non-aea agent. It:
 
 1. decrypts the agent EOA keystore (`./ethereum_private_key.txt`) in memory
-   using the keystore password — read from stdin until EOF with
+   using the secret it was encrypted with (whatever the middleware passes;
+   Connect checks it against nothing else) — read from stdin until EOF with
    `--password-stdin` (docker-style, one trailing newline stripped;
    preferred: argv is world-readable via `/proc/<pid>/cmdline` on Linux) or
    from the legacy `--password` argument — key material never leaves the
@@ -32,11 +33,10 @@ other non-aea agent. It:
      `GET /settings`); see [docs/agent-ui.md](docs/agent-ui.md)
    - Mech queue: `GET /mech-queue` ("One payer per safe")
    - Settings: `GET /settings` (open) and `PATCH /settings` (merge-patch of
-     the canonical shape; the keystore password gates the `protected`
-     object — currently the mode; the whitelist is read-only until its
-     editing semantics are specced — while the `harness` preference and
-     `minutes_per_run`, a whole number >= 0 applied at once, need none; `GET`
-     reports `minutes_per_run` too).
+     the `harness` preference and `minutes_per_run`, a whole number >= 0
+     applied at once; `GET` reports `minutes_per_run` too). No route asks
+     for a password, and none changes the `protected` object (mode,
+     whitelist): a `protected` key is refused with a 422.
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
@@ -784,7 +784,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
 `settings` MCP tool).
 
 - **unrestricted** (default) — any other well-formed request is signed;
-- **restricted** (operator opt-in) — raw digest signing is off in Pearl
+- **restricted** (no longer settable; an install that opted in before keeps
+  it, see below) — raw digest signing is off in Pearl
   (`guardrail_extra_rules`, as is the payment-token approve rule), with one
   carve-out: in mech-client's pre-sign hook, the mech flow wraps the
   off-chain request id mech-client hands it into the safe's ERC-1271
@@ -872,13 +873,17 @@ unsigned, edited or foreign record installs OCB again.
 The MAC of the last file the server wrote is also pinned
 in memory, so replaying an *old* validly-MAC'd settings file (say, captured
 while the mode was unrestricted) fails the same way; only a replay staged
-while the server is stopped escapes the pin. Operators change the mode in the agent UI at
-`http://127.0.0.1:8716/`; the change is authenticated by re-decrypting the
-keystore with the submitted password, not by the session's bearer token. The
-whitelist is not editable through the API yet — a patch replaces it wholesale
-across all chains and only its address *format* can be validated here, so it
-stays frozen at the defaults (a `whitelist` in a patch is a 422) until those
-semantics are designed.
+while the server is stopped escapes the pin. No route changes the mode or the
+whitelist: `PATCH /settings` refuses a `protected` key with a 422, so new
+installs stay unrestricted. An install that saved restricted mode with an
+earlier version stays restricted on upgrade; nothing moves it.
+
+**Resetting the settings (support).** To take an install out of restricted
+mode, stop Connect (stop the agent in Pearl) and delete
+`pearl-connect.settings.json` from its store folder (STORE_PATH, the agent's
+`persistent_data`). On the next start Connect finds no file, writes the
+unrestricted defaults and records `settings_reset` (`reason: "missing"`) in
+the activity log. The harness choice goes back to its default too.
 
 ## Agent top-up
 
@@ -982,14 +987,13 @@ on chain, off-chain requests included.
 Binding to `127.0.0.1` does **not** make the server unreachable from the web:
 any page the user's browser visits can fire requests at localhost, and DNS
 rebinding defeats some browser-side protections. Hence: every route that moves
-funds or changes the guardrail requires the bearer token (or the keystore
-password for the `protected` settings, which no bearer token can
-authorize), Origin headers are validated, only
+funds requires the bearer token, no route changes the guardrail (a
+`protected` key in `PATCH /settings` is a 422), Origin headers are validated, only
 loopback Host headers are accepted, and no CORS is enabled. Three
 state-changing routes are gated on **origin locality alone**, because what
 calls them holds no token: `POST /session` (spawns an agent session on the
-operator's machine), the harness and `minutes_per_run` half of
-`PATCH /settings`, and `POST /api/v1/chat`, which the middleware forwards with
+operator's machine), `PATCH /settings` (the harness and `minutes_per_run`),
+and `POST /api/v1/chat`, which the middleware forwards with
 no Origin and no token. The first two cannot move funds or widen the
 guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.

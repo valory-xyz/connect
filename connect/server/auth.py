@@ -30,8 +30,8 @@ defends the localhost server against DNS-rebinding: browsers always attach an
 Origin to cross-origin requests, so anything non-local is rejected before
 auth. Repeated auth failures across
 every authenticated surface are audited to the activity log and, past a
-threshold, rate-limited — a stolen token or password being probed should be
-loud and slow, not silent.
+threshold, rate-limited — a stolen token being probed should be loud and
+slow, not silent.
 """
 
 import hashlib
@@ -710,7 +710,7 @@ RATE_LIMIT_MESSAGE = "too many failed authentication attempts; retry later"
 class AuthFailureLimiter:
     """Global brake shared by every authenticated surface.
 
-    After MAX_AUTH_FAILURES failed attempts (bad token or bad password)
+    After MAX_AUTH_FAILURES failed attempts (a bad or missing bearer token)
     within the window, all authenticated requests are refused with 429 until
     the window drains. Local single-user server: a global (rather than
     per-client) brake is the honest model — source addresses on loopback

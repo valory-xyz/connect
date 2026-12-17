@@ -200,10 +200,9 @@ def load_ui_bundle() -> dict[str, bytes] | None:
 
     Serving the files from disk would re-read them on every request, and in the
     packaged binary they live in PyInstaller's extraction directory — writable
-    by the same OS user the agent session runs as. That page is where the
-    operator types the keystore password: the one secret this whole design
-    keeps from the agent. A session that rewrote index.html between two visits
-    would harvest it, with no restart to notice.
+    by the same OS user the agent session runs as. That page is the operator's
+    view of Connect, and a session that rewrote index.html between two visits
+    could put words of its own on it, with no restart to notice.
 
     Reading the bundle before any session exists is what makes the page the
     operator sees the page we shipped. It does not make a compromised session
