@@ -1041,8 +1041,18 @@ class TestGuard:
         store.load()
         assert asked
 
+    @pytest.mark.parametrize(
+        "read",
+        [
+            SettingsStore.load,
+            # no harness in the patch: require_available would ask before the lock
+            lambda store: store.patch({"protected": {"mode": MODE_RESTRICTED}}),
+        ],
+        ids=["load", "patch"],
+    )
     def test_a_slow_availability_check_holds_no_guarded_read(
         self,
+        read: t.Callable[[SettingsStore], object],
         account: LocalAccount,
         store_path: Path,
         activity: ActivityLog,
@@ -1061,7 +1071,7 @@ class TestGuard:
             unavailable=unavailable,
         )
         guard = make_guard(store, MODE_RESTRICTED)
-        reader = threading.Thread(target=store.load)
+        reader = threading.Thread(target=read, args=(store,))
         reader.start()
         try:
             assert probing.wait(5)
