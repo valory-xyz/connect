@@ -10547,7 +10547,7 @@ class TestSettingsEndpoints:
         )
 
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
-        """SettingsPatch names every Settings field, so a new one is settable or frozen on purpose."""
+        """The patch model names every Settings field, so a new one is settable or frozen on purpose."""
         # minutes_per_run lives in agent_performance.json, not the settings file
         assert set(SettingsPatch.model_fields) - {"minutes_per_run"} == {
             f.name for f in fields(Settings)
