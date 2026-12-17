@@ -196,7 +196,7 @@ def ui_build_dir() -> Path | None:
 
 
 def load_ui_bundle() -> dict[str, bytes] | None:
-    """Read the agent UI once at boot, so a session cannot rewrite the page served; None if absent."""
+    """Read the agent UI once at boot, so a session cannot rewrite it; None if absent."""
     directory = ui_build_dir()
     if directory is None:
         return None
