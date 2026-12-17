@@ -85,4 +85,5 @@ Both are `{"detail": …}`, but `detail` is not always a string:
 - Wait for `GET /healthcheck` to report healthy before offering to start a
   session — the server refuses with 503 until the workspace is ready.
 - Do not offer controls over state you have not read. If `GET /settings` fails,
-  disable the forms rather than leaving a guardrail toggle live over nothing.
+  disable the harness and minutes-per-run forms rather than leaving them live
+  over nothing.
