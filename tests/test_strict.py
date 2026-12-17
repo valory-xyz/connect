@@ -41,7 +41,7 @@ from connect.server.signer_routes import SafeTransactionRequest
 from connect.server.strict import (
     MAX_ACTION_ID_CHARS,
     StrictBody,
-    audit_unknown_parameters,
+    audit_refused_body,
     unknown_parameters_message,
 )
 from connect.signer import Signer
@@ -301,7 +301,7 @@ def test_the_audit_matches_the_error_type_not_its_text(
     activity: ActivityLog, store_path: t.Any
 ) -> None:
     """Another validation error that mentions unknown parameters is not audited."""
-    audit_unknown_parameters(
+    audit_refused_body(
         activity,
         "/safe-transaction",
         [{"type": "value_error", "msg": "Value error, unknown parameter 'to'"}],

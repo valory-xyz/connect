@@ -36,7 +36,8 @@ other non-aea agent. It:
      the `harness` preference and `minutes_per_run`, a whole number >= 0
      applied at once; `GET` reports `minutes_per_run` too). No route asks
      for a password, and none changes the `protected` object (mode,
-     whitelist): a `protected` key is refused with a 422.
+     whitelist): a `protected` key, whatever its value, is refused with a
+     422 and recorded as an activity `refusal` (`protected-frozen`).
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
@@ -874,8 +875,9 @@ The MAC of the last file the server wrote is also pinned
 in memory, so replaying an *old* validly-MAC'd settings file (say, captured
 while the mode was unrestricted) fails the same way; only a replay staged
 while the server is stopped escapes the pin. No route changes the mode or the
-whitelist: `PATCH /settings` refuses a `protected` key with a 422, so new
-installs stay unrestricted. An install that saved restricted mode with an
+whitelist: `PATCH /settings` refuses a `protected` key (even `null`) with a
+422, audited as a `protected-frozen` refusal, so new installs stay
+unrestricted. An install that saved restricted mode with an
 earlier version stays restricted on upgrade; nothing moves it.
 
 **Resetting the settings (support).** To take an install out of restricted

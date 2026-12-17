@@ -25,7 +25,8 @@
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from connect.activity import HARNESS_CHANGED_KIND
 from connect.pearl_actions import (
@@ -34,6 +35,7 @@ from connect.pearl_actions import (
     coding_tool_changed,
 )
 from connect.run_goal import check_target
+from connect.server.strict import PROTECTED_FROZEN_RULE
 from connect.settings import SettingsPersistError
 
 logger = logging.getLogger("agent")
@@ -51,17 +53,19 @@ class SettingsPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # named so the patch covers the settings shape; `_protected_is_frozen`
+    # refuses the key before it is ever set
     protected: object = None
     harness: str | None = None
     minutes_per_run: StrictInt | None = None
 
-    @field_validator("protected")
+    @model_validator(mode="before")
     @classmethod
-    def _protected_is_frozen(cls, value: object) -> object:
-        """Refuse a `protected` write by name, not as "extra inputs are not permitted"."""
-        if value is not None:
-            raise ValueError(PROTECTED_FROZEN)
-        return value
+    def _protected_is_frozen(cls, data: object) -> object:
+        """Refuse a `protected` key, whatever its value, by name and typed for the audit."""
+        if isinstance(data, dict) and "protected" in data:
+            raise PydanticCustomError(PROTECTED_FROZEN_RULE, PROTECTED_FROZEN)
+        return data
 
     @field_validator("minutes_per_run")
     @classmethod

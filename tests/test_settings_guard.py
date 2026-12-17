@@ -141,6 +141,7 @@ from connect.safe import (
 from connect.server import auth as auth_module
 from connect.server import settings_routes
 from connect.server.settings_routes import PROTECTED_FROZEN, SettingsPatch
+from connect.server.strict import PROTECTED_FROZEN_RULE
 from connect.settings import (
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
@@ -10051,6 +10052,8 @@ class TestSettingsEndpoints:
             {"protected": {}},
             {"protected": {"mode": "unrestricted"}, "harness": "codex_desktop"},
             {"protected": {"mode": "unrestricted"}, "minutes_per_run": 3},
+            {"protected": None},
+            {"protected": None, "harness": "codex_cli"},
         ],
     )
     def test_patch_protected_is_refused(
@@ -10060,7 +10063,7 @@ class TestSettingsEndpoints:
         settings_store: SettingsStore,
         body: dict,
     ) -> None:
-        """A `protected` key is a 422 naming why, and changes nothing."""
+        """A `protected` key, null included, is an audited 422 that changes nothing."""
         settings_store.save(
             Settings(
                 protected=Protected(
@@ -10076,12 +10079,17 @@ class TestSettingsEndpoints:
         kinds = audit_kinds(store_path)
         assert "harness_changed" not in kinds
         assert "auth_failed" not in kinds
+        (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert entry["rule"] == PROTECTED_FROZEN_RULE
+        assert entry["path"] == "/settings"
+        assert entry["reason"] == PROTECTED_FROZEN
 
     def test_restricted_install_stays_restricted(
         self,
         account: LocalAccount,
         store_path: Path,
         activity: ActivityLog,
+        app_config: AppConfig,
     ) -> None:
         """A file an earlier version saved restricted loads restricted after upgrade."""
         path = store_path / settings_module.SETTINGS_FILE
@@ -10094,18 +10102,7 @@ class TestSettingsEndpoints:
         kinds = audit_kinds(store_path)
         assert "settings_reset" not in kinds
         assert "settings_tampered" not in kinds
-        guard = Guard(
-            upgraded,
-            AppConfig(
-                chains={
-                    "testchain": ChainConfig(
-                        rpc_url="http://127.0.0.1:9", safe_address=SAFE
-                    )
-                },
-                store_path=store_path,
-            ),
-            agent_signer=AGENT,
-        )
+        guard = Guard(upgraded, app_config, agent_signer=AGENT)
         with pytest.raises(GuardError, match="do not allow the safe to call"):
             guard.check_transaction(
                 "testchain", OTHER, 1, "0x", extra_rules=True, via_safe=True
@@ -10121,11 +10118,7 @@ class TestSettingsEndpoints:
         settings_store: SettingsStore,
         store_path: Path,
     ) -> None:
-        """Deleting the file while Connect is stopped is the way out of restricted.
-
-        The next start finds no file, writes the unrestricted defaults and
-        audits the reset.
-        """
+        """Deleting the file while Connect is stopped is the way out of restricted."""
         settings_store.save(
             Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={}))
         )
@@ -10404,15 +10397,6 @@ class TestSettingsEndpoints:
         # and a typo'd field is refused outright
         assert client.post("/session", json={"harnes": "x"}).status_code == 422
 
-    def test_an_explicit_null_protected_is_a_keep(self, client: TestClient) -> None:
-        """`"protected": null` is the merge-patch "keep", not an edit."""
-        kept = client.patch(
-            "/settings", json={"protected": None, "harness": "codex_desktop"}
-        )
-        assert kept.status_code == 200
-        assert kept.json()["harness"] == "codex_desktop"
-        assert kept.json()["protected"]["mode"] == "unrestricted"
-
     def test_patch_harness_still_applies(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
@@ -10438,12 +10422,7 @@ class TestSettingsEndpoints:
     def test_a_patch_that_changes_nothing_is_audited_as_nothing(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
-        """Restating the stored value records no change — it made none.
-
-        An audit trail that reports changes which never happened is worse than
-        one that stays quiet: it is the record an operator reaches for when
-        something has gone wrong.
-        """
+        """Restating the stored value records no change — it made none."""
         assert client.get("/settings").json()["harness"] == "claude_code_cli"
         noop = client.patch(
             "/settings",

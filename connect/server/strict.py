@@ -71,6 +71,9 @@ def unknown_parameters_message(
 
 
 UNKNOWN_PARAMETER_RULE = "unknown-parameter"
+PROTECTED_FROZEN_RULE = "protected-frozen"
+# the typed body refusals the HTTP audit records
+AUDITED_RULES = frozenset({UNKNOWN_PARAMETER_RULE, PROTECTED_FROZEN_RULE})
 
 
 def argument_names(model: type[BaseModel]) -> frozenset[str]:
@@ -96,15 +99,16 @@ class StrictBody(BaseModel):
         return data
 
 
-def audit_unknown_parameters(
+def audit_refused_body(
     activity: ActivityLog, path: str, errors: t.Iterable[t.Mapping[str, t.Any]]
 ) -> None:
-    """Record an HTTP body's unknown-parameter refusal in the activity log."""
+    """Record an HTTP body's typed refusal (`AUDITED_RULES`) in the activity log."""
     for error in errors:
-        if error.get("type") == UNKNOWN_PARAMETER_RULE:
+        rule = error.get("type")
+        if rule in AUDITED_RULES:
             activity.record(
                 "refusal",
-                rule=UNKNOWN_PARAMETER_RULE,
+                rule=rule,
                 path=path,
                 reason=str(error.get("msg", "")),
             )
