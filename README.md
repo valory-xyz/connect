@@ -410,7 +410,8 @@ POSIX one, else bash. On macOS, Terminal.app opens a self-deleting `.command`
 file, which needs no Automation permission. On Windows, Windows Terminal, then
 `cmd.exe`. The CLI cannot pre-fill a prompt, so that session opens empty. A
 terminal only opens once `codex` resolves in that shell (`shutil.which` on
-Windows); otherwise the launch fails as not installed, and a fallback moves
+Windows; a shell that never answers the probe, as "OCB" describes, is tried
+anyway); otherwise the launch fails as not installed, and a fallback moves
 on, instead of flashing a window that cannot find it.
 
 Codex loads a project's `.codex/config.toml` — our MCP entry with it — only
@@ -631,7 +632,14 @@ started again; a miss is asked again on every check, so each one, while
 `LAUNCH_PROBE_SECONDS`. A signing request never starts one: the guard reads
 only the mode and whitelist (`SettingsStore.protected`), never whether the
 saved harness is available, and no read holds the settings lock while a
-shell runs, so one waiting on it does not hold up a send. A shell that cannot answer counts as missing, logged
+shell runs, so one waiting on it does not hold up a send. The probe prints
+`connect-probe:found` or `connect-probe:missing` (`PROBE_FOUND` /
+`PROBE_MISSING`), and only that line answers: exit codes cannot tell a miss
+from a profile that exits before the probe runs (`[ -t 0 ] || exit 1` would
+read as missing, `exit 0` as found, and kept). A shell that prints neither,
+fails to start or times out has not answered (`ProbeUnanswered` among
+`PROBE_FAILURES`), so for `codex` the launch is tried anyway, and for
+`bwrap` it counts as missing and nothing is kept, logged
 unless it is the failure last logged (again once the shell has answered). The
 distro packages below install it in `/usr/bin`, so the probe is not needed
 there. That reason is checked last, so a chain with no chat

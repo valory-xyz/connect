@@ -884,8 +884,9 @@ def test_a_missing_codex_never_opens_a_terminal(
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
-        (0, True),
-        (1, False),
+        (f"motd\n{workspace.PROBE_FOUND}\n", True),
+        (f"{workspace.PROBE_MISSING}\n", False),
+        ("", True),  # the profile exited before the probe ran
         (workspace.subprocess.TimeoutExpired("sh", 10), True),
         (OSError("no shell"), True),
     ],
@@ -901,18 +902,20 @@ def test_resolves_asks_the_login_shell(
     class Result:
         """subprocess result stub."""
 
-        returncode = outcome
+        returncode = 0
 
     def run(args: list[str], **kwargs: t.Any) -> Result:
         """Record the probe and answer with the outcome."""
         seen.update(kwargs, args=args)
         if isinstance(outcome, Exception):
             raise outcome
+        kwargs["stdout"].write(outcome.encode())
         return Result()
 
     monkeypatch.setattr(workspace.subprocess, "run", run)
     assert workspace._resolves("codex") is expected  # pylint: disable=protected-access
-    assert seen["args"] == ["/bin/zsh", "-lic", "command -v codex"]
+    assert seen["args"][:2] == ["/bin/zsh", "-lic"]
+    assert "command -v codex " in seen["args"][2]
     streams = (seen["stdin"], seen["stdout"], seen["stderr"])
     assert workspace.subprocess.PIPE not in streams
 

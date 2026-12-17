@@ -123,6 +123,10 @@ GITIGNORE_ENTRIES = (
 # picked, not tuned: refusals seen exit in ms; still running by then means launching
 LAUNCH_SETTLE_SECONDS = 2.0
 LAUNCH_PROBE_SECONDS = 10.0
+# what the login-shell probe prints: exit codes cannot tell a miss (1 in bash
+# and zsh, 127 in dash) from a profile that exits before the probe runs
+PROBE_FOUND = "connect-probe:found"
+PROBE_MISSING = "connect-probe:missing"
 # xdg-open's generic fallback runs the handler in the foreground until it exits
 URL_OPENER_SECONDS = 15.0
 
@@ -760,23 +764,41 @@ def _command_file(argv: list[str]) -> str:
     return path
 
 
+class ProbeUnanswered(Exception):
+    """The login shell exited without saying whether it found the command."""
+
+
+# every way the login shell can fail to answer the probe
+PROBE_FAILURES = (OSError, subprocess.TimeoutExpired, ProbeUnanswered)
+
+
 def _login_shell_finds(command: str) -> bool:
     """Whether the login shell a terminal session runs finds `command`.
 
-    :raises OSError: or subprocess.TimeoutExpired when the shell cannot answer.
+    :raises ProbeUnanswered: or OSError, or subprocess.TimeoutExpired, when
+        the shell cannot answer (`PROBE_FAILURES`).
     """
-    return (
-        subprocess.run(  # nosec B603
-            [_login_shell(), "-lic", f"command -v {command}"],
+    probe = (
+        f"if command -v {command} >/dev/null 2>&1;"
+        f" then echo {PROBE_FOUND}; else echo {PROBE_MISSING}; fi"
+    )
+    # a file, not a pipe: a daemon the profile starts would hold a pipe open
+    with tempfile.TemporaryFile() as said:
+        code = subprocess.run(  # nosec B603
+            [_login_shell(), "-lic", probe],
             env=harness_env(),
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=said,
             stderr=subprocess.DEVNULL,
             timeout=LAUNCH_PROBE_SECONDS,
             check=False,
         ).returncode
-        == 0
-    )
+        said.seek(0)
+        words = said.read().decode(errors="replace").split()
+    answers = [word for word in words if word in (PROBE_FOUND, PROBE_MISSING)]
+    if not answers:
+        raise ProbeUnanswered(f"login shell exited {code} without answering")
+    return answers[-1] == PROBE_FOUND
 
 
 def _resolves(command: str) -> bool:
@@ -785,7 +807,7 @@ def _resolves(command: str) -> bool:
         return shutil.which(command) is not None
     try:
         found = _login_shell_finds(command)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except PROBE_FAILURES as e:
         logger.warning(
             "could not check that %s resolves (%s); trying anyway", command, e
         )
@@ -818,7 +840,7 @@ def bubblewrap_found() -> bool:
         return True
     try:
         found = _login_shell_finds(BUBBLEWRAP)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except PROBE_FAILURES as e:
         problem = f"{type(e).__name__}: {e}"
         if _BWRAP_PROBE.problem != problem:
             _BWRAP_PROBE.problem = problem

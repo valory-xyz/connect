@@ -244,6 +244,40 @@ def test_a_bwrap_only_the_profile_puts_on_path_is_found(
     assert workspace.bubblewrap_found()
 
 
+@POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("on_path", [False, True])
+@pytest.mark.parametrize("profile", ["[ -t 0 ] || exit 1\n", "exit 0\n"])
+def test_a_profile_that_exits_before_the_probe_is_no_answer(
+    on_path: bool,
+    profile: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Neither a miss nor a hit: the probe's own line is what answers."""
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    bash = shutil.which("bash")
+    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    profile_bin = tmp_path / "profile-bin"
+    if on_path:
+        make_agent(profile_bin / STAND_IN_BWRAP)
+    (tmp_path / ".bash_profile").write_text(
+        f'export PATH="{profile_bin}:$PATH"\n{profile}', encoding="utf-8"
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin") + os.pathsep + "/bin")
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert not workspace.bubblewrap_found()
+    assert "ProbeUnanswered" in caplog.text
+    # nothing was kept: a later answer still counts
+    (tmp_path / ".bash_profile").write_text(
+        f'export PATH="{profile_bin}:$PATH"\n', encoding="utf-8"
+    )
+    assert workspace.bubblewrap_found() is on_path
+
+
 @pytest.mark.usefixtures("bwrap_lookup")
 def test_bwrap_on_connect_s_path_starts_no_shell(
     monkeypatch: pytest.MonkeyPatch,
