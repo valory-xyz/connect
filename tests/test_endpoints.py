@@ -276,10 +276,7 @@ class TestOpenEndpoints:
         assert set(served["protected"]) == {"mode", "whitelist"}
 
     def test_ui_has_no_password_field(self) -> None:
-        """The shipped page renders no password input: Connect takes none.
-
-        Reads the bundle, since nothing in the Python suite runs the UI.
-        """
+        """The shipped page renders no password input: Connect takes none."""
         ui_dir = workspace.assets_dir() / workspace.UI_SUBDIR
         page = (ui_dir / "index.html").read_text(encoding="utf-8")
         assert not re.search(r"type=[\"']?password", page, re.IGNORECASE)

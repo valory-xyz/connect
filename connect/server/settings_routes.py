@@ -19,14 +19,7 @@
 
 """Operator-facing Settings endpoints.
 
-Reads are open (the whitelist is not a secret). Writes go through one PATCH
-speaking the canonical shape, gated on a local origin like every other route
-here. It changes the `harness` preference (under the settings file's MAC, so
-an edit to the file is caught) and the minutes per run. The `protected`
-object (mode, whitelist) cannot be changed through it: a `protected` key is
-refused with a 422, so the agent session, which can reach this route, can
-never lift its own restrictions. The mech queue's status is read by the
-operator's UI.
+`protected` is never writable here: the agent session can reach these routes.
 """
 
 import logging

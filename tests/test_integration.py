@@ -459,14 +459,7 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
     store_path: Path,
     account: LocalAccount,
 ) -> None:
-    """A restricted install stays restricted; only a settings reset lifts it.
-
-    Covers: the live effect of restricted mode saved by an earlier version
-    (blocked arbitrary transfer, blocked bare transfer to the safe, blocked
-    raw digest signing — refusals that never name a mode system), the API
-    refusing a mode change, the documented reset (the settings file deleted)
-    landing on the unrestricted defaults — and the floor surviving it.
-    """
+    """A restricted install stays restricted; only a settings reset lifts it."""
     fork_config.chains["gnosis"].safe_address = "0x" + "33" * 20
     fork_store.save(Settings(protected=Protected(mode=MODE_RESTRICTED, whitelist={})))
     token = secrets.token_urlsafe(16)

@@ -9189,10 +9189,7 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         app_config: AppConfig,
     ) -> None:
-        """GET /mech-queue says whether each safe's queue is stalled, and since when.
-
-        A chain with no safe has no queue, so it is not reported.
-        """
+        """GET /mech-queue says whether each safe's queue is stalled, and since when."""
         app_config.chains["nosafe"] = ChainConfig(rpc_url="http://127.0.0.1:9")
         assert operator.get("/mech-queue").json() == {
             "testchain": {"stalled": False, "stalled_since": None}
@@ -9205,11 +9202,7 @@ class TestMech:
         }
 
     def test_hard_cancel_route_removed(self, operator: TestClient) -> None:
-        """No route answers POST /mech-queue/hard-cancel: nothing to pay from here.
-
-        The UI's catch-all serves GET only, so the POST is a 405, as any POST
-        to a path the API does not have.
-        """
+        """No route answers POST /mech-queue/hard-cancel: nothing to pay from here."""
         path = "/mech-queue/hard-cancel"
         answer = operator.post(path, json={"chain": "testchain"})
         assert answer.status_code == 405
@@ -10067,11 +10060,7 @@ class TestSettingsEndpoints:
         settings_store: SettingsStore,
         body: dict,
     ) -> None:
-        """A `protected` key is a 422 naming why, and changes nothing.
-
-        No route takes the mode or the whitelist: the agent session can reach
-        this one, and nothing it could send proves an operator sent it.
-        """
+        """A `protected` key is a 422 naming why, and changes nothing."""
         settings_store.save(
             Settings(
                 protected=Protected(
@@ -10094,12 +10083,7 @@ class TestSettingsEndpoints:
         store_path: Path,
         activity: ActivityLog,
     ) -> None:
-        """A file an earlier version saved restricted loads restricted after upgrade.
-
-        The upgraded process is a fresh store over the same file: its first
-        load trusts the file's MAC, resets nothing and keeps the mode, and the
-        guard over it still refuses what restricted mode refuses.
-        """
+        """A file an earlier version saved restricted loads restricted after upgrade."""
         path = store_path / settings_module.SETTINGS_FILE
         key = derive_mac_key(account)
         SettingsStore(path, key, activity).save(
