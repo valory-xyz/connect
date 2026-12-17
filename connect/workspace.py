@@ -778,8 +778,8 @@ def _login_shell_finds(command: str) -> bool:
     """
     # the leading newline: a profile's output may not end in one
     probe = (
-        f"if command -v {command} >/dev/null 2>&1;"
-        f" then echo; echo {PROBE_FOUND}; else echo; echo {PROBE_MISSING}; fi"
+        f"echo; if command -v {command} >/dev/null 2>&1;"
+        f" then echo {PROBE_FOUND}; else echo {PROBE_MISSING}; fi"
     )
     # a file, not a pipe: a daemon the profile starts would hold a pipe open
     with tempfile.TemporaryFile() as said:
