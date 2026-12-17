@@ -267,10 +267,9 @@ class TestOpenEndpoints:
                 f"the bundled UI offers no {harness!r}: bundle a connect-ui "
                 "release that does (docs/agent-ui.md)"
             )
-        # a text for each reason it may be sent; a bare name could be the dev
-        # mock's (`model_unavailable:{id:"ocb_cli",...}`), not a text entry
+        # a text entry (reason:"..."), not the dev mock's bare reason key
         for reason in t.get_args(UnavailableReason):
-            assert re.search(rf'(?<![\w$])"?{reason}"?:"', bundle), (
+            assert re.search(rf"(?<![\w$])\"?{reason}\"?:[\"'`]", bundle), (
                 f"the bundled UI has no text for {reason!r}: bundle a connect-ui "
                 "release that does (docs/agent-ui.md)"
             )

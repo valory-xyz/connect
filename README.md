@@ -649,7 +649,7 @@ installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
 loads as the default meanwhile, as above. The 400 and the log line add the
 fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
 `sudo dnf install bubblewrap`. The bundled connect-ui (from v0.1.6-connect)
-shows "Install bubblewrap to use on Linux" under the greyed-out OCB CLI.
+shows the bubblewrap fix under the greyed-out OCB CLI.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
