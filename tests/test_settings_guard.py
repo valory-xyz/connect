@@ -86,7 +86,6 @@ from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
 from connect import mech_budget
 from connect import mech_listing as listing_module
-from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import texts
@@ -166,7 +165,6 @@ from connect.settings import (
 )
 from connect.signer import Signer, SignerError, _ChainState
 from connect.signer_errors import (
-    SEND_FAILED,
     SendUnknown,
     TopUpBudgetSpent,
     cause_chain,
@@ -9160,17 +9158,14 @@ class TestMech:
         assert mech_service.result(held, timeout=1)["result"] == {"answer": "42"}
 
     @pytest.fixture(name="operator")
-    def operator_fixture(  # pylint: disable=too-many-arguments
+    def operator_fixture(
         self,
         test_signer: Signer,
         app_config: AppConfig,
         activity: ActivityLog,
         make_app: t.Callable,
-        keystore_dir: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> t.Iterator[TestClient]:
-        """Return the operator's client, with the keystore at cwd as in production."""
-        monkeypatch.chdir(keystore_dir)
+        """Return the operator's client: a local origin, no bearer token."""
         with TestClient(
             make_app(test_signer, app_config, activity, token="tok"),  # nosec B106
             base_url="http://127.0.0.1:8716",
@@ -9192,80 +9187,51 @@ class TestMech:
         )
         queue.stalled_at = time.time() - for_seconds
 
-    def test_hard_cancel_needs_the_password_never_a_token(  # pylint: disable=too-many-arguments
+    def test_the_operator_reads_each_safe_s_queue(
         self,
         operator: TestClient,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         app_config: AppConfig,
-        store_path: Path,
     ) -> None:
-        """It pays a mech from the safe: the session's bearer token proves nothing."""
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        sent = len(patched_mech.calls)
-        bearer = {"Authorization": "Bearer tok"}
-        for body, reason in (
-            ({"chain": "testchain"}, "missing password"),
-            ({"chain": "testchain", "password": "wrong"}, "bad password"),  # nosec B105
-        ):
-            refused = operator.post(
-                "/mech-queue/hard-cancel", json=body, headers=bearer
-            )
-            assert refused.status_code == 401
-            failed = [
-                e for e in audit_entries(store_path) if e["kind"] == "auth_failed"
-            ]
-            assert (failed[-1]["reason"], failed[-1]["path"]) == (
-                reason,
-                "/mech-queue/hard-cancel",
-            )
-        assert len(patched_mech.calls) == sent  # nothing was sent
-        assert (
-            operator.post(
-                "/mech-queue/hard-cancel",
-                json={"chain": "testchain", "password": TEST_PASSWORD, "mech": OTHER},
-            ).status_code
-            == 422
-        )  # strict: only {chain, password}
+        """GET /mech-queue says whether each safe's queue is stalled, and since when.
 
-    def test_hard_cancel_waits_for_the_stall_to_be_old_enough(
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        store_path: Path,
-    ) -> None:
-        """Stalled, but not for MECH_HARD_CANCEL_AFTER: refused by rule, nothing sent."""
-        self._stall(mech_service, app_config.mech_hard_cancel_after - 60)
-        sent = len(patched_mech.calls)
-        refused = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert refused.status_code == 409
-        assert "mech-queue-not-stalled" in refused.json()["detail"]
-        assert len(patched_mech.calls) == sent
-        (refusal,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
-        assert refusal["rule"] == "mech-queue-not-stalled"
+        A chain with no safe has no queue, so it is not reported.
+        """
+        app_config.chains["nosafe"] = ChainConfig(rpc_url="http://127.0.0.1:9")
+        assert operator.get("/mech-queue").json() == {
+            "testchain": {"stalled": False, "stalled_since": None}
+        }
+        self._stall(mech_service, 60)
+        assert patched_mech.calls  # the stalled request went to the fake
         assert operator.get("/mech-queue").json()["testchain"] == {
             "stalled": True,
-            "stalled_since": pytest.approx(
-                time.time() - app_config.mech_hard_cancel_after + 60, abs=30
-            ),
-            "hard_cancel_available": False,
+            "stalled_since": pytest.approx(time.time() - 60, abs=30),
         }
 
-    def test_hard_cancel_sends_one_on_chain_request_to_the_stuck_mech(  # pylint: disable=too-many-arguments
+    def test_hard_cancel_route_removed(self, operator: TestClient) -> None:
+        """No route answers POST /mech-queue/hard-cancel: nothing to pay from here.
+
+        The UI's catch-all serves GET only, so the POST is a 405, as any POST
+        to a path the API does not have.
+        """
+        path = "/mech-queue/hard-cancel"
+        answer = operator.post(path, json={"chain": "testchain"})
+        assert answer.status_code == 405
+        assert path not in operator.app.openapi()["paths"]  # type: ignore[attr-defined]
+        assert not [
+            route
+            for route in operator.app.routes  # type: ignore[attr-defined]
+            if getattr(route, "path", None) == path
+        ]
+
+    def test_no_hard_cancel_message(
         self,
-        operator: TestClient,
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        store_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Once available, the reports say so; the operator's confirmation sends one."""
+        """However long a queue has stalled, nothing tells the agent to hard cancel."""
 
         async def no_delivery(*_args: t.Any) -> dict:
             return {}
@@ -9273,60 +9239,21 @@ class TestMech:
         monkeypatch.setattr(
             mech_module.MechService, "_watch", staticmethod(no_delivery)
         )
-        patched_mech.result["deliveries"] = {}  # the first request stays pending
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        available = mech_queue_module.HARD_CANCEL_AVAILABLE
-        assert mech_service.result("ab", timeout=1)["hard_cancel"] == available
-        assert operator.get("/mech-queue").json()["testchain"]["hard_cancel_available"]
-        sent = len(patched_mech.calls)
-        done = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert done.status_code == 200
-        assert done.json() == {
-            "tx_hash": patched_mech.result["tx_hash"],
-            "nonce": 5,
-            "mech": Web3.to_checksum_address(OTHER),
-            "paid": str(10**16),
-        }
-        (call,) = patched_mech.calls[sent:]  # exactly one request
-        assert call["use_offchain"] is False
-        assert call["priority_mech"] == Web3.to_checksum_address(OTHER)
-        assert call["max_price"] == 10**17  # the mech's default max_payment
-        assert call["tools"] == ("prediction-online",)
-        (audited,) = [
-            e for e in audit_entries(store_path) if e["kind"] == "mech_hard_cancel"
+        patched_mech.result["deliveries"] = {}  # the answer is still pending
+        self._stall(mech_service, 30 * 24 * 3600)
+        assert mech_service.queue.report("testchain") == {"mech_queue_stalled": True}
+        said = [
+            mech_service.queue.note("testchain"),
+            json.dumps(mech_service.result("ab", timeout=1)),
         ]
-        assert audited["nonce"] == 5
-        # the stall clock restarts: a second cancel needs its own window
-        again = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert again.status_code == 409
-
-    def test_a_hard_cancel_after_shutdown_is_unavailable_not_a_conflict(
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        store_path: Path,
-    ) -> None:
-        """A closed allocator refuses as mech-queue-closed: 503, nothing sent."""
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        mech_service.queue.close()
-        sent = len(patched_mech.calls)
-        refused = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert refused.status_code == 503
-        assert "rule 'mech-queue-closed'" in refused.json()["detail"]
-        assert len(patched_mech.calls) == sent
-        (refusal,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
-        assert refusal["rule"] == "mech-queue-closed"
+        # and nothing the session is handed to read says it either
+        assets = workspace_module.assets_dir()
+        said += [
+            path.read_text(encoding="utf-8")
+            for path in [assets / "CLAUDE.md", *assets.glob("skills/*/SKILL.md")]
+        ]
+        for text in said:
+            assert not re.search(r"hard[ _-]?cancel", text, re.IGNORECASE), text
 
     def test_a_request_after_shutdown_is_refused_and_arms_nothing(
         self,
@@ -9348,331 +9275,6 @@ class TestMech:
         assert patched_mech.calls == []
         assert not guard._allowed_digests  # pylint: disable=protected-access
         assert not guard._deposit_allowances  # pylint: disable=protected-access
-
-    def test_a_hard_cancel_on_a_taken_nonce_goes_to_the_mech_that_holds_it(
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-    ) -> None:
-        """No slot of ours, only mech-client's taken marker: that mech is stuck."""
-        nonces = mech_service._nonces  # pylint: disable=protected-access
-        with nonces.reserve(
-            "testchain", SAFE, WHITELISTED, lambda: 5, timeout=1
-        ) as slot:
-            slot.answered("taken", mech=WHITELISTED, salt="", posted=True)
-        queue = nonces._queue(  # pylint: disable=protected-access
-            nonces.key("testchain", SAFE)
-        )
-        queue.stalled_at = time.time() - app_config.mech_hard_cancel_after - 1
-        sent = len(patched_mech.calls)
-        done = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert done.status_code == 200
-        assert done.json()["mech"] == Web3.to_checksum_address(WHITELISTED)
-        (call,) = patched_mech.calls[sent:]
-        assert call["priority_mech"] == Web3.to_checksum_address(WHITELISTED)
-
-    @pytest.mark.parametrize(
-        ("case", "status", "rule", "says"),
-        [
-            ("unknown-chain", 400, "unknown-chain", "unknown chain"),
-            ("no-safe", 400, "no-safe", "no service safe"),
-            ("no-slot", 400, "hard-cancel-no-slot", "holds no off-chain slot"),
-            ("no-tool", 400, "hard-cancel-no-tool", "publishes no tool"),
-            ("unreadable", 400, "hard-cancel-no-tool", "unreadable: TimeoutError"),
-            ("over-budget", 400, "over-max-payment", "above its default max_payment"),
-            ("info-down", 502, None, "cause is in Connect's log"),
-        ],
-    )
-    def test_a_hard_cancel_refused_before_sending_keeps_the_window(  # pylint: disable=too-many-arguments
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        store_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        case: str,
-        status: int,
-        rule: str | None,
-        says: str,
-    ) -> None:
-        """Nothing sent: Connect's own words, audited, and the stall clock untouched.
-
-        The allocator restarts the clock whenever its context exits, so a
-        refusal settled inside it would cost the operator a whole window.
-        """
-        app_config.chains["nosafe"] = ChainConfig(rpc_url="http://127.0.0.1:9")
-        nonces = mech_service._nonces  # pylint: disable=protected-access
-        if case == "no-slot":  # stalled, with no slot held at all
-            queue = nonces._queue(  # pylint: disable=protected-access
-                nonces.key("testchain", SAFE)
-            )
-            queue.stalled_at = time.time() - app_config.mech_hard_cancel_after - 1
-        else:
-            self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        since = nonces.stalled_since("testchain", SAFE)
-        if case == "no-tool":
-            patched_mech.metadata = {"tools": [None, {"name": "x"}, " "]}
-        if case == "unreadable":
-            monkeypatch.setattr(
-                patched_mech.tool_manager,
-                "read_tools_metadata",
-                lambda sid: MetadataRead.failed("TimeoutError: slow"),
-            )
-        if case == "over-budget":
-            patched_mech.info = native_mech_info(10**18)
-        if case == "info-down":
-            monkeypatch.setattr(
-                patched_mech,
-                "mech_info",
-                lambda mech: (_ for _ in ()).throw(
-                    RuntimeError("with url: /v2/SECRETKEY")
-                ),
-            )
-        sent = len(patched_mech.calls)
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={
-                "chain": {"unknown-chain": "atlantis", "no-safe": "nosafe"}.get(
-                    case, "testchain"
-                ),
-                "password": TEST_PASSWORD,
-            },
-        )
-        assert answer.status_code == status
-        assert says in answer.json()["detail"]
-        assert "SECRETKEY" not in answer.text
-        assert len(patched_mech.calls) == sent
-        assert nonces.stalled_since("testchain", SAFE) == since
-        if rule is not None:
-            (refusal,) = [
-                e for e in audit_entries(store_path) if e["kind"] == "refusal"
-            ]
-            assert refusal["rule"] == rule
-        else:
-            (failed,) = [
-                e
-                for e in audit_entries(store_path)
-                if e["kind"] == "mech_hard_cancel_failed"
-            ]
-            assert failed["error"] == "RuntimeError"
-        assert "nosafe" not in operator.get("/mech-queue").json()
-
-    def test_a_hard_cancel_on_a_chain_with_no_safe_names_its_rule(
-        self,
-        mech_service: MechService,
-        app_config: AppConfig,
-        patched_mech: FakeMarketplaceService,
-    ) -> None:
-        """Any caller of MechService.hard_cancel reads `no-safe`, never a bare MechError."""
-        app_config.chains["nosafe"] = ChainConfig(rpc_url="http://127.0.0.1:9")
-        with pytest.raises(mech_queue_module.HardCancelRefused) as refused:
-            mech_service.hard_cancel("NoSafe")
-        assert refused.value.rule == "no-safe"
-        assert str(refused.value) == "no service safe is configured for chain 'nosafe'"
-        assert not patched_mech.calls
-
-    @pytest.mark.parametrize(
-        "case",
-        ["guardrail", "guardrail-wrapped", "mech-cap", "rpc-down", "broadcast-failed"],
-    )
-    def test_a_hard_cancel_that_fails_sending_says_what_it_touched(  # pylint: disable=too-many-arguments
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        store_path: Path,
-        case: str,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """A refusal names its rule; a failure that may have paid names nonce and mech.
-
-        Its log line carries the answer's redaction: no RPC key.
-        """
-        caplog.set_level("WARNING", logger="agent")
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        if case == "guardrail":
-            refused = SignerError("the operator's guardrail settings do not allow it")
-            refused.__cause__ = GuardError(texts.guard_not_allowed(OTHER, "testchain"))
-            patched_mech.raises = refused
-        if case == "guardrail-wrapped":  # as mech-client's agent-mode executor does
-            refused = SignerError("the operator's guardrail settings do not allow it")
-            refused.__cause__ = GuardError(texts.guard_not_allowed(OTHER, "testchain"))
-            wrapped = Exception(f"Failed to execute Safe transaction: {refused}")
-            wrapped.__cause__ = refused
-            patched_mech.raises = wrapped
-        if case == "mech-cap":
-            patched_mech.raises = MechPriceExceeded("over", price=2, max_price=1)
-        if case == "rpc-down":
-            patched_mech.raises = RuntimeError("https://rpc.example/v3/SECRETKEY down")
-        if case == "broadcast-failed":  # the signer's, but no guard refusal
-            patched_mech.raises = SignerError(SEND_FAILED)
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert "SECRETKEY" not in answer.text
-        assert "SECRETKEY" not in caplog.text
-        audited = audit_entries(store_path)
-        if case in ("rpc-down", "broadcast-failed"):
-            assert answer.status_code == 502
-            (failed,) = [e for e in audited if e["kind"] == "mech_hard_cancel_failed"]
-            assert (failed["nonce"], failed["mech"]) == (
-                5,
-                Web3.to_checksum_address(OTHER),
-            )
-            assert failed["error"] in ("RuntimeError", "SignerError")
-            return
-        assert answer.status_code == 400
-        rule = "over-max-payment" if case == "mech-cap" else "guardrail"
-        assert answer.json()["detail"].startswith(f"rule '{rule}'")
-        (refusal,) = [e for e in audited if e["kind"] == "refusal"]
-        assert refusal["rule"] == rule
-
-    def test_a_failed_hard_cancel_s_log_locates_the_code_that_failed(  # pylint: disable=too-many-arguments
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """A hard cancel that fails sending logs where it was raised, keyless."""
-        caplog.set_level("WARNING", logger="agent")
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        patched_mech.raises = RuntimeError("https://rpc.example/v3/SECRETKEY down")
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert answer.status_code == 502
-        (record,) = [
-            r
-            for r in caplog.records
-            if r.message.startswith("the hard cancel on testchain (nonce")
-        ]
-        assert "RuntimeError raised at:" in record.message
-        assert f'"{__file__}", line ' in record.message
-        assert "in send_request" in record.message
-        assert "SECRETKEY" not in record.message
-
-    @pytest.mark.parametrize(("rate", "status"), [(10**17, 200), (10**17 + 1, 400)])
-    def test_a_hard_cancel_pays_up_to_its_default_budget_and_no_more(  # pylint: disable=too-many-arguments
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        rate: int,
-        status: int,
-    ) -> None:
-        """At the cap it pays, as mech-client's own `price > max_price` agrees; past it, refused."""
-        self._stall(mech_service, app_config.mech_hard_cancel_after + 1)
-        patched_mech.info = native_mech_info(rate)
-        sent = len(patched_mech.calls)
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert answer.status_code == status
-        if status == 400:
-            assert answer.json()["detail"].startswith("rule 'over-max-payment'")
-            assert len(patched_mech.calls) == sent
-            return
-        (call,) = patched_mech.calls[sent:]
-        assert call["max_price"] == 10**17
-
-    def test_a_hard_cancel_ignores_a_slot_mapnonces_has_passed(
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-    ) -> None:
-        """Slot 4 settled but not yet synced, 6 held, mapNonces 5: 6's mech is paid."""
-        mech_b = Web3.to_checksum_address("0x" + "b2" * 20)
-        nonces = mech_service._nonces  # pylint: disable=protected-access
-        for mech in (OTHER, OTHER, mech_b):  # slots 4, 5 and 6
-            with nonces.reserve("testchain", SAFE, OTHER, lambda: 4, timeout=1) as slot:
-                slot.answered("accepted", mech=mech, salt="", posted=True)
-        queue = nonces._queue(  # pylint: disable=protected-access
-            nonces.key("testchain", SAFE)
-        )
-        del queue.slots[5]
-        queue.stalled_at = time.time() - app_config.mech_hard_cancel_after - 1
-        sent = len(patched_mech.calls)
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert answer.status_code == 200, answer.text
-        assert answer.json()["mech"] == mech_b
-        (call,) = patched_mech.calls[sent:]
-        assert call["priority_mech"] == mech_b
-
-    def test_a_hard_cancel_whose_stuck_slot_moved_sends_nothing(  # pylint: disable=too-many-arguments
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A mapNonces that moved past the slot it was prepared for: refused, nothing sent."""
-        mech_a = Web3.to_checksum_address("0x" + "a1" * 20)
-        nonces = mech_service._nonces  # pylint: disable=protected-access
-        for mech in (OTHER, mech_a):  # slots 5 and 6
-            with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
-                slot.answered("accepted", mech=mech, salt="", posted=True)
-        queue = nonces._queue(  # pylint: disable=protected-access
-            nonces.key("testchain", SAFE)
-        )
-        queue.stalled_at = time.time() - app_config.mech_hard_cancel_after - 1
-        reads = iter([5, 6, 6])  # prepared at 5; settled to 6 by the time it holds
-        monkeypatch.setattr(
-            mech_queue_module, "read_map_nonces", lambda contract, safe: next(reads)
-        )
-        sent = len(patched_mech.calls)
-        answer = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert answer.status_code == 400
-        assert "hard-cancel-moved" in answer.json()["detail"]
-        assert len(patched_mech.calls) == sent
-
-    def test_a_hard_cancel_pays_the_lowest_held_slot_s_mech(
-        self,
-        operator: TestClient,
-        mech_service: MechService,
-        patched_mech: FakeMarketplaceService,
-        app_config: AppConfig,
-    ) -> None:
-        """Another signer took mapNonces; the safe's next held slot names the mech."""
-        mech_a = Web3.to_checksum_address("0x" + "a1" * 20)
-        nonces = mech_service._nonces  # pylint: disable=protected-access
-        queue = nonces._queue(  # pylint: disable=protected-access
-            nonces.key("testchain", SAFE)
-        )
-        for mech in (mech_a, OTHER):  # slots 6 and 7; n = 5 is no slot of ours
-            with nonces.reserve(
-                "testchain", SAFE, mech_a, lambda: 6, timeout=1
-            ) as slot:
-                slot.answered("accepted", mech=mech, salt="", posted=True)
-        queue.stalled_at = time.time() - app_config.mech_hard_cancel_after - 1
-        done = operator.post(
-            "/mech-queue/hard-cancel",
-            json={"chain": "testchain", "password": TEST_PASSWORD},
-        )
-        assert done.status_code == 200
-        assert (done.json()["mech"], done.json()["nonce"]) == (mech_a, 5)
-        assert patched_mech.calls[-1]["priority_mech"] == mech_a
 
     def test_a_stalled_queue_is_reported(
         self,

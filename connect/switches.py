@@ -69,11 +69,11 @@ class Switches:  # pylint: disable=too-many-instance-attributes
     # refusal. Off, one map holds every tool's request ids and a repeat
     # answers what the first call answered, whatever the second asked (B19)
     replay_id_strict: bool = True
-    # what the operator's mech-queue surfaces report: GET /mech-queue,
-    # POST /mech-queue/hard-cancel, and the stalled note a refusal and a
-    # request's answer carry. The queue itself (one payer per safe) is not a
-    # position: the bench supplies scripted mechs, so a second send path
-    # would never run (README, "Bench parity")
+    # what the operator's mech-queue surface reports: GET /mech-queue, and
+    # the stalled note a refusal and a request's answer carry. The queue
+    # itself (one payer per safe) is not a position: the bench supplies
+    # scripted mechs, so a second send path would never run (README, "Bench
+    # parity")
     mech_queue_reports: bool = True
 
     @property

@@ -79,8 +79,8 @@ class MechBackend(t.Protocol):
 class ScriptedMechs(MechService):
     """The mech surface over a `MechBackend`, with Connect's own flow around it.
 
-    Everything `MechService` is stays: the queue, the hard cancel and the
-    allowances are the real ones. What the script replaces is the three
+    Everything `MechService` is stays: the queue and the allowances are the
+    real ones. What the script replaces is the three
     answers mech-client would read from a chain and a marketplace, so no
     subgraph, no indexer and no mech-client call is made.
     """

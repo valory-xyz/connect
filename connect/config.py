@@ -63,7 +63,6 @@ MECH_INDEXER_ENV_VARS = (
     "MECHX_REGISTRY_BASE_SQUID_URL",
     "MECHX_REGISTRY_POLYGON_SQUID_URL",
 )
-MECH_HARD_CANCEL_AFTER_ENV = CUSTOM_ENV_VARS_PREFIX + "MECH_HARD_CANCEL_AFTER"
 # set by Pearl at deploy for the instance chain; the zero address means unstaked
 STAKING_CONTRACT_ENV = CUSTOM_ENV_VARS_PREFIX + "STAKING_CONTRACT_ADDRESS"
 ACTIVITY_CHECKER_ENV = CUSTOM_ENV_VARS_PREFIX + "ACTIVITY_CHECKER_CONTRACT_ADDRESS"
@@ -87,10 +86,6 @@ MECH_NONCE_MODES: tuple[MechNonceMode, ...] = (
     MECH_NONCE_MODE_EXPLICIT,
     MECH_NONCE_MODE_SEQUENTIAL,
 )
-# seconds a safe's queue must have been stalled before the operator may hard
-# cancel it (one paid on-chain request); longer than the settle timeout, so a
-# queue gets the time to clear itself first
-DEFAULT_MECH_HARD_CANCEL_AFTER = 21600
 
 
 class FundRequirement(TypedDict):
@@ -159,17 +154,6 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
     mech_settle_timeout: int = DEFAULT_MECH_SETTLE_TIMEOUT
     mech_gap_retries: int = DEFAULT_MECH_GAP_RETRIES
     mech_nonce_mode: MechNonceMode = MECH_NONCE_MODE_EXPLICIT
-    mech_hard_cancel_after: int = DEFAULT_MECH_HARD_CANCEL_AFTER
-
-    def __post_init__(self) -> None:
-        """Refuse a hard-cancel window no longer than the settle timeout."""
-        if self.mech_hard_cancel_after <= self.mech_settle_timeout:
-            raise ValueError(
-                f"{MECH_HARD_CANCEL_AFTER_ENV} ({self.mech_hard_cancel_after}s) "
-                "must be longer than "
-                f"{MECH_SETTLE_TIMEOUT_ENV} ({self.mech_settle_timeout}s): a "
-                "stalled queue gets the settle timeout to clear itself first"
-            )
 
     # chain -> OCB chat mech, from OCB_CHAT_MECH_<CHAIN>
     ocb_chat_mech_overrides: dict[str, str] = field(default_factory=dict)
@@ -501,9 +485,6 @@ def load_config(env: dict[str, str] | None = None) -> AppConfig:
             env, MECH_GAP_RETRIES_ENV, DEFAULT_MECH_GAP_RETRIES
         ),
         mech_nonce_mode=_parse_nonce_mode(env),
-        mech_hard_cancel_after=_parse_count(
-            env, MECH_HARD_CANCEL_AFTER_ENV, DEFAULT_MECH_HARD_CANCEL_AFTER
-        ),
         ocb_chat_mech_overrides=_parse_ocb_chat_mechs(env),
     )
     config.staking = _parse_staking(env, config)

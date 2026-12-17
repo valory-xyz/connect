@@ -27,30 +27,25 @@ restrictions, while only the human operator knows the password. The password
 is verified by re-decrypting the keystore the server booted from. The
 `harness` preference needs no password: it is under the settings file's MAC
 (an edit to the file is caught), but this route, gated on a local origin like
-every other here, may change it. The mech queue's hard cancel pays for one
-on-chain request, so it takes the password the same way, and its status is
-read by the operator's UI.
+every other here, may change it. The mech queue's status is read by the
+operator's UI.
 """
 
 import logging
 import time
 
 from fastapi import APIRouter, HTTPException, Request
-from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
 
 from connect.activity import HARNESS_CHANGED_KIND, SETTINGS_CHANGED_KIND
 from connect.keystore import KeystoreError, load_account
-from connect.mech_queue import HardCancelFailed, HardCancelRefused
 from connect.pearl_actions import (
     PearlState,
     change_minutes_per_run,
     coding_tool_changed,
 )
 from connect.run_goal import check_target
-from connect.server.strict import StrictBody
 from connect.settings import SettingsPersistError
-from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
 
@@ -60,10 +55,6 @@ router = APIRouter()
 queue_router = APIRouter()
 
 WRONG_PASSWORD_DELAY_SECONDS = 1.0
-HARD_CANCEL_FAILED = (
-    "the hard cancel's on-chain request failed (the cause is in Connect's log); "
-    "check the safe before trying again"
-)
 WHITELIST_FROZEN = "whitelist editing via the API is not supported yet"
 
 
@@ -139,7 +130,7 @@ def _reject_password(request: Request) -> HTTPException:
 def require_password(request: Request, password: str | None, purpose: str) -> None:
     """Prove the operator knows the keystore password, or raise.
 
-    The one check every operator-only write makes: the rate limit first, a
+    The check a protected settings write makes: the rate limit first, a
     missing password audited without a guess counted, then the keystore the
     server booted from re-decrypted. A bearer token proves nothing here: the
     agent session holds one.
@@ -219,54 +210,7 @@ def _patch_store(state: PearlState, body: SettingsPatch) -> None:
         state.workspace.prepare(body.harness)
 
 
-class HardCancelRequest(StrictBody):
-    """The operator's confirmation of one hard cancel on a chain."""
-
-    chain: str
-    password: str | None = None
-
-
 @queue_router.get("/mech-queue")
 def mech_queue(request: Request) -> dict:
-    """Report each safe's mech queue per chain: stalled, since when, cancellable."""
+    """Report each safe's mech queue per chain: stalled, and since when."""
     return request.app.state.mech.queue.status()
-
-
-@queue_router.post("/mech-queue/hard-cancel")
-def hard_cancel(body: HardCancelRequest, request: Request) -> dict:
-    """Run the operator's hard cancel (README, "One payer per safe").
-
-    Operator-only: the password, never a bearer token, authorizes it, since
-    it pays a mech from the safe.
-    """
-    require_password(request, body.password, "a hard cancel")
-    state = request.app.state
-
-    def refuse(status: int, rule: str, detail: str) -> HTTPException:
-        state.activity.record(
-            "refusal", rule=rule, path=request.url.path, reason=detail
-        )
-        return HTTPException(status_code=status, detail=f"rule '{rule}': {detail}")
-
-    try:
-        state.config.chain(body.chain)
-    except ValueError as e:  # Connect's own words: an unknown chain
-        raise refuse(400, "unknown-chain", str(e)) from e
-    try:
-        return state.mech.hard_cancel(body.chain)
-    except NonceRefused as e:  # closed: Connect is shutting down, not a conflict
-        raise refuse(503 if e.rule == RULE_QUEUE_CLOSED else 409, e.rule, str(e)) from e
-    except HardCancelRefused as e:
-        raise refuse(400, e.rule, str(e)) from e
-    except MechPriceExceeded as e:  # mech-client's own cap, before anything paid
-        raise refuse(400, "over-max-payment", str(e)) from e
-    except SignerError as e:  # the guard refused the request: its words
-        raise refuse(400, "guardrail", str(e)) from e
-    except HardCancelFailed as e:  # audited with its nonce and mech
-        raise HTTPException(status_code=502, detail=HARD_CANCEL_FAILED) from e
-    except Exception as e:  # a library's or an RPC's: its text stays in the log
-        logger.exception("the hard cancel on %s failed", body.chain)
-        state.activity.record(
-            "mech_hard_cancel_failed", chain=body.chain, error=type(e).__name__
-        )
-        raise HTTPException(status_code=502, detail=HARD_CANCEL_FAILED) from e

@@ -30,8 +30,7 @@ other non-aea agent. It:
      read into memory at boot and served from there. It ships a stand-in page
      (settings, harness, open a session — everything it shows comes from
      `GET /settings`); see [docs/agent-ui.md](docs/agent-ui.md)
-   - Mech queue: `GET /mech-queue` and the operator's
-     `POST /mech-queue/hard-cancel` (password-gated; "One payer per safe")
+   - Mech queue: `GET /mech-queue` ("One payer per safe")
    - Settings: `GET /settings` (open) and `PATCH /settings` (merge-patch of
      the canonical shape; the keystore password gates the `protected`
      object — currently the mode; the whitelist is read-only until its
@@ -87,7 +86,7 @@ other non-aea agent. It:
      failure reads `mech-client failed (the cause is in Connect's log)`. What the RPC library
      said, which may name the RPC URL and its key (`with url: /v2/<key>`), goes
      only to `log.txt`, and on the send path (a send, the gate's simulation,
-     a mech request, the hard cancel) it is redacted there and in the
+     a mech request) it is redacted there and in the
      activity record as in the message: each link of the cause chain is
      mech-client's `redacted_cause`, its class and its text with every URL
      cut to scheme and host and every path or query cut. The `log.txt` line
@@ -984,8 +983,8 @@ Binding to `127.0.0.1` does **not** make the server unreachable from the web:
 any page the user's browser visits can fire requests at localhost, and DNS
 rebinding defeats some browser-side protections. Hence: every route that moves
 funds or changes the guardrail requires the bearer token (or the keystore
-password for the `protected` settings and the mech queue's hard cancel, which
-no bearer token can authorize), Origin headers are validated, only
+password for the `protected` settings, which no bearer token can
+authorize), Origin headers are validated, only
 loopback Host headers are accepted, and no CORS is enabled. Three
 state-changing routes are gated on **origin locality alone**, because what
 calls them holds no token: `POST /session` (spawns an agent session on the
@@ -1270,36 +1269,10 @@ queue whose held slot `mapNonces` has not passed within the settle timeout
 delivery, or after the request's own 300 s response timeout, stalls: only a
 probe at `mapNonces` is sent until one is accepted again, and refusals and
 `mech_result` say `mech_queue_stalled` (with `mech_queue_reports` on; see
-[Bench parity](#bench-parity) — what a stall reports, and the two routes
-below, are Pearl's, and the probe behaviour is not). A queue stalled for
-`CONNECTION_CONFIGS_CONFIG_MECH_HARD_CANCEL_AFTER` (default 21600 s; it must
-be longer than the settle timeout, or Connect refuses to start) can be hard
-cancelled by the operator, and from then on `mech_request` and `mech_result`
-report `"hard_cancel": "available: the operator can confirm one on-chain
-request in Connect's UI"`; the session can only be told, never run it. The
-hard cancel is `POST /mech-queue/hard-cancel` with `{chain, password}`
-(origin-gated; the keystore password, checked as `PATCH /settings` checks it —
-re-decrypted, rate-limited, audited — authorizes it, never a bearer token). It
-is refused (409, `mech-queue-not-stalled`) until the stall is that old;
-otherwise it sends one on-chain marketplace request from the safe, to the mech
-of the stuck slot (or the one that answered its nonce taken), capped by that mech's default `max_payment` and signed
-through the guard like any on-chain mech request, which consumes the stuck
-`mapNonces` (mech-client's `allocator.hard_cancel`). It answers
-`{tx_hash, nonce, mech, paid}`, is audited as `mech_hard_cancel`, and restarts
-the stall clock, so a second one needs its own window. What can refuse it
-before anything is sent — no slot of the safe's to name the mech, a price
-above that mech's default budget, no tool it publishes (with why its metadata
-could not be read) — is settled before the queue is held, so it costs no
-window. Every refusal names its rule (`unknown-chain`, `no-safe`,
-`hard-cancel-no-slot`, `over-max-payment`, `hard-cancel-no-tool`,
-`hard-cancel-moved` (the stuck slot changed once the queue was held: try
-again), `guardrail`,
-`mech-queue-not-stalled`, and `mech-queue-closed`, a 503, once Connect is
-shutting down) and is audited as a `refusal`; a request that fails
-once sent answers a fixed 502 and is audited as `mech_hard_cancel_failed` with
-its nonce, mech and error class, since it may have paid. `GET /mech-queue`
+[Bench parity](#bench-parity) — what a stall reports, and the route below,
+are Pearl's, and the probe behaviour is not). `GET /mech-queue`
 (origin-gated) reports each safe's queue per chain — `stalled`,
-`stalled_since`, `hard_cancel_available` — for the operator's UI. An on-chain request takes `mapNonces`
+`stalled_since` — for the operator's UI. An on-chain request takes `mapNonces`
 itself, so it waits until no off-chain slot is held. Held slots, their metadata
 salt and the stall are persisted in `mech_nonces.json` under STORE_PATH, written
 before the POST, so a restart never reissues a held nonce; an unreadable file
@@ -1649,9 +1622,8 @@ alias on the way in, so nothing the operator set stops binding.
   answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
   own rules in both positions; with the map in front, no id reaches them
   twice),
-  `mech_queue_reports` (on in Pearl: `GET /mech-queue`,
-  `POST /mech-queue/hard-cancel` and the stalled note a refusal and a
-  request's answer carry; off, neither route is registered and a stall
+  `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
+  a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue
   itself orders every request in both positions: a bench trial supplies
   scripted mechs, so a second send path would never run),
@@ -1856,7 +1828,7 @@ tree (mirroring `valory-xyz/olas-sdk-starter`):
 - `packages/valory/services/connect` — the service package whose
   connection overrides define the env vars the binary consumes
   (`CONNECTION_LEDGER_CONFIG_LEDGER_APIS_<CHAIN>_ADDRESS`,
-  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_NONCE_MODE,MECH_HARD_CANCEL_AFTER}`,
+  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_NONCE_MODE}`,
   `CONNECTION_CONFIGS_CONFIG_{STAKING_CONTRACT_ADDRESS,ACTIVITY_CHECKER_CONTRACT_ADDRESS,SERVICE_ID}`
   (see [Staking](#staking)), plus
   `CONNECTION_CONFIGS_CONFIG_MECHX_{MARKETPLACE,REGISTRY}_{BASE,POLYGON}_SQUID_URL`;
