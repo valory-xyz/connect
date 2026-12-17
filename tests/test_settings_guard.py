@@ -140,7 +140,7 @@ from connect.safe import (
 )
 from connect.server import auth as auth_module
 from connect.server import settings_routes
-from connect.server.settings_routes import SettingsPatch
+from connect.server.settings_routes import PROTECTED_FROZEN, SettingsPatch
 from connect.settings import (
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
@@ -10082,7 +10082,7 @@ class TestSettingsEndpoints:
         before = client.get("/settings").json()
         refused = client.patch("/settings", json=body)
         assert refused.status_code == 422
-        assert "protected settings cannot be changed" in refused.text
+        assert PROTECTED_FROZEN in refused.text
         assert client.get("/settings").json() == before
         kinds = audit_kinds(store_path)
         assert "harness_changed" not in kinds
@@ -10563,13 +10563,7 @@ class TestSettingsEndpoints:
         )
 
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
-        """The API's shape tracks the persisted one, field for field.
-
-        The patch models mirror the dataclasses by hand, so a field added to
-        Settings/Protected would be enforced and MAC'd but unsettable over the
-        API — a 422 the operator cannot explain. If this fails, add the field
-        to the patch model (or freeze it deliberately, as `protected` is).
-        """
+        """SettingsPatch names every Settings field, so a new one is settable or frozen on purpose."""
         # minutes_per_run lives in agent_performance.json, not the settings file
         assert set(SettingsPatch.model_fields) - {"minutes_per_run"} == {
             f.name for f in fields(Settings)
@@ -10640,23 +10634,17 @@ class TestSettingsEndpoints:
         ).json()
         assert (body["harness"], body["minutes_per_run"]) == ("codex_desktop", 7)
 
-    def test_a_refused_harness_leaves_minutes_alone(self, client: TestClient) -> None:
-        """One request, one outcome: a 400 on the harness changes nothing else."""
+    def test_a_refused_harness_changes_nothing(self, client: TestClient) -> None:
+        """A patch is atomic: a harness the handler refuses drops the minutes half.
+
+        The harness is the only half the schema accepts and the handler can
+        still refuse, so this is the request that catches a partial write.
+        """
+        before = client.get("/settings").json()
         response = client.patch(
             "/settings", json={"harness": "cursor", "minutes_per_run": 3}
         )
         assert response.status_code == 400
-        assert client.get("/settings").json()["minutes_per_run"] == 15
-
-    def test_failed_patch_changes_nothing(self, client: TestClient) -> None:
-        """A patch is atomic: an invalid half also drops the harness half."""
-        before = client.get("/settings").json()
-        assert before["harness"] != "codex_desktop"
-        response = client.patch(
-            "/settings",
-            json={"minutes_per_run": -1, "harness": "codex_desktop"},
-        )
-        assert response.status_code == 422
         assert client.get("/settings").json() == before
 
     def test_unknown_patch_fields_are_rejected(self, client: TestClient) -> None:

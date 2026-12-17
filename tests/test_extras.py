@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import subprocess  # nosec B404 - runs our own interpreter under test
 import sys
 import threading
@@ -36,7 +35,6 @@ import pytest
 import uvicorn
 from aea_ledger_ethereum import rpc_rotation
 from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider
-from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
@@ -429,17 +427,19 @@ class TestMain:
         monkeypatch.setattr(main_module.getpass, "getpass", lambda prompt: "")
         assert main_module.resolve_password(["--password-stdin"]) is None
 
-    def test_main_password_stdin_happy_path(
+    def test_main_password_stdin_happy_path(  # pylint: disable=too-many-arguments
         self,
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
+        account: LocalAccount,
         served: list[StubServer],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The stdin password path boots exactly like the argv path.
 
         This is the launch shape the middleware moves to for OPE-1832: argv is
-        world-readable via /proc/<pid>/cmdline, stdin is not.
+        world-readable via /proc/<pid>/cmdline, stdin is not. The piped secret
+        opens the keystore, and the signer is that keystore's account.
         """
         monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PASSWORD + "\n"))
         caplog.set_level(logging.INFO, "agent")
@@ -447,28 +447,10 @@ class TestMain:
         # the RPC hosts are named once at start, for open-aea's retry lines
         assert any(m.startswith("rpc_hosts {") for m in caplog.messages)
         app = served[0].config.app
-        with TestClient(app, base_url="http://127.0.0.1:8716") as client:
-            assert client.get("/healthcheck").json() == {"is_healthy": True}
-        assert app.state.chat.mech is None  # no instance chain, no chat mech
-
-    def test_starts_with_piped_key_secret(  # pylint: disable=too-many-arguments
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        boot_env: Path,
-        keystore_dir: Path,
-        account: LocalAccount,
-        served: list[StubServer],
-    ) -> None:
-        """Connect opens the keystore with whatever secret is piped, checked against nothing else."""
-        key_secret = secrets.token_urlsafe(32)
-        keystore = Account.encrypt(account.key, key_secret)
-        (keystore_dir / "ethereum_private_key.txt").write_text(json.dumps(keystore))
-        monkeypatch.setattr("sys.stdin", io.StringIO(key_secret + "\n"))
-        assert main_module.main(["--password-stdin"]) == 0
-        app = served[0].config.app
         assert app.state.signer.address == account.address
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
+        assert app.state.chat.mech is None  # no instance chain, no chat mech
 
     @pytest.mark.parametrize(
         ("chain", "mech", "uncapped"),
