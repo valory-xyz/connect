@@ -194,6 +194,31 @@ def _fixture_bwrap_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(workspace.sys, "platform", "linux")
 
 
+@pytest.fixture(name="bash_profile")
+def bash_profile_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> t.Callable[..., None]:
+    """Probe through a real `bash -l`; the test writes its `~/.bash_profile`."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin") + os.pathsep + "/bin")
+    profile_bin = tmp_path / "profile-bin"
+
+    def write(on_path: bool, tail: str = "") -> None:
+        """Put profile-bin on the profile's PATH, with the stand-in bwrap or not."""
+        if on_path:
+            make_agent(profile_bin / STAND_IN_BWRAP)
+        (tmp_path / ".bash_profile").write_text(
+            f'export PATH="{profile_bin}:$PATH"\n{tail}', encoding="utf-8"
+        )
+
+    return write
+
+
 def scripted_probe(answers: list[t.Any]) -> t.Callable[[str], bool]:
     """Return a login-shell probe that gives each answer in turn, raising errors."""
     calls = iter(answers)
@@ -224,79 +249,44 @@ def test_bubblewrap_is_looked_up_on_path_each_time(
 
 @POSIX_ONLY
 @pytest.mark.usefixtures("bwrap_lookup")
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_a_bwrap_only_the_profile_puts_on_path_is_found(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    bash_profile: t.Callable[..., None],
 ) -> None:
     """The login shell OCB's terminal runs counts, so its profile's PATH does too."""
-    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
-    bash = shutil.which("bash")
-    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin"))
     assert not workspace.bubblewrap_found()
-    profile_bin = tmp_path / "profile-bin"
-    make_agent(profile_bin / STAND_IN_BWRAP)
-    (tmp_path / ".bash_profile").write_text(
-        f'export PATH="{profile_bin}:$PATH"\n', encoding="utf-8"
-    )
+    bash_profile(on_path=True)
     assert shutil.which(STAND_IN_BWRAP) is None
     assert workspace.bubblewrap_found()
 
 
 @POSIX_ONLY
 @pytest.mark.usefixtures("bwrap_lookup")
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("on_path", [False, True])
 def test_a_profile_s_unended_output_does_not_hide_the_answer(
-    on_path: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    on_path: bool, bash_profile: t.Callable[..., None]
 ) -> None:
     """Output with no final newline before the probe's line still lets it answer."""
-    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
-    bash = shutil.which("bash")
-    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin") + os.pathsep + "/bin")
-    profile_bin = tmp_path / "profile-bin"
-    if on_path:
-        make_agent(profile_bin / STAND_IN_BWRAP)
-    (tmp_path / ".bash_profile").write_text(
-        f'export PATH="{profile_bin}:$PATH"\nprintf welcome\n', encoding="utf-8"
-    )
+    bash_profile(on_path, "printf welcome\n")
     assert workspace.bubblewrap_found() is on_path
 
 
 @POSIX_ONLY
 @pytest.mark.usefixtures("bwrap_lookup")
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("on_path", [False, True])
 @pytest.mark.parametrize("profile", ["[ -t 0 ] || exit 1\n", "exit 0\n"])
 def test_a_profile_that_exits_before_the_probe_is_no_answer(
     on_path: bool,
     profile: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    bash_profile: t.Callable[..., None],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Neither a miss nor a hit: the probe's own line is what answers."""
-    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
-    bash = shutil.which("bash")
-    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    profile_bin = tmp_path / "profile-bin"
-    if on_path:
-        make_agent(profile_bin / STAND_IN_BWRAP)
-    (tmp_path / ".bash_profile").write_text(
-        f'export PATH="{profile_bin}:$PATH"\n{profile}', encoding="utf-8"
-    )
-    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin") + os.pathsep + "/bin")
+    bash_profile(on_path, profile)
     with caplog.at_level(logging.WARNING, logger="agent"):
         assert not workspace.bubblewrap_found()
     assert "ProbeUnanswered" in caplog.text
     # nothing was kept: a later answer still counts
-    (tmp_path / ".bash_profile").write_text(
-        f'export PATH="{profile_bin}:$PATH"\n', encoding="utf-8"
-    )
+    bash_profile(on_path)
     assert workspace.bubblewrap_found() is on_path
 
 
