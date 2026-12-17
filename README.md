@@ -410,7 +410,8 @@ POSIX one, else bash. On macOS, Terminal.app opens a self-deleting `.command`
 file, which needs no Automation permission. On Windows, Windows Terminal, then
 `cmd.exe`. The CLI cannot pre-fill a prompt, so that session opens empty. A
 terminal only opens once `codex` resolves in that shell (`shutil.which` on
-Windows); otherwise the launch fails as not installed, and a fallback moves
+Windows; a shell that never answers the probe, as "OCB" describes, is tried
+anyway); otherwise the launch fails as not installed, and a fallback moves
 on, instead of flashing a window that cannot find it.
 
 Codex loads a project's `.codex/config.toml` — our MCP entry with it — only
@@ -618,27 +619,85 @@ effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /s
 refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
 become unavailable (a settings file copied between machines) loads as the
 default, logged once.
+On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
+found neither on Connect's PATH nor where OCB's terminal runs it: from OCB
+0.1.2 its default `--sandbox auto` refuses to start without bubblewrap, and
+Connect passes no `--sandbox` flag (so there is no unsandboxed fallback).
+Connect's PATH is read first; only when it has no `bwrap` is the login shell
+asked (`command -v bwrap`, as for `codex`; not on Windows), so a `bwrap` only
+the shell's profile puts on PATH (e.g. `~/.local/bin`) is found. Once the shell
+has found it, that answer is kept for the life of the process and no shell is
+started again; a miss is asked again on every check, so each one, while
+`bwrap` is missing from both, starts a shell waiting at most
+`LAUNCH_PROBE_SECONDS`. A signing request never starts one: the guard reads
+only the mode and whitelist (`SettingsStore.protected`), never whether the
+saved harness is available, and no read holds the settings lock while a
+shell runs, so one waiting on it does not hold up a send. The probe prints
+`connect-probe:found` or `connect-probe:missing` (`PROBE_FOUND` /
+`PROBE_MISSING`) on a line of its own (a blank line first, as a profile's
+output may not end in one), and only its last such line answers: exit codes cannot tell a miss
+from a profile that exits before the probe runs (`[ -t 0 ] || exit 1` would
+read as missing, `exit 0` as found, and kept). A shell that prints neither,
+fails to start or times out has not answered (`ProbeUnanswered` among
+`PROBE_FAILURES`), so for `codex` the launch is tried anyway, and for
+`bwrap` it counts as missing and nothing is kept, logged
+unless it is the failure last logged (again once the shell has answered). The
+distro packages below install it in `/usr/bin`, so the probe is not needed
+there. `bubblewrap_missing` is checked last, so a chain with no chat
+mech still reads `model_unavailable`, and it is read again on every check, so
+installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
+loads as the default meanwhile, as above. The 400 and the log line add the
+fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
+`sudo dnf install bubblewrap`. The bundled connect-ui (from v0.1.6-connect)
+shows the bubblewrap fix under the greyed-out OCB CLI.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
 what goes there); the OCB team supplies the script, committed as given.
-Without both, every install fails with `install_failed`. Selecting `ocb_cli`
+Without either `install.sh` or `VERSION`, every install fails with `install_failed`.
+The script must give `olas-ocb-agent` a date of its own
+(`--exclude-newer-package olas-ocb-agent=<release time>`, never `=false`), so
+a file published for that version afterwards is never installed:
+`test_the_bundled_script_pins_ocb_to_its_release_time` runs it as Connect does
+and fails otherwise. Selecting `ocb_cli`
 in `PATCH /settings` starts the install in the background and returns.
 `POST /session` with `ocb_cli` joins an install already running, or starts
 one, and waits for it at most `OCB_SESSION_WAIT_SECONDS` (240 s, inside
 Pearl's ~300 s request): past that it answers `install_pending` ("still being
 installed") while the install goes on, so a Retry finds it done. The script
 runs as `sh install.sh <VERSION>` in STORE_PATH, in its own session, with
-stdin closed, `harness_env()` without `OCB_AGENT_SPEC` or uv's index and
-source variables (`OCB_INSTALLER_UNSET_ENV`, so it installs
-`olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the CLI imports the
-facilitator at startup, so the extra is required), and the
-`OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
-whole process group is killed, uv and curl included. It brings uv and a
-Python of its own, prints the absolute path of `ocb-agent` on success, and a
-one-line reason on stderr otherwise; that line goes to the log and the
+stdin closed, `harness_env()` without the variables in
+`OCB_INSTALLER_UNSET_ENV` (so it installs
+`olas-ocb-agent[facilitator]==<VERSION>` from PyPI; the extra has been
+empty since OCB 0.1.1 and is kept so the recorded requirement stays the same),
+and the `OCB_INSTALL_TIMEOUT_SECONDS` timeout (`connect/ocb.py`), after which its
+whole process group is killed, uv and curl included. When Connect drops any
+of those variables, the log has one line per install attempt naming them,
+sorted, never their values. The variables it drops:
+
+- the requirement: `OCB_AGENT_SPEC`
+- uv's index and sources: `UV_INDEX`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`,
+  `UV_EXTRA_INDEX_URL`, `UV_FIND_LINKS`, `UV_NO_INDEX`, `UV_INDEX_STRATEGY`,
+  `UV_OVERRIDE`, `UV_CONSTRAINT`, `UV_BUILD_CONSTRAINT`, `UV_CONFIG_FILE`
+- where its Python comes from: `UV_PYTHON_DOWNLOADS_JSON_URL`,
+  `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`, `UV_ASTRAL_MIRROR_URL`
+- what weakens uv's checks: `UV_INSECURE_HOST`,
+  `UV_INSECURE_NO_ZIP_VALIDATION`, `UV_SKIP_WHEEL_FILENAME_CHECK`
+
+The installer also gets `UV_NO_CONFIG=1` (`OCB_INSTALLER_SET_ENV`), whatever
+Connect's own environment holds, so uv reads no user- or system-level
+`uv.toml`, which could set the same index, Python source or check-weakening
+settings.
+uv's own locations (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `UV_PYTHON_INSTALL_DIR`,
+`UV_CACHE_DIR`) still reach it. The script brings uv and a Python of its own,
+prints the absolute path of `ocb-agent` on success, and a one-line reason on
+stderr otherwise; that line goes to the log and the
 `session_launch_failed` record, and `/session` answers `install_failed` in
 fixed words.
+On success, each `ocb-install: warning:` line it writes to stderr goes to
+the log at WARNING (OCB 0.1.2 writes one on Linux without bubblewrap, which
+`ocb-agent`'s default `--sandbox auto` needs); the rest of its stderr is not
+logged.
 Connect records the path, with the requirement it installed
 (`olas-ocb-agent[facilitator]==<VERSION>`), in `.ocb-agent.json` in
 STORE_PATH's parent (the service's own folder), outside the workspace and

@@ -37,6 +37,7 @@ import subprocess  # nosec B404
 import threading
 import typing as t
 from pathlib import Path
+from types import MappingProxyType
 
 from connect.call_log import SessionId
 from connect.launch_errors import InstallError, InstallPending
@@ -66,14 +67,17 @@ OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
 # how long POST /session waits for an install: Pearl gives up at ~300s
 OCB_SESSION_WAIT_SECONDS = 240.0
-# ocb-agent's CLI imports the facilitator at startup, so the package installs
-# with that extra; without it every launch dies on a missing eth_abi
+# the extra install.sh installs, empty but kept (README, "OCB")
 OCB_PACKAGE = "olas-ocb-agent"
 OCB_EXTRA = "facilitator"
-# how much of the installer's output a failure log keeps
+# how much of the installer's output a log line keeps
 OCB_INSTALL_LOG_CHARS = 2000
-# unset for the installer: each would replace the PyPI requirement the record
-# names, or the index or files it comes from
+# on success, install.sh's stderr holds only its warnings
+OCB_INSTALL_WARNING_PREFIX = "ocb-install: warning:"
+# a user or system uv.toml can redirect the installer as the unset variables can
+OCB_INSTALLER_SET_ENV: t.Mapping[str, str] = MappingProxyType({"UV_NO_CONFIG": "1"})
+# unset for the installer: the spec, uv's index and sources, where its Python
+# comes from, and what weakens uv's checks (README, "OCB", lists them)
 OCB_INSTALLER_UNSET_ENV = frozenset(
     {
         "OCB_AGENT_SPEC",
@@ -88,6 +92,13 @@ OCB_INSTALLER_UNSET_ENV = frozenset(
         "UV_CONSTRAINT",
         "UV_BUILD_CONSTRAINT",
         "UV_CONFIG_FILE",
+        "UV_PYTHON_DOWNLOADS_JSON_URL",
+        "UV_PYTHON_INSTALL_MIRROR",
+        "UV_PYPY_INSTALL_MIRROR",
+        "UV_ASTRAL_MIRROR_URL",
+        "UV_INSECURE_HOST",
+        "UV_INSECURE_NO_ZIP_VALIDATION",
+        "UV_SKIP_WHEEL_FILENAME_CHECK",
     }
 )
 
@@ -372,11 +383,19 @@ class OcbInstaller:
         """Run the bundled script and record the path it reports."""
         script, version = _bundled_ocb(self._bundle_dir)
         logger.info("installing OCB %s from PyPI", version)
+        env = self._env()
+        dropped = sorted(OCB_INSTALLER_UNSET_ENV & env.keys())
+        if dropped:
+            # names only: a value may carry an index's credentials
+            logger.info(
+                "OCB installer: removed %s from its environment", ", ".join(dropped)
+            )
         returncode, stdout, stderr = _run_installer(
             ["sh", str(script), version],
             cwd=self._store_path,
             env={
-                k: v for k, v in self._env().items() if k not in OCB_INSTALLER_UNSET_ENV
+                **{k: v for k, v in env.items() if k not in OCB_INSTALLER_UNSET_ENV},
+                **OCB_INSTALLER_SET_ENV,
             },
             timeout=timeout,
         )
@@ -395,6 +414,9 @@ class OcbInstaller:
             )
         if installed is None:
             raise InstallError("the OCB installer reported no ocb-agent executable")
+        for line in stderr.splitlines():
+            if line.startswith(OCB_INSTALL_WARNING_PREFIX):
+                logger.warning("%s", line[:OCB_INSTALL_LOG_CHARS])
         try:
             write_private(
                 self._record,

@@ -44,6 +44,7 @@ import tempfile
 import threading
 import tomllib
 import typing as t
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -67,6 +68,7 @@ from connect.ocb import (
 )
 from connect.private_files import write_private
 from connect.settings import (
+    BUBBLEWRAP,
     DEFAULT_HARNESS,
     HARNESS_CLAUDE_CODE_CLI,
     HARNESS_CLAUDE_CODE_DESKTOP,
@@ -121,6 +123,9 @@ GITIGNORE_ENTRIES = (
 # picked, not tuned: refusals seen exit in ms; still running by then means launching
 LAUNCH_SETTLE_SECONDS = 2.0
 LAUNCH_PROBE_SECONDS = 10.0
+# the probe's answer: an exit code cannot tell a miss from a profile that exits
+PROBE_FOUND = "connect-probe:found"
+PROBE_MISSING = "connect-probe:missing"
 # xdg-open's generic fallback runs the handler in the foreground until it exits
 URL_OPENER_SECONDS = 15.0
 
@@ -758,30 +763,96 @@ def _command_file(argv: list[str]) -> str:
     return path
 
 
+class ProbeUnanswered(Exception):
+    """The login shell exited without saying whether it found the command."""
+
+
+PROBE_FAILURES = (OSError, subprocess.TimeoutExpired, ProbeUnanswered)
+
+
+def _login_shell_finds(command: str) -> bool:
+    """Whether the login shell a terminal session runs finds `command`.
+
+    :raises ProbeUnanswered: or OSError, or subprocess.TimeoutExpired, when
+        the shell cannot answer (`PROBE_FAILURES`).
+    """
+    # the leading newline: a profile's output may not end in one
+    probe = (
+        f"echo; if command -v {command} >/dev/null 2>&1;"
+        f" then echo {PROBE_FOUND}; else echo {PROBE_MISSING}; fi"
+    )
+    # a file, not a pipe: a daemon the profile starts would hold a pipe open
+    with tempfile.TemporaryFile() as said:
+        code = subprocess.run(  # nosec B603
+            [_login_shell(), "-lic", probe],
+            env=harness_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=said,
+            stderr=subprocess.DEVNULL,
+            timeout=LAUNCH_PROBE_SECONDS,
+            check=False,
+        ).returncode
+        said.seek(0)
+        words = said.read().decode(errors="replace").split()
+    answers = [word for word in words if word in (PROBE_FOUND, PROBE_MISSING)]
+    if not answers:
+        raise ProbeUnanswered(f"login shell exited {code} without answering")
+    return answers[-1] == PROBE_FOUND
+
+
 def _resolves(command: str) -> bool:
     """Whether `command` resolves where a terminal session would run it."""
     if sys.platform == "win32":
         return shutil.which(command) is not None
     try:
-        code = subprocess.run(  # nosec B603
-            [_login_shell(), "-lic", f"command -v {command}"],
-            env=harness_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=LAUNCH_PROBE_SECONDS,
-            check=False,
-        ).returncode
-    except (OSError, subprocess.TimeoutExpired) as e:
+        found = _login_shell_finds(command)
+    except PROBE_FAILURES as e:
         logger.warning(
             "could not check that %s resolves (%s); trying anyway", command, e
         )
         return True
-    if code:
+    if not found:
         logger.warning(
             "%s is not on the login shell's PATH; not opening a terminal", command
         )
-    return code == 0
+    return found
+
+
+@dataclass
+class BwrapProbe:
+    """What bubblewrap_found has learnt from the login shell in this process."""
+
+    # a hit is kept, so no later check starts a shell; a miss is asked again
+    in_login_shell: bool = False
+    # the failure last logged, so an immediate repeat of it stays quiet
+    problem: str | None = None
+
+
+_BWRAP_PROBE = BwrapProbe()
+
+
+def bubblewrap_found() -> bool:
+    """Whether OCB's terminal would find `bwrap`; an unanswered probe is a miss."""
+    if sys.platform == "win32":
+        return shutil.which(BUBBLEWRAP) is not None
+    if shutil.which(BUBBLEWRAP) is not None or _BWRAP_PROBE.in_login_shell:
+        return True
+    try:
+        found = _login_shell_finds(BUBBLEWRAP)
+    except PROBE_FAILURES as e:
+        problem = f"{type(e).__name__}: {e}"
+        if _BWRAP_PROBE.problem != problem:
+            _BWRAP_PROBE.problem = problem
+            logger.warning(
+                "could not check that %s resolves in the login shell (%s);"
+                " treating it as missing",
+                BUBBLEWRAP,
+                problem,
+            )
+        return False
+    _BWRAP_PROBE.problem = None
+    _BWRAP_PROBE.in_login_shell = found
+    return found
 
 
 def _launch(

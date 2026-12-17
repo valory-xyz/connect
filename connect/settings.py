@@ -144,10 +144,20 @@ CHAT_MECH_MAX_PAYMENT: dict[tuple[str, str], int] = {
     (chain, default.mech.lower()): default.max_payment
     for chain, default in CHAT_MECHS.items()
 }
-# the only reasons GET /settings may give; connect-ui renders each one
-UnavailableReason = t.Literal["windows_unsupported", "model_unavailable"]
+# the only reasons GET /settings may give; connect-ui falls back for an unknown one
+UnavailableReason = t.Literal[
+    "windows_unsupported", "model_unavailable", "bubblewrap_missing"
+]
 UNAVAILABLE_WINDOWS: UnavailableReason = "windows_unsupported"
 UNAVAILABLE_MODEL: UnavailableReason = "model_unavailable"
+UNAVAILABLE_BUBBLEWRAP: UnavailableReason = "bubblewrap_missing"
+# what the operator can do about a reason, for the refusal and the log
+UNAVAILABLE_HINTS: dict[UnavailableReason, str] = {
+    UNAVAILABLE_BUBBLEWRAP: "install bubblewrap (e.g. `sudo apt-get install"
+    " bubblewrap` or `sudo dnf install bubblewrap`)",
+}
+# OCB's Linux sandbox: without it, its default --sandbox auto refuses to start
+BUBBLEWRAP = "bwrap"
 
 _MAC_KEY_INFO = b"pearl-connect settings hmac v1"
 
@@ -202,7 +212,10 @@ def validate_harness(value: object) -> str:
 
 
 def harness_unavailable_reason(
-    harness: str, ocb_mech: str | None, platform: str
+    harness: str,
+    ocb_mech: str | None,
+    platform: str,
+    sandbox_found: t.Callable[[], bool],
 ) -> UnavailableReason | None:
     """Why `harness` cannot be used on this instance, or None when it can.
 
@@ -215,7 +228,15 @@ def harness_unavailable_reason(
         return UNAVAILABLE_WINDOWS
     if ocb_mech is None:
         return UNAVAILABLE_MODEL
+    if platform.startswith("linux") and not sandbox_found():
+        return UNAVAILABLE_BUBBLEWRAP
     return None
+
+
+def unavailable_text(reason: UnavailableReason) -> str:
+    """Return the reason, with what the operator can do about it, if anything."""
+    hint = UNAVAILABLE_HINTS.get(reason)
+    return reason if hint is None else f"{reason}; {hint}"
 
 
 def ocb_chat_mech(
@@ -481,7 +502,14 @@ class SettingsStore:
     def load(self) -> Settings:
         """Return the verified settings, restoring defaults on any problem."""
         with self._lock:
-            return self._usable(self._load())
+            settings = self._load()
+        # outside the lock: the check may start a login shell (bubblewrap_found)
+        return self._usable(settings)
+
+    def protected(self) -> Protected:
+        """Return the verified mode and whitelist, without the harness check."""
+        with self._lock:
+            return self._load().protected
 
     def unavailable_reason(self, harness: str) -> UnavailableReason | None:
         """Why this instance cannot use `harness`, or None when it can."""
@@ -495,7 +523,9 @@ class SettingsStore:
         """
         reason = self.unavailable_reason(harness)
         if reason is not None:
-            raise HarnessUnusable(f"harness {harness} is unavailable: {reason}")
+            raise HarnessUnusable(
+                f"harness {harness} is unavailable: {unavailable_text(reason)}"
+            )
 
     def harnesses(self) -> list[dict]:
         """Every harness with its availability on this instance."""
@@ -509,12 +539,12 @@ class SettingsStore:
         """
         reason = self.unavailable_reason(settings.harness)
         unusable = None if reason is None else f"{settings.harness}:{reason}"
-        # load() runs on every guarded request: say it once per condition
-        if unusable is not None and unusable != self._unusable:
+        # load() runs on every settings read and launch: say it once per condition
+        if reason is not None and unusable != self._unusable:
             logger.warning(
                 "saved harness %s is unavailable here (%s); using %s",
                 settings.harness,
-                reason,
+                unavailable_text(reason),
                 DEFAULT_HARNESS,
             )
         self._unusable = unusable
@@ -550,9 +580,7 @@ class SettingsStore:
                     "settings_persist_failed", path=str(self._path), error=str(e)
                 )
                 raise SettingsPersistError(str(e)) from e
-            return PatchResult(
-                previous=self._usable(stored), updated=self._usable(updated)
-            )
+        return PatchResult(previous=self._usable(stored), updated=self._usable(updated))
 
     def _record_once(self, condition: str, kind: str, **fields: object) -> None:
         """Audit a degraded-state transition once per episode, not per read.

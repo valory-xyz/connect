@@ -22,6 +22,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -31,6 +32,7 @@ import sys
 import threading
 import time
 import typing as t
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -160,21 +162,209 @@ def bundle_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("harness", "mech", "platform", "expected"),
+    ("harness", "mech", "platform", "bwrap", "expected"),
     [
-        (HARNESS_CODEX_DESKTOP, None, "win32", None),
-        (HARNESS_OCB_CLI, MECH, "linux", None),
-        (HARNESS_OCB_CLI, MECH, "darwin", None),
-        (HARNESS_OCB_CLI, MECH, "win32", "windows_unsupported"),
-        (HARNESS_OCB_CLI, None, "win32", "windows_unsupported"),
-        (HARNESS_OCB_CLI, None, "linux", "model_unavailable"),
+        (HARNESS_CODEX_DESKTOP, None, "win32", False, None),
+        (HARNESS_CODEX_DESKTOP, None, "linux", False, None),
+        (HARNESS_OCB_CLI, MECH, "linux", True, None),
+        (HARNESS_OCB_CLI, MECH, "darwin", False, None),  # bubblewrap is Linux's
+        (HARNESS_OCB_CLI, MECH, "win32", True, "windows_unsupported"),
+        (HARNESS_OCB_CLI, None, "win32", False, "windows_unsupported"),
+        (HARNESS_OCB_CLI, None, "linux", True, "model_unavailable"),
+        (HARNESS_OCB_CLI, None, "linux", False, "model_unavailable"),
+        (HARNESS_OCB_CLI, MECH, "linux", False, "bubblewrap_missing"),
     ],
 )
-def test_ocb_needs_a_chat_mech_and_not_windows(
-    harness: str, mech: str | None, platform: str, expected: str | None
+def test_ocb_needs_a_chat_mech_not_windows_and_bubblewrap_on_linux(
+    harness: str, mech: str | None, platform: str, bwrap: bool, expected: str | None
 ) -> None:
-    """Windows is ruled out first; then the chain must have a chat mech."""
-    assert harness_unavailable_reason(harness, mech, platform) == expected
+    """Windows is ruled out first, then a chain with no chat mech, then no bwrap."""
+    assert (
+        harness_unavailable_reason(harness, mech, platform, lambda: bwrap) == expected
+    )
+
+
+# a name no host has, so a real bubblewrap on the test host is never found
+STAND_IN_BWRAP = "connect-test-bwrap"
+
+
+@pytest.fixture(name="bwrap_lookup")
+def _fixture_bwrap_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Look bwrap up as on Linux (conftest resets what was learnt)."""
+    monkeypatch.setattr(workspace.sys, "platform", "linux")
+
+
+@pytest.fixture(name="bash_profile")
+def bash_profile_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> t.Callable[..., None]:
+    """Probe through a real `bash -l`; the test writes its `~/.bash_profile`."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    monkeypatch.setattr(workspace, "_login_shell", lambda: bash)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "connect-bin") + os.pathsep + "/bin")
+    profile_bin = tmp_path / "profile-bin"
+
+    def write(on_path: bool, tail: str = "") -> None:
+        """Put profile-bin on the profile's PATH, with the stand-in bwrap or not."""
+        if on_path:
+            make_agent(profile_bin / STAND_IN_BWRAP)
+        (tmp_path / ".bash_profile").write_text(
+            f'export PATH="{profile_bin}:$PATH"\n{tail}', encoding="utf-8"
+        )
+
+    return write
+
+
+def scripted_probe(answers: list[t.Any]) -> t.Callable[[str], bool]:
+    """Return a login-shell probe that gives each answer in turn, raising errors."""
+    calls = iter(answers)
+
+    def probe(command: str) -> bool:
+        """Give the next answer."""
+        answer = next(calls)
+        if isinstance(answer, Exception):
+            raise answer
+        return bool(answer)
+
+    return probe
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_bubblewrap_is_looked_up_on_path_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installing it while Connect runs makes OCB available without a restart."""
+    monkeypatch.setattr(workspace, "BUBBLEWRAP", STAND_IN_BWRAP)
+    monkeypatch.setattr(workspace, "_login_shell_finds", lambda command: False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert not workspace.bubblewrap_found()
+    make_agent(tmp_path / STAND_IN_BWRAP)
+    assert workspace.bubblewrap_found()
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_a_bwrap_only_the_profile_puts_on_path_is_found(
+    bash_profile: t.Callable[..., None],
+) -> None:
+    """The login shell OCB's terminal runs counts, so its profile's PATH does too."""
+    assert not workspace.bubblewrap_found()
+    bash_profile(on_path=True)
+    assert shutil.which(STAND_IN_BWRAP) is None
+    assert workspace.bubblewrap_found()
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
+@pytest.mark.parametrize("on_path", [False, True])
+def test_a_profile_s_unended_output_does_not_hide_the_answer(
+    on_path: bool, bash_profile: t.Callable[..., None]
+) -> None:
+    """Output with no final newline before the probe's line still lets it answer."""
+    bash_profile(on_path, "printf welcome\n")
+    assert workspace.bubblewrap_found() is on_path
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bwrap_lookup")
+@pytest.mark.parametrize("on_path", [False, True])
+@pytest.mark.parametrize("profile", ["[ -t 0 ] || exit 1\n", "exit 0\n"])
+def test_a_profile_that_exits_before_the_probe_is_no_answer(
+    on_path: bool,
+    profile: str,
+    bash_profile: t.Callable[..., None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Neither a miss nor a hit: the probe's own line is what answers."""
+    bash_profile(on_path, profile)
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert not workspace.bubblewrap_found()
+    assert "ProbeUnanswered" in caplog.text
+    # nothing was kept: a later answer still counts
+    bash_profile(on_path)
+    assert workspace.bubblewrap_found() is on_path
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_bwrap_on_connect_s_path_starts_no_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The login shell is asked only when Connect's own PATH has no bwrap."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(workspace, "_login_shell_finds", pytest.fail)
+    assert workspace.bubblewrap_found()
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_a_login_shell_hit_is_remembered_and_a_miss_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the shell has found bwrap, no later check starts a shell."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    # a third probe would raise StopIteration: the hit must end the asking
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe([False, True]))
+    assert not workspace.bubblewrap_found()
+    assert workspace.bubblewrap_found()
+    assert workspace.bubblewrap_found()
+
+
+def test_bubblewrap_on_windows_looks_on_path_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows has no login shell to ask, as for codex."""
+    monkeypatch.setattr(workspace.sys, "platform", "win32")
+    monkeypatch.setattr(workspace, "_login_shell_finds", pytest.fail)
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    assert not workspace.bubblewrap_found()
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: "C:/bwrap.exe")
+    assert workspace.bubblewrap_found()
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+@pytest.mark.parametrize(
+    "error", [OSError("no shell"), subprocess.TimeoutExpired("bash", 10)]
+)
+def test_a_login_shell_that_cannot_answer_counts_bubblewrap_missing(
+    error: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """OCB is not offered when neither PATH can be shown to hold bwrap."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe([error]))
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert not workspace.bubblewrap_found()
+    assert "treating it as missing" in caplog.text
+
+
+@pytest.mark.usefixtures("bwrap_lookup")
+def test_a_probe_failure_is_logged_once_per_condition(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A repeat is quiet; a new failure, or one after an answer, is logged."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    timeout = subprocess.TimeoutExpired("bash", 10)
+    answers = [
+        timeout,
+        timeout,
+        OSError("no shell"),
+        OSError("permission denied"),
+        False,
+        OSError("permission denied"),
+    ]
+    monkeypatch.setattr(workspace, "_login_shell_finds", scripted_probe(answers))
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        for _ in answers:
+            assert not workspace.bubblewrap_found()
+    logged = [r.getMessage() for r in caplog.records if "treating it" in r.getMessage()]
+    assert len(logged) == 4
+    assert "TimeoutExpired" in logged[0]
+    assert "OSError: no shell" in logged[1]
+    assert "OSError: permission denied" in logged[2]
+    assert "OSError: permission denied" in logged[3]
 
 
 def test_the_deployed_chat_mechs_ship() -> None:
@@ -291,7 +481,9 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
     assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
 
 
-@pytest.mark.parametrize("reason", ["windows_unsupported", "model_unavailable"])
+@pytest.mark.parametrize(
+    "reason", ["windows_unsupported", "model_unavailable", "bubblewrap_missing"]
+)
 def test_require_available_names_why_a_harness_is_unusable(
     store_path: Path,
     account: LocalAccount,
@@ -304,6 +496,31 @@ def test_require_available_names_why_a_harness_is_unusable(
         store.require_available(HARNESS_OCB_CLI)
     assert issubclass(HarnessUnusable, ValueError)
     store.require_available(DEFAULT_HARNESS)  # an available one passes
+
+
+def test_a_missing_bubblewrap_says_how_to_install_it(
+    store_path: Path,
+    account: LocalAccount,
+    activity: ActivityLog,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The refusal and the log line both carry the apt and dnf commands."""
+    hint = (
+        "bubblewrap_missing; install bubblewrap (e.g. `sudo apt-get install"
+        " bubblewrap` or `sudo dnf install bubblewrap`)"
+    )
+    store_with(store_path, account, activity, None).save(
+        Settings(
+            protected=Protected(mode=MODE_UNRESTRICTED, whitelist={}),
+            harness=HARNESS_OCB_CLI,
+        )
+    )
+    store = store_with(store_path, account, activity, "bubblewrap_missing")
+    with pytest.raises(HarnessUnusable) as refused:
+        store.require_available(HARNESS_OCB_CLI)
+    assert str(refused.value) == f"harness ocb_cli is unavailable: {hint}"
+    assert store.load().harness == DEFAULT_HARNESS
+    assert f"saved harness ocb_cli is unavailable here ({hint})" in caplog.text
 
 
 def test_patching_to_an_unavailable_ocb_is_refused(
@@ -417,7 +634,7 @@ def test_ocb_is_never_launched_or_installed_without_a_mech(store_path: Path) -> 
 
 
 def test_an_install_is_recorded_as_install_sh_s_pypi_requirement() -> None:
-    """ocb-agent's CLI imports the facilitator at startup; a plain install crashes."""
+    """The record names what install.sh installs: the facilitator extra, from PyPI."""
     assert ocb.install_identity("0.4.1") == "olas-ocb-agent[facilitator]==0.4.1"
 
 
@@ -439,16 +656,9 @@ def test_install_runs_the_bundled_script_once(
     assert log == [VERSION]
 
 
-@POSIX_ONLY
-def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
-    bundle: Path,
-    installer: OcbInstaller,
-    store_path: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """OCB comes from PyPI whatever index Connect's environment names."""
-    redirects = [
+# a second copy, so dropping a name from OCB_INSTALLER_UNSET_ENV fails a test
+UNSET_UV_ENV = frozenset(
+    {
         "UV_INDEX",
         "UV_INDEX_URL",
         "UV_DEFAULT_INDEX",
@@ -460,9 +670,36 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
         "UV_CONSTRAINT",
         "UV_BUILD_CONSTRAINT",
         "UV_CONFIG_FILE",
-    ]
-    for name in redirects:
+        "UV_PYTHON_DOWNLOADS_JSON_URL",
+        "UV_PYTHON_INSTALL_MIRROR",
+        "UV_PYPY_INSTALL_MIRROR",
+        "UV_ASTRAL_MIRROR_URL",
+        "UV_INSECURE_HOST",
+        "UV_INSECURE_NO_ZIP_VALIDATION",
+        "UV_SKIP_WHEEL_FILENAME_CHECK",
+    }
+)
+
+
+@POSIX_ONLY
+def test_what_connect_unsets_does_not_reach_the_installer(
+    bundle: Path,
+    installer: OcbInstaller,
+    store_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither Connect's environment nor a uv.toml points uv away from install.sh's sources."""
+    unset = (ocb.OCB_INSTALLER_UNSET_ENV | UNSET_UV_ENV) - {"OCB_AGENT_SPEC"}
+    for name in unset:
         monkeypatch.setenv(name, "https://example.com/simple")
+    monkeypatch.setenv("UV_NO_CONFIG", "0")
+    locations = {
+        name: str(tmp_path / name.lower())
+        for name in ("UV_TOOL_BIN_DIR", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR")
+    }
+    for name, value in locations.items():
+        monkeypatch.setenv(name, value)
     script = (bundle / ocb.OCB_INSTALL_SCRIPT).read_text(encoding="utf-8")
     (bundle / ocb.OCB_INSTALL_SCRIPT).write_text(
         script.replace("#!/bin/sh\n", "#!/bin/sh\nenv > installer.env\n", 1),
@@ -474,8 +711,122 @@ def test_uv_s_index_and_source_settings_do_not_reach_the_installer(
         for line in (store_path / "installer.env").read_text().splitlines()
         if "=" in line
     )
-    assert not set(redirects) & set(seen)
+    assert not unset & set(seen)
+    assert seen["UV_NO_CONFIG"] == "1"
     assert seen["UV_TOOL_DIR"] == str(tmp_path / "tools")  # uv's locations stay
+    for name, value in locations.items():
+        assert seen[name] == value
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bundle")
+def test_the_log_names_what_the_installer_lost_and_never_its_value(
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One line names each dropped variable, sorted; no value reaches the log."""
+    # many names, so hash order is rarely sorted; UV_INDEX stays unset and unnamed
+    names = (UNSET_UV_ENV | {"OCB_AGENT_SPEC"}) - {"UV_INDEX"}
+    monkeypatch.delenv("UV_INDEX", raising=False)
+    secrets = {
+        name: f"https://user:{name.lower()}-secret@example.com/simple" for name in names
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    removed = [r.getMessage() for r in caplog.records if "removed" in r.getMessage()]
+    assert removed == [
+        f"OCB installer: removed {', '.join(sorted(names))} from its environment"
+    ]
+    for value in secrets.values():
+        assert value not in caplog.text
+
+
+@POSIX_ONLY
+@pytest.mark.usefixtures("bundle")
+def test_nothing_is_logged_as_removed_when_nothing_was(
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With none of the unset variables in Connect's environment, no such line."""
+    for name in ocb.OCB_INSTALLER_UNSET_ENV:
+        monkeypatch.delenv(name, raising=False)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    assert "installing OCB" in caplog.text
+    assert "removed" not in caplog.text
+
+
+@POSIX_ONLY
+def test_a_successful_install_logs_the_installer_s_warnings(
+    tmp_path: Path,
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its `ocb-install: warning:` lines reach the log at WARNING; other stderr does not."""
+    warning = "ocb-install: warning: bubblewrap (bwrap) is not installed"
+    script = installer_script(tool_agent(tmp_path)).replace(
+        "#!/bin/sh\n",
+        f"#!/bin/sh\necho {shlex.quote(warning)} >&2\necho 'uv: progress' >&2\n",
+        1,
+    )
+    bundle = write_bundle(tmp_path, script)
+    tool_agent(tmp_path).parent.mkdir(parents=True)
+    monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
+    with caplog.at_level(logging.INFO, logger="agent"):
+        installer.ensure(30)
+    assert installer.path() == tool_agent(tmp_path)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [warning]
+    assert "uv: progress" not in caplog.text
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize(
+    ("ending", "error"),
+    [
+        ("echo 'ocb-install: error: uv failed' >&2\nexit 1\n", "uv failed"),
+        ("exit 0\n", "reported no ocb-agent executable"),  # exits 0, no path
+    ],
+)
+def test_a_failed_install_logs_its_warnings_only_with_its_error(
+    tmp_path: Path,
+    installer: OcbInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    ending: str,
+    error: str,
+) -> None:
+    """A failure's stderr, warnings included, goes to the one ERROR line."""
+    script = (
+        "#!/bin/sh\n"
+        "echo 'ocb-install: warning: bubblewrap (bwrap) is not installed' >&2\n"
+        + ending
+    )
+    bundle = write_bundle(tmp_path, script)
+    monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
+    with (
+        caplog.at_level(logging.INFO, logger="agent"),
+        pytest.raises(InstallError, match=error),
+    ):
+        installer.ensure(30)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("bubblewrap" in message for message in errors)
+
+
+def test_the_bundled_script_warns_with_the_prefix_connect_logs() -> None:
+    """A bump whose install.sh words its warnings otherwise fails here."""
+    script = (
+        workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_INSTALL_SCRIPT
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        rf"printf '{re.escape(ocb.OCB_INSTALL_WARNING_PREFIX)} %s\\n' .*>&2", script
+    )
 
 
 @POSIX_ONLY
@@ -1137,7 +1488,7 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 
 
 # each bundled release and whether it takes the session flags; a VERSION bump adds its row
-BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False}
+BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False, "0.1.2": False}
 
 
 def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
@@ -1277,10 +1628,7 @@ def test_this_build_bundles_ocb() -> None:
 
 @POSIX_ONLY
 def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> None:
-    """Connect runs `sh install.sh <VERSION>`; the real script must read it there.
-
-    A bad version is refused before any download, so this needs no network.
-    """
+    """Connect runs `sh install.sh <VERSION>`; the real script must read it there."""
     script = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR / ocb.OCB_INSTALL_SCRIPT
     done = subprocess.run(  # nosec B603 B607
         ["sh", str(script), "bad;ver"],
@@ -1292,6 +1640,66 @@ def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> 
     )
     assert done.returncode != 0
     assert "not a version: 'bad;ver'" in done.stderr
+
+
+# stands in for install.sh's own uv, so the real script runs with no network
+FAKE_UV = """#!/bin/sh
+case "$1 $2" in
+    "--version "*) echo "uv $FAKE_UV_VERSION" ;;
+    "tool dir") if [ "$3" = --bin ]; then echo "$FAKE_BIN"; else echo "$FAKE_TOOLS"; fi ;;
+    "python dir") echo "$FAKE_TOOLS/python" ;;
+    "tool install")
+        shift 2
+        printf '%s\\n' "$@" > "$FAKE_ARGS"
+        mkdir -p "$FAKE_BIN"
+        printf '#!/bin/sh\\necho ocb-agent\\n' > "$FAKE_BIN/ocb-agent"
+        chmod +x "$FAKE_BIN/ocb-agent" ;;
+esac
+"""
+
+
+@POSIX_ONLY
+def test_the_bundled_script_pins_ocb_to_its_release_time(tmp_path: Path) -> None:
+    """Run as Connect runs it, the real script gives olas-ocb-agent a date of its own."""
+    bundle = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR
+    script, version = ocb._bundled_ocb(lambda: bundle)  # pylint: disable=W0212
+    uv_version = re.search(
+        r'^UV_VERSION="([^"]+)"', script.read_text(encoding="utf-8"), re.M
+    )
+    assert uv_version is not None
+    data = tmp_path / "data"
+    make_agent(data / "olas-ocb-agent" / "bin" / "uv").write_text(
+        FAKE_UV, encoding="utf-8"
+    )
+    args = tmp_path / "uv-args"
+    env = {k: v for k, v in os.environ.items() if k not in ocb.OCB_INSTALLER_UNSET_ENV}
+    done = subprocess.run(  # nosec B603 B607
+        ["sh", str(script), version],
+        env={
+            **env,
+            "TMPDIR": str(tmp_path),
+            "XDG_DATA_HOME": str(data),
+            "FAKE_UV_VERSION": uv_version.group(1),
+            "FAKE_BIN": str(tmp_path / "bin"),
+            "FAKE_TOOLS": str(tmp_path / "tools"),
+            "FAKE_ARGS": str(args),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    argv = args.read_text(encoding="utf-8").splitlines()
+    pins = [
+        value
+        for flag, value in zip(argv, argv[1:])
+        if flag == "--exclude-newer-package" and value.startswith(f"{ocb.OCB_PACKAGE}=")
+    ]
+    assert len(pins) == 1
+    pinned = pins[0].split("=", 1)[1]
+    assert pinned != "false", "the bundled install.sh exempts olas-ocb-agent"
+    assert datetime.fromisoformat(pinned).tzinfo is not None
 
 
 def test_the_bundle_directory_says_what_goes_in_it() -> None:
@@ -1357,22 +1765,29 @@ def test_settings_list_ocb_with_its_reason(
     }
 
 
+@pytest.mark.parametrize("reason", ["model_unavailable", "bubblewrap_missing"])
 def test_selecting_an_unavailable_ocb_is_a_400(
     client: TestClient,
     ocb_reason: dict[str, UnavailableReason | None],
     monkeypatch: pytest.MonkeyPatch,
+    reason: UnavailableReason,
 ) -> None:
     """Neither the preference nor a one-off launch can reach it, nor install it."""
     started: list[bool] = []
     monkeypatch.setattr(OcbInstaller, "start", lambda self: started.append(True))
-    ocb_reason["reason"] = "model_unavailable"
+    ocb_reason["reason"] = reason
     patched = client.patch("/settings", json={"harness": "ocb_cli"})
     assert patched.status_code == 400
-    assert "model_unavailable" in patched.json()["detail"]
+    assert reason in patched.json()["detail"]
     assert started == []
     launched = client.post("/session", json={"harness": "ocb_cli"})
     assert launched.status_code == 400
-    assert "model_unavailable" in launched.json()["detail"]
+    assert reason in launched.json()["detail"]
+    assert client.get("/settings").json()["harnesses"][-1] == {
+        "id": "ocb_cli",
+        "available": False,
+        "unavailable_reason": reason,
+    }
 
 
 def test_selecting_ocb_starts_its_install(

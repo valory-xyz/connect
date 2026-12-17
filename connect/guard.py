@@ -202,7 +202,7 @@ class Guard:
 
     def mode(self) -> str:
         """Return the currently enforced mode."""
-        return self._store.load().protected.mode
+        return self._store.protected().mode
 
     def allow_digest_once(self, digest: bytes) -> None:
         """Permit one restricted-mode signature over a server-derived digest.
@@ -338,7 +338,7 @@ class Guard:
         once — the pop makes a replayed request for the same signature a
         refusal, not a second signature.
         """
-        if not extra_rules or self._store.load().protected.mode != MODE_RESTRICTED:
+        if not extra_rules or self._store.protected().mode != MODE_RESTRICTED:
             return
         with self._allowance_lock:
             self._purge_expired()
@@ -379,7 +379,7 @@ class Guard:
         exec_call = floor(
             chain, to, calldata, server_built=server_built, extra_rules=extra_rules
         )
-        if self._store.load().protected.mode == MODE_RESTRICTED:
+        if self._store.protected().mode == MODE_RESTRICTED:
             self._check_restricted(
                 chain,
                 to=to,
@@ -434,7 +434,7 @@ class Guard:
         # approve's spender, else the target itself. Either side being listed
         # admits the call, and the refusal names the one it was tried against.
         matched = erc20_counterparty(data) or target
-        listed = self._store.load().protected.whitelist.get(chain, ())
+        listed = self._store.protected().whitelist.get(chain, ())
         if matched.lower() in listed or target.lower() in listed:
             return
         if exec_call is not None and self._consume_deposit_allowance(

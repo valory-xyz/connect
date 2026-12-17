@@ -49,6 +49,7 @@ from connect import call_log
 from connect import guard as guard_module
 from connect import launch_check
 from connect import mech as mech_module
+from connect import workspace as workspace_module
 from connect.activity import ACTIVITY_LOG_FILE, ActivityLog
 from connect.chain_read import SYMBOL_SELECTOR
 from connect.chat import ChatAgent
@@ -1240,6 +1241,14 @@ def _no_handed_token() -> t.Iterator[None]:
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("PEARL_CONNECT_TOKEN", raising=False)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fresh_bwrap_probe() -> t.Iterator[None]:
+    """Start every test with no login-shell bwrap hit or logged failure."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(workspace_module, "_BWRAP_PROBE", workspace_module.BwrapProbe())
         yield
 
 

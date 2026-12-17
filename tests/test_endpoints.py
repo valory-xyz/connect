@@ -22,6 +22,7 @@
 import json
 import logging
 import mimetypes
+import re
 import threading
 import time
 import typing as t
@@ -42,7 +43,7 @@ from connect.config import AppConfig
 from connect.feed import Counted, Feed, LifetimeCount
 from connect.server import app as app_module
 from connect.server import receipts
-from connect.settings import HARNESSES
+from connect.settings import HARNESSES, UnavailableReason
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
@@ -264,6 +265,12 @@ class TestOpenEndpoints:
         for harness in HARNESSES:
             assert f'"{harness}"' in bundle, (
                 f"the bundled UI offers no {harness!r}: bundle a connect-ui "
+                "release that does (docs/agent-ui.md)"
+            )
+        # a text entry (reason:"..."), not the dev mock's bare reason key
+        for reason in t.get_args(UnavailableReason):
+            assert re.search(rf"(?<![\w$])\"?{reason}\"?:[\"'`]", bundle), (
+                f"the bundled UI has no text for {reason!r}: bundle a connect-ui "
                 "release that does (docs/agent-ui.md)"
             )
         assert "minutes_per_run" in bundle  # it reads and sets minutes per run
