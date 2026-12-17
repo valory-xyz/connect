@@ -452,7 +452,7 @@ def test_funds_status_reports_live_balance(
     assert json.dumps(body)  # shape is JSON-serializable end-to-end
 
 
-def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-arguments
+def test_restricted_install_stays_restricted_until_reset_on_fork(  # pylint: disable=too-many-arguments
     funded_signer: Signer,
     fork_config: AppConfig,
     fork_store: SettingsStore,
@@ -503,7 +503,6 @@ def test_restricted_mode_and_settings_flip(  # pylint: disable=too-many-argument
         assert "digest signing is disabled" in digest_denied.json()["detail"]
         assert "restricted" not in digest_denied.json()["detail"]
 
-        # no route lifts it: a protected write is refused and changes nothing
         refused = client.patch(
             "/settings", json={"protected": {"mode": "unrestricted"}}
         )

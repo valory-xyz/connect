@@ -727,12 +727,7 @@ def test_the_auth_lockout_and_the_origin_refusal_only_in_pearl(
 def test_the_operator_s_mech_queue_surfaces_only_in_pearl(
     app_at: t.Callable[[Switches], t.ContextManager[TestClient]], switches: Switches
 ) -> None:
-    """S11: on, the operator may read the queues; off, no route.
-
-    Off is not an unauthorized route but no route: the reference has no queue
-    of its own, so there is nothing for it to report. It is origin-gated and
-    never bearer-authed, so a 404 is the only thing the position changes.
-    """
+    """S11: on, the operator may read the queues; off, no route."""
     reports = switches.mech_queue_reports
     with app_at(switches) as client:
         queues = client.get("/mech-queue")
