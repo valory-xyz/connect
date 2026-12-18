@@ -590,7 +590,7 @@ rules and simulates nothing (below).
 
 The gate holds **transactions**. `sign_message` signs a raw digest for the
 uncapped workspace token in the default mode, and a digest can be a safe
-transaction hash: that is the guardrail's restricted mode to turn off while
+transaction hash: that is the guardrail's restricted mode to refuse while
 `guardrail_extra_rules` is on (`PRODUCTION`), not the gate's to check (a
 value-capped token cannot sign one at all).
 
@@ -1278,7 +1278,8 @@ probe at `mapNonces` is sent until one is accepted again, and refusals and
 [Bench parity](#bench-parity) — what a stall reports, and the route below,
 are Pearl's, and the probe behaviour is not). `GET /mech-queue`
 (origin-gated) reports each safe's queue per chain — `stalled`,
-`stalled_since` — for the operator's UI. An on-chain request takes `mapNonces`
+`stalled_since`. Nothing clears a stall by hand: the queue sends again once a
+probe is accepted. An on-chain request takes `mapNonces`
 itself, so it waits until no off-chain slot is held. Held slots, their metadata
 salt and the stall are persisted in `mech_nonces.json` under STORE_PATH, written
 before the POST, so a restart never reissues a held nonce; an unreadable file

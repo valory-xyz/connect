@@ -26,9 +26,9 @@ Two of those checks hold in *every* mode. The safe may never delegatecall, and
 the safe may never call itself. Both are how a Safe changes what it is —
 enableModule, addOwnerWithThreshold, setGuard, or arbitrary code run against
 its own storage — and what they install goes on moving funds after this signer
-stops signing: on-chain, directly, forever. They would outlive a switch back to
-restricted mode, which is the one thing an operator flipping that switch is
-relying on. For the safe's own configuration, unrestricted is meant to be a
+stops signing: on-chain, directly, forever. They would outlive restricted
+mode, which relies on nothing the safe installed while unrestricted still
+acting. For the safe's own configuration, unrestricted is meant to be a
 wider gate, not a one-way door.
 
 A third holds in every mode in Pearl: a marketplace takes only the requests
@@ -41,8 +41,8 @@ are the signer's `guardrail_extra_rules` (connect/switches.py, `extra_rules=`).
 That guarantee is scoped to the safe itself. State granted on *other*
 contracts while unrestricted — an ERC-20 allowance above all — persists until
 explicitly revoked, and an unlimited approve lets its spender drain the safe
-with no further signing. The floor cannot see allowances; revoking them is
-part of flipping the switch back, not a consequence of it.
+with no further signing. The floor cannot see allowances; restricted mode
+does not revoke them.
 
 Everything else is the mode. In restricted mode a call is admitted when the
 address it is aimed at is whitelisted, or, for an ERC-20 `transfer` or

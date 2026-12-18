@@ -75,8 +75,8 @@ FORMATTED = [
     (
         texts.guard_not_allowed(ADDR, "gnosis"),
         "guardrail: rule 'whitelist': the operator's guardrail settings do not "
-        f"allow the safe to call {ADDR} on gnosis; ask the operator to change "
-        "them via the agent UI if it is required",
+        f"allow the safe to call {ADDR} on gnosis; they cannot be changed "
+        "from the agent UI; tell the user if it is required",
     ),
     (texts.GATE_PROBLEM("reverts", "boom"), "intent gate: rule 'reverts' (boom)"),
     (texts.gate_overspend("USDC", 5, 3), "USDC: spends 5, intent allows 3"),
@@ -212,8 +212,8 @@ CONNECT_GUARD = [
     (
         texts.GUARD_RAW_DIGEST,
         "guardrail: rule 'raw-digest': raw digest signing is disabled by the "
-        "operator's guardrail settings; ask the operator to change them via the "
-        "agent UI if it is required",
+        "operator's guardrail settings; they cannot be changed from the agent "
+        "UI; tell the user if it is required",
     ),
     (
         texts.GUARD_UNDECODABLE,
