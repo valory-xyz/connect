@@ -78,8 +78,8 @@ cap observable rather than only guessable, which widens the odds of hitting
 it, not the grant itself.
 
 The modes are an operator concept, not an agent one: every agent-facing
-refusal names the rule it violated and where the operator can change it, but
-never that a mode system exists — the agent is deliberately not told there is
+refusal names the rule it violated and that it cannot be changed from the
+agent UI, but never that a mode system exists — the agent is deliberately not told there is
 anything to switch.
 """
 

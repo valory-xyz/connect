@@ -779,8 +779,7 @@ On that floor, the signer enforces one of two persistent modes. The modes are
 an operator concept only: agent-facing surfaces (the MCP tools, `GET /wallet`,
 the workspace brief and bundled skills, and every guard refusal message)
 deliberately never say a mode system exists — a blocked request names only the
-rule it violated and that the operator's guardrail settings are where to
-change it. Flipping `EXPOSE_MODE_TO_AGENT` in `connect/settings.py` restores
+rule it violated and that it cannot be changed from the agent UI. Flipping `EXPOSE_MODE_TO_AGENT` in `connect/settings.py` restores
 the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
 `settings` MCP tool).
 
