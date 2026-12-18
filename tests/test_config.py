@@ -31,7 +31,6 @@ from connect.config import (
     FUND_REQUIREMENTS_ENV,
     LOG_LEVEL_ENV,
     MECH_GAP_RETRIES_ENV,
-    MECH_HARD_CANCEL_AFTER_ENV,
     MECH_INDEXER_ENV_VARS,
     MECH_NONCE_MODE_ENV,
     MECH_NONCE_MODE_EXPLICIT,
@@ -322,19 +321,6 @@ def test_unset_pearl_indexers_preserve_standalone(
     configure_mech_indexers()
     assert os.environ[MECH_INDEXER_ENV_VARS[0]] == "https://direct.example/graphql"
     assert all(name not in os.environ for name in MECH_INDEXER_ENV_VARS[1:])
-
-
-def test_the_hard_cancel_window_outlasts_the_settle_timeout(tmp_path: Path) -> None:
-    """Six hours by default; configurable, but never within the settle timeout."""
-    env = base_env(tmp_path)
-    assert load_config(env).mech_hard_cancel_after == 21600
-    config = load_config(env | {MECH_HARD_CANCEL_AFTER_ENV: "3600"})
-    assert config.mech_hard_cancel_after == 3600
-    for raw in ("1800", "60"):
-        with pytest.raises(ValueError, match="must be longer than"):
-            load_config(env | {MECH_HARD_CANCEL_AFTER_ENV: raw})
-    with pytest.raises(ValueError, match=MECH_HARD_CANCEL_AFTER_ENV):
-        load_config(env | {MECH_HARD_CANCEL_AFTER_ENV: "soon"})
 
 
 @pytest.mark.parametrize("source", ["template", "direct", "override", "unset"])

@@ -427,10 +427,11 @@ class TestMain:
         monkeypatch.setattr(main_module.getpass, "getpass", lambda prompt: "")
         assert main_module.resolve_password(["--password-stdin"]) is None
 
-    def test_main_password_stdin_happy_path(
+    def test_main_password_stdin_happy_path(  # pylint: disable=too-many-arguments
         self,
         monkeypatch: pytest.MonkeyPatch,
         boot_env: Path,
+        account: LocalAccount,
         served: list[StubServer],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -445,6 +446,7 @@ class TestMain:
         # the RPC hosts are named once at start, for open-aea's retry lines
         assert any(m.startswith("rpc_hosts {") for m in caplog.messages)
         app = served[0].config.app
+        assert app.state.signer.address == account.address
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
         assert app.state.chat.mech is None  # no instance chain, no chat mech

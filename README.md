@@ -5,7 +5,8 @@ Pearl Connect agent. When a user starts the BYOA agent in
 other non-aea agent. It:
 
 1. decrypts the agent EOA keystore (`./ethereum_private_key.txt`) in memory
-   using the keystore password — read from stdin until EOF with
+   using the secret it was encrypted with (whatever the middleware passes;
+   Connect checks it against nothing else) — read from stdin until EOF with
    `--password-stdin` (docker-style, one trailing newline stripped;
    preferred: argv is world-readable via `/proc/<pid>/cmdline` on Linux) or
    from the legacy `--password` argument — key material never leaves the
@@ -30,14 +31,13 @@ other non-aea agent. It:
      read into memory at boot and served from there. It ships a stand-in page
      (settings, harness, open a session — everything it shows comes from
      `GET /settings`); see [docs/agent-ui.md](docs/agent-ui.md)
-   - Mech queue: `GET /mech-queue` and the operator's
-     `POST /mech-queue/hard-cancel` (password-gated; "One payer per safe")
+   - Mech queue: `GET /mech-queue` ("One payer per safe")
    - Settings: `GET /settings` (open) and `PATCH /settings` (merge-patch of
-     the canonical shape; the keystore password gates the `protected`
-     object — currently the mode; the whitelist is read-only until its
-     editing semantics are specced — while the `harness` preference and
-     `minutes_per_run`, a whole number >= 0 applied at once, need none; `GET`
-     reports `minutes_per_run` too).
+     the `harness` preference and `minutes_per_run`, a whole number >= 0
+     applied at once; `GET` reports `minutes_per_run` too). No route asks
+     for a password, and none changes the `protected` object (mode,
+     whitelist): a `protected` key, whatever its value, is refused with a
+     422 and recorded as an activity `refusal` (`protected-frozen`).
      Both answer with `harnesses` too: every harness in display order as
      `{id, available, unavailable_reason?}`, and a harness that is not
      available is refused with a 400 (see [OCB](#ocb))
@@ -87,7 +87,7 @@ other non-aea agent. It:
      failure reads `mech-client failed (the cause is in Connect's log)`. What the RPC library
      said, which may name the RPC URL and its key (`with url: /v2/<key>`), goes
      only to `log.txt`, and on the send path (a send, the gate's simulation,
-     a mech request, the hard cancel) it is redacted there and in the
+     a mech request) it is redacted there and in the
      activity record as in the message: each link of the cause chain is
      mech-client's `redacted_cause`, its class and its text with every URL
      cut to scheme and host and every path or query cut. The `log.txt` line
@@ -590,7 +590,7 @@ rules and simulates nothing (below).
 
 The gate holds **transactions**. `sign_message` signs a raw digest for the
 uncapped workspace token in the default mode, and a digest can be a safe
-transaction hash: that is the guardrail's restricted mode to turn off while
+transaction hash: that is the guardrail's restricted mode to refuse while
 `guardrail_extra_rules` is on (`PRODUCTION`), not the gate's to check (a
 value-capped token cannot sign one at all).
 
@@ -779,13 +779,13 @@ On that floor, the signer enforces one of two persistent modes. The modes are
 an operator concept only: agent-facing surfaces (the MCP tools, `GET /wallet`,
 the workspace brief and bundled skills, and every guard refusal message)
 deliberately never say a mode system exists — a blocked request names only the
-rule it violated and that the operator's guardrail settings are where to
-change it. Flipping `EXPOSE_MODE_TO_AGENT` in `connect/settings.py` restores
+rule it violated and that it cannot be changed from the agent UI. Flipping `EXPOSE_MODE_TO_AGENT` in `connect/settings.py` restores
 the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
 `settings` MCP tool).
 
 - **unrestricted** (default) — any other well-formed request is signed;
-- **restricted** (operator opt-in) — raw digest signing is off in Pearl
+- **restricted** (no longer settable; an install that opted in before keeps
+  it, see below) — raw digest signing is off in Pearl
   (`guardrail_extra_rules`, as is the payment-token approve rule), with one
   carve-out: in mech-client's pre-sign hook, the mech flow wraps the
   off-chain request id mech-client hands it into the safe's ERC-1271
@@ -873,13 +873,18 @@ unsigned, edited or foreign record installs OCB again.
 The MAC of the last file the server wrote is also pinned
 in memory, so replaying an *old* validly-MAC'd settings file (say, captured
 while the mode was unrestricted) fails the same way; only a replay staged
-while the server is stopped escapes the pin. Operators change the mode in the agent UI at
-`http://127.0.0.1:8716/`; the change is authenticated by re-decrypting the
-keystore with the submitted password, not by the session's bearer token. The
-whitelist is not editable through the API yet — a patch replaces it wholesale
-across all chains and only its address *format* can be validated here, so it
-stays frozen at the defaults (a `whitelist` in a patch is a 422) until those
-semantics are designed.
+while the server is stopped escapes the pin. No route changes the mode or the
+whitelist: `PATCH /settings` refuses a `protected` key (even `null`) with a
+422, audited as a `protected-frozen` refusal, so new installs stay
+unrestricted. An install that saved restricted mode with an
+earlier version stays restricted on upgrade; nothing moves it.
+
+**Resetting the settings (support).** To take an install out of restricted
+mode, stop Connect (stop the agent in Pearl) and delete
+`pearl-connect.settings.json` from its store folder (STORE_PATH, the agent's
+`persistent_data`). On the next start Connect finds no file, writes the
+unrestricted defaults and records `settings_reset` (`reason: "missing"`) in
+the activity log. The harness choice goes back to its default too.
 
 ## Agent top-up
 
@@ -983,14 +988,13 @@ on chain, off-chain requests included.
 Binding to `127.0.0.1` does **not** make the server unreachable from the web:
 any page the user's browser visits can fire requests at localhost, and DNS
 rebinding defeats some browser-side protections. Hence: every route that moves
-funds or changes the guardrail requires the bearer token (or the keystore
-password for the `protected` settings and the mech queue's hard cancel, which
-no bearer token can authorize), Origin headers are validated, only
+funds requires the bearer token, no route changes the guardrail (a
+`protected` key in `PATCH /settings` is a 422), Origin headers are validated, only
 loopback Host headers are accepted, and no CORS is enabled. Three
 state-changing routes are gated on **origin locality alone**, because what
 calls them holds no token: `POST /session` (spawns an agent session on the
-operator's machine), the harness and `minutes_per_run` half of
-`PATCH /settings`, and `POST /api/v1/chat`, which the middleware forwards with
+operator's machine), `PATCH /settings` (the harness and `minutes_per_run`),
+and `POST /api/v1/chat`, which the middleware forwards with
 no Origin and no token. The first two cannot move funds or widen the
 guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.
@@ -1270,36 +1274,11 @@ queue whose held slot `mapNonces` has not passed within the settle timeout
 delivery, or after the request's own 300 s response timeout, stalls: only a
 probe at `mapNonces` is sent until one is accepted again, and refusals and
 `mech_result` say `mech_queue_stalled` (with `mech_queue_reports` on; see
-[Bench parity](#bench-parity) — what a stall reports, and the two routes
-below, are Pearl's, and the probe behaviour is not). A queue stalled for
-`CONNECTION_CONFIGS_CONFIG_MECH_HARD_CANCEL_AFTER` (default 21600 s; it must
-be longer than the settle timeout, or Connect refuses to start) can be hard
-cancelled by the operator, and from then on `mech_request` and `mech_result`
-report `"hard_cancel": "available: the operator can confirm one on-chain
-request in Connect's UI"`; the session can only be told, never run it. The
-hard cancel is `POST /mech-queue/hard-cancel` with `{chain, password}`
-(origin-gated; the keystore password, checked as `PATCH /settings` checks it —
-re-decrypted, rate-limited, audited — authorizes it, never a bearer token). It
-is refused (409, `mech-queue-not-stalled`) until the stall is that old;
-otherwise it sends one on-chain marketplace request from the safe, to the mech
-of the stuck slot (or the one that answered its nonce taken), capped by that mech's default `max_payment` and signed
-through the guard like any on-chain mech request, which consumes the stuck
-`mapNonces` (mech-client's `allocator.hard_cancel`). It answers
-`{tx_hash, nonce, mech, paid}`, is audited as `mech_hard_cancel`, and restarts
-the stall clock, so a second one needs its own window. What can refuse it
-before anything is sent — no slot of the safe's to name the mech, a price
-above that mech's default budget, no tool it publishes (with why its metadata
-could not be read) — is settled before the queue is held, so it costs no
-window. Every refusal names its rule (`unknown-chain`, `no-safe`,
-`hard-cancel-no-slot`, `over-max-payment`, `hard-cancel-no-tool`,
-`hard-cancel-moved` (the stuck slot changed once the queue was held: try
-again), `guardrail`,
-`mech-queue-not-stalled`, and `mech-queue-closed`, a 503, once Connect is
-shutting down) and is audited as a `refusal`; a request that fails
-once sent answers a fixed 502 and is audited as `mech_hard_cancel_failed` with
-its nonce, mech and error class, since it may have paid. `GET /mech-queue`
+[Bench parity](#bench-parity) — what a stall reports, and the route below,
+are Pearl's, and the probe behaviour is not). `GET /mech-queue`
 (origin-gated) reports each safe's queue per chain — `stalled`,
-`stalled_since`, `hard_cancel_available` — for the operator's UI. An on-chain request takes `mapNonces`
+`stalled_since`. Nothing clears a stall by hand: the queue sends again once a
+probe is accepted. An on-chain request takes `mapNonces`
 itself, so it waits until no off-chain slot is held. Held slots, their metadata
 salt and the stall are persisted in `mech_nonces.json` under STORE_PATH, written
 before the POST, so a restart never reissues a held nonce; an unreadable file
@@ -1649,9 +1628,8 @@ alias on the way in, so nothing the operator set stops binding.
   answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
   own rules in both positions; with the map in front, no id reaches them
   twice),
-  `mech_queue_reports` (on in Pearl: `GET /mech-queue`,
-  `POST /mech-queue/hard-cancel` and the stalled note a refusal and a
-  request's answer carry; off, neither route is registered and a stall
+  `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
+  a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue
   itself orders every request in both positions: a bench trial supplies
   scripted mechs, so a second send path would never run),
@@ -1856,7 +1834,7 @@ tree (mirroring `valory-xyz/olas-sdk-starter`):
 - `packages/valory/services/connect` — the service package whose
   connection overrides define the env vars the binary consumes
   (`CONNECTION_LEDGER_CONFIG_LEDGER_APIS_<CHAIN>_ADDRESS`,
-  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_NONCE_MODE,MECH_HARD_CANCEL_AFTER}`,
+  `CONNECTION_CONFIGS_CONFIG_{SAFE_CONTRACT_ADDRESSES,STORE_PATH,FUND_REQUIREMENTS,LOG_LEVEL,MINUTES_PER_RUN,MECH_SETTLE_TIMEOUT,MECH_GAP_RETRIES,MECH_NONCE_MODE}`,
   `CONNECTION_CONFIGS_CONFIG_{STAKING_CONTRACT_ADDRESS,ACTIVITY_CHECKER_CONTRACT_ADDRESS,SERVICE_ID}`
   (see [Staking](#staking)), plus
   `CONNECTION_CONFIGS_CONFIG_MECHX_{MARKETPLACE,REGISTRY}_{BASE,POLYGON}_SQUID_URL`;

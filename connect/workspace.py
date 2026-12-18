@@ -196,20 +196,7 @@ def ui_build_dir() -> Path | None:
 
 
 def load_ui_bundle() -> dict[str, bytes] | None:
-    """Read the agent UI into memory once, at boot, or None if there is none.
-
-    Serving the files from disk would re-read them on every request, and in the
-    packaged binary they live in PyInstaller's extraction directory — writable
-    by the same OS user the agent session runs as. That page is where the
-    operator types the keystore password: the one secret this whole design
-    keeps from the agent. A session that rewrote index.html between two visits
-    would harvest it, with no restart to notice.
-
-    Reading the bundle before any session exists is what makes the page the
-    operator sees the page we shipped. It does not make a compromised session
-    harmless — one that can write there can also replace the binary — but it
-    closes the cheapest version of that attack, the one needing no restart.
-    """
+    """Read the agent UI once at boot, so a session cannot rewrite it; None if absent."""
     directory = ui_build_dir()
     if directory is None:
         return None

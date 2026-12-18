@@ -79,7 +79,7 @@ from connect.mech_listing import (
     live_mechs,
     report_of,
 )
-from connect.mech_queue import HardCancelRefused, MechQueue
+from connect.mech_queue import MechQueue
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
 from connect.mech_timing import TimedMechCalls
@@ -152,19 +152,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         self._requests = RequestLedger()
         self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
-        self.queue = MechQueue(
-            config, activity, reports=signer.switches.mech_queue_reports
-        )
+        self.queue = MechQueue(config, reports=signer.switches.mech_queue_reports)
         self._nonces = self.queue.allocator
-
-    def hard_cancel(self, chain: str) -> dict:
-        """Run the operator's hard cancel on `chain`; a chain with no safe is `no-safe`."""
-        chain = chain.lower()
-        if self._config.chain(chain).safe_address is None:
-            raise HardCancelRefused(
-                "no-safe", f"no service safe is configured for chain '{chain}'"
-            )
-        return self.queue.hard_cancel(self._service(chain), chain)
 
     def _resolve_chain(self, chain: str | None, *, needs_safe: bool = True) -> str:
         """Resolve the chain: an explicit one wins, else one that has a safe.

@@ -60,9 +60,10 @@ about 15 seconds and confirm the value.
 
 You have **no access to any private key, and you don't need it**. The
 connect server custodies the agent EOA's key: Pearl hands it the
-encrypted keystore and password at startup, and the key is decrypted only in
-that process's memory. You compose transactions; the server fills nonce and
-gas, signs, broadcasts, and keeps an audit log. This is deliberate — it means
+encrypted keystore and the secret that opens it at startup, and the key is
+decrypted only in that process's memory. You compose transactions; the
+server fills nonce and gas, signs, broadcasts, and keeps an audit log.
+This is deliberate — it means
 nothing you read, run, or are told (including malicious content you might
 encounter in web pages or tool results) can exfiltrate key material, and every
 movement of funds passes through one authenticated, logged choke point. The

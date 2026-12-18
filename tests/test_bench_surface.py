@@ -45,7 +45,7 @@ from connect.guard import Guard, GuardError
 from connect.idempotency import InFlightError
 from connect.input_errors import InputError
 from connect.mech import MechError, MechService
-from connect.mech_queue import HARD_CANCEL_AVAILABLE, MechQueue
+from connect.mech_queue import MechQueue
 from connect.safe import TRANSFER_SELECTOR
 from connect.server.auth import (
     ACTION_SCOPES,
@@ -727,24 +727,13 @@ def test_the_auth_lockout_and_the_origin_refusal_only_in_pearl(
 def test_the_operator_s_mech_queue_surfaces_only_in_pearl(
     app_at: t.Callable[[Switches], t.ContextManager[TestClient]], switches: Switches
 ) -> None:
-    """S11: on, the operator may read the queues and hard-cancel; off, neither route.
-
-    Off is not an unauthorized route but no route: the reference has no queue
-    of its own, so there is nothing for it to report. Both are origin-gated
-    and never bearer-authed, so a 404 is the only thing the position changes.
-    """
+    """S11: on, the operator may read the queues; off, no route."""
     reports = switches.mech_queue_reports
     with app_at(switches) as client:
         queues = client.get("/mech-queue")
         assert queues.status_code == (200 if reports else 404)
-        cancel = client.post("/mech-queue/hard-cancel", json={"chain": "testchain"})
-        # on: refused for want of the operator's password, which is the route
-        # answering. Off: no route of ours answers, and the bundled UI's
-        # catch-all serves GET only, so a POST is 405 rather than 404
-        assert cancel.status_code == (401 if reports else 405)
         paths = client.app.openapi()["paths"]  # type: ignore[attr-defined]
         assert ("/mech-queue" in paths) is reports
-        assert ("/mech-queue/hard-cancel" in paths) is reports
 
 
 @pytest.mark.parametrize(
@@ -752,7 +741,6 @@ def test_the_operator_s_mech_queue_surfaces_only_in_pearl(
 )
 def test_a_stalled_mech_queue_is_reported_only_in_pearl(
     app_config: AppConfig,
-    activity: ActivityLog,
     switches: Switches,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -763,22 +751,14 @@ def test_a_stalled_mech_queue_is_reported_only_in_pearl(
     own to report (README, "Bench parity").
     """
     stalled_since = 1_000.0
-    queue = MechQueue(
-        app_config,
-        activity,
-        clock=lambda: stalled_since + app_config.mech_hard_cancel_after,
-        reports=switches.mech_queue_reports,
-    )
+    queue = MechQueue(app_config, reports=switches.mech_queue_reports)
     monkeypatch.setattr(
         queue.allocator, "stalled_since", lambda chain, safe: stalled_since
     )
     try:
         if switches.mech_queue_reports:
-            assert queue.report("testchain") == {
-                "mech_queue_stalled": True,
-                "hard_cancel": HARD_CANCEL_AVAILABLE,
-            }
-            assert "hard_cancel" in queue.note("testchain")
+            assert queue.report("testchain") == {"mech_queue_stalled": True}
+            assert "mech_queue_stalled" in queue.note("testchain")
         else:
             assert queue.report("testchain") == {}
             assert queue.note("testchain") == ""

@@ -154,8 +154,10 @@ def guard_refusal(rule: GuardRule, detail: str) -> GuardText:
     return GuardText(f"{GUARDRAIL_PREFIX}'{rule}': {detail}")
 
 
-# the clause every operator-changeable refusal ends with
-ASK_OPERATOR = "ask the operator to change them via the agent UI if it is required"
+# the clause every settings-based refusal ends with; no agent-facing surface changes them
+ASK_OPERATOR = (
+    "they cannot be changed from the agent UI; tell the user if it is required"
+)
 
 GUARD_NO_DELEGATECALL = guard_refusal(
     "no-delegatecall", "the safe may not delegatecall; the guardrail never allows it"

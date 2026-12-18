@@ -19,38 +19,24 @@
 
 """Operator-facing Settings endpoints.
 
-Reads are open (the whitelist is not a secret). Writes go through one PATCH
-speaking the canonical shape: changes to the `protected` object (mode,
-whitelist) are authenticated with the keystore password — NOT the bearer
-token: the agent session holds the token and must not be able to lift its own
-restrictions, while only the human operator knows the password. The password
-is verified by re-decrypting the keystore the server booted from. The
-`harness` preference needs no password: it is under the settings file's MAC
-(an edit to the file is caught), but this route, gated on a local origin like
-every other here, may change it. The mech queue's hard cancel pays for one
-on-chain request, so it takes the password the same way, and its status is
-read by the operator's UI.
+`protected` is never writable here: the agent session can reach these routes.
 """
 
 import logging
-import time
 
 from fastapi import APIRouter, HTTPException, Request
-from mech_client import MechPriceExceeded, NonceRefused, RULE_QUEUE_CLOSED
-from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
-from connect.activity import HARNESS_CHANGED_KIND, SETTINGS_CHANGED_KIND
-from connect.keystore import KeystoreError, load_account
-from connect.mech_queue import HardCancelFailed, HardCancelRefused
+from connect.activity import HARNESS_CHANGED_KIND
 from connect.pearl_actions import (
     PearlState,
     change_minutes_per_run,
     coding_tool_changed,
 )
 from connect.run_goal import check_target
-from connect.server.strict import StrictBody
+from connect.server.strict import PROTECTED_FROZEN_RULE
 from connect.settings import SettingsPersistError
-from connect.signer import SignerError
 
 logger = logging.getLogger("agent")
 
@@ -59,39 +45,7 @@ router = APIRouter()
 # (connect/switches.py): the reference has no queue of its own to report
 queue_router = APIRouter()
 
-WRONG_PASSWORD_DELAY_SECONDS = 1.0
-HARD_CANCEL_FAILED = (
-    "the hard cancel's on-chain request failed (the cause is in Connect's log); "
-    "check the safe before trying again"
-)
-WHITELIST_FROZEN = "whitelist editing via the API is not supported yet"
-
-
-class ProtectedPatch(BaseModel):
-    """Partial update of the integrity-checked settings."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    mode: str | None = None
-    whitelist: dict[str, list[str]] | None = None
-
-    @field_validator("whitelist")
-    @classmethod
-    def _whitelist_is_frozen(cls, value: object) -> object:
-        """Refuse whitelist writes: the semantics are not specced yet.
-
-        A patch replaces the whitelist wholesale, so a single-chain edit would
-        silently drop the other chains — including their default marketplace
-        entries — and the only validation available here is the address format:
-        no chain check, no proof the address is even a contract. Until that is
-        designed, an attempt is a loud 422 rather than a quiet misfire. The
-        field stays declared (rather than left to extra="forbid") so a caller
-        gets that answer instead of "extra inputs are not permitted"; the store
-        still accepts whitelists internally, from defaults().
-        """
-        if value is not None:
-            raise ValueError(WHITELIST_FROZEN)
-        return value  # an explicit null is the merge-patch "keep", not an edit
+PROTECTED_FROZEN = "the protected settings cannot be changed through the API"
 
 
 class SettingsPatch(BaseModel):
@@ -99,10 +53,18 @@ class SettingsPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    password: str | None = None  # required iff `protected` is present
-    protected: ProtectedPatch | None = None
+    # declared so the patch mirrors the settings shape; never accepted
+    protected: object = None
     harness: str | None = None
     minutes_per_run: StrictInt | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _protected_is_frozen(cls, data: object) -> object:
+        """Refuse a `protected` key, whatever its value, by name and typed for the audit."""
+        if isinstance(data, dict) and "protected" in data:
+            raise PydanticCustomError(PROTECTED_FROZEN_RULE, PROTECTED_FROZEN)
+        return data
 
     @field_validator("minutes_per_run")
     @classmethod
@@ -127,77 +89,27 @@ def get_settings(request: Request) -> dict:
     return _settings_view(request.app.state)
 
 
-def _reject_password(request: Request) -> HTTPException:
-    """Audit + brake a failed password attempt, returning the 401 to raise."""
-    state = request.app.state
-    state.activity.record("auth_failed", path=request.url.path, reason="bad password")
-    state.auth_limiter.record_failure()
-    time.sleep(WRONG_PASSWORD_DELAY_SECONDS)  # throttle guessing
-    return HTTPException(status_code=401, detail="invalid password")
-
-
-def require_password(request: Request, password: str | None, purpose: str) -> None:
-    """Prove the operator knows the keystore password, or raise.
-
-    The one check every operator-only write makes: the rate limit first, a
-    missing password audited without a guess counted, then the keystore the
-    server booted from re-decrypted. A bearer token proves nothing here: the
-    agent session holds one.
-    """
-    state = request.app.state
-    if state.auth_limiter.blocked():
-        raise HTTPException(
-            status_code=429,
-            detail="too many failed authentication attempts; retry later",
-        )
-    if not password:
-        # no guess was made — an omitted password, or the empty string a
-        # blank form field submits: audit the attempt, but don't burn a
-        # decrypt, a delay or a brake count on it. Counting these would let
-        # anyone 429-lock every authenticated surface for free.
-        state.activity.record(
-            "auth_failed", path=request.url.path, reason="missing password"
-        )
-        raise HTTPException(
-            status_code=401,
-            detail=f"the keystore password is required for {purpose}",
-        )
-    try:
-        account = load_account(password)
-    except KeystoreError as e:
-        raise _reject_password(request) from e
-    if account.address != state.signer.address:
-        # a different keystore at the path than the one we booted from
-        raise _reject_password(request)
-
-
 @router.patch("/settings")
 def patch_settings(body: SettingsPatch, request: Request) -> dict:
-    """Merge-patch the settings; only the `protected` object needs the password."""
+    """Merge-patch the harness and the minutes per run."""
     state = request.app.state
-    if body.protected is None and body.harness is None and body.minutes_per_run is None:
+    if body.harness is None and body.minutes_per_run is None:
         raise HTTPException(status_code=400, detail="nothing to update")
 
-    if body.protected is not None:
-        require_password(request, body.password, "protected settings")
-    if body.protected is not None or body.harness is not None:
-        _patch_store(state, body)
+    if body.harness is not None:
+        _patch_store(state, body.harness)
     # after the stored settings, so a refused harness changes no minutes either
     if body.minutes_per_run is not None:
         change_minutes_per_run(state, body.minutes_per_run)
     return _settings_view(state)
 
 
-def _patch_store(state: PearlState, body: SettingsPatch) -> None:
-    """Patch the settings file's fields; audit and card what moved."""
+def _patch_store(state: PearlState, harness: str) -> None:
+    """Patch the settings file's harness; audit and card it if it moved."""
     try:
         # the store's patch holds one lock across read-merge-write, so two
-        # concurrent PATCHes (the UI's two forms) cannot lose an update. The
-        # None-means-keep rule lives there alone: dumping the body as-is keeps
-        # HTTP callers and direct store callers on one merge semantics.
-        previous, settings = state.settings_store.patch(
-            body.model_dump(exclude={"password", "minutes_per_run"})
-        )
+        # concurrent PATCHes cannot lose an update
+        previous, settings = state.settings_store.patch({"harness": harness})
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except SettingsPersistError as e:
@@ -205,68 +117,16 @@ def _patch_store(state: PearlState, body: SettingsPatch) -> None:
             status_code=503, detail="settings could not be persisted"
         ) from e
     # audit what moved, not what was submitted: a patch restating the stored
-    # values is a no-op, and an audit trail claiming guardrail changes that
-    # never happened is worse than no entry at all
-    if settings.protected != previous.protected:
-        state.activity.record(SETTINGS_CHANGED_KIND, mode=settings.protected.mode)
-        logger.info("settings updated: mode=%s", settings.protected.mode)
+    # value is a no-op
     if settings.harness != previous.harness:
         state.activity.record(HARNESS_CHANGED_KIND, harness=settings.harness)
         coding_tool_changed(state.feed, settings.harness)
         logger.info("harness updated: %s", settings.harness)
-    if body.harness is not None:
-        # installed on selection, so the next session need not wait for it
-        state.workspace.prepare(body.harness)
-
-
-class HardCancelRequest(StrictBody):
-    """The operator's confirmation of one hard cancel on a chain."""
-
-    chain: str
-    password: str | None = None
+    # installed on selection, so the next session need not wait for it
+    state.workspace.prepare(harness)
 
 
 @queue_router.get("/mech-queue")
 def mech_queue(request: Request) -> dict:
-    """Report each safe's mech queue per chain: stalled, since when, cancellable."""
+    """Report each safe's mech queue per chain: stalled, and since when."""
     return request.app.state.mech.queue.status()
-
-
-@queue_router.post("/mech-queue/hard-cancel")
-def hard_cancel(body: HardCancelRequest, request: Request) -> dict:
-    """Run the operator's hard cancel (README, "One payer per safe").
-
-    Operator-only: the password, never a bearer token, authorizes it, since
-    it pays a mech from the safe.
-    """
-    require_password(request, body.password, "a hard cancel")
-    state = request.app.state
-
-    def refuse(status: int, rule: str, detail: str) -> HTTPException:
-        state.activity.record(
-            "refusal", rule=rule, path=request.url.path, reason=detail
-        )
-        return HTTPException(status_code=status, detail=f"rule '{rule}': {detail}")
-
-    try:
-        state.config.chain(body.chain)
-    except ValueError as e:  # Connect's own words: an unknown chain
-        raise refuse(400, "unknown-chain", str(e)) from e
-    try:
-        return state.mech.hard_cancel(body.chain)
-    except NonceRefused as e:  # closed: Connect is shutting down, not a conflict
-        raise refuse(503 if e.rule == RULE_QUEUE_CLOSED else 409, e.rule, str(e)) from e
-    except HardCancelRefused as e:
-        raise refuse(400, e.rule, str(e)) from e
-    except MechPriceExceeded as e:  # mech-client's own cap, before anything paid
-        raise refuse(400, "over-max-payment", str(e)) from e
-    except SignerError as e:  # the guard refused the request: its words
-        raise refuse(400, "guardrail", str(e)) from e
-    except HardCancelFailed as e:  # audited with its nonce and mech
-        raise HTTPException(status_code=502, detail=HARD_CANCEL_FAILED) from e
-    except Exception as e:  # a library's or an RPC's: its text stays in the log
-        logger.exception("the hard cancel on %s failed", body.chain)
-        state.activity.record(
-            "mech_hard_cancel_failed", chain=body.chain, error=type(e).__name__
-        )
-        raise HTTPException(status_code=502, detail=HARD_CANCEL_FAILED) from e

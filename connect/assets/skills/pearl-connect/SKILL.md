@@ -173,10 +173,9 @@ safe may not delegatecall, and the safe may not call itself. Don't plan
 around them — if you think you need one, you need the operator, not a
 workaround.
 
-The operator controls what else the guardrail allows. Any blocked request
-fails with the violated rule named; you cannot lift a restriction yourself —
-the operator manages the guardrail in the agent UI with their keystore
-password. Never ask for the password in chat — point them at the UI.
+Any blocked request fails with the violated rule named; you cannot lift a
+restriction yourself, and neither the agent UI nor any route changes the
+guardrail. Never ask the user for a password: Connect takes none.
 
 ## Mech requests
 
@@ -194,9 +193,7 @@ the list is what you can actually pay.
   route and `mech_request` from the same safe at once: both sign marketplace
   nonces for it, and they collide, pausing the safe's settlement. Connect
   orders its own requests, one mech at a time per safe; on
-  `mech_queue_stalled`, wait, then retry. A report carrying `hard_cancel`
-  means only the user can unstick it, by confirming one paid on-chain request
-  in Connect's UI: tell them, and do not try to work around it.
+  `mech_queue_stalled`, wait, then retry.
 - **Chat tools.** Send `prompt` as a JSON `messages` list (`[{"role": "user",
   "content": "..."}]`) to a chat tool; the report adds `completion` and
   `usage`. A tool call the model made comes back as a fenced bash block in
