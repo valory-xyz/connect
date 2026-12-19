@@ -515,7 +515,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     ) -> dict:
         """Have the service safe make one call."""
         if payloads is not None and payload_id is not None:
-            call = SafeCall.of(chain, target, parse_amount(value), data, operation)
+            call = SafeCall.of(
+                chain, target, parse_amount(value), data, operation=operation
+            )
             try:
                 payloads.redeem(_ctx_token(ctx), payload_id, call, request_id)
             except PayloadRefused as e:

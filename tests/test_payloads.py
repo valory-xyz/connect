@@ -94,7 +94,7 @@ def test_spellings_of_the_same_bytes_share_one_id() -> None:
         (SafeCall.of("testchain", OTHER, 5, "0xabcd"), ["target"]),
         (SafeCall.of("testchain", RECIPIENT, 6, "0xabcd"), ["value"]),
         (SafeCall.of("testchain", RECIPIENT, 5, "0xabce"), ["data"]),
-        (SafeCall.of("testchain", RECIPIENT, 5, "0xabcd", 1), ["operation"]),
+        (SafeCall.of("testchain", RECIPIENT, 5, "0xabcd", operation=1), ["operation"]),
         (SafeCall.of("testchain", OTHER, 6, "0xabcd"), ["target", "value"]),
     ],
 )

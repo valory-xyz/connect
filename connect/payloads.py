@@ -91,6 +91,7 @@ class SafeCall:
         target: str,
         value: int,
         data: str | None,
+        *,
         operation: int = OPERATION_CALL,
     ) -> "SafeCall":
         """Return the call as its id reads it: one spelling for the same bytes.
