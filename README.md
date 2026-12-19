@@ -850,6 +850,34 @@ beside the composed transaction it would have become, since on the
 safe path the composed target is the safe itself and an allowed probe would
 otherwise record nothing about what was probed.
 
+### Payload ids
+
+A permitted preflight also answers a `payload_id` while the `payload_ids`
+switch is on (Pearl; [Bench parity](#bench-parity)):
+`{"permitted": true, "payload_id": "<hex>"}`. The id is the SHA-256 of the
+call it checked, as canonical JSON (`{"chain","data","operation","target","value"}`,
+sorted keys, no spaces; `target` and `data` lower-case, `data` with a `0x`
+prefix, `value` a decimal string, `operation` 0), so a client can compute and
+compare it itself (`connect/payloads.py`). `safe_transaction` takes an
+optional `payload_id`, unpublished so the listing stays the reference's:
+with one, it sends only the call that id was issued for, and refuses before
+anything is signed, ending `. Nothing was sent.`:
+
+- `payload-unknown` — no permitted preflight by the calling token issued it
+  (ids are kept per token, by its hash, and in memory: a restart forgets them);
+- `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300);
+- `payload-mismatch` — the call sent differs from the one checked, naming the
+  fields that differ (`chain`, `target`, `value`, `data`, `operation`);
+- `payload-spent` — a send already used it, unless this send repeats that
+  send's `request_id` (the signer then answers its first result, so nothing
+  is sent twice). A fresh permitted preflight of the same call issues it again.
+
+Each refusal is audited as a `refusal` with its rule. The id binds the bytes,
+not the verdict: the send still passes the guardrail and the intent gate, as
+every send does. A send with no `payload_id` is unchanged. At most
+`MAX_PAYLOADS` (1024) ids are kept, the oldest dropped first. Off, a preflight
+answers no id and a `payload_id` sent is ignored, as in the reference.
+
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
 
@@ -1563,7 +1591,8 @@ Connect. Two public modules carry that contract:
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
-  `EXECUTION_REVERTED` and the one description it keeps,
+  `EXECUTION_REVERTED`, the payload refusals (`payload_refusal` and its
+  details, [Payload ids](#payload-ids)) and the one description it keeps,
   `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.
 Chain names are the reference's too: Arbitrum One is `arbitrum`, the name every
@@ -1628,6 +1657,10 @@ alias on the way in, so nothing the operator set stops binding.
   answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
   own rules in both positions; with the map in front, no id reaches them
   twice),
+  `payload_ids` (on in Pearl: [Payload ids](#payload-ids), a permitted
+  preflight's `payload_id` and the unpublished `safe_transaction` argument
+  that binds a send to it; off, no id is answered and the argument is
+  ignored),
   `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
   a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue

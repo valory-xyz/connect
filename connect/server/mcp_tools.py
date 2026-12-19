@@ -57,6 +57,7 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
+from connect.payloads import PayloadRefused, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
@@ -476,6 +477,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     replays = None if signer.switches.replay_id_strict else ReplayMap()
     # Connect's own fields on an answer, or the reference's keys alone (S5)
     extras = signer.switches.extra_response_fields
+    # the ids permitted preflights issue, or none: `payload_ids`
+    payloads = PayloadStore() if signer.switches.payload_ids else None
     # no instructions at initialize: the reference sends none
     mcp = ConnectMCP(
         name=SERVER_INFO["name"],
@@ -508,8 +511,23 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         ctx: Context | None = None,
         request_id: str | None = None,
         operation: SkipJsonSchema[Operation] = OPERATION_CALL,
+        payload_id: str | None = None,  # unpublished (UNPUBLISHED_PARAMETERS)
     ) -> dict:
         """Have the service safe make one call."""
+        if payloads is not None and payload_id is not None:
+            call = SafeCall.of(chain, target, parse_amount(value), data, operation)
+            try:
+                payloads.redeem(_ctx_token(ctx), payload_id, call, request_id)
+            except PayloadRefused as e:
+                activity.record(
+                    "refusal",
+                    chain=chain,
+                    to=target,
+                    value=str(call.value),
+                    rule=e.rule,
+                    via_safe=True,
+                )
+                raise
         return await _dispatch(
             functools.partial(signer.send_via_safe, operation=operation),
             signer,
@@ -590,9 +608,12 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             via_safe=True,
             run_intent_gate=False,
         )
-        if reason is None:
+        if reason is not None:
+            return {"permitted": False, "rule": reason}
+        if payloads is None:
             return {"permitted": True}
-        return {"permitted": False, "rule": reason}
+        call = SafeCall.of(chain, target, parse_amount(value), data)
+        return {"permitted": True, "payload_id": payloads.issue(_ctx_token(ctx), call)}
 
     @mcp.tool(
         description=TOOL_DESCRIPTIONS["simulate_transaction"], annotations=READ_ONLY

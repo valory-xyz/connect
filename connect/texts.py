@@ -116,6 +116,34 @@ GUARDRAIL_PREFIX = "guardrail: rule "
 NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
 
+# Connect's own: a safe send's `payload_id` that does not bind it
+# (connect/payloads.py, the `payload_ids` switch); the reference has none
+PayloadRule = t.Literal[
+    "payload-unknown", "payload-expired", "payload-mismatch", "payload-spent"
+]
+PAYLOAD_UNKNOWN = (
+    "no permitted preflight_transaction by this token answered that payload_id; "
+    "run preflight_transaction again and send the id it answers"
+)
+PAYLOAD_EXPIRED = "that payload_id has expired; run preflight_transaction again"
+PAYLOAD_SPENT = (
+    "that payload_id was already sent; run preflight_transaction again, or "
+    "repeat the first send's request_id to read its result"
+)
+
+
+def payload_mismatch(differ: t.Sequence[str]) -> str:
+    """Name the fields of a send that differ from the call its id was issued for."""
+    return (
+        f"{', '.join(differ)} differ from the call preflight_transaction checked; "
+        "send it unchanged"
+    )
+
+
+def payload_refusal(rule: PayloadRule, detail: str) -> str:
+    """Word a payload refusal: its rule first, ending not-sent."""
+    return f"payload: rule '{rule}': {detail}{NOT_SENT_SUFFIX}"
+
 
 # every guardrail rule id; `guardrail_extra_rules` (connect/switches.py) lifts some
 GuardRule = t.Literal[

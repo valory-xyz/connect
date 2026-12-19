@@ -266,6 +266,30 @@ CONNECT_OWN = [
     ),
     (texts.EXECUTION_REVERTED, "execution reverted"),
     (
+        texts.payload_refusal("payload-unknown", texts.PAYLOAD_UNKNOWN),
+        "payload: rule 'payload-unknown': no permitted preflight_transaction by "
+        "this token answered that payload_id; run preflight_transaction again and "
+        "send the id it answers. Nothing was sent.",
+    ),
+    (
+        texts.payload_refusal("payload-expired", texts.PAYLOAD_EXPIRED),
+        "payload: rule 'payload-expired': that payload_id has expired; run "
+        "preflight_transaction again. Nothing was sent.",
+    ),
+    (
+        texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT),
+        "payload: rule 'payload-spent': that payload_id was already sent; run "
+        "preflight_transaction again, or repeat the first send's request_id to "
+        "read its result. Nothing was sent.",
+    ),
+    (
+        texts.payload_refusal(
+            "payload-mismatch", texts.payload_mismatch(["target", "value"])
+        ),
+        "payload: rule 'payload-mismatch': target, value differ from the call "
+        "preflight_transaction checked; send it unchanged. Nothing was sent.",
+    ),
+    (
         texts.gate_token_cap_positions(f"{ADDR} #7"),
         f"moves {ADDR} #7 out, and a value-capped token may not move positions",
     ),

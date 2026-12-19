@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+# ------------------------------------------------------------------------------
+#
+#   Copyright 2026 Valory AG
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+# ------------------------------------------------------------------------------
+
+"""Payload ids: a safe send bound to the call a permitted preflight checked."""
+
+import hashlib
+import json
+import typing as t
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from connect import texts
+from connect.activity import ActivityLog
+from connect.config import AppConfig
+from connect.payloads import PayloadRefused, PayloadStore, SafeCall
+from connect.signer import Signer
+from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
+
+from tests.conftest import (
+    FakeW3,
+    TOKEN_EXPIRES_AT,
+    audit_entries,
+    mcp_call,
+    rpc_message,
+    tool_answer,
+    tool_error,
+)
+
+WORKSPACE = "payload-test-token"  # nosec B105
+RECIPIENT = "0x" + "aa" * 20
+OTHER = "0x" + "bb" * 20
+SAFE = "0x" + "22" * 20  # the test chain's service safe
+CALL = SafeCall.of("testchain", RECIPIENT, 5, "0xabcd")
+
+
+class Clock:
+    """A clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the current time."""
+        return self.now
+
+
+def _refusal(store: PayloadStore, *args: t.Any) -> PayloadRefused:
+    """Return the refusal `redeem` raises for `args`."""
+    with pytest.raises(PayloadRefused) as refused:
+        store.redeem(*args)
+    return refused.value
+
+
+def test_the_id_is_the_sha256_of_the_call_s_canonical_json() -> None:
+    """A client can compute the id itself from the call it preflighted."""
+    canonical = (
+        '{"chain":"testchain","data":"0xabcd","operation":0,'
+        f'"target":"{RECIPIENT}","value":"5"}}'
+    )
+    assert CALL.payload_id == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_spellings_of_the_same_bytes_share_one_id() -> None:
+    """A `0X` prefix, upper-case hex and a checksummed address change no byte."""
+    same = SafeCall.of("testchain", RECIPIENT.upper().replace("0X", "0x"), 5, "0XABCD")
+    assert same == CALL
+    assert same.payload_id == CALL.payload_id
+    assert SafeCall.of("testchain", RECIPIENT, 0, None).data == "0x"
+
+
+@pytest.mark.parametrize(
+    ("other", "differ"),
+    [
+        (SafeCall.of("gnosis", RECIPIENT, 5, "0xabcd"), ["chain"]),
+        (SafeCall.of("testchain", OTHER, 5, "0xabcd"), ["target"]),
+        (SafeCall.of("testchain", RECIPIENT, 6, "0xabcd"), ["value"]),
+        (SafeCall.of("testchain", RECIPIENT, 5, "0xabce"), ["data"]),
+        (SafeCall.of("testchain", RECIPIENT, 5, "0xabcd", 1), ["operation"]),
+        (SafeCall.of("testchain", OTHER, 6, "0xabcd"), ["target", "value"]),
+    ],
+)
+def test_each_field_is_part_of_the_id(other: SafeCall, differ: list[str]) -> None:
+    """Any field changed is another call, with another id, and is named."""
+    assert other.payload_id != CALL.payload_id
+    assert CALL.differs(other) == differ
+
+
+def test_an_issued_id_sends_its_call_once() -> None:
+    """Issued, redeemed once; a second send without the first's request id is refused."""
+    store = PayloadStore()
+    pid = store.issue("tok", CALL)
+    assert pid == CALL.payload_id
+    store.redeem("tok", pid, CALL, None)
+    refused = _refusal(store, "tok", pid, CALL, None)
+    assert refused.rule == "payload-spent"
+    assert str(refused) == texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT)
+
+
+def test_a_retry_under_the_same_request_id_is_not_refused() -> None:
+    """The signer answers a repeated request id from its cache, so nothing sends twice."""
+    store = PayloadStore()
+    pid = store.issue("tok", CALL)
+    store.redeem("tok", pid, CALL, "r1")
+    store.redeem("tok", pid, CALL, "r1")
+    assert _refusal(store, "tok", pid, CALL, "r2").rule == "payload-spent"
+    assert _refusal(store, "tok", pid, CALL, None).rule == "payload-spent"
+
+
+def test_an_unknown_id_is_refused() -> None:
+    """Only an id a permitted preflight issued binds a send."""
+    refused = _refusal(PayloadStore(), "tok", CALL.payload_id, CALL, None)
+    assert refused.rule == "payload-unknown"
+    assert str(refused).endswith(texts.NOT_SENT_SUFFIX)
+
+
+def test_ids_are_kept_per_token() -> None:
+    """Another token's preflight issues nothing this token may send by."""
+    store = PayloadStore()
+    pid = store.issue("one", CALL)
+    assert _refusal(store, "two", pid, CALL, None).rule == "payload-unknown"
+    assert _refusal(store, None, pid, CALL, None).rule == "payload-unknown"
+    store.redeem("one", pid, CALL, None)
+
+
+def test_a_call_other_than_the_one_checked_is_refused_by_name() -> None:
+    """The id binds its call: a changed field is named, and the id stays unspent."""
+    store = PayloadStore()
+    pid = store.issue("tok", CALL)
+    changed = SafeCall.of("testchain", RECIPIENT, 6, "0xabcd")
+    refused = _refusal(store, "tok", pid, changed, None)
+    assert refused.rule == "payload-mismatch"
+    assert str(refused) == texts.payload_refusal(
+        "payload-mismatch", texts.payload_mismatch(["value"])
+    )
+    store.redeem("tok", pid, CALL, None)
+
+
+def test_an_id_expires() -> None:
+    """Past its expiry an id is refused and forgotten."""
+    clock = Clock()
+    store = PayloadStore(clock=clock, ttl=10)
+    pid = store.issue("tok", CALL)
+    clock.now = 10
+    assert _refusal(store, "tok", pid, CALL, None).rule == "payload-expired"
+    assert _refusal(store, "tok", pid, CALL, None).rule == "payload-unknown"
+
+
+def test_a_fresh_preflight_issues_the_id_afresh() -> None:
+    """Preflighting a spent call again permits one more send, with a new expiry."""
+    clock = Clock()
+    store = PayloadStore(clock=clock, ttl=10)
+    pid = store.issue("tok", CALL)
+    store.redeem("tok", pid, CALL, None)
+    clock.now = 9
+    assert store.issue("tok", CALL) == pid
+    clock.now = 15
+    store.redeem("tok", pid, CALL, None)
+
+
+def test_the_store_keeps_at_most_its_limit() -> None:
+    """The oldest id is dropped for room, and then reads as unknown."""
+    store = PayloadStore(limit=2)
+    first = store.issue("tok", CALL)
+    store.issue("tok", SafeCall.of("testchain", RECIPIENT, 6, "0x"))
+    store.issue("tok", SafeCall.of("testchain", RECIPIENT, 7, "0x"))
+    assert _refusal(store, "tok", first, CALL, None).rule == "payload-unknown"
+
+
+def test_an_id_is_read_in_any_case() -> None:
+    """The id is hex: case and surrounding blanks are not part of it."""
+    store = PayloadStore()
+    pid = store.issue("tok", CALL)
+    store.redeem("tok", f" {pid.upper()} ", CALL, None)
+
+
+# through the transport, at the switch positions
+
+
+def _app(
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    switches: Switches,
+) -> TestClient:
+    """Return a client over the real app at `switches`."""
+    app = make_app(
+        test_signer, app_config, activity, token=WORKSPACE, switches=switches
+    )
+    return TestClient(app, base_url="http://127.0.0.1:8716")
+
+
+@pytest.fixture(name="client")
+def client_fixture(
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+) -> t.Iterator[TestClient]:
+    """HTTP client over the real app as Pearl runs it."""
+    with _app(make_app, test_signer, app_config, activity, PRODUCTION) as client:
+        yield client
+
+
+def _call(
+    client: TestClient, tool: str, arguments: dict, token: str = WORKSPACE
+) -> t.Any:
+    """Call one tool through the real `/mcp` mount."""
+    return mcp_call(client, token, "tools/call", {"name": tool, "arguments": arguments})
+
+
+def _error(
+    client: TestClient, tool: str, arguments: dict, token: str = WORKSPACE
+) -> str:
+    """Return the error text a tool call reads through the transport."""
+    return tool_error(rpc_message(_call(client, tool, arguments, token)))
+
+
+SEND = {"chain": "testchain", "target": RECIPIENT, "value": "5", "data": "0xabcd"}
+
+
+def test_a_permitted_preflight_answers_the_id_and_the_send_uses_it(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """Preflight, then send by its id: the call goes once, a second send is refused."""
+    answer = tool_answer(_call(client, "preflight_transaction", SEND))
+    assert answer == {"permitted": True, "payload_id": CALL.payload_id}
+    sent = tool_answer(
+        _call(client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id})
+    )
+    assert sent["tx_hash"].startswith("0x")
+    assert len(fake_w3.eth.sent) == 1
+    again = _error(client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id})
+    assert again == texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT)
+    assert len(fake_w3.eth.sent) == 1
+
+
+def test_a_send_that_differs_from_its_preflight_is_not_sent(
+    client: TestClient, fake_w3: FakeW3, store_path: Path
+) -> None:
+    """The refusal names the field that changed, and is audited with its rule."""
+    tool_answer(_call(client, "preflight_transaction", SEND))
+    text = _error(
+        client,
+        "safe_transaction",
+        {**SEND, "value": "6", "payload_id": CALL.payload_id},
+    )
+    assert text == texts.payload_refusal(
+        "payload-mismatch", texts.payload_mismatch(["value"])
+    )
+    assert not fake_w3.eth.sent
+    refusals = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+    assert refusals[-1]["rule"] == "payload-mismatch"
+    assert refusals[-1]["value"] == "6"
+
+
+def test_a_refused_preflight_issues_no_id(client: TestClient) -> None:
+    """Only a permitted call gets an id: a refusal answers what it always did."""
+    answer = tool_answer(
+        _call(client, "preflight_transaction", {"chain": "testchain", "target": SAFE})
+    )
+    assert answer == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
+
+
+def test_an_id_issued_to_another_token_is_unknown(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """A minted child token cannot send by its parent's preflight."""
+    child = client.post(
+        "/tokens",
+        json={"scopes": ["read", "tx"], "expires_at": TOKEN_EXPIRES_AT},
+        headers={"Authorization": f"Bearer {WORKSPACE}"},
+    ).json()["token"]
+    tool_answer(_call(client, "preflight_transaction", SEND))
+    text = _error(
+        client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id}, child
+    )
+    assert text == texts.payload_refusal("payload-unknown", texts.PAYLOAD_UNKNOWN)
+    assert not fake_w3.eth.sent
+
+
+def test_a_send_with_no_id_is_unchanged(client: TestClient, fake_w3: FakeW3) -> None:
+    """The id is opt-in: a send without one is held to what it always was."""
+    tool_answer(_call(client, "safe_transaction", SEND))
+    assert len(fake_w3.eth.sent) == 1
+
+
+def test_the_test_interface_has_no_payload_ids(  # pylint: disable=too-many-arguments
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    fake_w3: FakeW3,
+) -> None:
+    """Off, as in the reference: no id answered, and one sent is ignored."""
+    with _app(make_app, test_signer, app_config, activity, TEST_INTERFACE) as client:
+        answer = tool_answer(_call(client, "preflight_transaction", SEND))
+        assert answer == {"permitted": True}
+        tool_answer(_call(client, "safe_transaction", {**SEND, "payload_id": "nope"}))
+    assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])
+def test_payload_id_is_never_published(  # pylint: disable=too-many-arguments
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    switches: Switches,
+) -> None:
+    """The listing stays the reference's in both positions; the skill documents it."""
+    with _app(make_app, test_signer, app_config, activity, switches) as client:
+        listing = rpc_message(mcp_call(client, WORKSPACE, "tools/list", {}))
+    tools = {tool["name"]: tool for tool in listing["result"]["tools"]}
+    assert "payload_id" not in json.dumps(tools["safe_transaction"]["inputSchema"])
