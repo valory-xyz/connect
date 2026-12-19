@@ -1048,6 +1048,49 @@ def paid(
     built.stop()
 
 
+def _completion(
+    app: testing.ConnectApp, headers: dict | None = None, **body: t.Any
+) -> t.Any:
+    """Post one OpenAI chat completion to the app's own HTTP surface."""
+    client = TestClient(app.server, base_url="http://127.0.0.1:8716")
+    return client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [{"role": "user", "content": "hi"}], **body},
+        headers={"Authorization": f"Bearer {app.token}", **(headers or {})},
+    )
+
+
+def test_chat_completions_are_answered_by_the_scripted_chat_mech(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """An OpenAI client pointed at the app pays the mech serving `chat`."""
+    paid.set_prepaid(PRICE)
+    response = _completion(paid, model=f"chat@{CHAIN}")
+    assert response.status_code == 200
+    answer = response.json()
+    prompt = json.dumps([{"role": "user", "content": "hi"}])
+    assert answer["choices"][0]["message"]["content"] == f"chat says {prompt}"
+    assert answer["connect"]["payment"] == PRICE
+    assert script.asked == [{"prompt": prompt, "tool": "chat", "mech": CHAT_MECH}]
+    assert paid.prepaid(CHAIN) == 0
+    models = TestClient(paid.server, base_url="http://127.0.0.1:8716").get(
+        "/v1/models", headers={"Authorization": f"Bearer {paid.token}"}
+    )
+    assert [m["id"] for m in models.json()["data"]] == [f"chat@{CHAIN}"]
+
+
+def test_a_chat_completion_s_idempotency_key_pays_once(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """At the test interface the one replay map holds the key: a repeat replays."""
+    paid.set_prepaid(2 * PRICE)
+    first = _completion(paid, {"Idempotency-Key": "turn-1"})
+    again = _completion(paid, {"Idempotency-Key": "turn-1"})
+    assert first.json()["choices"] == again.json()["choices"]
+    assert len(script.asked) == 1
+    assert paid.prepaid(CHAIN) == PRICE
+
+
 def test_mech_tools_answers_from_the_script(
     paid: testing.ConnectApp, script: Script, fork: Fork
 ) -> None:

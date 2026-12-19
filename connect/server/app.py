@@ -46,6 +46,7 @@ from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import (
     chat_routes,
+    completions,
     pearl_routes,
     settings_routes,
     signer_routes,
@@ -270,6 +271,11 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
     if switches.scoped_tokens:
         app.include_router(signer_routes.tokens_router, dependencies=signing_auth)
     app.include_router(chat_routes.feed_router, dependencies=signing_auth)
+    # the same bearer check, its refusals worded as OpenAI errors
+    app.include_router(
+        completions.router, dependencies=[Depends(completions.openai_auth(auth))]
+    )
+    app.add_exception_handler(completions.CompletionError, completions.error_response)
 
 
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals
@@ -286,11 +292,14 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     valuer: WalletValuer,
     chat: ChatAgent,
     overrides: Overrides = NO_OVERRIDES,
+    chat_models: completions.ChatModels | None = None,
 ) -> FastAPI:
     """Create app, at the signer's switch positions (`connect.switches`).
 
     `overrides` is the test interface's tool surface (`Overrides`); Pearl
     passes none, so the shipped server publishes and answers its own.
+    `chat_models` is what `POST /v1/chat/completions` serves; Pearl passes
+    none, so it serves each safe chain's chat mech (`completions.pearl_models`).
     """
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
@@ -374,6 +383,11 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.cards = cards
     app.state.valuer = valuer
     app.state.chat = chat
+    app.state.chat_models = (
+        completions.pearl_models(config, chat.mech)
+        if chat_models is None
+        else chat_models
+    )
     # read by the signing routes after an action, so a dropped answer reads
     # the same on the HTTP surface as on the MCP one
     app.state.after_action = overrides.after_call

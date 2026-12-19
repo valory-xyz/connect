@@ -63,6 +63,7 @@ from connect.server.auth import (
     GrantRefused,
     GrantStore,
     is_replay,
+    mech_top_up_budget,
     request_token,
     unauthorized_call,
 )
@@ -258,6 +259,9 @@ class ConnectMCP(FastMCP):
         self._mcp_server.version = SERVER_INFO["version"]
         self._overrides = overrides
         self._listed = 0
+        # the one map of request ids at `replay_id_strict` off (`build_mcp`),
+        # which `POST /v1/chat/completions` shares for its Idempotency-Key
+        self.replays: ReplayMap | None = None
 
     async def list_tools(self) -> list[MCPTool]:
         """List the tools, each argument presented as the reference presents it."""
@@ -483,6 +487,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         streamable_http_path="/",
         overrides=overrides,
     )
+    mcp.replays = replays
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
     async def wallet_info(chain: str | None = None) -> dict:
@@ -754,18 +759,7 @@ def _top_up_budget(grants: GrantStore, ctx: Context | None) -> TopUpBudget | Non
     None for a call with no token: it never reached the mount, which
     authorizes every real call.
     """
-    token = _ctx_token(ctx)
-    if token is None:
-        return None
-
-    def draw(amount: int) -> str | None:
-        try:
-            grants.draw_mech_top_up(token, amount)
-        except GrantRefused as e:
-            return e.message
-        return None
-
-    return draw
+    return mech_top_up_budget(grants, _ctx_token(ctx))
 
 
 def _token_refusal(

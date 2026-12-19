@@ -367,6 +367,10 @@ def record_failed_runs(activity: ActivityLog, chain: str, report: t.Mapping) -> 
 
 # the chat tool, which charges the signed cap for a message it cannot serve
 CHAT_TOOL = "chat"
+# the chat mech's own request limit: it refuses a longer prompt (the messages
+# as JSON, in UTF-8 bytes) and still charges for it. The mech publishes no
+# reading of it, so this is Connect's copy
+CHAT_PROMPT_MAX_BYTES = 100_000
 
 
 def check_chat_prompt(  # pylint: disable=too-many-arguments

@@ -696,6 +696,27 @@ def request_token(request: t.Any) -> str | None:
     return getattr(getattr(request, "state", None), AUTH_TOKEN, None)
 
 
+def mech_top_up_budget(
+    grants: GrantStore, token: str | None
+) -> t.Callable[[int], str | None] | None:
+    """Return the session budget a mech request's top-up draws on, for `token`.
+
+    None for a call with no token: it never passed the auth layer, which
+    authorizes every real call.
+    """
+    if token is None:
+        return None
+
+    def draw(amount: int) -> str | None:
+        try:
+            grants.draw_mech_top_up(token, amount)
+        except GrantRefused as e:
+            return e.message
+        return None
+
+    return draw
+
+
 LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # TrustedHostMiddleware wants patterns, not a set; port is ignored by it.
 # No IPv6 entry: the server binds IPv4 loopback only, and Starlette splits

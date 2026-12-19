@@ -44,6 +44,9 @@ other non-aea agent. It:
    - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
      skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
      [Pearl chat](#pearl-chat)
+   - an OpenAI-compatible `POST /v1/chat/completions` and `GET /v1/models`
+     (bearer, `mech` scope), answered by the chat mech; see
+     [Chat completions](#chat-completions)
    - `POST /session` (origin-gated, no token): opens an agent session in the
      configured harness (`claude_code_cli` →
      `claude-cli://open?cwd=…`, `codex_desktop` →
@@ -1054,7 +1057,7 @@ above binds only a token minted from it, so an agent that can read
 | Scope | Allows |
 |---|---|
 | `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
-| `mech` | `mech_request` |
+| `mech` | `mech_request`, `POST /v1/chat/completions` |
 | `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
 Value caps are checked against the spend the call's intent declares (and its
@@ -1182,6 +1185,65 @@ endpoint in its on-chain metadata — few have, so `mech_tools` reports
 `offchain_capable` per mech and a request to one that cannot serve it is
 refused before any payment. The on-chain path sends through the
 MechMarketplace via the service safe and works for any listed mech.
+
+### Chat completions
+
+`POST /v1/chat/completions` is an OpenAI-compatible chat completions endpoint
+answered by the chat mech, so any OpenAI-style client works against local
+Connect with a base URL (`http://127.0.0.1:8716/v1`) and a bearer token. It
+runs the `mech_request` flow (`connect/server/completions.py`): the same
+prepaid balance, queue, allowances, `mech_request` record and `mech_call`
+timing line, with the chat tool.
+
+- **Auth:** the bearer token, local origin only, like every bearer route.
+  It is authorized as `mech_request`: the `mech` scope, and the request's
+  signed cap drawn on the token's `max_mech_payment` and
+  `max_mech_payment_per_session` exactly as the tool draws it (the cap, not
+  the charge, and a prepaid top-up as it is sent).
+- **Model:** `chat@<chain>` for each chain carrying a safe that has a chat
+  mech (`settings.CHAT_MECHS`; on the instance chain, the Pearl chat's mech,
+  an `OCB_CHAT_MECH_<CHAIN>` override with a known cap included). `chat` or
+  an empty model is the instance chain's; a bare chain name or
+  `chat@<mech address>` selects a served model too. Any other is a 404
+  `model_not_found`. `GET /v1/models` lists them, for any valid token.
+- **Cap:** each request signs that mech's `CHAT_MECH_MAX_PAYMENT`, lowered
+  to the token's `max_mech_payment` when that is lower.
+- **Request:** the non-streaming OpenAI shape. `messages` are sent to the
+  chat tool as they are, as JSON; sampling parameters (`temperature`,
+  `max_tokens` and the rest) are accepted and ignored, since the chat tool
+  takes the messages alone. `stream: true`, `n` other than 1, and a
+  non-empty `tools` or `functions` are refused with a 400: tool calling is
+  not served. Connect's own optional `timeout` (seconds, default 300,
+  clamped to the mech flow's 900) bounds the wait for the delivery, which
+  Connect polls itself.
+- **Size limit:** the messages as JSON, in UTF-8 bytes, may be at most the
+  chat mech's own request limit, 100,000 bytes
+  (`mech_types.CHAT_PROMPT_MAX_BYTES`, Connect's copy: the mech refuses a
+  longer prompt and still charges for it). A longer one is a 400
+  `context_length_exceeded` before anything is drawn or paid. Message
+  content that the chat tool would refuse and charge for (anything but a
+  string or text parts) is a 400 `chat-content`.
+- **Answer:** one choice, `finish_reason` `stop`; `usage` only when the mech
+  reported both token counts (never estimated); and Connect's own `connect`
+  block: `chain`, `mech`, `request_ids` and `payment` (base units of the
+  mech's payment asset).
+- **Errors:** OpenAI's `{"error": {message, type, param, code}}`. `type`
+  says whether anything was paid: `invalid_request_error`,
+  `authentication_error`, `permission_error` and `rate_limit_error` (the
+  auth lockout) and `connect_not_charged` (the mech refused or was never
+  reached: 502; the safe cannot fund the prepaid balance: 402; the token's
+  top-up budget is spent: 403) paid nothing. `connect_charged` (paid, but no
+  completion: `mech-answer-pending` past the timeout, naming the pending
+  ids `mech_result` reads, or `mech-answer-unusable`) and
+  `connect_possibly_charged` (any other failure) answer 424, which OpenAI
+  clients do not retry on their own, so a client's retry never pays twice.
+  Every refusal before payment is audited as a `refusal` naming its code.
+- **Idempotency:** an `Idempotency-Key` header is the request's
+  `request_id`, so a retry under it is answered from the mech ledger and pays
+  nothing more (see [Replaying a mech request](#replaying-a-mech-request));
+  at the test interface the one replay map holds it. Without one, each
+  request is a new one: a client that times out before Connect answers and
+  retries pays again, so set the client's timeout above the request's.
 
 ### Base and Polygon indexers
 
@@ -1765,7 +1827,12 @@ would and `tool_specs()` renders the listing, both without a socket;
 `tool_listings()` counts the listings answered (zero means a client loaded
 none); `request_ids()` maps a request id to the answer a repeat of it
 replays; and `stop()` releases the store, the queue and the threads, so a
-trial builds and stops a server of its own. `set_settings`, `set_faults`,
+trial builds and stops a server of its own. `server` is the FastAPI app and
+`token` its bearer token, so an OpenAI-style client can be pointed at
+[Chat completions](#chat-completions) (in process through a test client, or
+served): each chain is a model, `chat@<chain>`, the first the default, paying
+whichever scripted mech serves the `chat` tool. Faults reach tool calls only,
+not this route. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
 `set_extra_tools`, `set_mechs` and `set_prepaid` change a trial mid-flight,
 each taking effect from the next call or the next listing rather than from
