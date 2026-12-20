@@ -57,8 +57,9 @@ from connect.texts import (
 # how long a permitted preflight's id may be sent by: long enough to build on
 # it, short enough that the guardrail's verdict is still the one it gave
 PAYLOAD_TTL_SECONDS = 300
-# ids kept per token, its oldest dropped first: one token's preflights can
-# never push out another token's ids
+# ids kept per token, its oldest dropped first: below MAX_PAYLOADS, one
+# token's preflights cannot push out another token's ids (past it, many
+# tokens together can make any token the largest holder)
 MAX_PAYLOADS_PER_TOKEN = 256
 # ids kept at once across every token, so memory stays bounded however many
 # tokens preflight: past it, expired ids go first, then the oldest id of the
@@ -231,6 +232,8 @@ class PayloadStore:
                 raise PayloadRefused("payload-unknown", PAYLOAD_UNKNOWN)
             if self._clock() >= issued.expires:
                 del ids[pid]
+                if not ids:
+                    del self._issued[_scope(token)]
                 raise PayloadRefused("payload-expired", PAYLOAD_EXPIRED)
             differ = issued.call.differs(call)
             if differ:

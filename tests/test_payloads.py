@@ -154,6 +154,16 @@ def test_a_call_other_than_the_one_checked_is_refused_by_name() -> None:
     store.redeem("tok", pid, CALL, None)
 
 
+def test_an_expired_id_leaves_no_empty_token_map() -> None:
+    """Deleting a token's last id, on expiry, deletes its map too."""
+    clock = Clock()
+    store = PayloadStore(clock=clock, ttl=10)
+    pid = store.issue("tok", CALL)
+    clock.now = 10
+    _refusal(store, "tok", pid, CALL, None)
+    assert not store._issued  # pylint: disable=protected-access
+
+
 def test_an_id_expires() -> None:
     """Past its expiry an id is refused and forgotten."""
     clock = Clock()
@@ -191,8 +201,12 @@ def test_a_token_keeps_at_most_its_limit() -> None:
 
 
 def test_one_token_s_preflights_never_evict_another_s() -> None:
-    """A child token flooding preflights drops only its own ids."""
-    store = PayloadStore(per_token=4, limit=100)
+    """A child token flooding preflights drops only its own ids.
+
+    The flood is far past the whole store's limit, which a single
+    oldest-first queue would have answered by dropping the parent's id.
+    """
+    store = PayloadStore(per_token=4, limit=4)
     parent = store.issue("parent", CALL)
     for value in range(50):
         store.issue("child", _call_of(value))

@@ -880,10 +880,12 @@ Each refusal is audited as a `refusal` with its `rule`, `rules` and `reason`,
 as the signer's refusals are. The id binds the bytes, not the verdict: the
 send still passes the guardrail and the intent gate, as every send does. A
 send with no `payload_id` is unchanged. Each token keeps at most
-`MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest dropped first, so one token's
-preflights never push out another's; the store as a whole keeps at most
-`MAX_PAYLOADS` (4096), dropping expired ids first, then the oldest id of the
-token holding the most. The MCP mount draws a capped token's budget before
+`MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest dropped first, so below
+`MAX_PAYLOADS` one token's preflights cannot push out another's; the store as
+a whole keeps at most `MAX_PAYLOADS` (4096), dropping expired ids first, then
+the oldest id of the token holding the most. Past that limit the guarantee is
+gone: a token may mint many descendants, and enough of them, each holding as
+many ids as another token, can make that token the largest holder. The MCP mount draws a capped token's budget before
 the tool runs, so a payload refusal costs the same draw as any refusal at the
 signer. Off, a preflight answers no id and a `payload_id` sent, of any type,
 is an argument the tool does not read: dropped and logged as ignored, as in
