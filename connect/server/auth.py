@@ -53,7 +53,7 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
-from connect.texts import UNAUTHORIZED_BODY
+from connect.texts import PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -67,6 +67,7 @@ GrantRule = t.Literal[
     "token-cap-per-tx",
     "token-cap-per-session",
     "token-cap-sign",
+    "payload-required",
     "token-mech-payment-cap",
     "token-mech-session-cap",
     "bad-intent",
@@ -418,8 +419,9 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         """Whether `token` or any ancestor's grant requires a payload id.
 
         False for a call with no token (in process) and with `scoped_tokens`
-        off, where no grant binds anything; an expired lineage reads as
-        False here, and the mount refuses the call as expired anyway.
+        off, where no grant binds anything. A lineage that cannot be read
+        (an ancestor pruned since) reads as True: it fails closed, and the
+        call is refused as expired anyway.
         """
         if not self._scoped or token is None:
             return False
@@ -427,7 +429,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
             try:
                 lineage = self._lineage(_key(token))
             except GrantRefused:
-                return False
+                return True
         return any(grant.require_payload_id for _, grant in lineage)
 
     def family(self, token: str | None) -> str | None:
@@ -490,6 +492,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 "a value-capped token may not sign raw digests: a digest can "
                 "authorize a safe transaction that no cap or intent sees",
             )
+        if action == "sign_message" and self.requires_payload_id(token):
+            raise GrantRefused("payload-required", PAYLOAD_SIGN_REFUSED)
         if scope == "tx" and action not in UNVALUED_TX_ACTIONS:
             return self._check_value(
                 _key(token), grant, action=action, arguments=arguments, draw=draw

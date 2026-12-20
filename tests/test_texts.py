@@ -272,6 +272,11 @@ CONNECT_OWN = [
         "send the id it answers. Nothing was sent.",
     ),
     (
+        texts.PAYLOAD_SIGN_REFUSED,
+        "a token that requires a payload id may not sign raw digests: a digest "
+        "can authorize a safe transaction that no preflight saw",
+    ),
+    (
         texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED),
         "payload: rule 'payload-required': this token sends only safe calls a "
         "permitted preflight_transaction checked; preflight the call, then send it "

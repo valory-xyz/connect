@@ -888,7 +888,11 @@ an HTTP 400):
   (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the send has
   none. Such a token makes no EOA send at all (`send_transaction`,
   `POST /sign-and-send`): a preflight checks only the safe's call, so no id
-  binds an EOA send.
+  binds an EOA send. Nor does it sign raw digests (`sign_message`,
+  `POST /sign-message`, refused by the grant as `payload-required`): a digest
+  can authorize a safe transaction no preflight saw. Required mode does not
+  cover `mech_request`: mech payments are bounded by the `mech` scope and the
+  mech caps instead.
 
 Why 300 s, and why a refused send still spends its id: chain state moves, so
 a verdict and the reads the caller made beside it go stale within minutes;
@@ -911,8 +915,9 @@ dropped first; the store as a whole keeps at most `MAX_PAYLOADS` (4096),
 dropping expired ids first, then the oldest id of the token family holding
 the most. A family is the token minted straight from the workspace token
 with every token minted below it (`GrantStore.family`; the workspace token
-is a family of its own), so however many descendants one family mints, it
-can only push out its own ids, never another family's.
+is a family of its own). A family pushes out another family's ids only while
+it is itself among the largest, and a minted token cannot start a new root
+family: however many descendants it mints, they all join its own.
 
 Off, a preflight answers no id, `POST /preflight-transaction` is not routed,
 `POST /safe-transaction` refuses `payload_id` as an unknown parameter, and a
@@ -1099,7 +1104,8 @@ transaction and per session (per token, `"native"` or an address in any case,
 in base units; Celo's CELO face counts as `"native"`), mech payment caps per
 request and per session, an expiry, and `require_payload_id` (default
 false): every safe send must then carry a permitted preflight's
-`payload_id`, on MCP and HTTP alike, and no EOA send is allowed, refused as
+`payload_id`, on MCP and HTTP alike, and no EOA send or raw digest signature
+is allowed, refused as
 `payload-required` ([Payload ids](#payload-ids)). It is inherited as an OR:
 a descendant minted with `false` under a token that requires ids still
 requires them, so a child cannot loosen it. A minted token must carry an `expires_at`

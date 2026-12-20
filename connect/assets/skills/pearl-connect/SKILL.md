@@ -80,7 +80,9 @@ cannot tell you is which to reach for:
   `POST /safe-transaction` with `payload_id`. If a send is refused with
   `payload: rule 'payload-required'`, your token sends only preflighted safe
   calls: preflight every call and send it with its `payload_id`; the EOA
-  path (`send_transaction`) is closed to such a token.
+  path (`send_transaction`) and `sign_message` are closed to such a token.
+  Required mode does not cover `mech_request`: the mech scope and mech caps
+  bound mech payments instead.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.

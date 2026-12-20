@@ -19,6 +19,7 @@
 
 """Payload ids across surfaces and grants: REST, required ids, families, caps."""
 
+import dataclasses
 import typing as t
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.payloads import PayloadGate, PayloadRefused, PayloadStore, SafeCall
-from connect.server.auth import TokenGrant
+from connect.server.auth import GrantRefused, TokenGrant
 from connect.signer import Signer
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
@@ -105,6 +106,13 @@ def _error(
 ) -> str:
     """Return the error text a tool call reads through the transport."""
     return tool_error(rpc_message(_call(client, tool, arguments, token)))
+
+
+def _grant_error(
+    client: TestClient, tool: str, arguments: dict, token: str = WORKSPACE
+) -> str:
+    """Return the JSON-RPC error message the mount answers a grant refusal."""
+    return rpc_message(_call(client, tool, arguments, token))["error"]["message"]
 
 
 def _refusals(store_path: Path) -> list[dict]:
@@ -264,7 +272,7 @@ def test_a_child_cannot_lift_its_parent_s_requirement(client: TestClient) -> Non
 def test_requires_payload_id_reads_the_whole_lineage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No token, scoped tokens off and an expired lineage read as not required."""
+    """No token and scoped tokens off read as not required; a pruned one as required."""
     store = grant_store(WORKSPACE)
     strict = store.mint(
         WORKSPACE, TokenGrant(scopes=("tx",), require_payload_id=True, **LIVE)
@@ -283,7 +291,76 @@ def test_requires_payload_id_reads_the_whole_lineage(
     )
     advance_token_clock(monkeypatch, 10**10)
     store.mint(WORKSPACE, TokenGrant(scopes=("tx",), expires_at=10**12))  # prunes
-    assert store.requires_payload_id(short) is False
+    assert store.requires_payload_id(short) is True  # fails closed
+
+
+def test_a_broken_lineage_reads_as_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail closed: a lineage that cannot be read requires an id."""
+    store = grant_store(WORKSPACE)
+    loose = store.mint(WORKSPACE, TokenGrant(scopes=("tx",), **LIVE))
+    assert store.requires_payload_id(loose) is False
+
+    def broken(key: str) -> t.NoReturn:
+        """Refuse every lineage, as a pruned ancestor does."""
+        raise GrantRefused("token-expired", f"no lineage for {key}")
+
+    monkeypatch.setattr(store, "_lineage", broken)
+    assert store.requires_payload_id(loose) is True
+
+
+def test_a_required_token_signs_no_digest(
+    client: TestClient, fake_w3: FakeW3, store_path: Path
+) -> None:
+    """MCP and HTTP refuse a required token's digest, audited; a loose one signs."""
+    strict = _mint(client, require_payload_id=True)
+    digest = {"digest": "0x" + "11" * 32}
+    refused = _grant_error(client, "sign_message", digest, strict)
+    assert texts.PAYLOAD_SIGN_REFUSED in refused
+    assert _refusals(store_path)[-1]["rule"] == "payload-required"
+    rest = client.post("/sign-message", json=digest, headers=_bearer(strict))
+    assert rest.status_code == 403
+    assert texts.PAYLOAD_SIGN_REFUSED in rest.json()["detail"]
+    assert _refusals(store_path)[-1]["rule"] == "payload-required"
+    loose = _mint(client)
+    assert "signature" in tool_answer(_call(client, "sign_message", digest, loose))
+    signed = client.post("/sign-message", json=digest, headers=_bearer(loose))
+    assert signed.status_code == 200
+    assert not fake_w3.eth.sent
+
+
+def test_a_required_token_is_held_with_payload_ids_off(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    fake_w3: FakeW3,
+    store_path: Path,
+) -> None:
+    """Switch off, scoped tokens on: every send surface and the digest refuse it."""
+    switches = dataclasses.replace(PRODUCTION, payload_ids=False, scoped_tokens=True)
+    with _app(make_app, test_signer, app_config, activity, switches) as client:
+        strict = _mint(client, require_payload_id=True)
+        required = texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED)
+        assert _error(client, "safe_transaction", SEND, strict) == required
+        eoa = {"chain": "testchain", "to": RECIPIENT, "value": "5"}
+        assert _error(client, "send_transaction", eoa, strict) == required
+        rest = client.post("/safe-transaction", json=REST_SEND, headers=_bearer(strict))
+        assert (rest.status_code, rest.json()["detail"]) == (400, required)
+        rest_eoa = client.post(
+            "/sign-and-send",
+            json={"chain": "testchain", "to": RECIPIENT, "value": 5},
+            headers=_bearer(strict),
+        )
+        assert (rest_eoa.status_code, rest_eoa.json()["detail"]) == (400, required)
+        digest = {"digest": "0x" + "11" * 32}
+        signed = _grant_error(client, "sign_message", digest, strict)
+        assert texts.PAYLOAD_SIGN_REFUSED in signed
+        rest_sign = client.post("/sign-message", json=digest, headers=_bearer(strict))
+        assert rest_sign.status_code == 403
+        assert texts.PAYLOAD_SIGN_REFUSED in rest_sign.json()["detail"]
+    rules = [entry["rule"] for entry in _refusals(store_path)]
+    assert rules == ["payload-required"] * 6
+    assert not fake_w3.eth.sent
 
 
 def test_a_required_grant_is_held_even_with_the_switch_off() -> None:

@@ -130,6 +130,10 @@ PAYLOAD_REQUIRED = (
     "preflight the call, then send it with safe_transaction and the payload_id "
     "the preflight answers"
 )
+PAYLOAD_SIGN_REFUSED = (
+    "a token that requires a payload id may not sign raw digests: a digest can "
+    "authorize a safe transaction that no preflight saw"
+)
 PAYLOAD_UNKNOWN = (
     "no permitted preflight_transaction by this token answered that payload_id; "
     "run preflight_transaction again and send the id it answers"

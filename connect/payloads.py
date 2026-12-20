@@ -68,7 +68,9 @@ PAYLOAD_TTL_SECONDS = 300
 MAX_PAYLOADS_PER_TOKEN = 256
 # ids kept at once across every token, so memory stays bounded however many
 # tokens preflight: past it, expired ids go first, then the oldest id of the
-# token family holding the most, so one family only ever pushes out its own
+# token family holding the most: a family pushes out another family's ids
+# only while it is itself among the largest, and minted tokens join their
+# own family, never start a new root one
 MAX_PAYLOADS = 4096
 
 # a token's family key: the key of the token minted straight from the root
@@ -174,8 +176,9 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
     Each permitted preflight issues its id for one send: a fresh preflight
     of the same call issues it again. Bounded per token and in all; past the
     whole store's limit, expired ids go first, then the oldest id of the
-    family holding the most (`family`), so one token family, however many
-    tokens it mints, can only push out its own ids.
+    family holding the most (`family`). A family pushes out another family's
+    ids only while it is itself among the largest; the tokens it mints join
+    it and cannot start a new root family.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
