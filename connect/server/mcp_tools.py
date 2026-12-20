@@ -157,6 +157,9 @@ TOOLS_TAKING_TO_FOR_TARGET = frozenset(
     {"safe_transaction", "preflight_transaction", "simulate_transaction"}
 )
 
+# `safe_transaction`'s argument the `payload_ids` switch's off position does not read
+UNREAD_PAYLOAD_ID = frozenset({"payload_id"})
+
 # errors whose text Connect wrote for the caller; any other is a library's or
 # a bug's, which may carry an RPC URL and key, so it is logged, not forwarded
 CALLER_ERRORS: tuple[type[Exception], ...] = (
@@ -251,13 +254,23 @@ class ConnectMCP(FastMCP):
     """FastMCP with the reference's call boundary, nothing prepended to an error."""
 
     def __init__(
-        self, *, overrides: Overrides = NO_OVERRIDES, **settings: t.Any
+        self,
+        *,
+        overrides: Overrides = NO_OVERRIDES,
+        unread: t.Mapping[str, frozenset[str]] | None = None,
+        **settings: t.Any,
     ) -> None:
-        """Build the server with the reference's serverInfo version."""
+        """Build the server with the reference's serverInfo version.
+
+        `unread` names, per tool, the arguments a switch position does not
+        read: each is dropped and logged as ignored, of any type, as an
+        argument the tool never took would be.
+        """
         super().__init__(**settings)
         # FastMCP takes no version; unset, the MCP SDK reports its own
         self._mcp_server.version = SERVER_INFO["version"]
         self._overrides = overrides
+        self._unread = unread or {}
         self._listed = 0
 
     async def list_tools(self) -> list[MCPTool]:
@@ -320,6 +333,7 @@ class ConnectMCP(FastMCP):
         taken = argument_names(tool.fn_metadata.arg_model)
         if name in TOOLS_TAKING_TO_FOR_TARGET:
             taken |= {"to"}
+        taken -= self._unread.get(name, frozenset())
         ignored = sorted(cut(k) for k in arguments.keys() - taken)
         if shadowed_to(name, arguments):
             ignored.append("to")
@@ -485,6 +499,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         stateless_http=True,
         streamable_http_path="/",
         overrides=overrides,
+        # off, as in the reference: an unknown argument, never typed
+        unread=(
+            {} if payloads is not None else {"safe_transaction": UNREAD_PAYLOAD_ID}
+        ),
     )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
@@ -527,6 +545,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                     to=target,
                     value=str(call.value),
                     rule=e.rule,
+                    rules=[e.rule],
+                    reason=str(e),
                     via_safe=True,
                 )
                 raise

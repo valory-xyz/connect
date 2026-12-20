@@ -127,8 +127,9 @@ PAYLOAD_UNKNOWN = (
 )
 PAYLOAD_EXPIRED = "that payload_id has expired; run preflight_transaction again"
 PAYLOAD_SPENT = (
-    "that payload_id was already sent; run preflight_transaction again, or "
-    "repeat the first send's request_id to read its result"
+    "a send already used that payload_id since the preflight that issued it; "
+    "each permitted preflight_transaction allows one send, so preflight again, "
+    "or repeat the first send's request_id to read its result"
 )
 
 

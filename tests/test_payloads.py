@@ -176,13 +176,53 @@ def test_a_fresh_preflight_issues_the_id_afresh() -> None:
     store.redeem("tok", pid, CALL, None)
 
 
-def test_the_store_keeps_at_most_its_limit() -> None:
-    """The oldest id is dropped for room, and then reads as unknown."""
-    store = PayloadStore(limit=2)
+def _call_of(value: int) -> SafeCall:
+    """Return a distinct call per value."""
+    return SafeCall.of("testchain", RECIPIENT, value, "0x")
+
+
+def test_a_token_keeps_at_most_its_limit() -> None:
+    """A token's oldest id is dropped for room, and then reads as unknown."""
+    store = PayloadStore(per_token=2)
     first = store.issue("tok", CALL)
-    store.issue("tok", SafeCall.of("testchain", RECIPIENT, 6, "0x"))
-    store.issue("tok", SafeCall.of("testchain", RECIPIENT, 7, "0x"))
+    store.issue("tok", _call_of(6))
+    store.issue("tok", _call_of(7))
     assert _refusal(store, "tok", first, CALL, None).rule == "payload-unknown"
+
+
+def test_one_token_s_preflights_never_evict_another_s() -> None:
+    """A child token flooding preflights drops only its own ids."""
+    store = PayloadStore(per_token=4, limit=100)
+    parent = store.issue("parent", CALL)
+    for value in range(50):
+        store.issue("child", _call_of(value))
+    store.redeem("parent", parent, CALL, None)
+
+
+def test_the_whole_store_drops_expired_ids_first() -> None:
+    """Past the global limit an expired id goes before any live one."""
+    clock = Clock()
+    store = PayloadStore(clock=clock, ttl=10, per_token=10, limit=2)
+    store.issue("old", _call_of(1))
+    clock.now = 5
+    live = store.issue("live", CALL)
+    clock.now = 12  # `old`'s id has expired, `live`'s has not
+    store.issue("new", _call_of(2))
+    store.redeem("live", live, CALL, None)
+    assert _refusal(store, "old", _call_of(1).payload_id, _call_of(1), None).rule == (
+        "payload-unknown"
+    )
+
+
+def test_the_whole_store_then_drops_from_the_token_holding_most() -> None:
+    """With nothing expired, the token holding the most ids gives up its oldest."""
+    store = PayloadStore(per_token=10, limit=3)
+    small = store.issue("small", CALL)
+    big = [store.issue("big", _call_of(v)) for v in (1, 2)]
+    store.issue("big", _call_of(3))
+    store.redeem("small", small, CALL, None)
+    assert _refusal(store, "big", big[0], _call_of(1), None).rule == "payload-unknown"
+    store.redeem("big", big[1], _call_of(2), None)
 
 
 def test_an_id_is_read_in_any_case() -> None:
@@ -271,6 +311,9 @@ def test_a_send_that_differs_from_its_preflight_is_not_sent(
     refusals = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
     assert refusals[-1]["rule"] == "payload-mismatch"
     assert refusals[-1]["value"] == "6"
+    # the signer's refusal shape: every rule, and the text the caller read
+    assert refusals[-1]["rules"] == ["payload-mismatch"]
+    assert refusals[-1]["reason"] == text
 
 
 def test_a_refused_preflight_issues_no_id(client: TestClient) -> None:
@@ -304,19 +347,40 @@ def test_a_send_with_no_id_is_unchanged(client: TestClient, fake_w3: FakeW3) -> 
     assert len(fake_w3.eth.sent) == 1
 
 
+@pytest.mark.parametrize("payload_id", ["nope", 5, {"not": "an id"}, None])
 def test_the_test_interface_has_no_payload_ids(  # pylint: disable=too-many-arguments
     make_app: t.Callable,
     test_signer: Signer,
     app_config: AppConfig,
     activity: ActivityLog,
     fake_w3: FakeW3,
+    caplog: pytest.LogCaptureFixture,
+    payload_id: t.Any,
 ) -> None:
-    """Off, as in the reference: no id answered, and one sent is ignored."""
+    """Off, as in the reference: no id answered, and one sent, of any type, is unread.
+
+    It is dropped and logged as an argument the tool does not read, as an
+    unknown argument always is, never refused by its type.
+    """
     with _app(make_app, test_signer, app_config, activity, TEST_INTERFACE) as client:
         answer = tool_answer(_call(client, "preflight_transaction", SEND))
         assert answer == {"permitted": True}
-        tool_answer(_call(client, "safe_transaction", {**SEND, "payload_id": "nope"}))
+        caplog.clear()
+        tool_answer(
+            _call(client, "safe_transaction", {**SEND, "payload_id": payload_id})
+        )
     assert len(fake_w3.eth.sent) == 1
+    assert "ignored ['payload_id'] on safe_transaction" in caplog.text
+
+
+def test_pearl_refuses_a_payload_id_that_is_not_a_string(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """On, the argument is read, so a non-string id is malformed input."""
+    text = _error(client, "safe_transaction", {**SEND, "payload_id": 5})
+    assert text.startswith("invalid request")
+    assert "payload_id" in text
+    assert not fake_w3.eth.sent
 
 
 @pytest.mark.parametrize("switches", [PRODUCTION, TEST_INTERFACE])

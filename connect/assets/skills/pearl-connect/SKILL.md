@@ -69,11 +69,13 @@ cannot tell you is which to reach for:
   half-finished position. It checks your token and the guardrail and
   simulates nothing, so `permitted: true` does not mean the send passes the
   intent gate or succeeds; `simulate_transaction` tells you what the call would do.
-  A permitted answer carries a `payload_id`: pass it to `safe_transaction` with
-  the same `chain`, `target`, `value` and `data`, and Connect sends exactly the
-  call it checked, or refuses (`payload: rule '...'`, nothing sent) if the call
-  changed, the id is unknown or older than 5 minutes, or it was already sent.
-  On a refusal, preflight again and use the new id.
+  If a permitted answer carries a `payload_id`, you may pass it to
+  `safe_transaction` with the same `chain`, `target`, `value` and `data`:
+  Connect then sends exactly the call it checked, or refuses
+  (`payload: rule '...'`, nothing sent) if the call changed, the id is unknown
+  or older than 5 minutes, or a send already used it. Each permitted preflight
+  allows one send; on a refusal, preflight again and use the id it answers.
+  If the answer carries no `payload_id`, send as usual without one.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.

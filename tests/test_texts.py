@@ -278,9 +278,10 @@ CONNECT_OWN = [
     ),
     (
         texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT),
-        "payload: rule 'payload-spent': that payload_id was already sent; run "
-        "preflight_transaction again, or repeat the first send's request_id to "
-        "read its result. Nothing was sent.",
+        "payload: rule 'payload-spent': a send already used that payload_id "
+        "since the preflight that issued it; each permitted preflight_transaction "
+        "allows one send, so preflight again, or repeat the first send's "
+        "request_id to read its result. Nothing was sent.",
     ),
     (
         texts.payload_refusal(

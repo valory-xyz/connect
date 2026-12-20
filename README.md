@@ -868,15 +868,26 @@ anything is signed, ending `. Nothing was sent.`:
 - `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300);
 - `payload-mismatch` — the call sent differs from the one checked, naming the
   fields that differ (`chain`, `target`, `value`, `data`, `operation`);
-- `payload-spent` — a send already used it, unless this send repeats that
-  send's `request_id` (the signer then answers its first result, so nothing
-  is sent twice). A fresh permitted preflight of the same call issues it again.
+- `payload-spent` — a send already used it since the permitted preflight that
+  issued it. Single use is per permitted preflight, not per id: each permitted
+  preflight allows one send, and a fresh permitted preflight of the same call
+  issues the same id again. A send that repeats the spending send's
+  `request_id` is let through, and the signer answers its first result, so
+  nothing is sent twice — as long as the signer's request-id cache
+  (`send_cache.MAX_CACHED_RESULTS`) still holds that send.
 
-Each refusal is audited as a `refusal` with its rule. The id binds the bytes,
-not the verdict: the send still passes the guardrail and the intent gate, as
-every send does. A send with no `payload_id` is unchanged. At most
-`MAX_PAYLOADS` (1024) ids are kept, the oldest dropped first. Off, a preflight
-answers no id and a `payload_id` sent is ignored, as in the reference.
+Each refusal is audited as a `refusal` with its `rule`, `rules` and `reason`,
+as the signer's refusals are. The id binds the bytes, not the verdict: the
+send still passes the guardrail and the intent gate, as every send does. A
+send with no `payload_id` is unchanged. Each token keeps at most
+`MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest dropped first, so one token's
+preflights never push out another's; the store as a whole keeps at most
+`MAX_PAYLOADS` (4096), dropping expired ids first, then the oldest id of the
+token holding the most. The MCP mount draws a capped token's budget before
+the tool runs, so a payload refusal costs the same draw as any refusal at the
+signer. Off, a preflight answers no id and a `payload_id` sent, of any type,
+is an argument the tool does not read: dropped and logged as ignored, as in
+the reference.
 
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
