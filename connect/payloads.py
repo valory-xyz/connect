@@ -264,7 +264,8 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
         """
         scope, pid = _scope(token), payload_id.strip().lower()
         with self._lock:
-            issued = self._issued.get(scope, {}).get(pid)
+            ids = self._issued.get(scope)
+            issued = None if ids is None else ids.get(pid)
             if issued is None:
                 raise PayloadRefused("payload-unknown", PAYLOAD_UNKNOWN)
             if self._clock() >= issued.expires:

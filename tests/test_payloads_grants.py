@@ -332,7 +332,9 @@ def test_1023_descendants_of_one_root_never_evict_another_root_s_ids() -> None:
     victim_ids = [SafeCall.of("testchain", RECIPIENT, v, "0x") for v in range(4)]
     attackers = [f"descendant-{i}" for i in range(1023)]
     family = {**{a: "root-a" for a in attackers}, "victim": "root-b"}
-    store = PayloadStore(per_token=4, limit=1024, family=family.get)
+    store = PayloadStore(
+        per_token=4, limit=1024, family=lambda token: family[str(token)]
+    )
     issued = [store.issue("victim", call) for call in victim_ids]
     for attacker in attackers:  # each holds as many ids as the victim
         for value in range(4):
