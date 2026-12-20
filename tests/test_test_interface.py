@@ -1091,6 +1091,20 @@ def test_a_chat_completion_s_idempotency_key_pays_once(
     assert paid.prepaid(CHAIN) == PRICE
 
 
+def test_a_chat_completion_s_key_is_apart_from_a_tool_s_request_id(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """The key has its own namespace in the one replay map: no collision."""
+    paid.set_prepaid(2 * PRICE)
+    paid.call(
+        "mech_request",
+        {"chain": CHAIN, "prompt": "q", "tool": "prediction", "request_id": "turn-1"},
+    )
+    answer = _completion(paid, {"Idempotency-Key": "turn-1"})
+    assert answer.status_code == 200
+    assert [asked["tool"] for asked in script.asked] == ["prediction", "chat"]
+
+
 def test_mech_tools_answers_from_the_script(
     paid: testing.ConnectApp, script: Script, fork: Fork
 ) -> None:

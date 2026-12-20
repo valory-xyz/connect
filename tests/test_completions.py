@@ -20,8 +20,10 @@
 """Tests for POST /v1/chat/completions and GET /v1/models."""
 
 import json
+import threading
 import typing as t
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,11 +31,10 @@ from fastapi.testclient import TestClient
 from connect.activity import ActivityLog
 from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
-from connect.idempotency import InFlightError
 from connect.mech_types import (
     CHAT_PROMPT_MAX_BYTES,
-    MAX_DELIVERY_TIMEOUT,
     MechAnswerUnknown,
+    MechDepositUnknown,
     MechError,
     MechNotSent,
     MechRefused,
@@ -41,7 +42,12 @@ from connect.mech_types import (
 )
 from connect.server import completions
 from connect.server.auth import GrantRefused, TokenGrant
-from connect.server.completions import ChatModel, ChatModels
+from connect.server.completions import (
+    ChatModel,
+    ChatModels,
+    CompletionRunner,
+    MAX_COMPLETION_TIMEOUT,
+)
 from connect.settings import CHAT_MECHS
 from connect.signer import Signer
 from connect.signer_errors import SignerError, TopUpBudgetSpent
@@ -281,18 +287,63 @@ def test_a_prompt_at_the_limit_is_sent(client: TestClient, fake: FakeMech) -> No
     assert len(fake.calls[0]["prompt"].encode()) == CHAT_PROMPT_MAX_BYTES
 
 
-def test_content_the_chat_tool_cannot_serve_is_refused(
-    client: TestClient, fake: FakeMech
+IMAGE = [{"type": "image_url", "image_url": {}}]
+
+
+@pytest.mark.parametrize(
+    ("messages", "fragment"),
+    [
+        ([{"role": "user", "content": IMAGE}], "messages[0]: content"),
+        # no role on one message: the content of every message is still checked
+        (
+            [{"role": "user", "content": "hi"}, {"content": IMAGE}],
+            "messages[1]: role",
+        ),
+        ([{"content": "hi"}], "messages[0]: role"),
+        ([{"role": 7, "content": "hi"}], "messages[0]: role"),
+        ([{"role": "tool", "content": "42", "tool_call_id": "c"}], "role"),
+        (
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "c"}]},
+            ],
+            "messages[1]: tool calls",
+        ),
+        ([{"role": "user", "content": [{"type": "text", "text": 3}]}], "content"),
+        ([{"role": "user", "content": {"text": "hi"}}], "content"),
+    ],
+)
+def test_a_message_the_chat_tool_cannot_serve_is_refused_before_payment(
+    client: TestClient,
+    fake: FakeMech,
+    store_path: Path,
+    messages: list,
+    fragment: str,
 ) -> None:
-    """An image part would be charged and refused by the mech: a 400 here."""
-    messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]
+    """Roles, tool calls and non-text content: a 400, audited, nothing paid."""
     response = post(client, {"model": "chat", "messages": messages})
     assert response.status_code == 400
     assert (error(response)["code"], error(response)["param"]) == (
-        "chat-content",
+        "invalid-message",
         "messages",
     )
+    assert fragment in error(response)["message"]
     assert fake.calls == []
+    assert audit_entries(store_path)[-1]["rule"] == "invalid-message"
+
+
+def test_text_parts_and_empty_tool_calls_are_served(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """Text parts, a developer message and an empty `tool_calls` pass."""
+    messages = [
+        {"role": "developer", "content": "be brief"},
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "assistant", "content": "yes", "tool_calls": []},
+        {"role": "user", "content": "go on"},
+    ]
+    assert post(client, {"model": "chat", "messages": messages}).status_code == 200
+    assert len(fake.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -322,12 +373,12 @@ def test_a_body_that_is_not_json_is_a_400(client: TestClient) -> None:
     assert error(response)["code"] == "invalid-body"
 
 
-def test_a_long_timeout_is_clamped_to_the_delivery_bound(
+def test_a_long_timeout_is_clamped_below_the_sdks_read_timeout(
     client: TestClient, fake: FakeMech
 ) -> None:
-    """The caller may wait minutes, up to the mech flow's own bound."""
+    """The caller may wait minutes, but Connect answers before a stock SDK gives up."""
     post(client, {"model": "chat", "messages": MESSAGES, "timeout": 5000})
-    assert fake.calls[0]["timeout"] == MAX_DELIVERY_TIMEOUT
+    assert fake.calls[0]["timeout"] == MAX_COMPLETION_TIMEOUT < 600
 
 
 def test_the_idempotency_key_is_the_request_id(
@@ -457,7 +508,6 @@ def test_a_token_pruned_since_lookup_is_an_auth_error(
         (MechNotSent("not sent"), 502, "connect_not_charged", "mech-not-sent"),
         (MechRefused("refused"), 502, "connect_not_charged", "mech-refused"),
         (MechTopUpShortfall("short"), 402, "connect_not_charged", "insufficient-funds"),
-        (InFlightError("key"), 409, "invalid_request_error", "request-in-flight"),
         (MechError("lost"), 424, "connect_possibly_charged", "mech-outcome-unknown"),
         (SignerError("send"), 424, "connect_possibly_charged", "mech-outcome-unknown"),
         (RuntimeError("bug"), 424, "connect_possibly_charged", "connect-failed"),
@@ -599,3 +649,190 @@ def test_any_mech_models_serve_each_chain() -> None:
     assert models.default == "chat@one"
     assert models.models["chat@two"] == ChatModel("two", None, None)
     assert completions.any_mech_models([]).default is None
+
+
+def test_a_lost_deposit_is_possibly_charged_whatever_refused_after(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """A deposit that may have landed outranks a top-up budget refusal in its cause."""
+    failure = MechDepositUnknown("0xdeposit")
+    failure.__cause__ = TopUpBudgetSpent("spent")
+    fake.answer = failure
+    response = post(client)
+    assert response.status_code == 424
+    assert error(response)["type"] == "connect_possibly_charged"
+
+
+class GatedMech:
+    """The real `MechService` flow and ledger, with its paying steps stood in for.
+
+    `_prepare` and `_dispatch` are replaced: every dispatch is one payment, and
+    it waits for `release` so a test can send another request meanwhile.
+    """
+
+    def __init__(self, service: t.Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Patch `service`'s paying steps."""
+        self.paid: list[str] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.release.set()
+        plan = SimpleNamespace(
+            chain="testchain",
+            tool="chat",
+            priced=SimpleNamespace(mech=MECH),
+            prefunded=SimpleNamespace(amount=0),
+        )
+        monkeypatch.setattr(service, "_prepare", lambda tool, **kwargs: plan)
+        monkeypatch.setattr(service, "_dispatch", self._dispatch)
+
+    def _dispatch(self, plan: t.Any, prompt: str, **kwargs: t.Any) -> dict:
+        """Pay once, wait to be released, then deliver."""
+        self.paid.append(kwargs["request_id"])
+        self.entered.set()
+        assert self.release.wait(10)
+        return {
+            "request_ids": [f"0x{len(self.paid)}"],
+            "payment": 42,
+            "completion": f"answer {len(self.paid)}",
+        }
+
+
+@pytest.fixture(name="gated")
+def gated_fixture(
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    monkeypatch: pytest.MonkeyPatch,
+) -> t.Iterator[tuple[t.Any, GatedMech]]:
+    """Return the app over the real mech ledger, its payments gated."""
+    app = make_app(test_signer, app_config, activity, token=TOKEN)
+    app.state.chat_models = ChatModels(
+        {"chat@testchain": ChatModel("testchain", MECH, CAP)}, "chat@testchain"
+    )
+    yield app, GatedMech(app.state.mech, monkeypatch)
+    app.state.completions.close()
+
+
+def _in_thread(work: t.Callable[[], t.Any]) -> tuple[threading.Thread, list]:
+    """Run `work` on a thread; its answer lands in the returned list."""
+    answers: list = []
+    thread = threading.Thread(target=lambda: answers.append(work()))
+    thread.start()
+    return thread, answers
+
+
+def _joined(served: t.Any, monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Return an event set once a request joins one already running."""
+    joined = threading.Event()
+    runner = served.state.completions
+    claim = runner.claim
+
+    def spy(key: str) -> t.Any:
+        claimed = claim(key)
+        if claimed is not None and not claimed[1]:
+            joined.set()
+        return claimed
+
+    monkeypatch.setattr(runner, "claim", spy)
+    return joined
+
+
+def test_a_stock_client_s_retry_after_its_timeout_pays_once(
+    gated: tuple[t.Any, GatedMech], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No key: a resend of a request still running waits for its answer.
+
+    The first client has given up (its answer goes nowhere); the SDK resends
+    the same body under a fresh request id; the mech is paid once. A later
+    identical question is a new one.
+    """
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    joined = _joined(served, monkeypatch)
+    mech.release.clear()
+    first, _ = _in_thread(lambda: post(client))
+    assert mech.entered.wait(10)
+    retry, answers = _in_thread(lambda: post(client))
+    assert joined.wait(10)
+    mech.release.set()
+    first.join(10)
+    retry.join(10)
+    assert answers[0].status_code == 200
+    assert answers[0].json()["choices"][0]["message"]["content"] == "answer 1"
+    assert len(mech.paid) == 1
+    assert post(client).json()["choices"][0]["message"]["content"] == "answer 2"
+
+
+def test_a_key_in_flight_for_another_body_is_a_409_and_after_it_a_400(
+    gated: tuple[t.Any, GatedMech],
+) -> None:
+    """The real ledger's in-flight and reused-key refusals: both sent nothing."""
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    other = {"model": "chat", "messages": [{"role": "user", "content": "other"}]}
+    mech.release.clear()
+    first, _ = _in_thread(lambda: post(client, **{"Idempotency-Key": "k1"}))
+    assert mech.entered.wait(10)
+    busy = post(client, other, **{"Idempotency-Key": "k1"})
+    mech.release.set()
+    first.join(10)
+    assert busy.status_code == 409
+    assert (error(busy)["type"], error(busy)["code"]) == (
+        "connect_not_charged",
+        "request-in-flight",
+    )
+    reused = post(client, other, **{"Idempotency-Key": "k1"})
+    assert reused.status_code == 400
+    assert (error(reused)["type"], error(reused)["code"]) == (
+        "connect_not_charged",
+        "idempotency-key-reused",
+    )
+    assert mech.paid == ["k1"]
+
+
+def test_a_paid_key_replays_without_drawing_the_session_budget_again(
+    gated: tuple[t.Any, GatedMech],
+) -> None:
+    """A same-key retry of a bought answer is answered, though the budget is spent."""
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    token = mint(
+        served, scopes=("mech",), max_mech_payment=7, max_mech_payment_per_session=7
+    )
+    body = {"model": "chat", "messages": MESSAGES}
+    keyed = headers(token, **{"Idempotency-Key": "once"})
+    first = client.post("/v1/chat/completions", json=body, headers=keyed)
+    again = client.post("/v1/chat/completions", json=body, headers=keyed)
+    assert first.status_code == again.status_code == 200
+    assert again.json()["choices"] == first.json()["choices"]
+    assert mech.paid == ["once"]
+    fresh = client.post("/v1/chat/completions", json=body, headers=headers(token))
+    assert error(fresh)["code"] == "token-mech-session-cap"
+
+
+def test_every_slot_taken_is_a_503_before_payment(
+    gated: tuple[t.Any, GatedMech], store_path: Path
+) -> None:
+    """Bounded: past the slots, a request is refused and told not to retry at once."""
+    served, mech = gated
+    served.state.completions.close()
+    served.state.completions = CompletionRunner(workers=1)
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    mech.release.clear()
+    first, answers = _in_thread(lambda: post(client))
+    assert mech.entered.wait(10)
+    other = {"model": "chat", "messages": [{"role": "user", "content": "other"}]}
+    busy = post(client, other)
+    mech.release.set()
+    first.join(10)
+    assert busy.status_code == 503
+    assert busy.headers["x-should-retry"] == "false"
+    assert (error(busy)["type"], error(busy)["code"]) == (
+        "connect_not_charged",
+        "completions-busy",
+    )
+    assert audit_entries(store_path)[-1]["rule"] == "completions-busy"
+    assert answers[0].status_code == 200
+    assert len(mech.paid) == 1
+    assert post(client, other).status_code == 200  # the slot came back

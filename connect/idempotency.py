@@ -70,6 +70,11 @@ class RequestLedger:
             self._in_flight.add(key)
             return self._results.get(key)
 
+    def settled(self, key: str) -> bool:
+        """Whether `key` holds a settled attempt, which a replay answers from."""
+        with self._lock:
+            return key in self._results
+
     def complete(
         self, key: str, payload: dict, stamp: str, *, spend_uncertain: bool = False
     ) -> None:

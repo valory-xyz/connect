@@ -109,6 +109,14 @@ class MechNoTimeLeft(MechNotSent):
     """A request not sent because too little of its timeout was left to wait for an answer."""
 
 
+class MechRequestInFlight(MechError):
+    """A request id another attempt still holds: this call sent nothing."""
+
+
+class MechRequestIdReused(MechError):
+    """A request id already used for a different ask: this call sent nothing."""
+
+
 class MechRefused(MechError):
     """The mech refused a request that was posted to it.
 

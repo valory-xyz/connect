@@ -1213,16 +1213,24 @@ timing line, with the chat tool.
   `max_tokens` and the rest) are accepted and ignored, since the chat tool
   takes the messages alone. `stream: true`, `n` other than 1, and a
   non-empty `tools` or `functions` are refused with a 400: tool calling is
-  not served. Connect's own optional `timeout` (seconds, default 300,
-  clamped to the mech flow's 900) bounds the wait for the delivery, which
-  Connect polls itself.
+  not served. Every message needs a `role` of `system`, `developer`, `user`
+  or `assistant` (no `tool` messages, no assistant `tool_calls`) and content
+  that is absent, a string or a list of text parts; any other is a 400
+  `invalid-message`, checked on every message, since the chat tool charges
+  for a message it refuses. Connect's own optional `timeout` (seconds,
+  default 300, clamped to `MAX_COMPLETION_TIMEOUT`, 540, below the OpenAI
+  SDKs' 600 s read timeout) bounds the wait for the delivery, which Connect
+  polls itself.
 - **Size limit:** the messages as JSON, in UTF-8 bytes, may be at most the
   chat mech's own request limit, 100,000 bytes
   (`mech_types.CHAT_PROMPT_MAX_BYTES`, Connect's copy: the mech refuses a
   longer prompt and still charges for it). A longer one is a 400
-  `context_length_exceeded` before anything is drawn or paid. Message
-  content that the chat tool would refuse and charge for (anything but a
-  string or text parts) is a 400 `chat-content`.
+  `context_length_exceeded` before anything is drawn or paid.
+- **Concurrency:** at most `MAX_CONCURRENT_COMPLETIONS` (4) completions wait
+  on a mech at once, on the endpoint's own thread pool, so a slow mech never
+  holds the threads the MCP tools run on. Past that a request is a 503
+  `completions-busy` with `x-should-retry: false`, before anything is drawn
+  or paid.
 - **Answer:** one choice, `finish_reason` `stop`; `usage` only when the mech
   reported both token counts (never estimated); and Connect's own `connect`
   block: `chain`, `mech`, `request_ids` and `payment` (base units of the
@@ -1232,18 +1240,25 @@ timing line, with the chat tool.
   `authentication_error`, `permission_error` and `rate_limit_error` (the
   auth lockout) and `connect_not_charged` (the mech refused or was never
   reached: 502; the safe cannot fund the prepaid balance: 402; the token's
-  top-up budget is spent: 403) paid nothing. `connect_charged` (paid, but no
+  top-up budget is spent: 403; every slot is taken: 503; another request
+  holds its `Idempotency-Key`: 409 `request-in-flight`; its key was used for
+  a different request: 400 `idempotency-key-reused`) paid nothing.
+  `connect_charged` (paid, but no
   completion: `mech-answer-pending` past the timeout, naming the pending
   ids `mech_result` reads, or `mech-answer-unusable`) and
   `connect_possibly_charged` (any other failure) answer 424, which OpenAI
   clients do not retry on their own, so a client's retry never pays twice.
   Every refusal before payment is audited as a `refusal` naming its code.
-- **Idempotency:** an `Idempotency-Key` header is the request's
-  `request_id`, so a retry under it is answered from the mech ledger and pays
-  nothing more (see [Replaying a mech request](#replaying-a-mech-request));
-  at the test interface the one replay map holds it. Without one, each
-  request is a new one: a client that times out before Connect answers and
-  retries pays again, so set the client's timeout above the request's.
+- **Retries:** a request identical to one still running (the same token,
+  `Idempotency-Key` or none, model and messages) waits for that one's answer
+  and pays nothing: a stock OpenAI client that gives up and resends gets the
+  first answer. Only while it runs: an identical request after the answer is
+  a new question, paid again. **A client that retries should send an
+  `Idempotency-Key`**: it is the request's `request_id`, so a retry under it
+  after the answer is replayed from the mech ledger, drawing nothing on the
+  session budget (see [Replaying a mech request](#replaying-a-mech-request));
+  at the test interface the one replay map holds it, as
+  `completion:<key>`.
 
 ### Base and Polygon indexers
 

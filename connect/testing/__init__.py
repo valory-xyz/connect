@@ -504,6 +504,7 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
             return
         self._stopped = True
         self._cards.close()
+        self.server.state.completions.close()
         self._mech.queue.close()
         self._loop.close()
         shutil.rmtree(self._store, ignore_errors=True)

@@ -27,11 +27,15 @@ README, "Chat completions", holds the contract.
 """
 
 import asyncio
+import functools
+import hashlib
 import json
 import logging
+import threading
 import time
 import typing as t
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -39,18 +43,18 @@ from mech_client import chat_report
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
-from connect.idempotency import InFlightError
 from connect.mech_types import (
     CHAT_PROMPT_MAX_BYTES,
     CHAT_TOOL,
     DEFAULT_DELIVERY_TIMEOUT,
-    MAX_DELIVERY_TIMEOUT,
     MechAnswerUnknown,
+    MechDepositUnknown,
     MechError,
     MechNotSent,
     MechRefused,
+    MechRequestIdReused,
+    MechRequestInFlight,
     MechTopUpShortfall,
-    check_chat_prompt,
 )
 from connect.server.auth import (
     GrantRefused,
@@ -100,6 +104,22 @@ PAID_STATUS = 424
 UNFUNDED_STATUS = 402
 # a refusal before payment a retry may clear: the mech not reached
 NOT_SENT_STATUS = 502
+# every completion slot taken: refused before payment, and not retried at once
+BUSY_STATUS = 503
+NO_RETRY_HEADERS = {"x-should-retry": "false"}
+
+# the longest wait a request may ask for: below the OpenAI SDKs' 600 s read
+# timeout, so a stock client is still listening when Connect answers
+MAX_COMPLETION_TIMEOUT = 540.0
+# completions waiting on a mech at once, each on a thread of this endpoint's
+# own pool, so a slow mech never holds the threads the MCP tools run on
+MAX_CONCURRENT_COMPLETIONS = 4
+# the message roles the chat tool serves: tool results and tool calls are not
+CHAT_ROLES = ("system", "developer", "user", "assistant")
+# what a refused tool call is named by, on an assistant message
+TOOL_CALL_KEYS = ("tool_calls", "function_call")
+# the namespace of an Idempotency-Key in the test interface's one replay map
+REPLAY_PREFIX = "completion:"
 
 DO_NOT_RESEND = "do not resend it"
 UNWORDED_FAILURE = "the request failed inside Connect (the cause is in Connect's log)"
@@ -209,7 +229,83 @@ async def error_response(request: Request, exc: Exception) -> JSONResponse:
     """Answer a `CompletionError` as its OpenAI-style body."""
     del request
     error = t.cast(CompletionError, exc)
-    return JSONResponse(error.body(), status_code=error.status)
+    busy = error.status == BUSY_STATUS
+    return JSONResponse(
+        error.body(),
+        status_code=error.status,
+        headers=NO_RETRY_HEADERS if busy else None,
+    )
+
+
+class CompletionRunner:
+    """The completions waiting on a mech: bounded, and one per identical request.
+
+    Each runs on a thread of this runner's own pool, at most `workers` at
+    once. A request identical to one still running (same token, key, model
+    and messages) waits for that one's answer instead of paying again: a
+    stock OpenAI client that gives up and resends gets the first answer. Only
+    while it runs: a later identical request is a new question.
+    """
+
+    def __init__(self, workers: int = MAX_CONCURRENT_COMPLETIONS) -> None:
+        """Initialize with `workers` slots and a pool of as many threads."""
+        self._pool = ThreadPoolExecutor(workers, thread_name_prefix="completion")
+        self._slots = threading.BoundedSemaphore(workers)
+        self._lock = threading.Lock()
+        self._running: dict[str, Future] = {}
+
+    def claim(self, key: str) -> tuple[Future, bool] | None:
+        """Return `key`'s answer to come and whether the caller must start it.
+
+        None when every slot is taken; the caller then sends nothing.
+        """
+        with self._lock:
+            running = self._running.get(key)
+            if running is not None:
+                return running, False
+            # released by `_settle`, once the claimed key settles
+            if not self._slots.acquire(  # pylint: disable=consider-using-with
+                blocking=False
+            ):
+                return None
+            future: Future = Future()
+            # running from the start: a waiter that is cancelled cannot cancel it
+            future.set_running_or_notify_cancel()
+            self._running[key] = future
+            return future, True
+
+    def start(self, key: str, future: Future, work: t.Callable[[], dict]) -> None:
+        """Run `work` for a claimed `key`, settling `future` with its outcome."""
+        self._pool.submit(self._run, key, future, work)
+
+    def abandon(self, key: str, future: Future, error: Exception) -> None:
+        """Settle a claimed `key` that will not run, with `error` for every waiter."""
+        self._settle(key)
+        future.set_exception(error)
+
+    def _run(self, key: str, future: Future, work: t.Callable[[], dict]) -> None:
+        try:
+            answer = work()
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            self.abandon(key, future, e)
+            return
+        self._settle(key)  # first, so a request after the answer asks afresh
+        future.set_result(answer)
+
+    def _settle(self, key: str) -> None:
+        with self._lock:
+            del self._running[key]
+        self._slots.release()
+
+    def close(self) -> None:
+        """Stop the pool's threads once their work is done; queue nothing more."""
+        self._pool.shutdown(wait=False)
+
+
+def merge_key(token: str | None, key: str | None, model: str, prompt: str) -> str:
+    """Return what makes two requests one: token, Idempotency-Key, model, messages."""
+    parts = json.dumps([token, key, model, prompt])
+    return hashlib.sha256(parts.encode()).hexdigest()
 
 
 def openai_auth(auth: t.Callable[[Request], None]) -> t.Callable[[Request], None]:
@@ -384,25 +480,41 @@ def _unanswered(payload: t.Mapping[str, t.Any], timeout: float) -> CompletionErr
     )
 
 
+# the mech ledger's refusals of an Idempotency-Key: each sent nothing
+KEY_REFUSALS: dict[type[MechError], tuple[int, str, str]] = {
+    MechRequestInFlight: (
+        409,
+        "request-in-flight",
+        "another request under this Idempotency-Key is still running; this one "
+        "sent nothing",
+    ),
+    MechRequestIdReused: (
+        400,
+        "idempotency-key-reused",
+        "this Idempotency-Key was already used for a different request; this "
+        "one sent nothing: use a new key",
+    ),
+}
+
+
 def _failed(error: Exception) -> CompletionError:
     """Map a failure of the mech flow to its answer: whether anything was paid.
 
     Only a refusal proves nothing was paid (as the Pearl chat reads it);
     anything else may have spent, so it answers a status no client retries.
     """
-    if isinstance(error, InFlightError):
-        return CompletionError(
-            409,
-            INVALID_REQUEST,
-            "request-in-flight",
-            "a request under this Idempotency-Key is still running; nothing new "
-            "was sent",
-        )
+    for refused, (status, code, words) in KEY_REFUSALS.items():
+        if isinstance(error, refused):
+            return CompletionError(status, NOT_CHARGED, code, words)
     if isinstance(error, MechTopUpShortfall):
         return CompletionError(
             UNFUNDED_STATUS, NOT_CHARGED, "insufficient-funds", str(error)
         )
-    if any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(error)):
+    # a lost answer or deposit may have paid, whatever refused afterwards
+    unknown = isinstance(error, (MechAnswerUnknown, MechDepositUnknown))
+    if not unknown and any(
+        isinstance(link, TopUpBudgetSpent) for link in cause_chain(error)
+    ):
         return CompletionError(403, NOT_CHARGED, "token-mech-session-cap", str(error))
     if isinstance(error, (MechNotSent, MechRefused)):
         code = "mech-refused" if isinstance(error, MechRefused) else "mech-not-sent"
@@ -427,6 +539,30 @@ def _failed(error: Exception) -> CompletionError:
     )
 
 
+def _message_problem(message: t.Mapping[str, t.Any]) -> str | None:
+    """Return what the chat tool could not serve in one message, if anything.
+
+    Every message is checked, whatever the others hold: the chat tool
+    charges for a message it refuses.
+    """
+    role = message.get("role")
+    if not isinstance(role, str) or role not in CHAT_ROLES:
+        return f"role must be one of {', '.join(CHAT_ROLES)}"
+    if any(message.get(name) for name in TOOL_CALL_KEYS):
+        return "tool calls are not supported: the chat mech answers text only"
+    content = message.get("content")
+    if content is None or isinstance(content, str):
+        return None
+    if isinstance(content, list) and all(
+        isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+        for part in content
+    ):
+        return None
+    return "content must be a string or a list of text parts"
+
+
 def _checked(request: Request, body: CompletionRequest) -> tuple[ChatModel, str]:
     """Return the model and the prompt, or refuse (audited) before anything is paid."""
     unsupported = _unsupported(body)
@@ -446,17 +582,16 @@ def _checked(request: Request, body: CompletionRequest) -> tuple[ChatModel, str]
                 param="model",
             ),
         )
+    for index, message in enumerate(body.messages):
+        problem = _message_problem(message)
+        if problem is not None:
+            raise _refuse(
+                request,
+                _invalid(
+                    "invalid-message", f"messages[{index}]: {problem}", "messages"
+                ),
+            )
     prompt = json.dumps(body.messages)
-    try:  # the chat tool's own content rule, audited by it
-        check_chat_prompt(
-            prompt,
-            CHAT_TOOL,
-            activity=request.app.state.activity,
-            chain=model.chain,
-            request_id=None,
-        )
-    except MechNotSent as e:
-        raise _invalid("chat-content", str(e), "messages") from e
     size = len(prompt.encode())
     if size > CHAT_PROMPT_MAX_BYTES:
         raise _refuse(
@@ -521,43 +656,93 @@ async def chat_completions(request: Request) -> dict:
     body = await _read_body(request)
     key = _idempotency_key(request)
     model, prompt = _checked(request, body)
-    max_payment = _max_payment(request, model)
-    state = request.app.state
-    # the mech_request tool's grant: scope, per-request cap, session budget
+    ask = _Ask(
+        token=request_token(request),
+        key=key,
+        model=model,
+        prompt=prompt,
+        max_payment=_max_payment(request, model),
+        timeout=min(body.timeout, MAX_COMPLETION_TIMEOUT),
+        request_id=key or uuid.uuid4().hex,
+    )
+    runner: CompletionRunner = request.app.state.completions
+    merged = merge_key(ask.token, key, model.id, prompt)
+    claimed = runner.claim(merged)
+    if claimed is None:
+        raise _refuse(request, _busy())
+    future, first = claimed
+    if first:  # an identical request still running is answered by that one
+        _begin(request, ask, merged, future)
     try:
-        state.grants.authorize(
-            request_token(request), "mech_request", {"max_payment": max_payment}
-        )
-    except GrantRefused as e:
-        refused_route(request, state.activity, e)  # audited as the routes audit
-        raise _grant_refused(e) from e
-    request_id = key or uuid.uuid4().hex
-    timeout = min(body.timeout, MAX_DELIVERY_TIMEOUT)
-    top_up = mech_top_up_budget(state.grants, request_token(request))
-
-    def send() -> dict:
-        return state.mech.request(
-            prompt,
-            CHAT_TOOL,
-            chain=model.chain,
-            priority_mech=model.mech,
-            timeout=timeout,
-            max_payment=max_payment,
-            request_id=request_id,
-            top_up_budget=top_up,
-        )
-
-    replays = state.mcp.replays
-    try:
-        payload = await asyncio.to_thread(
-            send if replays is None or key is None else (lambda: replays.run(key, send))
-        )
+        # shielded: a client that hangs up leaves the answer to the next waiter
+        payload = await asyncio.shield(asyncio.wrap_future(future))
+    except CompletionError:
+        raise
     except Exception as e:  # pylint: disable=broad-exception-caught
         raise _failed(e) from e
     read = _completion(payload)
     if read is None:
-        raise _unanswered(payload, timeout)
-    return _answer(model, request_id, payload, *read)
+        raise _unanswered(payload, ask.timeout)
+    return _answer(model, ask.request_id, payload, *read)
+
+
+class _Ask(t.NamedTuple):
+    """One completion request, as checked: what is paid for and by whom."""
+
+    token: str | None
+    key: str | None
+    model: ChatModel
+    prompt: str
+    max_payment: int | None
+    timeout: float
+    request_id: str
+
+
+def _busy() -> CompletionError:
+    """Return the refusal of a request past every completion slot."""
+    return CompletionError(
+        BUSY_STATUS,
+        NOT_CHARGED,
+        "completions-busy",
+        f"{MAX_CONCURRENT_COMPLETIONS} completions are already waiting on a "
+        "mech; nothing was sent: retry once one has answered",
+    )
+
+
+def _begin(request: Request, ask: _Ask, merged: str, future: Future) -> None:
+    """Authorize a claimed request and start it, or settle it with the refusal."""
+    state = request.app.state
+    runner: CompletionRunner = state.completions
+    # the mech_request tool's grant: scope, per-request cap, session budget;
+    # a key that already bought its answer replays it, so it is held to the
+    # scope alone and draws nothing
+    replay = ask.key is not None and state.mech.has_answer(ask.key)
+    try:
+        state.grants.authorize(
+            ask.token,
+            "mech_request",
+            {"max_payment": 0 if replay else ask.max_payment},
+            draw=not replay,
+        )
+    except GrantRefused as e:
+        refused_route(request, state.activity, e)  # audited as the routes audit
+        runner.abandon(merged, future, _grant_refused(e))
+        return
+    send: t.Callable[[], dict] = functools.partial(
+        state.mech.request,
+        ask.prompt,
+        CHAT_TOOL,
+        chain=ask.model.chain,
+        priority_mech=ask.model.mech,
+        timeout=ask.timeout,
+        max_payment=ask.max_payment,
+        request_id=ask.request_id,
+        top_up_budget=mech_top_up_budget(state.grants, ask.token),
+    )
+    replays = state.mcp.replays
+    if replays is not None and ask.key is not None:
+        send = functools.partial(replays.run, REPLAY_PREFIX + ask.key, send)
+    runner.start(merged, future, send)
 
 
 @router.get("/v1/models")

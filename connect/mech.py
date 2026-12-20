@@ -91,6 +91,8 @@ from connect.mech_types import (
     MechError,
     MechNotSent,
     MechRefused,
+    MechRequestIdReused,
+    MechRequestInFlight,
     MechUnknownRequest,
     PendingDelivery,
     Prefunded,
@@ -265,6 +267,10 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """Read `mech`'s price on `chain`, a free marketplace read; return its service id."""
         return price_mech(self._read_service(chain), chain, mech).service_id
 
+    def has_answer(self, request_id: str) -> bool:
+        """Whether `request_id` settled here, so a repeat replays it and pays nothing."""
+        return self._requests.settled(request_id)
+
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Read a mech's metadata on `chain`; return its off-chain endpoint.
 
@@ -369,7 +375,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             entry = self._requests.reserve(request_id)
         except InFlightError:
             self._refused(request_id, "in-flight", "another call holds this id")
-            raise MechError(
+            raise MechRequestInFlight(
                 f"mech request '{request_id}' is already in flight; retry shortly"
             ) from None
         try:
@@ -425,7 +431,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """
         if entry.stamp is not None and entry.stamp != stamp:
             self._refused(request_id, "stamp-mismatch", "reused for a different ask")
-            raise MechError(
+            raise MechRequestIdReused(
                 f"request id '{request_id}' was already used for a different "
                 "prompt, tool, chain, mech, flow or context; choose a new id "
                 "rather than replaying this one, which would answer the wrong "

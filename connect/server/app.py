@@ -362,6 +362,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
                     await task
             mech.queue.close()  # release STORE_PATH's queue store
             cards.close()
+            running.state.completions.close()
 
     app = FastAPI(title="connect", lifespan=lifespan)
     # DNS-rebinding defense: a rebound hostname reaches the socket with the
@@ -383,6 +384,8 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.cards = cards
     app.state.valuer = valuer
     app.state.chat = chat
+    # the completions endpoint's own bounded pool, closed with the app
+    app.state.completions = completions.CompletionRunner()
     app.state.chat_models = (
         completions.pearl_models(config, chat.mech)
         if chat_models is None
