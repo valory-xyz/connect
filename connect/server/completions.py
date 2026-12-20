@@ -35,6 +35,7 @@ import threading
 import time
 import typing as t
 import uuid
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
@@ -44,9 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
 from connect.mech_types import (
-    CHAT_PROMPT_MAX_BYTES,
     CHAT_TOOL,
-    DEFAULT_DELIVERY_TIMEOUT,
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
@@ -55,12 +54,16 @@ from connect.mech_types import (
     MechRequestIdReused,
     MechRequestInFlight,
     MechTopUpShortfall,
+    RULE_CHAT_SIZE,
+    chat_prompt_problem,
 )
 from connect.server.auth import (
     GrantRefused,
+    GrantStore,
     mech_top_up_budget,
     refused_route,
     request_token,
+    settle_mech_draw,
 )
 from connect.settings import CHAT_MECHS
 from connect.signer_errors import (
@@ -108,9 +111,12 @@ NOT_SENT_STATUS = 502
 BUSY_STATUS = 503
 NO_RETRY_HEADERS = {"x-should-retry": "false"}
 
-# the longest wait a request may ask for: below the OpenAI SDKs' 600 s read
-# timeout, so a stock client is still listening when Connect answers
+# how long a completion waits for the mech's delivery: below the OpenAI SDKs'
+# 600 s read timeout, so a stock client is still listening when Connect answers
 MAX_COMPLETION_TIMEOUT = 540.0
+# how long, and how many, settled answers stay to answer an identical request
+SETTLED_GRACE_SECONDS = 60.0
+MAX_SETTLED_ANSWERS = 256
 # completions waiting on a mech at once, each on a thread of this endpoint's
 # own pool, so a slow mech never holds the threads the MCP tools run on
 MAX_CONCURRENT_COMPLETIONS = 4
@@ -118,8 +124,12 @@ MAX_CONCURRENT_COMPLETIONS = 4
 CHAT_ROLES = ("system", "developer", "user", "assistant")
 # what a refused tool call is named by, on an assistant message
 TOOL_CALL_KEYS = ("tool_calls", "function_call")
-# the namespace of an Idempotency-Key in the test interface's one replay map
+# the namespace of an Idempotency-Key's mech request id: in the mech ledger,
+# beside the MCP tools' request ids, and in the test interface's one replay map
 REPLAY_PREFIX = "completion:"
+# the error types a client must not resend on its own: whatever was paid, a
+# resend is a new decision (and a busy or in-flight refusal clears only later)
+NO_RETRY_KINDS = (NOT_CHARGED, CHARGED, POSSIBLY_CHARGED)
 
 DO_NOT_RESEND = "do not resend it"
 UNWORDED_FAILURE = "the request failed inside Connect (the cause is in Connect's log)"
@@ -229,11 +239,10 @@ async def error_response(request: Request, exc: Exception) -> JSONResponse:
     """Answer a `CompletionError` as its OpenAI-style body."""
     del request
     error = t.cast(CompletionError, exc)
-    busy = error.status == BUSY_STATUS
     return JSONResponse(
         error.body(),
         status_code=error.status,
-        headers=NO_RETRY_HEADERS if busy else None,
+        headers=NO_RETRY_HEADERS if error.kind in NO_RETRY_KINDS else None,
     )
 
 
@@ -243,16 +252,29 @@ class CompletionRunner:
     Each runs on a thread of this runner's own pool, at most `workers` at
     once. A request identical to one still running (same token, key, model
     and messages) waits for that one's answer instead of paying again: a
-    stock OpenAI client that gives up and resends gets the first answer. Only
-    while it runs: a later identical request is a new question.
+    stock OpenAI client that gives up and resends gets the first answer. So
+    does one that arrives within `grace` seconds of the answer (the last
+    `keep` of them), as a resend racing its own timeout does; a later
+    identical request is a new question. An outcome that sent nothing is
+    not kept: asking again may succeed.
     """
 
-    def __init__(self, workers: int = MAX_CONCURRENT_COMPLETIONS) -> None:
+    def __init__(
+        self,
+        workers: int = MAX_CONCURRENT_COMPLETIONS,
+        *,
+        grace: float = SETTLED_GRACE_SECONDS,
+        keep: int = MAX_SETTLED_ANSWERS,
+        clock: t.Callable[[], float] = time.monotonic,
+    ) -> None:
         """Initialize with `workers` slots and a pool of as many threads."""
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="completion")
         self._slots = threading.BoundedSemaphore(workers)
         self._lock = threading.Lock()
         self._running: dict[str, Future] = {}
+        self._grace, self._keep, self._clock = grace, keep, clock
+        # settled answers by key, oldest first, with when each settled
+        self._settled: OrderedDict[str, tuple[float, Future]] = OrderedDict()
 
     def claim(self, key: str) -> tuple[Future, bool] | None:
         """Return `key`'s answer to come and whether the caller must start it.
@@ -260,7 +282,12 @@ class CompletionRunner:
         None when every slot is taken; the caller then sends nothing.
         """
         with self._lock:
+            horizon = self._clock() - self._grace
+            while self._settled and next(iter(self._settled.values()))[0] < horizon:
+                self._settled.popitem(last=False)
             running = self._running.get(key)
+            if running is None and key in self._settled:
+                running = self._settled[key][1]
             if running is not None:
                 return running, False
             # released by `_settle`, once the claimed key settles
@@ -278,23 +305,30 @@ class CompletionRunner:
         """Run `work` for a claimed `key`, settling `future` with its outcome."""
         self._pool.submit(self._run, key, future, work)
 
-    def abandon(self, key: str, future: Future, error: Exception) -> None:
+    def abandon(self, key: str, future: Future, error: BaseException) -> None:
         """Settle a claimed `key` that will not run, with `error` for every waiter."""
-        self._settle(key)
+        self._settle(key, future, kept=False)
         future.set_exception(error)
 
     def _run(self, key: str, future: Future, work: t.Callable[[], dict]) -> None:
         try:
             answer = work()
         except Exception as e:  # pylint: disable=broad-exception-caught
-            self.abandon(key, future, e)
+            self._settle(key, future, kept=not _sent_nothing(e))
+            future.set_exception(e)
             return
-        self._settle(key)  # first, so a request after the answer asks afresh
+        self._settle(key, future, kept=True)
         future.set_result(answer)
 
-    def _settle(self, key: str) -> None:
+    def _settle(self, key: str, future: Future, *, kept: bool) -> None:
+        """Free `key`'s slot; keep its answer for the grace period if `kept`."""
         with self._lock:
             del self._running[key]
+            if kept:
+                self._settled[key] = (self._clock(), future)
+                self._settled.move_to_end(key)
+                while len(self._settled) > self._keep:
+                    self._settled.popitem(last=False)
         self._slots.release()
 
     def close(self) -> None:
@@ -302,10 +336,27 @@ class CompletionRunner:
         self._pool.shutdown(wait=False)
 
 
+def _sent_nothing(error: Exception) -> bool:
+    """Whether `error` answers a request that sent nothing (`connect_not_charged`)."""
+    if not isinstance(error, CompletionError):
+        return False
+    return error.kind == NOT_CHARGED
+
+
 def merge_key(token: str | None, key: str | None, model: str, prompt: str) -> str:
     """Return what makes two requests one: token, Idempotency-Key, model, messages."""
     parts = json.dumps([token, key, model, prompt])
     return hashlib.sha256(parts.encode()).hexdigest()
+
+
+def ledger_id(token: str | None, key: str) -> str:
+    """Return the mech request id an Idempotency-Key buys under, for `token`.
+
+    Scoped to the token, so another token's key never replays an answer this
+    one paid for, and namespaced apart from the MCP tools' request ids.
+    """
+    holder = hashlib.sha256((token or "").encode()).hexdigest()[:16]
+    return f"{REPLAY_PREFIX}{holder}:{key}"
 
 
 def openai_auth(auth: t.Callable[[Request], None]) -> t.Callable[[Request], None]:
@@ -340,8 +391,6 @@ class CompletionRequest(BaseModel):
     tool_choice: t.Any = None
     functions: list | None = None
     function_call: t.Any = None
-    # Connect's own: how long to wait for the mech's delivery, in seconds
-    timeout: float = Field(default=DEFAULT_DELIVERY_TIMEOUT, ge=1)
 
 
 def _invalid(code: str, message: str, param: str | None = None) -> CompletionError:
@@ -591,21 +640,41 @@ def _checked(request: Request, body: CompletionRequest) -> tuple[ChatModel, str]
                     "invalid-message", f"messages[{index}]: {problem}", "messages"
                 ),
             )
+    if not any(map(_asks, body.messages)):
+        raise _refuse(
+            request,
+            _invalid(
+                "invalid-message",
+                "messages: at least one user message with text is required",
+                "messages",
+            ),
+        )
     prompt = json.dumps(body.messages)
-    size = len(prompt.encode())
-    if size > CHAT_PROMPT_MAX_BYTES:
+    # the mech flow's own check (`check_chat_prompt`), made here before the
+    # budget is drawn, and answered as OpenAI words an over-long context
+    refused = chat_prompt_problem(prompt, CHAT_TOOL)
+    if refused is not None and refused[0] == RULE_CHAT_SIZE:
         raise _refuse(
             request,
             CompletionError(
                 400,
                 INVALID_REQUEST,
                 "context_length_exceeded",
-                f"the messages are {size} bytes as JSON, over the chat mech's "
-                f"{CHAT_PROMPT_MAX_BYTES}-byte limit: not sent, nothing paid",
+                f"{refused[1]}: not sent, nothing paid",
                 param="messages",
             ),
         )
     return model, prompt
+
+
+def _asks(message: t.Mapping[str, t.Any]) -> bool:
+    """Whether `message` is a user message with text: something to answer."""
+    if message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part["text"] for part in content)
+    return isinstance(content, str) and bool(content.strip())
 
 
 def _answer(  # pylint: disable=too-many-arguments
@@ -656,23 +725,19 @@ async def chat_completions(request: Request) -> dict:
     body = await _read_body(request)
     key = _idempotency_key(request)
     model, prompt = _checked(request, body)
-    ask = _Ask(
-        token=request_token(request),
-        key=key,
-        model=model,
-        prompt=prompt,
-        max_payment=_max_payment(request, model),
-        timeout=min(body.timeout, MAX_COMPLETION_TIMEOUT),
-        request_id=key or uuid.uuid4().hex,
-    )
+    ask = _ask_for(request, key, model, prompt)
     runner: CompletionRunner = request.app.state.completions
     merged = merge_key(ask.token, key, model.id, prompt)
     claimed = runner.claim(merged)
     if claimed is None:
         raise _refuse(request, _busy())
     future, first = claimed
-    if first:  # an identical request still running is answered by that one
-        _begin(request, ask, merged, future)
+    if first:  # an identical request running, or just answered, answers this one
+        try:
+            _begin(request, ask, merged, future)
+        except BaseException as e:
+            runner.abandon(merged, future, e)  # its slot, and its waiters
+            raise
     try:
         # shielded: a client that hangs up leaves the answer to the next waiter
         payload = await asyncio.shield(asyncio.wrap_future(future))
@@ -682,8 +747,8 @@ async def chat_completions(request: Request) -> dict:
         raise _failed(e) from e
     read = _completion(payload)
     if read is None:
-        raise _unanswered(payload, ask.timeout)
-    return _answer(model, ask.request_id, payload, *read)
+        raise _unanswered(payload, MAX_COMPLETION_TIMEOUT)
+    return _answer(model, ask.name, payload, *read)
 
 
 class _Ask(t.NamedTuple):
@@ -694,8 +759,25 @@ class _Ask(t.NamedTuple):
     model: ChatModel
     prompt: str
     max_payment: int | None
-    timeout: float
+    # the answer's id: the Idempotency-Key, or a fresh one
+    name: str
+    # the mech request id: the key scoped to the token (`ledger_id`), or `name`
     request_id: str
+
+
+def _ask_for(request: Request, key: str | None, model: ChatModel, prompt: str) -> _Ask:
+    """Return the checked request: who pays, the cap, and the ids it goes under."""
+    token = request_token(request)
+    name = key or uuid.uuid4().hex
+    return _Ask(
+        token=token,
+        key=key,
+        model=model,
+        prompt=prompt,
+        max_payment=_max_payment(request, model),
+        name=name,
+        request_id=name if key is None else ledger_id(token, key),
+    )
 
 
 def _busy() -> CompletionError:
@@ -714,15 +796,14 @@ def _begin(request: Request, ask: _Ask, merged: str, future: Future) -> None:
     state = request.app.state
     runner: CompletionRunner = state.completions
     # the mech_request tool's grant: scope, per-request cap, session budget;
-    # a key that already bought its answer replays it, so it is held to the
-    # scope alone and draws nothing
-    replay = ask.key is not None and state.mech.has_answer(ask.key)
+    # a key this token already bought its answer under replays it, so it is
+    # held to the scope alone and draws nothing; and should the answer not
+    # be there by the time it asks, the ledger refuses to send (replay_only)
+    replay = ask.key is not None and state.mech.has_answer(ask.request_id)
+    drawn = 0 if replay else ask.max_payment
     try:
         state.grants.authorize(
-            ask.token,
-            "mech_request",
-            {"max_payment": 0 if replay else ask.max_payment},
-            draw=not replay,
+            ask.token, "mech_request", {"max_payment": drawn}, draw=not replay
         )
     except GrantRefused as e:
         refused_route(request, state.activity, e)  # audited as the routes audit
@@ -734,15 +815,43 @@ def _begin(request: Request, ask: _Ask, merged: str, future: Future) -> None:
         CHAT_TOOL,
         chain=ask.model.chain,
         priority_mech=ask.model.mech,
-        timeout=ask.timeout,
+        timeout=MAX_COMPLETION_TIMEOUT,
         max_payment=ask.max_payment,
         request_id=ask.request_id,
         top_up_budget=mech_top_up_budget(state.grants, ask.token),
+        replay_only=replay,
     )
     replays = state.mcp.replays
     if replays is not None and ask.key is not None:
-        send = functools.partial(replays.run, REPLAY_PREFIX + ask.key, send)
-    runner.start(merged, future, send)
+        send = functools.partial(replays.run, ask.request_id, send)
+    runner.start(
+        merged,
+        future,
+        functools.partial(_settled, state.grants, ask.token, drawn, send),
+    )
+
+
+def _settled(
+    grants: GrantStore,
+    token: str | None,
+    drawn: int | None,
+    send: t.Callable[[], dict],
+) -> dict:
+    """Run `send`, and give back what it drew and did not spend.
+
+    The whole draw when it sent nothing (any `connect_not_charged` outcome);
+    down to the charge its answer reports when it was paid; none of it when
+    the spend is unknown.
+    """
+    try:
+        payload = send()
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        error = _failed(e)
+        if error.kind == NOT_CHARGED:
+            grants.refund_mech(token, drawn)
+        raise error from e
+    settle_mech_draw(grants, token, drawn, payload)
+    return payload
 
 
 @router.get("/v1/models")

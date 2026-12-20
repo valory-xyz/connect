@@ -1979,6 +1979,112 @@ def test_mech_payments_draw_on_every_ancestor_s_session_budget() -> None:
     store.authorize(WORKSPACE, "mech_request", {"max_payment": 10**30})
 
 
+def test_a_mech_refund_gives_back_to_every_session_cap_it_drew_on() -> None:
+    """A refund reaches the token and each ancestor, never below nothing drawn."""
+    store = grant_store(WORKSPACE)
+    parent = store.mint(WORKSPACE, grant(max_mech_payment_per_session=100))
+    child = store.mint(parent, grant(max_mech_payment_per_session=100))
+    store.authorize(child, "mech_request", {"max_payment": 100})
+    store.refund_mech(child, 60)
+    store.authorize(parent, "mech_request", {"max_payment": 60})  # the parent's too
+    with pytest.raises(GrantRefused):
+        store.authorize(child, "mech_request", {"max_payment": 1})
+    store.refund_mech(child, 10**6)  # floored: no budget beyond the cap
+    store.authorize(child, "mech_request", {"max_payment": 100})
+    with pytest.raises(GrantRefused):
+        store.authorize(child, "mech_request", {"max_payment": 1})
+
+
+@pytest.mark.parametrize(
+    ("token", "amount"),
+    [(None, 5), ("never-minted", 5), (WORKSPACE, 0), (WORKSPACE, None)],
+)
+def test_a_mech_refund_with_nothing_to_give_back_does_nothing(
+    token: str | None, amount: int | None
+) -> None:
+    """No token, an unknown (or pruned) one, or no amount: nothing drawn, no error."""
+    store = grant_store(WORKSPACE)
+    store.refund_mech(token, amount)
+    grant_store(WORKSPACE, scoped=False).refund_mech(WORKSPACE, 5)
+
+
+@pytest.mark.parametrize(
+    ("answer", "drawn_after"),
+    [
+        ({"payment": 1}, 1),  # the real charge stays drawn
+        ({"payment": 1, "replayed": True}, 0),  # paid by the first attempt
+        ({"request_ids": []}, 10),  # the charge unknown: the whole draw stays
+        ({"payment": True}, 10),
+        ("not a payload", 10),
+    ],
+)
+def test_a_mech_draw_settles_to_the_charge_its_answer_reports(
+    answer: t.Any, drawn_after: int
+) -> None:
+    """`settle_mech_draw`: down to the payment, all back on a replay, else kept."""
+    store = grant_store(WORKSPACE)
+    child = store.mint(WORKSPACE, grant(max_mech_payment_per_session=10))
+    store.authorize(child, "mech_request", {"max_payment": 10})
+    auth_module.settle_mech_draw(store, child, 10, answer)
+    auth_module.settle_mech_draw(store, child, None, {"payment": 0})  # drew nothing
+    left = 10 - drawn_after
+    store.authorize(child, "mech_request", {"max_payment": left}, draw=False)
+    with pytest.raises(GrantRefused):
+        store.authorize(child, "mech_request", {"max_payment": left + 1})
+
+
+def test_mcp_a_mech_request_draws_only_what_the_mech_charged(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over /mcp: a 10x cap with a 1x charge leaves 9x back in the session budget."""
+    answers = [{"request_ids": ["1"], "payment": 1}] * 2 + [
+        {"request_ids": ["1"], "payment": 1, "replayed": True},
+        {"request_ids": ["1"]},
+    ]
+    monkeypatch.setattr(mech_service, "request", lambda *a, **k: answers.pop(0))
+    capped = client.post(
+        "/tokens",
+        json={
+            "scopes": ["mech"],
+            "max_mech_payment": 10,
+            "max_mech_payment_per_session": 12,
+            **LIVE,
+        },
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+
+    def pay_mech() -> str | None:
+        return _refused_rule(
+            _mcp_call(
+                client,
+                capped,
+                "mech_request",
+                {"prompt": "q", "tool": "t", "max_payment": "10"},
+            )
+        )
+
+    assert pay_mech() is None  # 10 drawn, 9 back: 1
+    assert pay_mech() is None  # without the refund, 20 > 12; 11 drawn, 9 back: 2
+    assert pay_mech() is None  # 12 drawn, a replay: all 10 back, 2
+    assert pay_mech() is None  # 12 drawn, the charge unknown: all of it stays
+    assert pay_mech() == "token-mech-session-cap"
+
+
+def test_mcp_a_chat_prompt_over_the_chat_mech_s_limit_is_refused_unsent(
+    client: TestClient, store_path: t.Any
+) -> None:
+    """Over /mcp: the size limit holds for the mech_request tool, before paying."""
+    response = _mcp_call(
+        client,
+        WORKSPACE,
+        "mech_request",
+        {"prompt": "x" * 100_001, "tool": "chat", "chain": "testchain"},
+    )
+    assert "rule 'chat-prompt-too-large'" in tool_error(rpc_message(response))
+    (refusal,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+    assert refusal["rule"] == "chat-prompt-too-large"
+
+
 @pytest.mark.parametrize(
     ("body", "rule"),
     [

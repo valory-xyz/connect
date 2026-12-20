@@ -19,12 +19,14 @@
 
 """Tests for POST /v1/chat/completions and GET /v1/models."""
 
+import asyncio
 import json
 import threading
 import typing as t
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -45,6 +47,7 @@ from connect.server.auth import GrantRefused, TokenGrant
 from connect.server.completions import (
     ChatModel,
     ChatModels,
+    CompletionError,
     CompletionRunner,
     MAX_COMPLETION_TIMEOUT,
 )
@@ -161,9 +164,10 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
     assert call["chain"] == "testchain"
     assert call["priority_mech"] == MECH
     assert call["max_payment"] == CAP
-    assert call["timeout"] == 300
+    assert call["timeout"] == MAX_COMPLETION_TIMEOUT
     assert answer["id"] == f"chatcmpl-{call['request_id']}"
     assert call["top_up_budget"] is not None
+    assert call["replay_only"] is False
 
 
 def test_usage_is_left_out_unless_the_mech_reported_both_counts(
@@ -244,6 +248,7 @@ def test_an_unsupported_feature_is_refused_before_payment(  # pylint: disable=to
     assert response.status_code == 400
     assert error(response)["type"] == "invalid_request_error"
     assert (error(response)["code"], error(response)["param"]) == (code, param)
+    assert "x-should-retry" not in response.headers  # no SDK retries a 400
     assert fake.calls == []
     assert audit_entries(store_path)[-1]["rule"] == code
 
@@ -352,7 +357,6 @@ def test_text_parts_and_empty_tool_calls_are_served(
         ([1, 2], "JSON object"),
         ({"model": "chat"}, "messages"),
         ({"model": "chat", "messages": []}, "messages"),
-        ({"model": "chat", "messages": MESSAGES, "timeout": 0}, "timeout"),
     ],
 )
 def test_a_malformed_body_is_a_400(
@@ -373,20 +377,26 @@ def test_a_body_that_is_not_json_is_a_400(client: TestClient) -> None:
     assert error(response)["code"] == "invalid-body"
 
 
-def test_a_long_timeout_is_clamped_below_the_sdks_read_timeout(
-    client: TestClient, fake: FakeMech
+@pytest.mark.parametrize("timeout", [0, 5000])
+def test_the_wait_is_fixed_below_the_sdks_read_timeout(
+    client: TestClient, fake: FakeMech, timeout: int
 ) -> None:
-    """The caller may wait minutes, but Connect answers before a stock SDK gives up."""
-    post(client, {"model": "chat", "messages": MESSAGES, "timeout": 5000})
-    assert fake.calls[0]["timeout"] == MAX_COMPLETION_TIMEOUT < 600
+    """540 s, whatever the body says: Connect answers before a stock SDK gives up."""
+    body = {"model": "chat", "messages": MESSAGES, "timeout": timeout}
+    assert post(client, body).status_code == 200
+    assert fake.calls[0]["timeout"] == MAX_COMPLETION_TIMEOUT == 540 < 600
 
 
-def test_the_idempotency_key_is_the_request_id(
+def test_the_idempotency_key_is_the_request_id_scoped_to_the_token(
     client: TestClient, fake: FakeMech
 ) -> None:
     """A client's key reaches the mech ledger, which pays at most once per id."""
     answer = post(client, **{"Idempotency-Key": " key-1 "}).json()
-    assert fake.calls[0]["request_id"] == "key-1"
+    request_id = fake.calls[0]["request_id"]
+    assert request_id == completions.ledger_id(TOKEN, "key-1")
+    assert request_id.startswith("completion:")
+    assert request_id.endswith(":key-1")
+    assert completions.ledger_id("other", "key-1") != request_id
     assert answer["id"] == "chatcmpl-key-1"
 
 
@@ -463,6 +473,7 @@ def test_the_token_s_per_request_cap_lowers_the_signed_cap(
     first = client.post("/v1/chat/completions", json=body, headers=headers(token))
     assert first.status_code == 200
     assert fake.calls[0]["max_payment"] == 7
+    body = {"model": "chat", "messages": [{"role": "user", "content": "again"}]}
     second = client.post("/v1/chat/completions", json=body, headers=headers(token))
     assert second.status_code == 403
     assert error(second)["code"] == "token-mech-session-cap"
@@ -521,11 +532,15 @@ def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-a
     kind: str,
     code: str,
 ) -> None:
-    """Only a refusal is not charged; the rest answer a status clients do not retry."""
+    """Only a refusal is not charged; the rest answer a status clients do not retry.
+
+    Not one is resent on its own: a stock SDK would retry the 502s.
+    """
     fake.answer = raised
     response = post(client)
     assert response.status_code == status
     assert (error(response)["type"], error(response)["code"]) == (kind, code)
+    assert response.headers["x-should-retry"] == "false"
     if kind == "connect_possibly_charged":
         assert "do not resend it" in error(response)["message"]
     if code == "connect-failed":
@@ -563,12 +578,13 @@ def test_a_paid_request_not_delivered_in_time_says_it_was_charged(
         "payment": 42,
         "pending_request_ids": ["0xreq"],
     }
-    response = post(client, {"model": "chat", "messages": MESSAGES, "timeout": 60})
+    response = post(client)
     assert response.status_code == 424
+    assert response.headers["x-should-retry"] == "false"
     body = error(response)
     assert (body["type"], body["code"]) == ("connect_charged", "mech-answer-pending")
     assert "paid (42 base units)" in body["message"]
-    assert "within 60s" in body["message"]
+    assert "within 540s" in body["message"]
     assert (body["payment"], body["pending_request_ids"]) == (42, ["0xreq"])
 
 
@@ -673,6 +689,7 @@ class GatedMech:
     def __init__(self, service: t.Any, monkeypatch: pytest.MonkeyPatch) -> None:
         """Patch `service`'s paying steps."""
         self.paid: list[str] = []
+        self.payment = 42
         self.entered = threading.Event()
         self.release = threading.Event()
         self.release.set()
@@ -692,26 +709,58 @@ class GatedMech:
         assert self.release.wait(10)
         return {
             "request_ids": [f"0x{len(self.paid)}"],
-            "payment": 42,
+            "payment": self.payment,
             "completion": f"answer {len(self.paid)}",
         }
 
 
+class Clock:
+    """A clock a test moves: what the runner's grace period reads."""
+
+    def __init__(self) -> None:
+        """Start at 1000."""
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        """Return the time."""
+        return self.now
+
+
+@pytest.fixture(name="clock")
+def clock_fixture() -> Clock:
+    """Return the runner's clock."""
+    return Clock()
+
+
 @pytest.fixture(name="gated")
-def gated_fixture(
+def gated_fixture(  # pylint: disable=too-many-arguments
     test_signer: Signer,
     app_config: AppConfig,
     activity: ActivityLog,
     make_app: t.Callable,
     monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
 ) -> t.Iterator[tuple[t.Any, GatedMech]]:
     """Return the app over the real mech ledger, its payments gated."""
     app = make_app(test_signer, app_config, activity, token=TOKEN)
     app.state.chat_models = ChatModels(
         {"chat@testchain": ChatModel("testchain", MECH, CAP)}, "chat@testchain"
     )
+    app.state.completions.close()
+    app.state.completions = CompletionRunner(clock=clock)
     yield app, GatedMech(app.state.mech, monkeypatch)
     app.state.completions.close()
+
+
+def _keyed(token: str, key: str) -> dict:
+    """Return the bearer header with an Idempotency-Key."""
+    return headers(token, **{"Idempotency-Key": key})
+
+
+def _ask(client: TestClient, content: str, sent: dict) -> t.Any:
+    """Post one user message under the headers `sent`."""
+    body = {"model": "chat", "messages": [{"role": "user", "content": content}]}
+    return client.post("/v1/chat/completions", json=body, headers=sent)
 
 
 def _in_thread(work: t.Callable[[], t.Any]) -> tuple[threading.Thread, list]:
@@ -739,13 +788,14 @@ def _joined(served: t.Any, monkeypatch: pytest.MonkeyPatch) -> threading.Event:
 
 
 def test_a_stock_client_s_retry_after_its_timeout_pays_once(
-    gated: tuple[t.Any, GatedMech], monkeypatch: pytest.MonkeyPatch
+    gated: tuple[t.Any, GatedMech], monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
     """No key: a resend of a request still running waits for its answer.
 
     The first client has given up (its answer goes nowhere); the SDK resends
-    the same body under a fresh request id; the mech is paid once. A later
-    identical question is a new one.
+    the same body under a fresh request id; the mech is paid once. So is a
+    resend within the 60 s grace after the answer; an identical question
+    after it is a new one.
     """
     served, mech = gated
     client = TestClient(served, base_url="http://127.0.0.1:8716")
@@ -761,6 +811,10 @@ def test_a_stock_client_s_retry_after_its_timeout_pays_once(
     assert answers[0].status_code == 200
     assert answers[0].json()["choices"][0]["message"]["content"] == "answer 1"
     assert len(mech.paid) == 1
+    clock.now += 59
+    assert post(client).json()["choices"][0]["message"]["content"] == "answer 1"
+    assert len(mech.paid) == 1
+    clock.now += 2
     assert post(client).json()["choices"][0]["message"]["content"] == "answer 2"
 
 
@@ -788,13 +842,16 @@ def test_a_key_in_flight_for_another_body_is_a_409_and_after_it_a_400(
         "connect_not_charged",
         "idempotency-key-reused",
     )
-    assert mech.paid == ["k1"]
+    assert mech.paid == [completions.ledger_id(TOKEN, "k1")]
 
 
 def test_a_paid_key_replays_without_drawing_the_session_budget_again(
-    gated: tuple[t.Any, GatedMech],
+    gated: tuple[t.Any, GatedMech], clock: Clock
 ) -> None:
-    """A same-key retry of a bought answer is answered, though the budget is spent."""
+    """A same-key retry of a bought answer is answered, though the budget is spent.
+
+    Past the grace period, so the mech ledger itself replays it.
+    """
     served, mech = gated
     client = TestClient(served, base_url="http://127.0.0.1:8716")
     token = mint(
@@ -803,10 +860,11 @@ def test_a_paid_key_replays_without_drawing_the_session_budget_again(
     body = {"model": "chat", "messages": MESSAGES}
     keyed = headers(token, **{"Idempotency-Key": "once"})
     first = client.post("/v1/chat/completions", json=body, headers=keyed)
+    clock.now += 61
     again = client.post("/v1/chat/completions", json=body, headers=keyed)
     assert first.status_code == again.status_code == 200
     assert again.json()["choices"] == first.json()["choices"]
-    assert mech.paid == ["once"]
+    assert mech.paid == [completions.ledger_id(token, "once")]
     fresh = client.post("/v1/chat/completions", json=body, headers=headers(token))
     assert error(fresh)["code"] == "token-mech-session-cap"
 
@@ -836,3 +894,264 @@ def test_every_slot_taken_is_a_503_before_payment(
     assert answers[0].status_code == 200
     assert len(mech.paid) == 1
     assert post(client, other).status_code == 200  # the slot came back
+
+
+def _mech_token(served: t.Any, per_session: int, cap: int = 7) -> str:
+    """Mint a mech token with a per-request cap and a session budget."""
+    return mint(
+        served,
+        scopes=("mech",),
+        max_mech_payment=cap,
+        max_mech_payment_per_session=per_session,
+    )
+
+
+def test_another_token_s_key_never_replays_an_answer_this_one_paid_for(
+    gated: tuple[t.Any, GatedMech],
+) -> None:
+    """The same key and body under another token pays, or is refused on budget."""
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    first, second, spent = (_mech_token(served, 7) for _ in range(3))
+    assert _ask(client, "hello", _keyed(first, "k")).status_code == 200
+    assert _ask(client, "hello", _keyed(second, "k")).status_code == 200
+    assert mech.paid == [
+        completions.ledger_id(first, "k"),
+        completions.ledger_id(second, "k"),
+    ]
+    assert _ask(client, "other", headers(spent)).status_code == 200  # 7 of 7 drawn
+    refused = _ask(client, "hello", _keyed(spent, "k"))
+    assert error(refused)["code"] == "token-mech-session-cap"
+    assert len(mech.paid) == 3
+
+
+def test_a_key_apart_from_an_mcp_request_id_under_pearl_s_switches(
+    gated: tuple[t.Any, GatedMech],
+) -> None:
+    """Pearl's position (one ledger, strict ids): `turn-1` in both places pays both."""
+    served, mech = gated
+    assert served.state.mcp.replays is None  # replay_id_strict: no shared map
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    served.state.mech.request(  # what the mech_request tool sends
+        "q", "chat", chain="testchain", request_id="turn-1", top_up_budget=None
+    )
+    response = _ask(client, "hello", _keyed(TOKEN, "turn-1"))
+    assert response.status_code == 200
+    assert mech.paid == ["turn-1", completions.ledger_id(TOKEN, "turn-1")]
+
+
+def test_a_request_that_sent_nothing_draws_nothing(
+    gated: tuple[t.Any, GatedMech],
+) -> None:
+    """A 409 under a key in flight gives its draw back, and says not to retry."""
+    served, mech = gated
+    mech.payment = 7
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    token = _mech_token(served, 14)
+    mech.release.clear()
+    first, _ = _in_thread(lambda: _ask(client, "hello", _keyed(token, "k1")))
+    assert mech.entered.wait(10)
+    busy = _ask(client, "other", _keyed(token, "k1"))
+    mech.release.set()
+    first.join(10)
+    assert busy.status_code == 409
+    assert busy.headers["x-should-retry"] == "false"
+    # 7 drawn and paid, the 409's 7 given back: 7 left
+    assert _ask(client, "third", headers(token)).status_code == 200
+    assert error(_ask(client, "fourth", headers(token)))["code"] == (
+        "token-mech-session-cap"
+    )
+
+
+def test_a_mech_refusal_gives_its_draw_back(
+    served: t.Any, client: TestClient, fake: FakeMech
+) -> None:
+    """A not-sent 502: the budget is as it was, and the SDK is told not to retry."""
+    token = _mech_token(served, 10, cap=10)
+    fake.answer = MechNotSent("not sent")
+    refused = _ask(client, "hello", headers(token))
+    assert refused.status_code == 502
+    assert refused.headers["x-should-retry"] == "false"
+    fake.answer = {"request_ids": ["0x1"], "payment": 10, "completion": "ok"}
+    assert _ask(client, "hello", headers(token)).status_code == 200  # all 10 left
+    assert error(_ask(client, "again", headers(token)))["code"] == (
+        "token-mech-session-cap"
+    )
+
+
+def test_a_paid_answer_draws_only_what_the_mech_charged(
+    served: t.Any, client: TestClient, fake: FakeMech
+) -> None:
+    """A 10x cap with a 1x charge leaves 9x back in the session budget."""
+    token = _mech_token(served, 11, cap=10)
+    fake.answer = {"request_ids": ["0x1"], "payment": 1, "completion": "ok"}
+    assert _ask(client, "one", headers(token)).status_code == 200  # 1 drawn
+    assert _ask(client, "two", headers(token)).status_code == 200  # 2 drawn
+    refused = _ask(client, "three", headers(token))  # 2 + 10 > 11
+    assert error(refused)["code"] == "token-mech-session-cap"
+    assert "2 is drawn" in error(refused)["message"]
+    assert [call["max_payment"] for call in fake.calls] == [10, 10]
+
+
+def test_an_unexpected_error_starting_a_request_frees_its_slot(
+    served: t.Any, fake: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bug before the work starts: a 500, and the next request has its slot."""
+    served.state.completions.close()
+    served.state.completions = CompletionRunner(workers=1)
+    client = TestClient(
+        served, base_url="http://127.0.0.1:8716", raise_server_exceptions=False
+    )
+
+    def broken(request_id: str) -> bool:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(served.state.mech, "has_answer", broken)
+    assert post(client, **{"Idempotency-Key": "k"}).status_code == 500
+    assert fake.calls == []
+    assert post(client).status_code == 200  # the one slot came back
+
+
+def test_a_bug_after_payment_is_possibly_charged(
+    client: TestClient, fake: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure settling the draw of a paid answer: never read as not charged."""
+
+    def broken(*args: t.Any) -> None:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(completions, "settle_mech_draw", broken)
+    response = post(client)
+    assert response.status_code == 424
+    assert (error(response)["type"], error(response)["code"]) == (
+        "connect_possibly_charged",
+        "connect-failed",
+    )
+    assert len(fake.calls) == 1
+
+
+def test_an_abandoned_request_answers_its_waiters_with_the_error() -> None:
+    """Every waiter on a claimed key gets what stopped it; the key is not kept."""
+    runner = CompletionRunner(workers=1)
+    future, first = t.cast(tuple, runner.claim("k"))
+    waiting, joined = t.cast(tuple, runner.claim("k"))
+    assert (first, joined, waiting is future) == (True, False, True)
+    runner.abandon("k", future, KeyboardInterrupt())
+    assert isinstance(waiting.exception(), KeyboardInterrupt)
+    assert t.cast(tuple, runner.claim("k"))[1] is True  # the slot, and asked afresh
+    runner.close()
+
+
+def test_a_replay_with_nothing_settled_sends_nothing(
+    gated: tuple[t.Any, GatedMech], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decided as a replay, drawn nothing: the ledger refuses to send it."""
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    monkeypatch.setattr(served.state.mech, "has_answer", lambda request_id: True)
+    response = post(client, **{"Idempotency-Key": "k"})
+    assert response.status_code == 502
+    assert (error(response)["type"], error(response)["code"]) == (
+        "connect_not_charged",
+        "mech-not-sent",
+    )
+    assert mech.paid == []
+
+
+def _finished(runner: CompletionRunner, key: str, work: t.Callable[[], dict]) -> t.Any:
+    """Claim and run `key` to its end; return its settled future."""
+    future, first = t.cast(tuple, runner.claim(key))
+    assert first
+    runner.start(key, future, work)
+    future.exception(10)
+    return future
+
+
+def _charged_error() -> dict:
+    """Raise an error after payment."""
+    raise CompletionError(424, completions.POSSIBLY_CHARGED, "x", "lost")
+
+
+def _unsent_error() -> dict:
+    """Raise an error before payment."""
+    raise CompletionError(502, completions.NOT_CHARGED, "x", "not sent")
+
+
+def test_settled_answers_are_kept_for_the_grace_period_and_bounded(
+    clock: Clock,
+) -> None:
+    """Answers and charged errors stay; an unsent error does not; at most `keep`."""
+    runner = CompletionRunner(workers=1, keep=2, clock=clock)
+    answer = _finished(runner, "a", lambda: {"x": 1})
+    charged = _finished(runner, "b", _charged_error)
+    assert runner.claim("a") == (answer, False)
+    assert runner.claim("b") == (charged, False)
+    _finished(runner, "c", _unsent_error)
+    _asked_afresh(runner, "c")  # not kept
+    _finished(runner, "d", lambda: {"x": 2})  # the third kept: the oldest goes
+    _asked_afresh(runner, "a")
+    clock.now += 61
+    _asked_afresh(runner, "b")  # past the grace period
+    runner.close()
+
+
+def _asked_afresh(runner: CompletionRunner, key: str) -> None:
+    """Assert `key` holds no answer: its claim must start it; then let it go."""
+    claimed = runner.claim(key)
+    assert claimed is not None
+    assert claimed[1] is True
+    runner.abandon(key, claimed[0], RuntimeError("let go"))
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "system", "content": "be brief"}],
+        [{"role": "user", "content": " "}],
+        [{"role": "user", "content": None}],
+        [{"role": "user", "content": [{"type": "text", "text": ""}]}],
+        [{"role": "assistant", "content": "hi"}, {"role": "user", "content": []}],
+    ],
+)
+def test_a_request_with_no_user_text_is_refused_before_payment(
+    client: TestClient, fake: FakeMech, store_path: Path, messages: list
+) -> None:
+    """The chat mech would charge for a question with nothing to answer."""
+    response = post(client, {"model": "chat", "messages": messages})
+    assert response.status_code == 400
+    assert error(response)["code"] == "invalid-message"
+    assert "at least one user message" in error(response)["message"]
+    assert fake.calls == []
+    assert audit_entries(store_path)[-1]["rule"] == "invalid-message"
+
+
+async def test_a_client_that_hangs_up_leaves_the_answer_to_its_waiter(
+    gated: tuple[t.Any, GatedMech], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled mid-flight: the resend under the same key is answered, paid once."""
+    served, mech = gated
+    joined = _joined(served, monkeypatch)
+    keyed = _keyed(TOKEN, "k")
+    body = {"model": "chat", "messages": MESSAGES}
+    mech.release.clear()
+    transport = httpx.ASGITransport(app=served)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://127.0.0.1:8716"
+    ) as ac:
+        first = asyncio.create_task(
+            ac.post("/v1/chat/completions", json=body, headers=keyed)
+        )
+        assert await asyncio.to_thread(mech.entered.wait, 10)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(
+            ac.post("/v1/chat/completions", json=body, headers=keyed)
+        )
+        assert await asyncio.to_thread(joined.wait, 10)
+        mech.release.set()
+        answer = await second
+    assert answer.status_code == 200
+    assert answer.json()["choices"][0]["message"]["content"] == "answer 1"
+    assert mech.paid == [completions.ledger_id(TOKEN, "k")]
+    assert served.state.mech.has_answer(completions.ledger_id(TOKEN, "k"))

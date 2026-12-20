@@ -153,6 +153,7 @@ class ScriptedMechs(MechService):
         request_context: dict | None = None,
         top_up_budget: t.Any = None,
         session_id: str | None = None,
+        replay_only: bool = False,
     ) -> dict:
         """Pay a scripted mech for one answer, in the order the reference pays.
 
@@ -169,7 +170,8 @@ class ScriptedMechs(MechService):
         in-flight refusal.
         """
         del legacy_on_chain, timeout, min_wait, request_context, top_up_budget
-        del request_id, session_id
+        # no ledger here, so `has_answer` never holds and nothing asks to replay
+        del request_id, session_id, replay_only
         return self._paid(
             self._resolve_chain(chain),
             prompt,

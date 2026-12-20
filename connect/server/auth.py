@@ -525,6 +525,25 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             self._draw_mech(_key(token), amount, "top-up deposits", draw=True)
 
+    def refund_mech(self, token: str | None, amount: int | None) -> None:
+        """Give `amount` of a mech draw back to every session cap it was drawn on.
+
+        For a request whose charge came in under its draw, or that sent
+        nothing. A token since expired or pruned has no budget left to refund;
+        a call with no token or no amount drew nothing.
+        """
+        if not self._scoped or token is None or amount is None or amount <= 0:
+            return
+        with self._lock:
+            try:
+                capped = self._mech_caps(_key(token))
+            except GrantRefused:
+                return
+            for holder, _ in capped:
+                self._mech_spent[holder] = max(
+                    0, self._mech_spent.get(holder, 0) - amount
+                )
+
     def _mech_caps(self, key: str) -> list[tuple[str, int]]:
         """Return each mech session cap binding `key`; the caller holds the lock."""
         return [
@@ -715,6 +734,25 @@ def mech_top_up_budget(
         return None
 
     return draw
+
+
+def settle_mech_draw(
+    grants: GrantStore, token: str | None, drawn: int | None, answer: t.Any
+) -> None:
+    """Refund a mech request's price draw down to the charge its answer reports.
+
+    A replayed answer was paid by its first attempt, so the whole draw goes
+    back. An answer that reports no charge keeps the whole draw: the spend
+    is unknown, and the budget errs on the side of the safe.
+    """
+    if drawn is None or not isinstance(answer, dict):
+        return
+    if answer.get("replayed"):
+        grants.refund_mech(token, drawn)
+        return
+    payment = answer.get("payment")
+    if isinstance(payment, int) and not isinstance(payment, bool):
+        grants.refund_mech(token, drawn - payment)
 
 
 LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "[::1]", "::1"}

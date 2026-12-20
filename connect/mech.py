@@ -105,6 +105,7 @@ from connect.mech_types import (
     lost_answer,
     merge_outcomes,
     not_bought,
+    nothing_to_replay,
     record_blocked,
     record_failed_runs,
     refusal,
@@ -317,6 +318,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         request_id: str | None,
         request_context: dict | None,
         top_up_budget: TopUpBudget | None,
+        replay_only: bool = False,
     ) -> dict:
         """Send the request `request` times (`mech_timing`)."""
         started = time.monotonic()
@@ -378,6 +380,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             raise MechRequestInFlight(
                 f"mech request '{request_id}' is already in flight; retry shortly"
             ) from None
+        if entry is None and replay_only:  # a caller that drew nothing pays nothing
+            self._requests.release(request_id)
+            raise nothing_to_replay(request_id)
         try:
             if entry is not None:
                 merged = self._replay(request_id, entry, stamp, timeout=timeout)

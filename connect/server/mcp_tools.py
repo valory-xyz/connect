@@ -65,6 +65,7 @@ from connect.server.auth import (
     is_replay,
     mech_top_up_budget,
     request_token,
+    settle_mech_draw,
     unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
@@ -674,6 +675,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """Send a mech request and wait for its delivery."""
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
+        cap = None if max_payment is None else parse_amount(max_payment)
         send = functools.partial(
             cards.track_offchain_request,
             tool=tool,
@@ -687,15 +689,15 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 priority_mech=priority_mech,
                 auto_deposit=auto_deposit,
                 timeout=timeout,
-                max_payment=(
-                    None if max_payment is None else parse_amount(max_payment)
-                ),
+                max_payment=cap,
                 request_id=request_id,
                 top_up_budget=_top_up_budget(grants, ctx),
                 session_id=session_id,
             ),
         )
         answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        # the mount drew `cap`; what the mech charged under it goes back
+        settle_mech_draw(grants, _ctx_token(ctx), cap, answer)
         return answer if extras else reference.mech_request(answer)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)

@@ -115,6 +115,7 @@ from connect.mech import (
 )
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
 from connect.mech_types import (
+    CHAT_PROMPT_MAX_BYTES,
     DEFAULT_DELIVERY_TIMEOUT,
     ExplicitSend,
     MechAnswerUnknown,
@@ -3758,6 +3759,69 @@ class TestMech:
             request_id="r1",
             top_up_budget=None,
         )
+
+    def test_a_chat_prompt_over_the_chat_mech_s_limit_is_refused_unsent(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+    ) -> None:
+        """The call Pearl's chat and mech_request make: the bytes as sent, inclusive.
+
+        Plain text counts as the chat tool's prompt too; another tool's goes out.
+        """
+        limit = CHAT_PROMPT_MAX_BYTES
+        for prompt in ("é" * (limit // 2 + 1), json.dumps(["x" * limit])):
+            with pytest.raises(MechNotSent, match="rule 'chat-prompt-too-large'"):
+                mech_service.request(
+                    prompt, "chat", chain="testchain", top_up_budget=None
+                )
+        assert not patched_mech.calls
+        rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert rules == ["chat-prompt-too-large"] * 2
+        for prompt, tool in (("x" * limit, "chat"), ("x" * (limit + 1), "tool")):
+            mech_service.request(
+                prompt, tool, chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        assert len(patched_mech.calls) == 2
+
+    def test_a_replay_only_request_with_nothing_settled_sends_nothing(
+        self, mech_service: MechService, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """A caller that drew nothing to replay is never the one that pays."""
+        with pytest.raises(MechNotSent, match="holds no settled answer"):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                request_id="r1",
+                top_up_budget=None,
+                replay_only=True,
+            )
+        assert not patched_mech.calls
+        assert not mech_service.has_answer("r1")
+        first = mech_service.request(  # the id was never taken
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            request_id="r1",
+            top_up_budget=None,
+        )
+        assert mech_service.has_answer("r1")
+        again = mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            request_id="r1",
+            top_up_budget=None,
+            replay_only=True,
+        )
+        assert again["replayed"] is True
+        assert again["request_ids"] == first["request_ids"]
+        assert len(patched_mech.calls) == 1
 
     @pytest.mark.parametrize(
         "prompt",

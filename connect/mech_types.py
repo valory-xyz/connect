@@ -204,6 +204,8 @@ class MechUnknownRequest(MechError):
 SPEND_UNCERTAIN = "uncertain"
 # a chat message whose content the chat tool would refuse, and charge for
 RULE_CHAT_CONTENT = "chat-content-not-text"
+# a prompt longer than the chat tool serves, which it would refuse and charge for
+RULE_CHAT_SIZE = "chat-prompt-too-large"
 
 
 class PricedMech(t.NamedTuple):
@@ -389,13 +391,38 @@ def check_chat_prompt(  # pylint: disable=too-many-arguments
     chain: str | None,
     request_id: str | None,
 ) -> None:
-    """Refuse, and audit, a chat for the chat tool whose message content is not text.
+    """Refuse, and audit, a prompt for the chat tool that the tool would refuse and charge.
 
-    The chat tool serves a message whose `content` is absent, a string or a
-    list of text parts, and charges the request for any other.
+    The chat tool serves a prompt of at most CHAT_PROMPT_MAX_BYTES, and a
+    message whose `content` is absent, a string or a list of text parts.
     """
-    if tool != CHAT_TOOL or not is_chat_prompt(prompt):
+    problem = chat_prompt_problem(prompt, tool)
+    if problem is None:
         return
+    rule, reason = problem
+    activity.record(
+        "refusal",
+        rule=rule,
+        chain=chain,
+        tool=tool,
+        request_id=request_id,
+        reason=reason,
+    )
+    raise MechNotSent(f"rule '{rule}': {reason}; nothing was sent")
+
+
+def chat_prompt_problem(prompt: str, tool: str) -> tuple[str, str] | None:
+    """Return the rule and reason the chat tool would refuse `prompt` under, if any."""
+    if tool != CHAT_TOOL:
+        return None
+    size = len(prompt.encode())
+    if size > CHAT_PROMPT_MAX_BYTES:
+        return RULE_CHAT_SIZE, (
+            f"the prompt is {size} bytes, over the chat mech's "
+            f"{CHAT_PROMPT_MAX_BYTES}-byte limit"
+        )
+    if not is_chat_prompt(prompt):
+        return None
     for index, message in enumerate(json.loads(prompt)):
         content = message.get("content")
         if content is None or isinstance(content, str):
@@ -404,19 +431,19 @@ def check_chat_prompt(  # pylint: disable=too-many-arguments
             isinstance(part, dict) and part.get("type") == "text" for part in content
         ):
             continue
-        reason = (
+        return RULE_CHAT_CONTENT, (
             f"message {index} ({message.get('role')!r}) has content that is not "
             "a string or a list of text parts"
         )
-        activity.record(
-            "refusal",
-            rule=RULE_CHAT_CONTENT,
-            chain=chain,
-            tool=tool,
-            request_id=request_id,
-            reason=reason,
-        )
-        raise MechNotSent(f"rule '{RULE_CHAT_CONTENT}': {reason}; nothing was sent")
+    return None
+
+
+def nothing_to_replay(request_id: str) -> MechNotSent:
+    """Return the refusal of a replay-only request whose id holds no answer."""
+    return MechNotSent(
+        f"mech request '{request_id}' holds no settled answer to replay; nothing "
+        "was sent"
+    )
 
 
 def merge_outcomes(payload: dict, report: t.Mapping) -> None:
