@@ -57,17 +57,19 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
-from connect.payloads import PayloadRefused, PayloadStore, SafeCall
+from connect.payloads import PayloadGate, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
+    PAYLOAD_BOUND,
     is_replay,
     request_token,
     unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
+from connect.server.preflight import preflight
 from connect.server.receipts import (
     SEND_WAIT_SECONDS,
     Settled,
@@ -258,20 +260,34 @@ class ConnectMCP(FastMCP):
         *,
         overrides: Overrides = NO_OVERRIDES,
         unread: t.Mapping[str, frozenset[str]] | None = None,
+        payloads: PayloadGate | None = None,
         **settings: t.Any,
     ) -> None:
         """Build the server with the reference's serverInfo version.
 
         `unread` names, per tool, the arguments a switch position does not
         read: each is dropped and logged as ignored, of any type, as an
-        argument the tool never took would be.
+        argument the tool never took would be. `payloads` is the gate the
+        mount binds a send's payload id through (`bind_payload`).
         """
         super().__init__(**settings)
         # FastMCP takes no version; unset, the MCP SDK reports its own
         self._mcp_server.version = SERVER_INFO["version"]
         self._overrides = overrides
         self._unread = unread or {}
+        self._payloads = payloads
         self._listed = 0
+
+    def bind_payload(
+        self, token: str | None, name: str, arguments: dict[str, t.Any]
+    ) -> None:
+        """Bind a checked send's payload id, before any cap is drawn on.
+
+        The mount calls it between `check_call` and authorizing, so a refused
+        id draws nothing; raises `PayloadRefused`, audited by the gate.
+        """
+        if self._payloads is not None:
+            bind_send(self._payloads, token, name, arguments)
 
     async def list_tools(self) -> list[MCPTool]:
         """List the tools, each argument presented as the reference presents it."""
@@ -478,8 +494,15 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     grants: GrantStore,
     cards: FeedCards,
     overrides: Overrides = NO_OVERRIDES,
+    payloads: PayloadGate | None = None,
 ) -> ConnectMCP:
-    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`)."""
+    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`).
+
+    `payloads` is the gate the HTTP routes share (`create_app` passes it, so
+    an id issued on one surface binds a send on the other); built here when
+    none is given.
+    """
+    gate = payloads or payload_gate(signer, grants, activity)
     # Read once per build: tool registration happens here while wallet_info's
     # mode key is added per call, and one snapshot keeps the MCP surface
     # internally consistent (a registered `settings` tool always comes with
@@ -491,8 +514,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     replays = None if signer.switches.replay_id_strict else ReplayMap()
     # Connect's own fields on an answer, or the reference's keys alone (S5)
     extras = signer.switches.extra_response_fields
-    # the ids permitted preflights issue, or none: `payload_ids`
-    payloads = PayloadStore() if signer.switches.payload_ids else None
     # no instructions at initialize: the reference sends none
     mcp = ConnectMCP(
         name=SERVER_INFO["name"],
@@ -501,8 +522,11 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         overrides=overrides,
         # off, as in the reference: an unknown argument, never typed
         unread=(
-            {} if payloads is not None else {"safe_transaction": UNREAD_PAYLOAD_ID}
+            {}
+            if signer.switches.payload_ids
+            else {"safe_transaction": UNREAD_PAYLOAD_ID}
         ),
+        payloads=gate,
     )
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
@@ -532,24 +556,21 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         payload_id: str | None = None,  # unpublished (UNPUBLISHED_PARAMETERS)
     ) -> dict:
         """Have the service safe make one call."""
-        if payloads is not None and payload_id is not None:
-            call = SafeCall.of(
-                chain, target, parse_amount(value), data, operation=operation
+        if not payload_bound(_ctx_request(ctx)):  # in process: no mount bound it
+            bind_send(
+                gate,
+                _ctx_token(ctx),
+                "safe_transaction",
+                {
+                    "chain": chain,
+                    "target": target,
+                    "value": value,
+                    "data": data,
+                    "operation": operation,
+                    "payload_id": payload_id,
+                    "request_id": request_id,
+                },
             )
-            try:
-                payloads.redeem(_ctx_token(ctx), payload_id, call, request_id)
-            except PayloadRefused as e:
-                activity.record(
-                    "refusal",
-                    chain=chain,
-                    to=target,
-                    value=str(call.value),
-                    rule=e.rule,
-                    rules=[e.rule],
-                    reason=str(e),
-                    via_safe=True,
-                )
-                raise
         return await _dispatch(
             functools.partial(signer.send_via_safe, operation=operation),
             signer,
@@ -576,6 +597,13 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         request_id: str | None = None,
     ) -> dict:
         """Send one transaction from the agent EOA."""
+        if not payload_bound(_ctx_request(ctx)):  # in process: no mount bound it
+            bind_send(
+                gate,
+                _ctx_token(ctx),
+                "send_transaction",
+                {"chain": chain, "to": to, "value": value},
+            )
         return await _dispatch(
             signer.send,
             signer,
@@ -604,38 +632,18 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     ) -> dict:
         """Answer whether the token and the guardrail permit the safe's call."""
         del via_safe
-        refused = _token_refusal(
+        return await asyncio.to_thread(
+            preflight,
+            signer,
             grants,
-            ctx,
-            "safe_transaction",
-            {"chain": chain, "value": value, "intent": None},
-        )
-        if refused is not None:  # audited as the gate's own dry runs are
-            activity.record(
-                "checked",
-                chain=chain,
-                allowed=False,
-                reason=refused,
-                probed_target=target,
-                probed_value=str(value),
-                via_safe=True,
-            )
-            return {"permitted": False, "rule": refused}
-        reason, _ = await asyncio.to_thread(
-            signer.check,
-            chain,
-            target,
+            activity,
+            gate,
+            _ctx_token(ctx),
+            chain=chain,
+            target=target,
             value=parse_amount(value),
             data=data,
-            via_safe=True,
-            run_intent_gate=False,
         )
-        if reason is not None:
-            return {"permitted": False, "rule": reason}
-        if payloads is None:
-            return {"permitted": True}
-        call = SafeCall.of(chain, target, parse_amount(value), data)
-        return {"permitted": True, "payload_id": payloads.issue(_ctx_token(ctx), call)}
 
     @mcp.tool(
         description=TOOL_DESCRIPTIONS["simulate_transaction"], annotations=READ_ONLY
@@ -767,6 +775,48 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     return mcp
 
 
+def payload_gate(
+    signer: Signer, grants: GrantStore, activity: ActivityLog
+) -> PayloadGate:
+    """Return the payload gate at the signer's `payload_ids` position."""
+    store = PayloadStore(family=grants.family) if signer.switches.payload_ids else None
+    return PayloadGate(
+        store, requires=grants.requires_payload_id, record=activity.record
+    )
+
+
+def bind_send(
+    gate: PayloadGate, token: str | None, tool: str, arguments: t.Mapping[str, t.Any]
+) -> None:
+    """Bind a send tool's checked arguments to its payload id (`PayloadGate`).
+
+    Every other tool binds nothing. Raises `PayloadRefused`, audited.
+    """
+    if tool not in ("safe_transaction", "send_transaction"):
+        return
+    raw = arguments.get("value")
+    try:  # refused as `_dispatch` would refuse it, before anything binds
+        value = parse_amount(0 if raw is None else raw)
+    except (TypeError, ValueError) as e:
+        raise InputError(VALUE_REFUSED) from e
+    if tool == "send_transaction":
+        gate.bind_eoa(token, arguments["chain"], arguments["to"], value)
+        return
+    call = SafeCall.of(
+        arguments["chain"],
+        arguments["target"],
+        value,
+        arguments.get("data"),
+        operation=arguments.get("operation", OPERATION_CALL),
+    )
+    gate.bind(token, call, arguments.get("payload_id"), arguments.get("request_id"))
+
+
+def payload_bound(request: t.Any) -> bool:
+    """Whether the MCP mount already bound this call's payload id."""
+    return bool(getattr(getattr(request, "state", None), PAYLOAD_BOUND, False))
+
+
 def _ctx_request(ctx: Context | None) -> t.Any:
     """Return the HTTP request behind this tool call, None when called in-process."""
     try:
@@ -811,25 +861,6 @@ def _top_up_budget(grants: GrantStore, ctx: Context | None) -> TopUpBudget | Non
     return draw
 
 
-def _token_refusal(
-    grants: GrantStore, ctx: Context | None, action: str, arguments: dict
-) -> str | None:
-    """Return the refusal the token's grant gives `action`, drawing on nothing.
-
-    A dry run of the check the mount makes before the real call, so a
-    preflight answers with the cap the send would be refused under. A call
-    with no token never reached the mount, which authorizes every real call.
-    """
-    token = _ctx_token(ctx)
-    if token is None:
-        return None
-    try:
-        grants.authorize(token, action, arguments, draw=False)
-    except GrantRefused as e:
-        return e.message
-    return None
-
-
 async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     method: t.Callable[..., str],
     signer: Signer,
@@ -845,11 +876,12 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     replays: ReplayMap | None,
     carding: Carding | None = None,
 ) -> dict:
-    """Validate, run one signer method off the event loop, and answer its receipt."""
-    try:
-        amount = parse_amount(value)
-    except (TypeError, ValueError) as e:
-        raise InputError(VALUE_REFUSED) from e
+    """Run one signer method off the event loop, and answer its receipt.
+
+    `value` was read already: by the tool's `Amount` at the boundary, or by
+    `bind_send` for a call made straight to the tool.
+    """
+    amount = parse_amount(value)
 
     def _run() -> Settled:
         tx_hash = method(

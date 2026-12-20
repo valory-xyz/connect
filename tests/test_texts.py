@@ -272,6 +272,13 @@ CONNECT_OWN = [
         "send the id it answers. Nothing was sent.",
     ),
     (
+        texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED),
+        "payload: rule 'payload-required': this token sends only safe calls a "
+        "permitted preflight_transaction checked; preflight the call, then send it "
+        "with safe_transaction and the payload_id the preflight answers. Nothing "
+        "was sent.",
+    ),
+    (
         texts.payload_refusal("payload-expired", texts.PAYLOAD_EXPIRED),
         "payload: rule 'payload-expired': that payload_id has expired; run "
         "preflight_transaction again. Nothing was sent.",

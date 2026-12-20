@@ -859,9 +859,15 @@ call it checked, as canonical JSON (`{"chain","data","operation","target","value
 sorted keys, no spaces; `target` and `data` lower-case, `data` with a `0x`
 prefix, `value` a decimal string, `operation` 0), so a client can compute and
 compare it itself (`connect/payloads.py`). `safe_transaction` takes an
-optional `payload_id`, unpublished so the listing stays the reference's:
-with one, it sends only the call that id was issued for, and refuses before
-anything is signed, ending `. Nothing was sent.`:
+optional `payload_id`, unpublished so the listing stays the reference's.
+The HTTP surface has the same pair: `POST /preflight-transaction`
+(`{chain, target, value, data}`, the `read` scope; the tool's checks and
+answer, `connect/server/preflight.py`) and a `payload_id` field on
+`POST /safe-transaction`. One gate (`PayloadGate`) sits behind both, so an
+id issued on one surface binds a send on the other. With an id, a send goes
+out only as the call that id was issued for, and anything else is refused
+before anything is signed, ending `. Nothing was sent.` (an MCP tool error,
+an HTTP 400):
 
 - `payload-unknown` — no permitted preflight by the calling token issued it
   (ids are kept per token, by its hash, and in memory: a restart forgets them);
@@ -874,22 +880,46 @@ anything is signed, ending `. Nothing was sent.`:
   issues the same id again. A send that repeats the spending send's
   `request_id` is let through, and the signer answers its first result, so
   nothing is sent twice — as long as the signer's request-id cache
-  (`send_cache.MAX_CACHED_RESULTS`) still holds that send.
+  (`send_cache.MAX_CACHED_RESULTS`, 1,024 sends) still holds that send. This
+  is accepted: once that entry is gone, the repeat is the same bytes sent
+  again, which only the token's own holder can ask for, and the send still
+  meets the guardrail, the intent gate and the token's caps;
+- `payload-required` — the calling token's grant requires an id
+  (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the send has
+  none. Such a token makes no EOA send at all (`send_transaction`,
+  `POST /sign-and-send`): a preflight checks only the safe's call, so no id
+  binds an EOA send.
+
+Why 300 s, and why a refused send still spends its id: chain state moves, so
+a verdict and the reads the caller made beside it go stale within minutes;
+and an id handed back on a refusal would invite retrying the same id past
+the intent gate until a state passes. A fresh preflight is cheap, and it is
+the check the id stands for.
 
 Each refusal is audited as a `refusal` with its `rule`, `rules` and `reason`,
 as the signer's refusals are. The id binds the bytes, not the verdict: the
 send still passes the guardrail and the intent gate, as every send does. A
-send with no `payload_id` is unchanged. Each token keeps at most
-`MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest dropped first, so below
-`MAX_PAYLOADS` one token's preflights cannot push out another's; the store as
-a whole keeps at most `MAX_PAYLOADS` (4096), dropping expired ids first, then
-the oldest id of the token holding the most. Past that limit the guarantee is
-gone: a token may mint many descendants, and enough of them, each holding as
-many ids as another token, can make that token the largest holder. The MCP mount draws a capped token's budget before
-the tool runs, so a payload refusal costs the same draw as any refusal at the
-signer. Off, a preflight answers no id and a `payload_id` sent, of any type,
-is an argument the tool does not read: dropped and logged as ignored, as in
-the reference.
+send with no `payload_id` is unchanged unless its token requires one. The
+MCP mount binds the id after the call's input check and before it authorizes
+the call (`ToolBoundary.bind_payload`), and the HTTP route before it
+authorizes, so a refused id — unknown, expired, mismatched, spent, or
+missing when required — draws nothing on the token's caps. An id is spent as
+soon as it binds, even if the token's grant then refuses the call.
+
+Each token keeps at most `MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest
+dropped first; the store as a whole keeps at most `MAX_PAYLOADS` (4096),
+dropping expired ids first, then the oldest id of the token family holding
+the most. A family is the token minted straight from the workspace token
+with every token minted below it (`GrantStore.family`; the workspace token
+is a family of its own), so however many descendants one family mints, it
+can only push out its own ids, never another family's.
+
+Off, a preflight answers no id, `POST /preflight-transaction` is not routed,
+`POST /safe-transaction` refuses `payload_id` as an unknown parameter, and a
+`payload_id` sent to `safe_transaction`, of any type, is an argument the tool
+does not read: dropped and logged as ignored, as in the reference. A token
+whose grant requires an id is still held to it there (fail closed): with no
+id to bind, it sends nothing.
 
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
@@ -1064,10 +1094,15 @@ The token in the workspace is a **scoped** token: `read` + `mech` + `tx`, with n
 caps of its own, so a session can do what it always could, and it is the root
 every other token is minted from. Any token can mint a narrower one with `POST /tokens` (`{scopes, max_value_per_tx,
 max_value_per_session, max_mech_payment, max_mech_payment_per_session,
-expires_at}`), for the scripts a harness runs: fewer scopes, value caps per
+expires_at, require_payload_id}`), for the scripts a harness runs: fewer scopes, value caps per
 transaction and per session (per token, `"native"` or an address in any case,
 in base units; Celo's CELO face counts as `"native"`), mech payment caps per
-request and per session, an expiry. A minted token must carry an `expires_at`
+request and per session, an expiry, and `require_payload_id` (default
+false): every safe send must then carry a permitted preflight's
+`payload_id`, on MCP and HTTP alike, and no EOA send is allowed, refused as
+`payload-required` ([Payload ids](#payload-ids)). It is inherited as an OR:
+a descendant minted with `false` under a token that requires ids still
+requires them, so a child cannot loosen it. A minted token must carry an `expires_at`
 in the future (`token-expiry-required`), and one with the `mech` scope a
 `max_mech_payment_per_session` (`token-mech-cap-required`); an `expires_at`
 that is not positive or a negative mech cap is not a valid body (422). A grant
@@ -1094,7 +1129,7 @@ above binds only a token minted from it, so an agent that can read
 
 | Scope | Allows |
 |---|---|
-| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
+| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet`, `POST /preflight-transaction` |
 | `mech` | `mech_request` |
 | `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
@@ -1671,9 +1706,11 @@ alias on the way in, so nothing the operator set stops binding.
   own rules in both positions; with the map in front, no id reaches them
   twice),
   `payload_ids` (on in Pearl: [Payload ids](#payload-ids), a permitted
-  preflight's `payload_id` and the unpublished `safe_transaction` argument
-  that binds a send to it; off, no id is answered and the argument is
-  ignored),
+  preflight's `payload_id`, the unpublished `safe_transaction` argument
+  that binds a send to it, `POST /preflight-transaction` and the
+  `payload_id` field on `POST /safe-transaction`; off, no id is answered,
+  the argument is ignored, the route is not served and the field is an
+  unknown parameter, as in the reference),
   `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
   a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue

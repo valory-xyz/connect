@@ -119,8 +119,17 @@ MINED_PREFIX = "transaction 0x"
 # Connect's own: a safe send's `payload_id` that does not bind it
 # (connect/payloads.py, the `payload_ids` switch); the reference has none
 PayloadRule = t.Literal[
-    "payload-unknown", "payload-expired", "payload-mismatch", "payload-spent"
+    "payload-unknown",
+    "payload-expired",
+    "payload-mismatch",
+    "payload-spent",
+    "payload-required",
 ]
+PAYLOAD_REQUIRED = (
+    "this token sends only safe calls a permitted preflight_transaction checked; "
+    "preflight the call, then send it with safe_transaction and the payload_id "
+    "the preflight answers"
+)
 PAYLOAD_UNKNOWN = (
     "no permitted preflight_transaction by this token answered that payload_id; "
     "run preflight_transaction again and send the id it answers"

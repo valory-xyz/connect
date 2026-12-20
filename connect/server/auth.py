@@ -133,6 +133,10 @@ class TokenGrant(StrictBody):
     max_mech_payment: int | None = Field(default=None, ge=0)
     max_mech_payment_per_session: int | None = Field(default=None, ge=0)
     expires_at: int | None = Field(default=None, gt=0)  # unix seconds
+    # every safe send must carry a permitted preflight's payload_id, and no
+    # EOA send is allowed (connect/payloads.py); inherited as an OR, so a
+    # descendant's own False never lifts an ancestor's True
+    require_payload_id: bool = False
 
     @field_validator("max_value_per_tx", "max_value_per_session")
     @classmethod
@@ -167,6 +171,9 @@ AUTH_TOKEN = "auth_token"  # nosec B105 - a state key, not a credential
 REPLAYS = "replays"
 # and whether it authorized the call: a forwarded call without it is refused
 AUTHORIZED = "authorized"
+# and whether it bound the call's payload id (`PayloadGate`), before drawing
+# on any cap, so the tool does not bind it a second time
+PAYLOAD_BOUND = "payload_bound"
 
 
 class GrantRefused(Exception):
@@ -310,7 +317,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         # past the bound, which only draws again
         self._drawn: OrderedDict[tuple[str, str, str], dict[str, int]] = OrderedDict()
         self._lock = threading.Lock()
-        self._grants: dict[str, TokenGrant] = {_key(workspace_token): WORKSPACE_GRANT}
+        self._root = _key(workspace_token)
+        self._grants: dict[str, TokenGrant] = {self._root: WORKSPACE_GRANT}
         self._spent: dict[str, dict[str, int]] = {}
         self._mech_spent: dict[str, int] = {}
         # a minted token's parent: a session cap binds every descendant
@@ -405,6 +413,37 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         if grant.expires_at is not None and time.time() >= grant.expires_at:
             raise _expired()
         return grant
+
+    def requires_payload_id(self, token: str | None) -> bool:
+        """Whether `token` or any ancestor's grant requires a payload id.
+
+        False for a call with no token (in process) and with `scoped_tokens`
+        off, where no grant binds anything; an expired lineage reads as
+        False here, and the mount refuses the call as expired anyway.
+        """
+        if not self._scoped or token is None:
+            return False
+        with self._lock:
+            try:
+                lineage = self._lineage(_key(token))
+            except GrantRefused:
+                return False
+        return any(grant.require_payload_id for _, grant in lineage)
+
+    def family(self, token: str | None) -> str | None:
+        """Return the key of `token`'s family: the token minted from the root.
+
+        The workspace token is a family of its own, and so is each token it
+        minted, with every token minted below it. A token no longer held (a
+        pruned ancestor) ends the walk where it stands.
+        """
+        if token is None:
+            return None
+        key = _key(token)
+        with self._lock:
+            while self._parents.get(key, self._root) != self._root:
+                key = self._parents[key]
+        return key
 
     def _lineage(self, key: str) -> list[tuple[str, TokenGrant]]:
         """Return `key` and every ancestor it was minted from, with their grants.
