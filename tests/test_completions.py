@@ -229,7 +229,6 @@ def test_no_default_model_refuses_chat(served: t.Any, client: TestClient) -> Non
 @pytest.mark.parametrize(
     ("extra", "code", "param"),
     [
-        ({"stream": True}, "stream-unsupported", None),
         ({"n": 2}, "n-unsupported", "n"),
         ({"tools": [{"type": "function"}]}, "tools-unsupported", "tools"),
         ({"functions": [{"name": "f"}]}, "tools-unsupported", "functions"),
@@ -1155,3 +1154,146 @@ async def test_a_client_that_hangs_up_leaves_the_answer_to_its_waiter(
     assert answer.json()["choices"][0]["message"]["content"] == "answer 1"
     assert mech.paid == [completions.ledger_id(TOKEN, "k")]
     assert served.state.mech.has_answer(completions.ledger_id(TOKEN, "k"))
+
+
+def events(response: t.Any) -> list[t.Any]:
+    """Return a server-sent event stream's data lines, JSON read but `[DONE]`."""
+    assert response.text.endswith("\n\n")
+    lines = [line for line in response.text.split("\n\n") if line]
+    assert all(line.startswith("data: ") for line in lines)
+    data = [line.removeprefix("data: ") for line in lines]
+    return [item if item == "[DONE]" else json.loads(item) for item in data]
+
+
+def test_a_streamed_completion_is_one_content_chunk_then_stop(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """The same request and payment, answered as OpenAI's event stream."""
+    response = post(client, {"model": "chat", "messages": MESSAGES, "stream": True})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    first, last, done = events(response)
+    assert done == "[DONE]"
+    assert first["object"] == last["object"] == "chat.completion.chunk"
+    assert first["id"] == last["id"]
+    assert first["id"].startswith("chatcmpl-")
+    assert first["model"] == "chat@testchain"
+    assert first["choices"] == [
+        {
+            "index": 0,
+            "delta": {"role": "assistant", "content": "hi there"},
+            "finish_reason": None,
+        }
+    ]
+    assert last["choices"] == [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+    assert last["connect"]["payment"] == 42
+    assert "usage" not in first
+    assert "usage" not in last
+    assert len(fake.calls) == 1
+
+
+def test_a_streamed_completion_ends_with_usage_when_asked(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """`stream_options.include_usage`: a usage chunk with no choices before `[DONE]`."""
+    body = {
+        "model": "chat",
+        "messages": MESSAGES,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    first, last, usage, done = events(post(client, body))
+    assert first["usage"] is None
+    assert last["usage"] is None
+    assert usage["choices"] == []
+    assert usage["usage"] == {
+        "prompt_tokens": 3,
+        "completion_tokens": 2,
+        "total_tokens": 5,
+    }
+    assert done == "[DONE]"
+
+
+def test_a_stream_refused_before_payment_is_a_plain_json_error(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """No stream starts before the answer is in hand: errors keep status and headers."""
+    unknown = post(client, {"model": "gpt-5", "messages": MESSAGES, "stream": True})
+    assert unknown.status_code == 404
+    assert error(unknown)["code"] == "model_not_found"
+    fake.answer = MechNotSent("not sent")
+    refused = post(client, {"model": "chat", "messages": MESSAGES, "stream": True})
+    assert refused.status_code == 502
+    assert refused.headers["content-type"].startswith("application/json")
+    assert refused.headers["x-should-retry"] == "false"
+    assert error(refused)["type"] == "connect_not_charged"
+
+
+def _base_model(served: t.Any) -> None:
+    """Serve one model on base, whose USDC Connect knows."""
+    served.state.chat_models = ChatModels(
+        {"chat@base": ChatModel("base", MECH, CAP)}, "chat@base"
+    )
+
+
+@pytest.mark.parametrize("label", ["usdc", "usdc_nvm"])
+def test_a_charge_in_a_usd_stablecoin_is_usage_cost_in_dollars(
+    served: t.Any, client: TestClient, fake: FakeMech, label: str
+) -> None:
+    """The charge is OpenRouter's `usage.cost`: base units over the decimals."""
+    _base_model(served)
+    fake.answer = {**fake.answer, "payment": 1500, "payment_info": {"type": label}}
+    answer = post(client).json()
+    assert answer["usage"]["cost"] == pytest.approx(0.0015)
+    assert answer["usage"]["total_tokens"] == 5
+    assert answer["connect"]["payment"] == 1500  # base units, as before
+    body = {
+        "model": "chat",
+        "messages": [{"role": "user", "content": "streamed"}],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    usage = events(post(client, body))[2]["usage"]
+    assert usage["cost"] == pytest.approx(0.0015)
+
+
+def test_a_cost_alone_is_still_usage(
+    served: t.Any, client: TestClient, fake: FakeMech
+) -> None:
+    """No token counts: `usage` carries the cost alone."""
+    _base_model(served)
+    fake.answer = {
+        "request_ids": ["0x1"],
+        "payment": 2_000_000,
+        "payment_info": {"type": "usdc"},
+        "completion": "ok",
+    }
+    assert post(client).json()["usage"] == {"cost": 2.0}
+
+
+@pytest.mark.parametrize(
+    ("chain", "info", "payment"),
+    [
+        ("base", {"type": "olas"}, 10**17),  # OLAS: no USD figure
+        ("gnosis", {"type": "native"}, 10**16),  # xDAI, the native coin
+        ("base", {"type": "unknown"}, 5),
+        ("base", "usdc", 5),  # not mech-client's shape
+        ("base", {"type": "usdc"}, True),
+    ],
+)
+def test_a_charge_in_any_other_asset_has_no_cost(  # pylint: disable=too-many-arguments
+    served: t.Any,
+    client: TestClient,
+    fake: FakeMech,
+    chain: str,
+    info: t.Any,
+    payment: t.Any,
+) -> None:
+    """Only a known USD stablecoin reads as dollars; `connect.payment` still says it."""
+    served.state.chat_models = ChatModels(
+        {f"chat@{chain}": ChatModel(chain, MECH, CAP)}, f"chat@{chain}"
+    )
+    fake.answer = {**fake.answer, "payment": payment, "payment_info": info}
+    answer = post(client).json()
+    assert "cost" not in answer["usage"]
+    assert answer["connect"]["payment"] == payment

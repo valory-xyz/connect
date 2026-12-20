@@ -1214,15 +1214,15 @@ timing line, with the chat tool.
   `model_not_found`. `GET /v1/models` lists them, for any valid token.
 - **Cap:** each request signs that mech's `CHAT_MECH_MAX_PAYMENT`, lowered
   to the token's `max_mech_payment` when that is lower.
-- **Request:** the non-streaming OpenAI shape. `messages` are sent to the
-  chat tool as they are, as JSON; sampling parameters (`temperature`,
-  `max_tokens` and the rest) are accepted and ignored, since the chat tool
-  takes the messages alone. `stream: true`, `n` other than 1, and a
-  non-empty `tools` or `functions` are refused with a 400: tool calling is
-  not served. Every message needs a `role` of `system`, `developer`, `user`
-  or `assistant` (no `tool` messages, no assistant `tool_calls`) and content
-  that is absent, a string or a list of text parts, and at least one `user`
-  message must carry text; any other is a 400 `invalid-message`, checked on
+- **Request:** the OpenAI shape. `messages` are sent to the chat tool as
+  they are, as JSON; sampling parameters (`temperature`, `max_tokens` and
+  the rest) are accepted and ignored, since the chat tool takes the messages
+  alone. `n` other than 1, and a non-empty `tools` or `functions` are
+  refused with a 400: tool calling is not served. Every message needs a
+  `role` of `system`, `developer`, `user` or `assistant` (no `tool`
+  messages, no assistant `tool_calls`) and content that is absent, a
+  string or a list of text parts, and at least one `user` message must
+  carry text; any other is a 400 `invalid-message`, checked on
   every message, since the chat tool charges for a message it refuses.
   Connect polls for the delivery itself, for a fixed
   `MAX_COMPLETION_TIMEOUT` of 540 s, below the OpenAI SDKs' 600 s read
@@ -1237,10 +1237,23 @@ timing line, with the chat tool.
   holds the threads the MCP tools run on. Past that a request is a 503
   `completions-busy` with `x-should-retry: false`, before anything is drawn
   or paid.
-- **Answer:** one choice, `finish_reason` `stop`; `usage` only when the mech
-  reported both token counts (never estimated); and Connect's own `connect`
-  block: `chain`, `mech`, `request_ids` and `payment` (base units of the
-  mech's payment asset).
+- **Answer:** one choice, `finish_reason` `stop`; `usage` with the token
+  counts when the mech reported both (never estimated) and `cost`, the
+  charge in USD as OpenRouter reports it, when the mech is paid in a USD
+  stablecoin whose decimals Connect knows (`tokens.USD_STABLECOIN_DECIMALS`:
+  USDC, USDC.e, USDG, USDT among `tokens.WELL_KNOWN_TOKENS`); `usage` is
+  left out only when neither is known, and a charge in any other asset
+  (xDAI, OLAS) has no `cost`. Connect's own `connect` block carries
+  `chain`, `mech`, `request_ids` and `payment` (base units of the mech's
+  payment asset).
+- **Streaming:** `stream: true` runs the same request (the same draw,
+  merging, wait and payment) and answers once the answer is in hand, as
+  OpenAI's event stream (`text/event-stream`): one `chat.completion.chunk`
+  with the whole content and role `assistant`, one with `finish_reason`
+  `stop` (and the `connect` block), with `stream_options.include_usage` a
+  last chunk with no choices and the `usage` above, then `data: [DONE]`.
+  Every error comes before the stream starts, so it is the same JSON error
+  with the same status and headers.
 - **Errors:** OpenAI's `{"error": {message, type, param, code}}`. `type`
   says whether anything was paid: `invalid_request_error`,
   `authentication_error`, `permission_error` and `rate_limit_error` (the

@@ -39,11 +39,12 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from mech_client import chat_report
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
+from connect.mech_budget import payment_asset
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
@@ -72,6 +73,7 @@ from connect.signer_errors import (
     cause_chain,
     logged_cause,
 )
+from connect.tokens import usd_stablecoin_decimals
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from connect.chat import ChatMech
@@ -386,6 +388,7 @@ class CompletionRequest(BaseModel):
     model: str = ""
     messages: list[dict[str, t.Any]] = Field(min_length=1)
     stream: bool | None = None
+    stream_options: dict[str, t.Any] | None = None
     n: int | None = None
     tools: list | None = None
     tool_choice: t.Any = None
@@ -420,10 +423,6 @@ def _parsed(raw: t.Any) -> CompletionRequest:
 
 def _unsupported(body: CompletionRequest) -> CompletionError | None:
     """Return the refusal of a feature this endpoint does not serve, if asked."""
-    if body.stream:
-        return _invalid(
-            "stream-unsupported", "streaming is not supported: send stream false"
-        )
     if body.n is not None and body.n != 1:
         return _invalid("n-unsupported", "only one choice is served: send n 1", "n")
     for name in ("tools", "functions"):
@@ -494,16 +493,38 @@ def _completion(payload: t.Mapping[str, t.Any]) -> tuple[str, dict] | None:
     return None
 
 
-def _usage(counts: t.Mapping[str, int]) -> dict | None:
-    """Return OpenAI's `usage`, only when the mech reported both counts."""
+def _usage(counts: t.Mapping[str, int], cost: float | None) -> dict | None:
+    """Return OpenAI's `usage`: the token counts when the mech reported both, the cost.
+
+    None when neither is known: nothing is estimated.
+    """
+    usage: dict[str, t.Any] = {}
     prompt, completion = counts.get("prompt_tokens"), counts.get("completion_tokens")
-    if prompt is None or completion is None:
+    if prompt is not None and completion is not None:
+        usage.update(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=prompt + completion,
+        )
+    if cost is not None:
+        usage["cost"] = cost
+    return usage or None
+
+
+def _cost(payload: t.Mapping[str, t.Any], chain: str) -> float | None:
+    """Return the charge in USD, as OpenRouter's `usage.cost` reads it, if known.
+
+    Only for a mech paid in a well-known USD stablecoin, whose decimals turn
+    base units into dollars; any other asset (xDAI, OLAS) has no USD figure.
+    """
+    payment, info = payload.get("payment"), payload.get("payment_info")
+    if not isinstance(payment, int) or isinstance(payment, bool):
         return None
-    return {
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt + completion,
-    }
+    if not isinstance(info, dict):
+        return None
+    asset = payment_asset(info.get("type"), chain)
+    decimals = None if asset is None else usd_stablecoin_decimals(chain, asset)
+    return None if decimals is None else payment / 10**decimals
 
 
 def _unanswered(payload: t.Mapping[str, t.Any], timeout: float) -> CompletionError:
@@ -704,10 +725,55 @@ def _answer(  # pylint: disable=too-many-arguments
             **_charge(payload),
         },
     }
-    usage = _usage(counts)
+    usage = _usage(counts, _cost(payload, model.chain))
     if usage is not None:
         answer["usage"] = usage
     return answer
+
+
+def _streamed(answer: t.Mapping[str, t.Any], include_usage: bool) -> Response:
+    """Return a completion already in hand as OpenAI's server-sent event stream.
+
+    One chunk with the whole content, one with `finish_reason` (and the
+    `connect` block), the usage chunk when asked for, then `[DONE]`.
+    """
+    head = {
+        "id": answer["id"],
+        "object": "chat.completion.chunk",
+        "created": answer["created"],
+        "model": answer["model"],
+    }
+    # with include_usage, every chunk but the last carries a null usage
+    tail = {"usage": None} if include_usage else {}
+    content = answer["choices"][0]["message"]["content"]
+    chunks: list[dict[str, t.Any]] = [
+        {
+            **head,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content},
+                    "finish_reason": None,
+                }
+            ],
+            **tail,
+        },
+        {
+            **head,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "connect": answer["connect"],
+            **tail,
+        },
+    ]
+    if include_usage:
+        chunks.append({**head, "choices": [], "usage": answer.get("usage")})
+    events = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
+    events.append("data: [DONE]\n\n")
+    return Response(
+        "".join(events),
+        media_type="text/event-stream",
+        headers={"cache-control": "no-cache"},
+    )
 
 
 async def _read_body(request: Request) -> CompletionRequest:
@@ -719,9 +785,13 @@ async def _read_body(request: Request) -> CompletionRequest:
     return _parsed(raw)
 
 
-@router.post("/v1/chat/completions")
-async def chat_completions(request: Request) -> dict:
-    """Answer one OpenAI chat completion through the chat mech."""
+@router.post("/v1/chat/completions", response_model=None)
+async def chat_completions(request: Request) -> dict | Response:
+    """Answer one OpenAI chat completion through the chat mech.
+
+    With `stream`, the same request, answered as an event stream once the
+    answer is in hand: every error before it is the same JSON answer.
+    """
     body = await _read_body(request)
     key = _idempotency_key(request)
     model, prompt = _checked(request, body)
@@ -748,7 +818,10 @@ async def chat_completions(request: Request) -> dict:
     read = _completion(payload)
     if read is None:
         raise _unanswered(payload, MAX_COMPLETION_TIMEOUT)
-    return _answer(model, ask.name, payload, *read)
+    answer = _answer(model, ask.name, payload, *read)
+    if not body.stream:
+        return answer
+    return _streamed(answer, bool((body.stream_options or {}).get("include_usage")))
 
 
 class _Ask(t.NamedTuple):
