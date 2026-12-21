@@ -111,7 +111,7 @@ UNFUNDED_STATUS = 402
 NOT_SENT_STATUS = 502
 # every completion slot taken: refused before payment, and not retried at once
 BUSY_STATUS = 503
-NO_RETRY_HEADERS = {"x-should-retry": "false"}
+RETRY_HEADER = "x-should-retry"
 
 # how long a completion waits for the mech's delivery: below the OpenAI SDKs'
 # 600 s read timeout, so a stock client is still listening when Connect answers
@@ -129,9 +129,13 @@ TOOL_CALL_KEYS = ("tool_calls", "function_call")
 # the namespace of an Idempotency-Key's mech request id: in the mech ledger,
 # beside the MCP tools' request ids, and in the test interface's one replay map
 REPLAY_PREFIX = "completion:"
-# the error types a client must not resend on its own: whatever was paid, a
-# resend is a new decision (and a busy or in-flight refusal clears only later)
-NO_RETRY_KINDS = (NOT_CHARGED, CHARGED, POSSIBLY_CHARGED)
+# the answers about a mech payment, each of which tells a stock client
+# whether it may resend: `x-should-retry: true` only where a resend under the
+# same key is safe and may succeed (nothing was sent, and the cause may
+# clear: a slot frees, the request in flight settles, the mech is reached);
+# false on every other, paid or not
+PAYMENT_KINDS = (NOT_CHARGED, CHARGED, POSSIBLY_CHARGED)
+RETRY_SAFE_CODES = ("completions-busy", "mech-not-sent", "request-in-flight")
 
 DO_NOT_RESEND = "do not resend it"
 UNWORDED_FAILURE = "the request failed inside Connect (the cause is in Connect's log)"
@@ -241,11 +245,11 @@ async def error_response(request: Request, exc: Exception) -> JSONResponse:
     """Answer a `CompletionError` as its OpenAI-style body."""
     del request
     error = t.cast(CompletionError, exc)
-    return JSONResponse(
-        error.body(),
-        status_code=error.status,
-        headers=NO_RETRY_HEADERS if error.kind in NO_RETRY_KINDS else None,
-    )
+    headers = None
+    if error.kind in PAYMENT_KINDS:
+        safe = error.kind == NOT_CHARGED and error.code in RETRY_SAFE_CODES
+        headers = {RETRY_HEADER: "true" if safe else "false"}
+    return JSONResponse(error.body(), status_code=error.status, headers=headers)
 
 
 class CompletionRunner:
@@ -582,10 +586,14 @@ def _failed(error: Exception) -> CompletionError:
         )
     # a lost answer or deposit may have paid, whatever refused afterwards
     unknown = isinstance(error, (MechAnswerUnknown, MechDepositUnknown))
-    if not unknown and any(
-        isinstance(link, TopUpBudgetSpent) for link in cause_chain(error)
-    ):
-        return CompletionError(403, NOT_CHARGED, "token-mech-session-cap", str(error))
+    spent = [link for link in cause_chain(error) if isinstance(link, TopUpBudgetSpent)]
+    if spent and not unknown:
+        # worded as the grant refusals are, its rule first
+        rule = "rule 'token-mech-session-cap': "
+        words = str(spent[0]).removeprefix(rule)
+        return CompletionError(
+            403, NOT_CHARGED, "token-mech-session-cap", f"{rule}{words}"
+        )
     if isinstance(error, (MechNotSent, MechRefused)):
         code = "mech-refused" if isinstance(error, MechRefused) else "mech-not-sent"
         return CompletionError(NOT_SENT_STATUS, NOT_CHARGED, code, str(error))

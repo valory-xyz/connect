@@ -1235,15 +1235,17 @@ timing line, with the chat tool.
 - **Concurrency:** at most `MAX_CONCURRENT_COMPLETIONS` (4) completions wait
   on a mech at once, on the endpoint's own thread pool, so a slow mech never
   holds the threads the MCP tools run on. Past that a request is a 503
-  `completions-busy` with `x-should-retry: false`, before anything is drawn
+  `completions-busy` with `x-should-retry: true`, before anything is drawn
   or paid.
 - **Answer:** one choice, `finish_reason` `stop`; `usage` with the token
   counts when the mech reported both (never estimated) and `cost`, the
   charge in USD as OpenRouter reports it, when the mech is paid in a USD
   stablecoin whose decimals Connect knows (`tokens.USD_STABLECOIN_DECIMALS`:
-  USDC, USDC.e, USDG, USDT among `tokens.WELL_KNOWN_TOKENS`); `usage` is
-  left out only when neither is known, and a charge in any other asset
-  (xDAI, OLAS) has no `cost`. Connect's own `connect` block carries
+  USDC, USDC.e, USDG, USDT among `tokens.WELL_KNOWN_TOKENS`) or in Gnosis's
+  native xDAI, USD-pegged bridged DAI with 18 decimals
+  (`tokens.USD_NATIVE_DECIMALS`); `usage` is left out only when neither is
+  known, and a charge in any other asset (OLAS, another chain's native
+  coin) has no `cost`. Connect's own `connect` block carries
   `chain`, `mech`, `request_ids` and `payment` (base units of the mech's
   payment asset).
 - **Streaming:** `stream: true` runs the same request (the same draw,
@@ -1259,7 +1261,8 @@ timing line, with the chat tool.
   `authentication_error`, `permission_error` and `rate_limit_error` (the
   auth lockout) and `connect_not_charged` (the mech refused or was never
   reached: 502; the safe cannot fund the prepaid balance: 402; the token's
-  top-up budget is spent: 403; every slot is taken: 503; another request
+  top-up budget is spent: 403, worded `rule 'token-mech-session-cap': ...`
+  like the grant refusals; every slot is taken: 503; another request
   holds its `Idempotency-Key`: 409 `request-in-flight`; its key was used for
   a different request: 400 `idempotency-key-reused`) paid nothing.
   `connect_charged` (paid, but no
@@ -1267,8 +1270,12 @@ timing line, with the chat tool.
   ids `mech_result` reads, or `mech-answer-unusable`) and
   `connect_possibly_charged` (any other failure) answer 424, which OpenAI
   clients do not retry on their own, so a client's retry never pays twice.
-  Every answer of these three types carries `x-should-retry: false`, so a
-  stock SDK resends none of them (it would retry a 409, 502 or 503).
+  Every answer of these three types carries `x-should-retry`, which a stock
+  SDK obeys: `true` only where a resend under the same key is safe and may
+  succeed, since nothing was sent and the cause can clear (503
+  `completions-busy`, 502 `mech-not-sent`, 409 `request-in-flight`);
+  `false` on every other, paid or not (so a 502 `mech-refused` is not
+  resent).
   Every refusal before payment is audited as a `refusal` naming its code.
 - **Retries:** a request identical to one still running (the same token,
   `Idempotency-Key` or none, model and messages) waits for that one's answer

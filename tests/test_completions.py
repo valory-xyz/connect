@@ -54,6 +54,7 @@ from connect.server.completions import (
 from connect.settings import CHAT_MECHS
 from connect.signer import Signer
 from connect.signer_errors import SignerError, TopUpBudgetSpent
+from connect.tokens import WELL_KNOWN_TOKENS, usd_stablecoin_decimals
 
 from tests.conftest import TOKEN_EXPIRES_AT, audit_entries
 
@@ -61,6 +62,8 @@ TOKEN = "completions-token"  # nosec B105
 MECH = "0x" + "ab" * 20
 CAP = 5_000
 MESSAGES = [{"role": "user", "content": "hello"}]
+NOT_CHARGED = "connect_not_charged"
+POSSIBLY = "connect_possibly_charged"
 
 
 class FakeMech:
@@ -513,14 +516,14 @@ def test_a_token_pruned_since_lookup_is_an_auth_error(
 
 
 @pytest.mark.parametrize(
-    ("raised", "status", "kind", "code"),
+    ("raised", "status", "kind", "code", "retry"),
     [
-        (MechNotSent("not sent"), 502, "connect_not_charged", "mech-not-sent"),
-        (MechRefused("refused"), 502, "connect_not_charged", "mech-refused"),
-        (MechTopUpShortfall("short"), 402, "connect_not_charged", "insufficient-funds"),
-        (MechError("lost"), 424, "connect_possibly_charged", "mech-outcome-unknown"),
-        (SignerError("send"), 424, "connect_possibly_charged", "mech-outcome-unknown"),
-        (RuntimeError("bug"), 424, "connect_possibly_charged", "connect-failed"),
+        (MechNotSent("not sent"), 502, NOT_CHARGED, "mech-not-sent", "true"),
+        (MechRefused("refused"), 502, NOT_CHARGED, "mech-refused", "false"),
+        (MechTopUpShortfall("short"), 402, NOT_CHARGED, "insufficient-funds", "false"),
+        (MechError("lost"), 424, POSSIBLY, "mech-outcome-unknown", "false"),
+        (SignerError("send"), 424, POSSIBLY, "mech-outcome-unknown", "false"),
+        (RuntimeError("bug"), 424, POSSIBLY, "connect-failed", "false"),
     ],
 )
 def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-arguments
@@ -530,16 +533,17 @@ def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-a
     status: int,
     kind: str,
     code: str,
+    retry: str,
 ) -> None:
     """Only a refusal is not charged; the rest answer a status clients do not retry.
 
-    Not one is resent on its own: a stock SDK would retry the 502s.
+    `x-should-retry` says which a stock SDK may resend: only a mech not reached.
     """
     fake.answer = raised
     response = post(client)
     assert response.status_code == status
     assert (error(response)["type"], error(response)["code"]) == (kind, code)
-    assert response.headers["x-should-retry"] == "false"
+    assert response.headers["x-should-retry"] == retry
     if kind == "connect_possibly_charged":
         assert "do not resend it" in error(response)["message"]
     if code == "connect-failed":
@@ -549,13 +553,17 @@ def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-a
 def test_a_spent_top_up_budget_is_not_charged(
     client: TestClient, fake: FakeMech
 ) -> None:
-    """A top-up the token's budget refused sent nothing."""
-    failure = MechError("top-up refused")
-    failure.__cause__ = TopUpBudgetSpent("spent")
-    fake.answer = failure
-    response = post(client)
-    assert response.status_code == 403
-    assert error(response)["type"] == "connect_not_charged"
+    """A top-up the token's budget refused sent nothing; worded as grant refusals are."""
+    rule = "rule 'token-mech-session-cap': "
+    for spent in ("spent", f"{rule}spent"):  # prefixed once, whether or not it was
+        failure = MechError("top-up refused")
+        failure.__cause__ = TopUpBudgetSpent(spent)
+        fake.answer = failure
+        response = post(client)
+        assert response.status_code == 403
+        assert error(response)["type"] == "connect_not_charged"
+        assert error(response)["message"] == f"{rule}spent"
+        assert response.headers["x-should-retry"] == "false"
 
 
 def test_a_lost_answer_names_its_pending_ids(
@@ -884,7 +892,7 @@ def test_every_slot_taken_is_a_503_before_payment(
     mech.release.set()
     first.join(10)
     assert busy.status_code == 503
-    assert busy.headers["x-should-retry"] == "false"
+    assert busy.headers["x-should-retry"] == "true"  # a slot frees: safe to resend
     assert (error(busy)["type"], error(busy)["code"]) == (
         "connect_not_charged",
         "completions-busy",
@@ -954,7 +962,7 @@ def test_a_request_that_sent_nothing_draws_nothing(
     mech.release.set()
     first.join(10)
     assert busy.status_code == 409
-    assert busy.headers["x-should-retry"] == "false"
+    assert busy.headers["x-should-retry"] == "true"  # in flight settles: resend
     # 7 drawn and paid, the 409's 7 given back: 7 left
     assert _ask(client, "third", headers(token)).status_code == 200
     assert error(_ask(client, "fourth", headers(token)))["code"] == (
@@ -965,12 +973,12 @@ def test_a_request_that_sent_nothing_draws_nothing(
 def test_a_mech_refusal_gives_its_draw_back(
     served: t.Any, client: TestClient, fake: FakeMech
 ) -> None:
-    """A not-sent 502: the budget is as it was, and the SDK is told not to retry."""
+    """A not-sent 502: the budget is as it was, and a resend is safe."""
     token = _mech_token(served, 10, cap=10)
     fake.answer = MechNotSent("not sent")
     refused = _ask(client, "hello", headers(token))
     assert refused.status_code == 502
-    assert refused.headers["x-should-retry"] == "false"
+    assert refused.headers["x-should-retry"] == "true"
     fake.answer = {"request_ids": ["0x1"], "payment": 10, "completion": "ok"}
     assert _ask(client, "hello", headers(token)).status_code == 200  # all 10 left
     assert error(_ask(client, "again", headers(token)))["code"] == (
@@ -1225,7 +1233,7 @@ def test_a_stream_refused_before_payment_is_a_plain_json_error(
     refused = post(client, {"model": "chat", "messages": MESSAGES, "stream": True})
     assert refused.status_code == 502
     assert refused.headers["content-type"].startswith("application/json")
-    assert refused.headers["x-should-retry"] == "false"
+    assert refused.headers["x-should-retry"] == "true"
     assert error(refused)["type"] == "connect_not_charged"
 
 
@@ -1257,6 +1265,31 @@ def test_a_charge_in_a_usd_stablecoin_is_usage_cost_in_dollars(
     assert usage["cost"] == pytest.approx(0.0015)
 
 
+@pytest.mark.parametrize("label", ["native", "native_nvm"])
+def test_a_charge_in_gnosis_xdai_is_usage_cost_in_dollars(
+    served: t.Any, client: TestClient, fake: FakeMech, label: str
+) -> None:
+    """Gnosis's native xDAI is USD-pegged bridged DAI: 18 decimals, read as dollars."""
+    served.state.chat_models = ChatModels(
+        {"chat@gnosis": ChatModel("gnosis", MECH, CAP)}, "chat@gnosis"
+    )
+    fake.answer = {**fake.answer, "payment": 10**16, "payment_info": {"type": label}}
+    answer = post(client).json()
+    assert answer["usage"]["cost"] == pytest.approx(0.01)
+    assert answer["connect"]["payment"] == 10**16
+
+
+def test_only_known_usd_assets_have_decimals_to_read_as_dollars() -> None:
+    """A stablecoin's decimals, xDAI's on Gnosis; any other token or chain none."""
+    usdc = WELL_KNOWN_TOKENS["base"]["USDC"]
+    assert usd_stablecoin_decimals("base", usdc.lower()) == 6
+    assert usd_stablecoin_decimals("gnosis", "native") == 18
+    assert usd_stablecoin_decimals("base", "native") is None
+    assert usd_stablecoin_decimals("base", WELL_KNOWN_TOKENS["base"]["OLAS"]) is None
+    assert usd_stablecoin_decimals("base", "0x" + "12" * 20) is None
+    assert usd_stablecoin_decimals("testchain", usdc) is None
+
+
 def test_a_cost_alone_is_still_usage(
     served: t.Any, client: TestClient, fake: FakeMech
 ) -> None:
@@ -1275,7 +1308,8 @@ def test_a_cost_alone_is_still_usage(
     ("chain", "info", "payment"),
     [
         ("base", {"type": "olas"}, 10**17),  # OLAS: no USD figure
-        ("gnosis", {"type": "native"}, 10**16),  # xDAI, the native coin
+        ("gnosis", {"type": "olas"}, 10**17),
+        ("base", {"type": "native"}, 10**16),  # ETH, base's native coin
         ("base", {"type": "unknown"}, 5),
         ("base", "usdc", 5),  # not mech-client's shape
         ("base", {"type": "usdc"}, True),
