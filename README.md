@@ -1697,7 +1697,10 @@ returns an MCP tool error (`isError`, its text the only content, as every
 tool error) that starts `the mech failed the request and was paid for it`
 and names each run's error and fault, then `payment` (what the mech
 reported charging, in base units of its payment asset), `request_ids`,
-`chain` and `mech`, and ends `Sending the same request again pays again.`
+`chain` and `mech`, and ends `Sending the same request again pays again unless sent under the
+same request_id (a free replay).` `mech_result` answers a pending request
+it collects, whose every run the mech failed, with the same error (it
+draws nothing, so nothing is settled).
 The charge is kept on the token's session budget, as for an answer. Its
 `mech_call` record says `"outcome": "failed"`, agreeing with the
 `mech_run_failed` audit. The report is still kept under its `request_id`:

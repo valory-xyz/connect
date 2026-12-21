@@ -868,3 +868,33 @@ def test_a_delivery_the_mech_failed_and_charged_is_a_failed_call(
         assert record["outcome"] == "failed"
         assert (record["chain"], record["mech"]) == ("testchain", OTHER)
         assert record["request_ids"] == ["ab"]
+
+
+def test_a_failed_run_mech_result_collects_is_the_same_error(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pending at the send, failed when collected: the charged error, a failed record."""
+    patched_mech.result["deliveries"] = {}
+    ask(mech_service, request_id=CALL_ID, timeout=0.01)
+
+    async def failed(*_: object) -> dict:
+        return {
+            "ab": DeliveryResult(
+                "ab",
+                {"status": "failed", "error": TRUNCATED},
+                None,
+                actual_delivery_rate=1,
+                failure=RunFailure(error=TRUNCATED, fault=FAULT_MECH),
+            )
+        }
+
+    monkeypatch.setattr(MechService, "_watch", staticmethod(failed))
+    with pytest.raises(MechDeliveryFailed) as raised:
+        mech_service.result("ab")
+    assert (raised.value.payment, raised.value.request_ids) == (1, ["ab"])
+    assert (raised.value.chain, raised.value.mech) == ("testchain", OTHER)
+    collected = mech_call_records(log_lines)[-1]
+    assert collected["outcome"] == "failed"

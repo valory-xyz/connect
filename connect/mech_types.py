@@ -252,16 +252,20 @@ class MechDeliveryFailed(MechError):
 
     def __str__(self) -> str:
         """Return the error a caller reads: the charge, the ids, chain and mech."""
+        failed = self.payload.get("failed_runs")
         runs = "; ".join(
             f"{key}: {run.get('error')} (fault: {run.get('fault') or 'not reported'})"
-            for key, run in (self.payload.get("failed_runs") or {}).items()
+            for key, run in (failed.items() if isinstance(failed, dict) else ())
+            if isinstance(run, dict)
         )
         replayed = " (a replay: nothing was paid again)" if self.replayed else ""
+        payment = "not reported" if self.payment is None else self.payment
         return (
             f"the mech failed the request and was paid for it{replayed}: {runs}. "
-            f"payment {self.payment} (base units of the mech's payment asset), "
+            f"payment {payment} (base units of the mech's payment asset), "
             f"request_ids {self.request_ids}, chain {self.chain}, mech "
-            f"{self.mech}. Sending the same request again pays again."
+            f"{self.mech}. Sending the same request again pays again unless "
+            "sent under the same request_id (a free replay)."
         )
 
     @property
@@ -279,10 +283,15 @@ def delivery_failure(
     it, and the chat completions endpoint answers it as a charged 424. A
     report with a run still pending, or any run answered, is not one.
     """
+    runs = payload.get("failed_runs")
+    if not isinstance(runs, dict):  # a malformed stored report is not one
+        return None
     ids = [request_key(key) for key in payload.get("request_ids") or []]
-    failed = {request_key(key) for key in payload.get("failed_runs") or {}}
+    failed = {request_key(key) for key in runs}
     if not ids or payload.get("pending_request_ids") or not failed.issuperset(ids):
         return None
+    # a completion read from a failed run's body (text before a truncation)
+    # is dropped on purpose: the mech settled the run as failed
     return MechDeliveryFailed(dict(payload), chain, mech)
 
 

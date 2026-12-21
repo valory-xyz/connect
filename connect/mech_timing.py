@@ -88,6 +88,20 @@ def _answered(timer: call_log.CallTimer, payload: dict) -> None:
     timer.finish(outcome, times=times)
 
 
+def _unless_failed(report: dict, key: str) -> dict:
+    """Return a `mech_result` report, or raise it as `mech_request` would.
+
+    A collected run the mech failed is the same charged error as a failed
+    delivery read in the send (`delivery_failure`).
+    """
+    failure = delivery_failure(
+        {**report, "request_ids": [key]}, report.get("chain"), report.get("mech")
+    )
+    if failure is not None:
+        raise failure
+    return report
+
+
 def _collected(timer: call_log.CallTimer, key: str, report: dict) -> None:
     """Log the record of a standalone `mech_result` that answered `report`."""
     if not report["delivered"]:
@@ -206,7 +220,7 @@ class TimedMechCalls(abc.ABC):
         pending = self._pending_for(key)
         if pending is None:
             raise MechUnknownRequest(MECH_NO_PENDING)
-        if call_log.current() is not None:
+        if call_log.current() is not None:  # a request resuming its own watch
             return self._result(pending, key, timeout)
         timer = call_log.CallTimer(
             session_id=pending.session_id,
@@ -221,7 +235,7 @@ class TimedMechCalls(abc.ABC):
         with call_log.ids(session_id=pending.session_id, call_id=pending.call_id):
             with call_log.timing(timer):
                 try:
-                    report = self._result(pending, key, timeout)
+                    report = _unless_failed(self._result(pending, key, timeout), key)
                 except BaseException:
                     _write(timer.finish, "failed")
                     raise

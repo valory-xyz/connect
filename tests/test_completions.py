@@ -39,6 +39,7 @@ from connect.idempotency import COMPLETION_ID_PREFIX, MechLedgers, ReplayMap
 from connect.mech_types import (
     CHAT_PROMPT_MAX_BYTES,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechError,
     MechNoTimeLeft,
@@ -866,6 +867,16 @@ def test_the_shared_reading_takes_only_a_report_whose_every_run_failed() -> None
     assert "fault: not reported" in str(one)
     replayed = delivery_failure({**one.payload, "replayed": True}, "c", "m")
     assert "nothing was paid again" in str(replayed)
+    assert "unless sent under the same request_id (a free replay)" in str(one)
+    assert "payment not reported" in str(one)
+    # a malformed stored report, `failed_runs` not a dict, is not one
+    listed = {"request_ids": ["ab"], "failed_runs": ["ab"]}
+    assert delivery_failure(listed, None, None) is None
+    # a run's body read as a chat message (text before a truncation) is dropped
+    partial = {"request_ids": ["ab"], "failed_runs": failed, "completion": "Once"}
+    assert delivery_failure(partial, None, None) is not None
+    # a direct one with no runs it can name still says what it can
+    assert "paid for it: ." in str(MechDeliveryFailed({"failed_runs": [1]}, None, None))
 
 
 def test_a_paid_delivery_without_a_completion_says_it_was_charged(

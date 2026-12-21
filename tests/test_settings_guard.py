@@ -4032,7 +4032,10 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
         store_path: Path,
     ) -> None:
-        """mech_result names a failed run too, not only the request's first answer."""
+        """mech_result raises a collected failed run as mech_request does.
+
+        The same `MechDeliveryFailed`, through the same `delivery_failure`.
+        """
         patched_mech.result["deliveries"] = {}  # still pending after the send
         mech_service.request(
             "q",
@@ -4043,7 +4046,12 @@ class TestMech:
             top_up_budget=None,
         )
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
-        delivery = mech_service.result("ab")
+        with pytest.raises(MechDeliveryFailed) as raised:
+            mech_service.result("ab")
+        assert (raised.value.chain, raised.value.mech) == ("testchain", OTHER)
+        assert raised.value.request_ids == ["ab"]
+        assert "payment 20000 " in str(raised.value)
+        delivery = raised.value.payload
         assert delivery["failed_runs"] == {
             "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}
         }
