@@ -57,7 +57,7 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
-from connect.mech_types import NOT_CHARGED_ERRORS
+from connect.mech_types import MechDeliveryFailed, NOT_CHARGED_ERRORS
 from connect.payloads import PayloadGate, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
@@ -762,6 +762,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             # nothing was paid for: the whole draw goes back, as the
             # chat completions endpoint gives it back
             grants.refund_mech(_ctx_token(ctx), cap)
+            raise
+        except MechDeliveryFailed as e:
+            # charged and unanswered: the charge is kept, as on an answer
+            settle_mech_draw(grants, _ctx_token(ctx), cap, e.payload)
             raise
         # the mount drew `cap`; what the mech charged under it goes back
         settle_mech_draw(grants, _ctx_token(ctx), cap, answer)

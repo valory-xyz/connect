@@ -47,6 +47,7 @@ from connect.idempotency import COMPLETION_ID_PREFIX
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechError,
     MechNotSent,
@@ -505,12 +506,13 @@ def _unanswered(
             f"the answer may still arrive (the mech_result tool reads {pending[0]})",
             extra={**charge, "pending_request_ids": pending},
         )
+    failed = payload.get("failed_runs")  # `mech_types.delivery_failure`'s case
     return CompletionError(
         PAID_STATUS,
         CHARGED,
         "mech-answer-unusable",
         f"{paid} but its delivery holds no completion; {DO_NOT_RESEND}",
-        extra=charge,
+        extra={**charge, **({"failed_runs": dict(failed)} if failed else {})},
     )
 
 
@@ -541,6 +543,8 @@ def _failed(
     out to its on-chain record. A failure that may have paid adds `used`,
     the chain and mech (`_Ask.used`), to price the charge by.
     """
+    if isinstance(error, MechDeliveryFailed):  # the MCP tool's error, read alike
+        return _unanswered(error.payload, MAX_COMPLETION_TIMEOUT, {**ids, **used})
     failure = _classified(error, ids)
     paid = failure.kind != NOT_CHARGED
     failure.extra["connect"] = {**ids, **(used if paid else {})}
@@ -963,6 +967,9 @@ def _settled(
     """
     try:
         payload = send()
+    except MechDeliveryFailed as e:  # charged: the draw settles on the charge
+        settle_mech_draw(grants, ask.token, drawn, e.payload)
+        raise _failed(e, ask.ids(), ask.used(e.payload)) from e
     except Exception as e:  # pylint: disable=broad-exception-caught
         error = _failed(e, ask.ids(), ask.used())
         if error.kind == NOT_CHARGED:

@@ -1375,7 +1375,9 @@ timing line, with the chat tool.
   a different request: 400 `idempotency-key-reused`) paid nothing.
   `connect_charged` (paid, but no
   completion: `mech-answer-pending` past the timeout, naming the pending
-  ids `mech_result` reads, or `mech-answer-unusable`) and
+  ids `mech_result` reads, or `mech-answer-unusable`, with `failed_runs`
+  when the mech failed every run: the same reading,
+  `mech_types.delivery_failure`, that makes `mech_request` an error) and
   `connect_possibly_charged` (any other failure) answer 424, which OpenAI
   clients do not retry on their own, so a client's retry never pays twice.
   Every answer of these three types carries `x-should-retry`, which a stock
@@ -1686,7 +1688,27 @@ audited as `mech_run_failed` with its error, fault and charge. These, and
 the other fields in this section the reference has no equivalent of, reach a
 `mech_request` answer only while `extra_response_fields` is on
 ([Bench parity](#bench-parity)); they reach `mech_result` and the activity
-log in both positions. A chat prompt
+log in both positions.
+
+**Behaviour change:** a request whose every run the mech settled as failed
+(a reply truncated before any text, say: `TruncatedCompletionError`,
+`finish_reason='length'`) is an error, not an answer. `mech_request`
+returns an MCP tool error (`isError`, its text the only content, as every
+tool error) that starts `the mech failed the request and was paid for it`
+and names each run's error and fault, then `payment` (what the mech
+reported charging, in base units of its payment asset), `request_ids`,
+`chain` and `mech`, and ends `Sending the same request again pays again.`
+The charge is kept on the token's session budget, as for an answer. Its
+`mech_call` record says `"outcome": "failed"`, agreeing with the
+`mech_run_failed` audit. The report is still kept under its `request_id`:
+a replay answers the same error, marked `(a replay: nothing was paid
+again)`, and draws nothing. A report with any run answered, or still
+pending, is answered as before. Before this, it was an answer with no
+completion and a `failed_runs` entry, which a client that read only the
+answer took for an empty reply. The Pearl chat and the feed card read it as
+before: a failed message, and a card with "No answer" and what was paid.
+
+A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is
 not a string, a list of text parts or `null` is refused, and audited as a
 `refusal`, before anything is deposited or signed (`chat-content-not-text`):

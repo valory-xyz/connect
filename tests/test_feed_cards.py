@@ -39,7 +39,7 @@ from connect import tokens as tokens_module
 from connect.config import AppConfig
 from connect.feed import Feed, LifetimeCount
 from connect.mech_budget import payment_asset
-from connect.mech_types import MechRefused
+from connect.mech_types import MechDeliveryFailed, MechRefused, delivery_failure
 from connect.safe import decode_transfer
 from connect.server import receipts
 from connect.server.feed_cards import (
@@ -979,6 +979,32 @@ def test_a_replay_of_an_answered_request_writes_nothing(
         )
     (card,) = feed_on_disk(store_path)
     assert card["fields"][1] == {"label": ANSWER_LABEL, "value": "Yes"}
+
+
+def test_a_delivery_the_mech_failed_is_carded_as_paid_with_no_answer(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The error still reaches the session; the card is as before the change."""
+    report = {
+        "request_ids": ["9"],
+        "payment": 5,
+        "failed_runs": {"9": {"error": "boom", "fault": "mech"}},
+    }
+    failure = delivery_failure(report, "testchain", RECIPIENT)
+
+    def request() -> dict:
+        raise t.cast(MechDeliveryFailed, failure)
+
+    with pytest.raises(MechDeliveryFailed):
+        cards.track_offchain_request(
+            tool="prediction", chain=None, mech=None, request=request
+        )
+    (card,) = feed_on_disk(store_path)
+    assert [f["value"] for f in card["fields"]] == [
+        "0xabab...abab",
+        "No answer",
+        "5 base units",
+    ]
 
 
 def test_a_replay_with_no_request_id_writes_nothing(

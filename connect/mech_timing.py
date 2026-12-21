@@ -32,11 +32,13 @@ from connect.mech_types import (
     DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_RESULT_TIMEOUT,
     MIN_DELIVERY_WAIT,
+    MechDeliveryFailed,
     MechNotSent,
     MechRefused,
     MechUnknownRequest,
     PendingDelivery,
     clamp_timeout,
+    delivery_failure,
     request_key,
 )
 from connect.signer_errors import cause_chain
@@ -54,8 +56,12 @@ def _guardrail_refused(error: BaseException) -> bool:
 
 def _failed(timer: call_log.CallTimer, error: BaseException) -> None:
     """Log the record of a call that raised `error`."""
-    if timer.refused or isinstance(error, MechRefused) or _guardrail_refused(error):
-        outcome: call_log.Outcome = "refused"
+    if isinstance(error, MechDeliveryFailed):  # paid, a replay's first attempt too
+        outcome: call_log.Outcome = "failed"
+        timer.request_ids = error.request_ids
+        timer.chain, timer.mech = error.chain, error.mech
+    elif timer.refused or isinstance(error, MechRefused) or _guardrail_refused(error):
+        outcome = "refused"
     elif not timer.planned or isinstance(error, MechNotSent):
         outcome = "not_sent"
     else:
@@ -173,6 +179,16 @@ class TimedMechCalls(abc.ABC):
                 except BaseException as e:
                     _write(_failed, timer, e)
                     raise
+                # every run failed: charged and unanswered, an error on every
+                # surface (the ledger keeps the report, so a replay is one too)
+                failure = delivery_failure(
+                    payload,
+                    payload.get("chain") or timer.chain,
+                    timer.mech or payload.get("mech"),
+                )
+                if failure is not None:
+                    _write(_failed, timer, failure)
+                    raise failure
                 _write(_answered, timer, payload)
                 return payload
 

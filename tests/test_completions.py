@@ -47,6 +47,7 @@ from connect.mech_types import (
     MechRefused,
     MechSpendUncertain,
     MechTopUpShortfall,
+    delivery_failure,
     nothing_to_replay,
     over_cap,
     refusal,
@@ -815,6 +816,56 @@ def test_a_paid_request_not_delivered_in_time_says_it_was_charged(
     assert "paid (42 base units)" in body["message"]
     assert "within 540s" in body["message"]
     assert (body["payment"], body["pending_request_ids"]) == (42, ["0xreq"])
+
+
+def test_a_run_the_mech_failed_is_the_charged_424_the_mcp_tool_shares(
+    served: t.Any, client: TestClient, fake: FakeMech
+) -> None:
+    """`mech_types.delivery_failure`, raised by the mech flow, reads as unusable."""
+    report = {
+        "request_ids": ["0xreq"],
+        "payment": 1,
+        "failed_runs": {
+            "0xreq": {"error": "TruncatedCompletionError", "fault": "mech"}
+        },
+    }
+    failure = delivery_failure(report, "testchain", MECH)
+    assert failure is not None
+    fake.answer = failure
+    token = _mech_token(served, 7)
+    response = _ask(client, "hello", headers(token))
+    assert response.status_code == 424
+    body = error(response)
+    assert (body["type"], body["code"]) == ("connect_charged", "mech-answer-unusable")
+    assert (body["payment"], body["request_ids"]) == (1, ["0xreq"])
+    assert body["failed_runs"] == report["failed_runs"]
+    assert (body["connect"]["chain"], body["connect"]["mech"]) == ("testchain", MECH)
+    # the charge of 1 was kept: a full draw of 7 no longer fits the budget of 7
+    fake.answer = {**fake.answer.payload, "completion": "hi", "failed_runs": None}
+    assert _ask(client, "again", headers(token)).status_code == 403
+
+
+def test_the_shared_reading_takes_only_a_report_whose_every_run_failed() -> None:
+    """Pending, partly answered or unfailed reports are not a failed delivery."""
+    failed = {"0xab": {"error": "boom", "fault": None}}
+    assert (
+        delivery_failure({"request_ids": [], "failed_runs": failed}, None, None) is None
+    )
+    pending = {
+        "request_ids": ["ab"],
+        "failed_runs": failed,
+        "pending_request_ids": ["ab"],
+    }
+    assert delivery_failure(pending, None, None) is None
+    both = {"request_ids": ["ab", "cd"], "failed_runs": failed}
+    assert delivery_failure(both, None, None) is None
+    assert delivery_failure({"request_ids": ["ab"]}, None, None) is None
+    one = delivery_failure({"request_ids": ["0xAB"], "failed_runs": failed}, "c", "m")
+    assert one is not None
+    assert not one.replayed
+    assert "fault: not reported" in str(one)
+    replayed = delivery_failure({**one.payload, "replayed": True}, "c", "m")
+    assert "nothing was paid again" in str(replayed)
 
 
 def test_a_paid_delivery_without_a_completion_says_it_was_charged(

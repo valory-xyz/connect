@@ -43,7 +43,12 @@ from connect.feed import (
 )
 from connect.intent import NATIVE
 from connect.mech_budget import payment_asset
-from connect.mech_types import CHAT_TOOL, MechNotSent, MechRefused
+from connect.mech_types import (
+    CHAT_TOOL,
+    MechDeliveryFailed,
+    MechNotSent,
+    MechRefused,
+)
 from connect.safe import calldata_hex, decode_transfer
 from connect.server.receipts import ReceiptStatus, Settled, Unread, poll_settled
 from connect.signer import Signer
@@ -346,6 +351,10 @@ class FeedCards:
             # any other failure, a signer's included, may have paid: no card
             if carded:
                 self._offchain_request_failed(mech, str(e))
+            raise
+        except MechDeliveryFailed as e:  # paid, no answer: carded as such
+            if carded:
+                self._offchain_request(e.chain or chain, e.mech or mech, e.payload)
             raise
         if carded:
             # the mech the server picked and paid, when the session named none

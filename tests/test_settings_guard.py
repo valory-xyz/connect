@@ -119,6 +119,7 @@ from connect.mech_types import (
     DEFAULT_DELIVERY_TIMEOUT,
     ExplicitSend,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechNoTimeLeft,
     MechSpendUncertain,
@@ -3636,11 +3637,19 @@ class TestMech:
         delivery: DeliveryResult,
         outcomes: dict,
     ) -> None:
-        """A failed run is named with its fault, apart from the answer; charges as reported."""
+        """A failed run is named with its fault, apart from the answer; charges as reported.
+
+        A request whose only run failed is an error, `MechDeliveryFailed`,
+        carrying the same report.
+        """
         patched_mech.result["deliveries"] = {"ab": delivery}
-        result = mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
+        try:
+            result = mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        except MechDeliveryFailed as e:
+            assert outcomes.get("failed_runs")
+            result = e.payload
         for key in ("failed_runs", "reported_charges"):
             assert result.get(key) == outcomes.get(key)
 
@@ -3924,9 +3933,11 @@ class TestMech:
         """The usual off-chain order: accepted first, the failure read by the resumed watch."""
         patched_mech.result["deliveries"] = {}  # acknowledged, not yet run
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
-        result = mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
+        with pytest.raises(MechDeliveryFailed) as failed:
+            mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        result = failed.value.payload
         assert "pending_request_ids" not in result
         assert result["failed_runs"] == {
             "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}
@@ -4001,7 +4012,10 @@ class TestMech:
         assert "failed_runs" not in first
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
         for _ in range(2):  # the pick-up, then the stored report
-            again = self._job(mech_service, "job-failed")
+            with pytest.raises(MechDeliveryFailed) as failed:
+                self._job(mech_service, "job-failed")
+            again = failed.value.payload
+            assert failed.value.replayed
             assert again["replayed"] is True
             assert again["failed_runs"] == {
                 "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}

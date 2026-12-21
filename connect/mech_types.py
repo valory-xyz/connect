@@ -232,6 +232,60 @@ def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
     )
 
 
+class MechDeliveryFailed(MechError):
+    """A paid request every one of whose runs the mech settled as failed.
+
+    It was charged (`payment`, what the mech reported, at most the signed
+    cap) and brought no answer: a reply truncated before any text, say.
+    `payload` is the request's whole report, as the ledger keeps it, so a
+    replay under the same id answers the same error and pays nothing.
+    """
+
+    def __init__(self, payload: dict, chain: str | None, mech: str | None) -> None:
+        """Initialize."""
+        super().__init__(payload, chain, mech)
+        self.payload = payload
+        self.chain = chain
+        self.mech = mech
+        self.request_ids = list(payload.get("request_ids") or [])
+        self.payment = payload.get("payment")
+
+    def __str__(self) -> str:
+        """Return the error a caller reads: the charge, the ids, chain and mech."""
+        runs = "; ".join(
+            f"{key}: {run.get('error')} (fault: {run.get('fault') or 'not reported'})"
+            for key, run in (self.payload.get("failed_runs") or {}).items()
+        )
+        replayed = " (a replay: nothing was paid again)" if self.replayed else ""
+        return (
+            f"the mech failed the request and was paid for it{replayed}: {runs}. "
+            f"payment {self.payment} (base units of the mech's payment asset), "
+            f"request_ids {self.request_ids}, chain {self.chain}, mech "
+            f"{self.mech}. Sending the same request again pays again."
+        )
+
+    @property
+    def replayed(self) -> bool:
+        """Whether this answers a replay, which paid nothing this time."""
+        return bool(self.payload.get("replayed"))
+
+
+def delivery_failure(
+    payload: t.Mapping[str, t.Any], chain: str | None, mech: str | None
+) -> MechDeliveryFailed | None:
+    """Return the error for a report whose every run failed, else None.
+
+    The one reading both surfaces share: the MCP `mech_request` tool raises
+    it, and the chat completions endpoint answers it as a charged 424. A
+    report with a run still pending, or any run answered, is not one.
+    """
+    ids = [request_key(key) for key in payload.get("request_ids") or []]
+    failed = {request_key(key) for key in payload.get("failed_runs") or {}}
+    if not ids or payload.get("pending_request_ids") or not failed.issuperset(ids):
+        return None
+    return MechDeliveryFailed(dict(payload), chain, mech)
+
+
 # the failures this call paid nothing for, so its whole draw goes back: a
 # spend-uncertain replay sends nothing again (its first attempt kept its draw)
 NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (
