@@ -24,12 +24,12 @@
 #   UV_TOOL_DIR, UV_TOOL_BIN_DIR, UV_PYTHON_INSTALL_DIR, UV_CACHE_DIR   uv's own locations
 set -eu
 
-DEFAULT_VERSION="0.1.2"  # keep in step with pyproject.toml (tests/test_install_scripts.py checks)
+DEFAULT_VERSION="0.1.3"  # keep in step with pyproject.toml (tests/test_install_scripts.py checks)
 # Its dependencies resolve as PyPI stood at its release: bump with DEFAULT_VERSION.
-EXCLUDE_NEWER="2026-12-15T14:43:00Z"
+EXCLUDE_NEWER="2026-12-21T18:30:00Z"
 # olas-ocb-agent itself resolves as PyPI stood just after DEFAULT_VERSION's upload: bump with DEFAULT_VERSION, set at
 # release to a time after the upload (release.yml refuses to upload once it has passed).
-RELEASE_TIME="2026-12-16T12:00:00Z"
+RELEASE_TIME="2026-12-21T19:20:00Z"
 UV_VERSION="0.13.8"
 UV_INSTALLER_SHA256="4d8fa56e00f16b66feecacbd943773c61d61ab768b13856de350d86fd8740e2f"  # astral.sh/uv/0.13.8/install.sh
 

@@ -1488,7 +1488,7 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 
 
 # each bundled release and whether it takes the session flags; a VERSION bump adds its row
-BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False, "0.1.2": False}
+BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False, "0.1.2": False, "0.1.3": False}
 
 
 def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
