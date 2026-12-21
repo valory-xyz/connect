@@ -1717,6 +1717,9 @@ before: a failed message, and a card with "No answer" and what was paid.
 While `extra_response_fields` is on (Pearl), the tool error also carries
 the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 `mech` and `replayed` (off, the error is text only, as the reference's).
+On a replay, `payment` repeats the original charge with `replayed: true`,
+as a replayed answer does, so a client summing its spend should skip
+replayed entries; `payment` is null when the mech reported no charge.
 The bundled OCB (0.1.2) counts a model call toward its `--model-budget`
 only from an answer it read, so until it reads this error it leaves such a
 charge out of its own count; Connect's session budget still keeps it.
