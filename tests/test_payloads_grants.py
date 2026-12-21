@@ -34,6 +34,7 @@ from connect.config import AppConfig
 from connect.payloads import PayloadGate, PayloadRefused, PayloadStore, SafeCall
 from connect.server.auth import GrantRefused, TokenGrant
 from connect.signer import Signer
+from connect.signer_errors import SignerError
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
@@ -145,6 +146,29 @@ def test_the_rest_preflight_answers_the_mcp_tool_s_answer(
     )
     assert refused.json() == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
     assert not fake_w3.eth.sent
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"chain": "gnosiss", "target": RECIPIENT},  # an unknown chain
+        {"chain": "testchain", "target": "0x" + "22" * 20},  # the guardrail
+    ],
+)
+def test_both_preflights_word_a_refusal_alike(client: TestClient, call: dict) -> None:
+    """The REST and MCP preflights answer one refusal, in Connect's own words."""
+    rest = client.post("/preflight-transaction", json=call, headers=_bearer(WORKSPACE))
+    mcp = tool_answer(_call(client, "preflight_transaction", call))
+    assert rest.json() == mcp
+    assert mcp["permitted"] is False
+    if call["chain"] == "gnosiss":
+        assert mcp["rule"] == texts.unknown_chain("gnosiss", ["testchain"])
+
+
+def test_a_signer_error_s_text_is_its_first_argument() -> None:
+    """The text a refusal reads is the wording Connect raised, or empty."""
+    assert SignerError("refused", 1).text == "refused"
+    assert SignerError().text == ""
 
 
 def test_the_rest_preflight_answers_a_token_s_cap_refusal(client: TestClient) -> None:

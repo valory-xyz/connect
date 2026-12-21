@@ -62,7 +62,7 @@ from connect.signer_errors import (
     send_failure,
 )
 from connect.switches import PRODUCTION, Switches
-from connect.texts import GateRule, VALUE_REFUSED, bounded
+from connect.texts import GateRule, VALUE_REFUSED, bounded, unknown_chain
 from connect.tokens import token_by_symbol
 
 logger = logging.getLogger("agent")
@@ -705,10 +705,9 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         """
         probed_target, probed_value = target, value
         problems: list[intent_module.Problem] = []
-        try:
-            self._config.chain(chain)
-        except ValueError as e:  # an unknown chain
-            reason: str | None = str(e)
+        reason: str | None
+        if chain.lower() not in self._config.chains:  # worded from the input
+            reason = unknown_chain(chain, self._config.chains)
         else:
             try:
                 self._sender(chain, via_safe)  # no safe / unknown chain refused
@@ -741,7 +740,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
                     if problems:
                         reason = intent_module.refusal_message(problems)
             except SignerError as e:
-                reason = str(e)
+                reason = e.text
         self._activity.record(
             "checked",
             chain=chain,
@@ -764,7 +763,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
                 chain, to, value, data, consume=False, via_safe=via_safe
             )
         except GuardError as e:
-            return str(e)
+            return e.text
         return None
 
     def _guard_or_floor(  # pylint: disable=too-many-arguments

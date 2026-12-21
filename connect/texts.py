@@ -146,6 +146,11 @@ PAYLOAD_SPENT = (
 )
 
 
+def unknown_chain(name: str, configured: t.Iterable[str]) -> str:
+    """Refuse a chain name no configured chain carries, listing those that are."""
+    return f"unknown chain '{name}'; configured chains: {sorted(configured)}"
+
+
 def payload_mismatch(differ: t.Sequence[str]) -> str:
     """Name the fields of a send that differ from the call its id was issued for."""
     return (

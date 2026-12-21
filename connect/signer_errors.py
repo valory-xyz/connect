@@ -44,6 +44,11 @@ MAX_CAUSES = 5
 class SignerError(Exception):
     """Signing or broadcast failure."""
 
+    def __init__(self, *args: object) -> None:
+        """Hold the failure; `text` is its first argument, as Connect worded it."""
+        super().__init__(*args)
+        self.text = str(args[0]) if args else ""
+
 
 class ReplayRefused(SignerError):
     """A request id refused before anything was signed: in flight, reused or lost."""

@@ -237,6 +237,10 @@ CONNECT_GUARD = [
 # Connect's own texts outside the guardrail, pinned word for word
 CONNECT_OWN = [
     (
+        texts.unknown_chain("gnosiss", ["testchain", "base"]),
+        "unknown chain 'gnosiss'; configured chains: ['base', 'testchain']",
+    ),
+    (
         texts.AMOUNT_REFUSED,
         "rule 'bad-value': pass a decimal or 0x-hex string of base units",
     ),
