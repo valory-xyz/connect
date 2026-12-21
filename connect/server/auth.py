@@ -53,7 +53,7 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
-from connect.texts import PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
+from connect.texts import PAYLOAD_REQUIRED, PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -98,6 +98,10 @@ ACTION_SCOPES: dict[str, Scope] = {
 }
 # `tx` actions that spend no value, so no value cap draws on them
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
+# the signing actions a token that requires payload ids may not use: no
+# preflight id can bind an EOA send or a raw digest (a digest can authorize
+# a safe transaction no preflight saw); refused here, in one place
+PAYLOAD_REQUIRED_REFUSED = frozenset({"send_transaction", "sign_message"})
 
 # resolves an intent's token symbol on one chain: `Signer.token_by_symbol` (B18)
 TokenResolver = t.Callable[[str, str], str | None]
@@ -492,8 +496,11 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 "a value-capped token may not sign raw digests: a digest can "
                 "authorize a safe transaction that no cap or intent sees",
             )
-        if action == "sign_message" and self.requires_payload_id(token):
-            raise GrantRefused("payload-required", PAYLOAD_SIGN_REFUSED)
+        if action in PAYLOAD_REQUIRED_REFUSED and self.requires_payload_id(token):
+            raise GrantRefused(
+                "payload-required",
+                PAYLOAD_SIGN_REFUSED if action == "sign_message" else PAYLOAD_REQUIRED,
+            )
         if scope == "tx" and action not in UNVALUED_TX_ACTIONS:
             return self._check_value(
                 _key(token), grant, action=action, arguments=arguments, draw=draw

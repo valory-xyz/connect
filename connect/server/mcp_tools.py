@@ -781,27 +781,28 @@ def payload_gate(
     """Return the payload gate at the signer's `payload_ids` position."""
     store = PayloadStore(family=grants.family) if signer.switches.payload_ids else None
     return PayloadGate(
-        store, requires=grants.requires_payload_id, record=activity.record
+        store,
+        requires=grants.requires_payload_id,
+        record=activity.record,
+        held=lambda request_id: signer.holds_request(request_id, via_safe=True),
     )
 
 
 def bind_send(
     gate: PayloadGate, token: str | None, tool: str, arguments: t.Mapping[str, t.Any]
 ) -> None:
-    """Bind a send tool's checked arguments to its payload id (`PayloadGate`).
+    """Bind a safe send's checked arguments to its payload id (`PayloadGate`).
 
-    Every other tool binds nothing. Raises `PayloadRefused`, audited.
+    Every other tool binds nothing (a token that requires ids is refused the
+    EOA send and the digest by its grant). Raises `PayloadRefused`, audited.
     """
-    if tool not in ("safe_transaction", "send_transaction"):
+    if tool != "safe_transaction":
         return
     raw = arguments.get("value")
     try:  # refused as `_dispatch` would refuse it, before anything binds
         value = parse_amount(0 if raw is None else raw)
     except (TypeError, ValueError) as e:
         raise InputError(VALUE_REFUSED) from e
-    if tool == "send_transaction":
-        gate.bind_eoa(token, arguments["chain"], arguments["to"], value)
-        return
     call = SafeCall.of(
         arguments["chain"],
         arguments["target"],
@@ -876,12 +877,11 @@ async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals
     replays: ReplayMap | None,
     carding: Carding | None = None,
 ) -> dict:
-    """Run one signer method off the event loop, and answer its receipt.
-
-    `value` was read already: by the tool's `Amount` at the boundary, or by
-    `bind_send` for a call made straight to the tool.
-    """
-    amount = parse_amount(value)
+    """Validate, run one signer method off the event loop, and answer its receipt."""
+    try:
+        amount = parse_amount(value)
+    except (TypeError, ValueError) as e:
+        raise InputError(VALUE_REFUSED) from e
 
     def _run() -> Settled:
         tx_hash = method(

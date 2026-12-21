@@ -78,6 +78,9 @@ MAX_PAYLOADS = 4096
 Family = t.Callable[[str | None], str | None]
 # the audit trail's writer (`ActivityLog.record`)
 Record = t.Callable[..., None]
+# whether the signer still holds a safe send's request id, completed or
+# sending (`Signer.holds_request(request_id, via_safe=True)`)
+Held = t.Callable[[str], bool]
 
 
 class PayloadRefused(InputError):
@@ -117,11 +120,11 @@ class SafeCall:
         """Return the call as its id reads it: one spelling for the same bytes.
 
         A `0X` prefix and upper-case hex are the bytes a lower-case `0x`
-        spells, and an address's case is only its checksum, so neither
-        changes the id.
+        spells, an address's case is only its checksum, and the signer reads
+        a chain name in any case, so none of them changes the id.
         """
         return cls(
-            chain=chain,
+            chain=chain.lower(),
             target=target.lower(),
             value=value,
             data="0x" + calldata_hex(data),
@@ -256,14 +259,17 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
         payload_id: str,
         call: SafeCall,
         request_id: str | None,
+        *,
+        held: Held = lambda request_id: False,
     ) -> None:
         """Spend `payload_id` on `call`, or refuse it (`PayloadRefused`).
 
         Refused: an id this token was never issued (or one dropped for room),
         one past its expiry, one whose call is not `call`, and one a send
-        has already spent, unless this send repeats that send's `request_id`.
-        That repeat sends nothing twice only while the signer's request-id
-        cache still holds the first send (`send_cache.MAX_CACHED_RESULTS`).
+        has already spent, unless this send repeats that send's `request_id`
+        while the signer still holds that request (`held`): such a repeat
+        sends nothing new, so one permitted preflight allows at most one
+        execution by construction.
         """
         scope, pid = _scope(token), payload_id.strip().lower()
         with self._lock:
@@ -277,7 +283,11 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
             differ = issued.call.differs(call)
             if differ:
                 raise PayloadRefused("payload-mismatch", payload_mismatch(differ))
-            if issued.spent and (request_id is None or request_id != issued.request_id):
+            if issued.spent and not (
+                request_id is not None
+                and request_id == issued.request_id
+                and held(request_id)
+            ):
                 raise PayloadRefused("payload-spent", PAYLOAD_SPENT)
             issued.spent, issued.request_id = True, request_id
 
@@ -288,7 +298,9 @@ class PayloadGate:
     `store` is None at the `payload_ids` switch's off position: no id is
     issued and none is read. `requires` is `GrantStore.requires_payload_id`;
     it holds in both positions, so a token whose grant requires an id sends
-    nothing an id cannot bind (fail closed).
+    no safe call an id does not bind (fail closed; its grant refuses it the
+    EOA send and the digest). `held` lets a spent id through only for a
+    repeat the signer still holds (`PayloadStore.redeem`).
     """
 
     def __init__(
@@ -297,11 +309,13 @@ class PayloadGate:
         *,
         requires: t.Callable[[str | None], bool],
         record: Record,
+        held: Held,
     ) -> None:
         """Initialize over a store, or none when the switch is off."""
         self._store = store
         self._requires = requires
         self._record = record
+        self._held = held
 
     def issue(self, token: str | None, call: SafeCall) -> str | None:
         """Issue a permitted preflight's id; None at the off position."""
@@ -325,20 +339,10 @@ class PayloadGate:
                     raise PayloadRefused("payload-required", PAYLOAD_REQUIRED)
                 return
             if self._store is not None:
-                self._store.redeem(token, payload_id, call, request_id)
+                self._store.redeem(token, payload_id, call, request_id, held=self._held)
         except PayloadRefused as e:
             self._refused(e, chain=call.chain, to=call.target, value=str(call.value))
             raise
-
-    def bind_eoa(self, token: str | None, chain: str, to: str, value: int) -> None:
-        """Refuse an EOA send to a token that sends only preflighted safe calls.
-
-        A preflight checks the safe's call, so no id binds an EOA send.
-        """
-        if self._requires(token):
-            refused = PayloadRefused("payload-required", PAYLOAD_REQUIRED)
-            self._refused(refused, chain=chain, to=to, value=str(value), via_safe=False)
-            raise refused
 
     def _refused(self, refused: PayloadRefused, **call: t.Any) -> None:
         """Audit a refusal as the signer audits its own."""
@@ -347,7 +351,8 @@ class PayloadGate:
             rule=refused.rule,
             rules=[refused.rule],
             reason=str(refused),
-            **{"via_safe": True, **call},
+            via_safe=True,
+            **call,
         )
 
 

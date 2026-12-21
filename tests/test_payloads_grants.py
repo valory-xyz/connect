@@ -20,6 +20,7 @@
 """Payload ids across surfaces and grants: REST, required ids, families, caps."""
 
 import dataclasses
+import functools
 import typing as t
 from pathlib import Path
 
@@ -31,7 +32,9 @@ from mcp.server.fastmcp.exceptions import ToolError
 from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.guard import GuardError
 from connect.payloads import PayloadGate, PayloadRefused, PayloadStore, SafeCall
+from connect.server import mcp_tools
 from connect.server.auth import GrantRefused, TokenGrant
 from connect.signer import Signer
 from connect.signer_errors import SignerError
@@ -171,14 +174,39 @@ def test_a_signer_error_s_text_is_its_first_argument() -> None:
     assert SignerError().text == ""
 
 
-def test_the_rest_preflight_answers_a_token_s_cap_refusal(client: TestClient) -> None:
-    """A capped token's preflight reads its cap refusal, drawing nothing."""
+def test_the_rest_preflight_answers_a_token_s_cap_refusal(
+    client: TestClient, store_path: Path
+) -> None:
+    """A capped token's preflight reads its cap refusal, audited as checked."""
     capped = _mint(client, max_value_per_tx={"native": 1})
     answer = client.post(
         "/preflight-transaction", json=REST_SEND, headers=_bearer(capped)
     ).json()
     assert answer["permitted"] is False
     assert "token-cap-per-tx" in answer["rule"]
+    checked = [e for e in audit_entries(store_path) if e["kind"] == "checked"][-1]
+    assert checked["allowed"] is False
+    assert checked["reason"] == answer["rule"]
+
+
+def test_the_rest_preflight_needs_the_read_scope(
+    client: TestClient, store_path: Path
+) -> None:
+    """A token without `read` is refused the route; a read-only one is answered."""
+    mech_only = _mint(client, scopes=["mech"], max_mech_payment_per_session=1)
+    refused = client.post(
+        "/preflight-transaction", json=REST_SEND, headers=_bearer(mech_only)
+    )
+    assert refused.status_code == 403
+    assert "token-scope" in refused.json()["detail"]
+    assert _refusals(store_path)[-1]["path"] == "/preflight-transaction"
+    reader = _mint(client, scopes=["read"])
+    answer = client.post(
+        "/preflight-transaction", json=REST_SEND, headers=_bearer(reader)
+    )
+    assert answer.status_code == 200  # read reaches it; the send's tx scope it lacks
+    assert answer.json()["permitted"] is False
+    assert "token-scope" in answer.json()["rule"]
 
 
 def test_a_rest_send_binds_to_its_id_on_either_surface(
@@ -253,44 +281,83 @@ def test_the_test_interface_s_rest_surface_is_main_s(  # pylint: disable=too-man
 # required mode
 
 
-def test_a_required_token_sends_only_by_payload_id(
-    client: TestClient, fake_w3: FakeW3, store_path: Path
+REQUIRED = texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED)
+DIGEST = {"digest": "0x" + "11" * 32}
+EOA = {"chain": "testchain", "to": RECIPIENT, "value": "5"}
+REST_EOA = {"chain": "testchain", "to": RECIPIENT, "value": 5}
+SURFACES = ["mcp", "rest"]
+ACTIONS = ["safe", "eoa", "digest"]
+# what each refused action reads, on either surface: the safe send is unbound,
+# the EOA send and the digest are refused by the grant
+EXPECTED = {
+    "safe": texts.PAYLOAD_REQUIRED,
+    "eoa": texts.PAYLOAD_REQUIRED,
+    "digest": texts.PAYLOAD_SIGN_REFUSED,
+}
+
+
+def _refused(client: TestClient, surface: str, action: str, token: str) -> str:
+    """Try `action` by `token` on `surface`, unbound; return the refusal it reads."""
+    if surface == "mcp":
+        if action == "safe":
+            return _error(client, "safe_transaction", SEND, token)
+        tool, arguments = (
+            ("send_transaction", EOA) if action == "eoa" else ("sign_message", DIGEST)
+        )
+        return _grant_error(client, tool, arguments, token)
+    path, body, status = {
+        "safe": ("/safe-transaction", REST_SEND, 400),
+        "eoa": ("/sign-and-send", REST_EOA, 403),
+        "digest": ("/sign-message", DIGEST, 403),
+    }[action]
+    answer = client.post(path, json=body, headers=_bearer(token))
+    assert answer.status_code == status, answer.text
+    return answer.json()["detail"]
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_required_token_is_refused_every_unbound_action(
+    client: TestClient, fake_w3: FakeW3, store_path: Path, surface: str, action: str
 ) -> None:
-    """Without an id, every send surface refuses it, audited; with one, it sends."""
+    """Each surface refuses a required token's unbound send and digest, audited."""
     strict = _mint(client, require_payload_id=True)
-    required = texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED)
-    assert _error(client, "safe_transaction", SEND, strict) == required
+    refusal = _refused(client, surface, action, strict)
+    assert "rule 'payload-required'" in refusal
+    assert EXPECTED[action] in refusal
+    if action == "safe":
+        assert refusal == REQUIRED
     assert _refusals(store_path)[-1]["rule"] == "payload-required"
-    eoa = {"chain": "testchain", "to": RECIPIENT, "value": "5"}
-    assert _error(client, "send_transaction", eoa, strict) == required
-    assert _refusals(store_path)[-1]["via_safe"] is False
-    rest = client.post("/safe-transaction", json=REST_SEND, headers=_bearer(strict))
-    assert rest.status_code == 400
-    assert rest.json()["detail"] == required
-    rest_eoa = client.post(
-        "/sign-and-send",
-        json={"chain": "testchain", "to": RECIPIENT, "value": 5},
-        headers=_bearer(strict),
-    )
-    assert rest_eoa.status_code == 400
     assert not fake_w3.eth.sent
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_child_cannot_lift_its_parent_s_requirement(
+    client: TestClient, fake_w3: FakeW3, surface: str, action: str
+) -> None:
+    """Inherited as an OR: a descendant minted with False is refused alike."""
+    strict = _mint(client, require_payload_id=True)
+    child = _mint(client, strict, require_payload_id=False)
+    assert EXPECTED[action] in _refused(client, surface, action, child)
+    assert not fake_w3.eth.sent
+
+
+def test_a_required_token_sends_by_payload_id(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """With a permitted preflight's id, a required token sends; a loose one need not."""
+    strict = _mint(client, require_payload_id=True)
     tool_answer(_call(client, "preflight_transaction", SEND, strict))
     tool_answer(
         _call(
             client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id}, strict
         )
     )
-    assert len(fake_w3.eth.sent) == 1
-
-
-def test_a_child_cannot_lift_its_parent_s_requirement(client: TestClient) -> None:
-    """Inherited as an OR: a descendant minted with False still requires an id."""
-    strict = _mint(client, require_payload_id=True)
-    child = _mint(client, strict, require_payload_id=False)
-    assert "payload-required" in _error(client, "safe_transaction", SEND, child)
     loose = _mint(client)
-    tool_answer(_call(client, "preflight_transaction", SEND, loose))
     tool_answer(_call(client, "safe_transaction", SEND, loose))
+    assert "signature" in tool_answer(_call(client, "sign_message", DIGEST, loose))
+    assert len(fake_w3.eth.sent) == 2
 
 
 def test_requires_payload_id_reads_the_whole_lineage(
@@ -332,27 +399,7 @@ def test_a_broken_lineage_reads_as_required(monkeypatch: pytest.MonkeyPatch) -> 
     assert store.requires_payload_id(loose) is True
 
 
-def test_a_required_token_signs_no_digest(
-    client: TestClient, fake_w3: FakeW3, store_path: Path
-) -> None:
-    """MCP and HTTP refuse a required token's digest, audited; a loose one signs."""
-    strict = _mint(client, require_payload_id=True)
-    digest = {"digest": "0x" + "11" * 32}
-    refused = _grant_error(client, "sign_message", digest, strict)
-    assert texts.PAYLOAD_SIGN_REFUSED in refused
-    assert _refusals(store_path)[-1]["rule"] == "payload-required"
-    rest = client.post("/sign-message", json=digest, headers=_bearer(strict))
-    assert rest.status_code == 403
-    assert texts.PAYLOAD_SIGN_REFUSED in rest.json()["detail"]
-    assert _refusals(store_path)[-1]["rule"] == "payload-required"
-    loose = _mint(client)
-    assert "signature" in tool_answer(_call(client, "sign_message", digest, loose))
-    signed = client.post("/sign-message", json=digest, headers=_bearer(loose))
-    assert signed.status_code == 200
-    assert not fake_w3.eth.sent
-
-
-def test_a_required_token_is_held_with_payload_ids_off(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+def test_a_required_token_is_held_with_payload_ids_off(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     make_app: t.Callable,
     test_signer: Signer,
     app_config: AppConfig,
@@ -360,28 +407,14 @@ def test_a_required_token_is_held_with_payload_ids_off(  # pylint: disable=too-m
     fake_w3: FakeW3,
     store_path: Path,
 ) -> None:
-    """Switch off, scoped tokens on: every send surface and the digest refuse it."""
+    """Switch off, scoped tokens on: every surface refuses every unbound action."""
     switches = dataclasses.replace(PRODUCTION, payload_ids=False, scoped_tokens=True)
     with _app(make_app, test_signer, app_config, activity, switches) as client:
         strict = _mint(client, require_payload_id=True)
-        required = texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED)
-        assert _error(client, "safe_transaction", SEND, strict) == required
-        eoa = {"chain": "testchain", "to": RECIPIENT, "value": "5"}
-        assert _error(client, "send_transaction", eoa, strict) == required
-        rest = client.post("/safe-transaction", json=REST_SEND, headers=_bearer(strict))
-        assert (rest.status_code, rest.json()["detail"]) == (400, required)
-        rest_eoa = client.post(
-            "/sign-and-send",
-            json={"chain": "testchain", "to": RECIPIENT, "value": 5},
-            headers=_bearer(strict),
-        )
-        assert (rest_eoa.status_code, rest_eoa.json()["detail"]) == (400, required)
-        digest = {"digest": "0x" + "11" * 32}
-        signed = _grant_error(client, "sign_message", digest, strict)
-        assert texts.PAYLOAD_SIGN_REFUSED in signed
-        rest_sign = client.post("/sign-message", json=digest, headers=_bearer(strict))
-        assert rest_sign.status_code == 403
-        assert texts.PAYLOAD_SIGN_REFUSED in rest_sign.json()["detail"]
+        for surface in SURFACES:
+            for action in ACTIONS:
+                refusal = _refused(client, surface, action, strict)
+                assert EXPECTED[action] in refusal, (surface, action)
     rules = [entry["rule"] for entry in _refusals(store_path)]
     assert rules == ["payload-required"] * 6
     assert not fake_w3.eth.sent
@@ -391,13 +424,21 @@ def test_a_required_grant_is_held_even_with_the_switch_off() -> None:
     """Fail closed: with no store, a required token still sends nothing unbound."""
     records: list[dict] = []
     gate = PayloadGate(
-        None, requires=lambda token: True, record=lambda kind, **f: records.append(f)
+        None,
+        requires=lambda token: True,
+        record=lambda kind, **f: records.append(f),
+        held=lambda request_id: True,
     )
     with pytest.raises(PayloadRefused) as refused:
         gate.bind("tok", CALL, None, None)
     assert refused.value.rule == "payload-required"
     assert gate.issue("tok", CALL) is None
-    loose = PayloadGate(None, requires=lambda token: False, record=records.append)
+    loose = PayloadGate(
+        None,
+        requires=lambda token: False,
+        record=records.append,
+        held=lambda request_id: True,
+    )
     loose.bind("tok", CALL, "anything", None)  # never read at the off position
     assert records[0]["rule"] == "payload-required"
 
@@ -496,6 +537,154 @@ def test_a_refused_payload_draws_nothing_on_the_session_budget(
             client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id}, strict
         )
     )
+    assert len(fake_w3.eth.sent) == 2
+
+
+def test_a_refused_rest_payload_draws_nothing_on_the_session_budget(
+    client: TestClient, fake_w3: FakeW3
+) -> None:
+    """Over REST too: a refused id or a refused EOA send leaves the budget whole."""
+    capped = _mint(client, max_value_per_session={"native": 5})
+    client.post("/preflight-transaction", json=REST_SEND, headers=_bearer(capped))
+    for refused in (
+        {**REST_SEND, "payload_id": "0" * 64},  # unknown
+        {**REST_SEND, "data": "0xabce", "payload_id": CALL.payload_id},  # mismatch
+    ):
+        answer = client.post("/safe-transaction", json=refused, headers=_bearer(capped))
+        assert answer.status_code == 400
+        assert "payload: rule" in answer.json()["detail"]
+    sent = client.post(
+        "/safe-transaction",
+        json={**REST_SEND, "payload_id": CALL.payload_id},
+        headers=_bearer(capped),
+    )
+    assert sent.status_code == 200, sent.text  # all 5 of its 5
+    strict = _mint(client, require_payload_id=True, max_value_per_session={"native": 5})
+    eoa = client.post("/sign-and-send", json=REST_EOA, headers=_bearer(strict))
+    assert eoa.status_code == 403
+    client.post("/preflight-transaction", json=REST_SEND, headers=_bearer(strict))
+    bound = client.post(
+        "/safe-transaction",
+        json={**REST_SEND, "payload_id": CALL.payload_id},
+        headers=_bearer(strict),
+    )
+    assert bound.status_code == 200, bound.text  # the refused EOA send drew none
+    assert len(fake_w3.eth.sent) == 2
+
+
+def _send_mcp(client: TestClient, request_id: str) -> t.Any:
+    """Send the preflighted call over MCP under `request_id`."""
+    arguments = {**SEND, "payload_id": CALL.payload_id, "request_id": request_id}
+    return _call(client, "safe_transaction", arguments)
+
+
+def _send_rest(client: TestClient, request_id: str) -> t.Any:
+    """Send the preflighted call over REST under `request_id`."""
+    body = {**REST_SEND, "payload_id": CALL.payload_id, "request_id": request_id}
+    return client.post("/safe-transaction", json=body, headers=_bearer(WORKSPACE))
+
+
+def _sent(surface: str, answer: t.Any) -> str:
+    """Return the hash a send answered."""
+    if surface == "mcp":
+        return tool_answer(answer)["tx_hash"]
+    assert answer.status_code == 200, answer.text
+    return answer.json()["tx_hash"]
+
+
+def _spent(surface: str, answer: t.Any) -> str:
+    """Return the refusal a send answered."""
+    if surface == "mcp":
+        return tool_error(rpc_message(answer))
+    assert answer.status_code == 400, answer.text
+    return answer.json()["detail"]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_retry_under_its_request_id_sends_once(
+    client: TestClient,
+    fake_w3: FakeW3,
+    test_signer: Signer,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """A repeat the signer holds answers the first send; another id is spent."""
+    send = _send_mcp if surface == "mcp" else _send_rest
+    tool_answer(_call(client, "preflight_transaction", SEND))
+    first = _sent(surface, send(client, "r1"))
+    assert _sent(surface, send(client, "r1")) == first
+    assert len(fake_w3.eth.sent) == 1
+    assert "payload-spent" in _spent(surface, send(client, "r2"))
+    monkeypatch.setattr(test_signer, "holds_request", lambda *a, **k: False)
+    assert "payload-spent" in _spent(surface, send(client, "r1"))
+    assert len(fake_w3.eth.sent) == 1
+
+
+def test_an_id_stays_spent_when_the_guardrail_refuses_its_send(
+    client: TestClient,
+    fake_w3: FakeW3,
+    test_signer: Signer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after the id bound does not hand the id back."""
+    tool_answer(_call(client, "preflight_transaction", SEND))
+
+    def refuse(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        """Refuse as the guardrail does, when the send asks it."""
+        raise GuardError(texts.GUARD_NO_SELF_CALL)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(test_signer, "_guard_or_floor", refuse)
+        refused = _error(
+            client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id}
+        )
+        assert texts.GUARD_NO_SELF_CALL in refused
+    again = _error(client, "safe_transaction", {**SEND, "payload_id": CALL.payload_id})
+    assert "payload-spent" in again
+    assert not fake_w3.eth.sent
+
+
+async def test_the_operation_is_part_of_the_binding(mcp: FastMCP) -> None:
+    """An id issued for a call does not bind the same call as a delegatecall."""
+    await mcp.call_tool("preflight_transaction", SEND)
+    with pytest.raises(ToolError) as refused:
+        await mcp.call_tool(
+            "safe_transaction",
+            {**SEND, "operation": 1, "payload_id": CALL.payload_id},  # DELEGATECALL
+        )
+    assert str(refused.value) == texts.payload_refusal(
+        "payload-mismatch", texts.payload_mismatch(["operation"])
+    )
+
+
+def test_the_app_s_store_keeps_families_apart(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The production gate keys eviction by token family: a flood spares the victim."""
+    small = functools.partial(PayloadStore, per_token=2, limit=4)
+    monkeypatch.setattr(mcp_tools, "PayloadStore", small)
+    with _app(make_app, test_signer, app_config, activity, PRODUCTION) as client:
+        victim = _mint(client)
+        root = _mint(client)
+        flood = [_mint(client, root) for _ in range(3)]
+        mine = [{**SEND, "value": str(v)} for v in (1, 2)]
+        for call in mine:  # as many ids as each flooding token
+            assert tool_answer(_call(client, "preflight_transaction", call, victim))[
+                "permitted"
+            ]
+        for token in flood:
+            for value in (3, 4):
+                call = {**SEND, "value": str(value)}
+                tool_answer(_call(client, "preflight_transaction", call, token))
+        for call in mine:
+            pid = SafeCall.of("testchain", RECIPIENT, int(call["value"]), "0xabcd")
+            arguments = {**call, "payload_id": pid.payload_id}
+            tool_answer(_call(client, "safe_transaction", arguments, victim))
     assert len(fake_w3.eth.sent) == 2
 
 

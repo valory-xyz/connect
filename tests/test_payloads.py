@@ -63,10 +63,10 @@ class Clock:
         return self.now
 
 
-def _refusal(store: PayloadStore, *args: t.Any) -> PayloadRefused:
+def _refusal(store: PayloadStore, *args: t.Any, **kwargs: t.Any) -> PayloadRefused:
     """Return the refusal `redeem` raises for `args`."""
     with pytest.raises(PayloadRefused) as refused:
-        store.redeem(*args)
+        store.redeem(*args, **kwargs)
     return refused.value
 
 
@@ -115,14 +115,28 @@ def test_an_issued_id_sends_its_call_once() -> None:
     assert str(refused) == texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT)
 
 
-def test_a_retry_under_the_same_request_id_is_not_refused() -> None:
-    """The signer answers a repeated request id from its cache, so nothing sends twice."""
+def test_a_retry_passes_only_while_the_signer_holds_its_request() -> None:
+    """A repeated request id the signer holds sends nothing new; once gone, spent."""
     store = PayloadStore()
     pid = store.issue("tok", CALL)
-    store.redeem("tok", pid, CALL, "r1")
-    store.redeem("tok", pid, CALL, "r1")
+    held = {"r1"}
+    store.redeem("tok", pid, CALL, "r1", held=held.__contains__)
+    store.redeem("tok", pid, CALL, "r1", held=held.__contains__)
     assert _refusal(store, "tok", pid, CALL, "r2").rule == "payload-spent"
     assert _refusal(store, "tok", pid, CALL, None).rule == "payload-spent"
+    held.clear()  # the signer no longer holds it: a repeat could send again
+    refused = _refusal(store, "tok", pid, CALL, "r1", held=held.__contains__)
+    assert refused.rule == "payload-spent"
+    assert _refusal(store, "tok", pid, CALL, "r1").rule == "payload-spent"
+
+
+def test_a_chain_name_s_case_is_one_call() -> None:
+    """`Gnosis` and `gnosis` are one call and one id, as the signer reads them."""
+    upper = SafeCall.of("TestChain", RECIPIENT, 5, "0xabcd")
+    assert upper == CALL
+    assert upper.payload_id == CALL.payload_id
+    store = PayloadStore()
+    store.redeem("tok", store.issue("tok", upper), CALL, None)
 
 
 def test_an_unknown_id_is_refused() -> None:

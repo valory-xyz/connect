@@ -219,10 +219,6 @@ def _bound(request: Request, bind: t.Callable[[PayloadGate, str | None], None]) 
 @eoa_router.post("/sign-and-send")
 def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
     """Sign and send one transaction from the agent EOA."""
-    _bound(
-        request,
-        lambda gate, token: gate.bind_eoa(token, body.chain, body.to, body.value),
-    )
     replay_only = _authorize(request, "send_transaction", body)
     return _dispatch(
         request,

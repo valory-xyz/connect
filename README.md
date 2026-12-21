@@ -856,7 +856,7 @@ A permitted preflight also answers a `payload_id` while the `payload_ids`
 switch is on (Pearl; [Bench parity](#bench-parity)):
 `{"permitted": true, "payload_id": "<hex>"}`. The id is the SHA-256 of the
 call it checked, as canonical JSON (`{"chain","data","operation","target","value"}`,
-sorted keys, no spaces; `target` and `data` lower-case, `data` with a `0x`
+sorted keys, no spaces; `chain`, `target` and `data` lower-case, `data` with a `0x`
 prefix, `value` a decimal string, `operation` 0), so a client can compute and
 compare it itself (`connect/payloads.py`). `safe_transaction` takes an
 optional `payload_id`, unpublished so the listing stays the reference's.
@@ -878,19 +878,21 @@ an HTTP 400):
   issued it. Single use is per permitted preflight, not per id: each permitted
   preflight allows one send, and a fresh permitted preflight of the same call
   issues the same id again. A send that repeats the spending send's
-  `request_id` is let through, and the signer answers its first result, so
-  nothing is sent twice — as long as the signer's request-id cache
-  (`send_cache.MAX_CACHED_RESULTS`, 1,024 sends) still holds that send. This
-  is accepted: once that entry is gone, the repeat is the same bytes sent
-  again, which only the token's own holder can ask for, and the send still
-  meets the guardrail, the intent gate and the token's caps;
+  `request_id` is let through only while the signer still holds that
+  request, completed or sending (`Signer.holds_request`), so the signer
+  answers its first result and nothing is sent twice: one permitted
+  preflight allows at most one execution by construction. Once the signer
+  no longer holds it (forgotten, or the first send failed before it was
+  broadcast), the repeat is refused `payload-spent`: preflight again;
 - `payload-required` — the calling token's grant requires an id
-  (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the send has
-  none. Such a token makes no EOA send at all (`send_transaction`,
-  `POST /sign-and-send`): a preflight checks only the safe's call, so no id
-  binds an EOA send. Nor does it sign raw digests (`sign_message`,
-  `POST /sign-message`, refused by the grant as `payload-required`): a digest
-  can authorize a safe transaction no preflight saw. Required mode does not
+  (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the safe send
+  has none. Its grant also refuses it, as `payload-required` (an MCP
+  JSON-RPC error, an HTTP 403), every signing action an id cannot bind,
+  named in one set (`auth.PAYLOAD_REQUIRED_REFUSED`, checked before any cap
+  is drawn): EOA sends (`send_transaction`, `POST /sign-and-send`), since a
+  preflight checks only the safe's call, and raw digests (`sign_message`,
+  `POST /sign-message`), since a digest can authorize a safe transaction no
+  preflight saw. Required mode does not
   cover `mech_request`: mech payments are bounded by the `mech` scope and the
   mech caps instead.
 
