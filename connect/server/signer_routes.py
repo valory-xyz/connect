@@ -205,13 +205,14 @@ def _authorize(request: Request, action: str, body: _SendBody | None = None) -> 
     return authorize_route(request, request.app.state.activity, action, arguments)
 
 
-def _bound(request: Request, bind: t.Callable[[PayloadGate, str | None], None]) -> None:
+def _bound(request: Request, bind: t.Callable[[PayloadGate, str | None], bool]) -> bool:
     """Bind a send's payload id before any cap is drawn; a refusal is a 400.
 
-    The gate audits the refusal (`PayloadGate`).
+    The gate audits the refusal (`PayloadGate`). Returns True for a held
+    retry of a spent id, which is sent replay-only.
     """
     try:
-        bind(request.app.state.payloads, request_token(request))
+        return bind(request.app.state.payloads, request_token(request))
     except PayloadRefused as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -273,11 +274,12 @@ def _safe_send(
 ) -> dict:
     """Bind, authorize and send one safe call; both safe routes' one path."""
     call = SafeCall.of(body.chain, body.target, body.value, body.data)
-    _bound(
+    retried = _bound(
         request,
         lambda gate, token: gate.bind(token, call, payload_id, body.request_id),
     )
-    replay_only = _authorize(request, "safe_transaction", body)
+    # `or` after both: the grant still authorizes (and audits) a held retry
+    replay_only = _authorize(request, "safe_transaction", body) or retried
     return _dispatch(
         request,
         request.app.state.signer.send_via_safe,

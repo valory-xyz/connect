@@ -879,9 +879,10 @@ an HTTP 400):
   preflight allows one send, and a fresh permitted preflight of the same call
   issues the same id again. A send that repeats the spending send's
   `request_id` is let through only while the signer still holds that
-  request, completed or sending (`Signer.holds_request`), so the signer
-  answers its first result and nothing is sent twice: one permitted
-  preflight allows at most one execution by construction. Once the signer
+  request, completed or sending (`Signer.holds_request`), and is then sent
+  replay-only: the signer answers its first result, or refuses it (still in
+  flight, or forgotten since the gate looked), and never sends it fresh. One
+  permitted preflight allows at most one execution, end to end. Once the signer
   no longer holds it (forgotten, or the first send failed before it was
   broadcast), the repeat is refused `payload-spent`: preflight again;
 - `payload-required` — the calling token's grant requires an id

@@ -280,14 +280,16 @@ class ConnectMCP(FastMCP):
 
     def bind_payload(
         self, token: str | None, name: str, arguments: dict[str, t.Any]
-    ) -> None:
+    ) -> bool:
         """Bind a checked send's payload id, before any cap is drawn on.
 
         The mount calls it between `check_call` and authorizing, so a refused
         id draws nothing; raises `PayloadRefused`, audited by the gate.
+        Returns True for a held retry, which the mount sends replay-only.
         """
-        if self._payloads is not None:
-            bind_send(self._payloads, token, name, arguments)
+        return self._payloads is not None and bind_send(
+            self._payloads, token, name, arguments
+        )
 
     async def list_tools(self) -> list[MCPTool]:
         """List the tools, each argument presented as the reference presents it."""
@@ -556,8 +558,9 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         payload_id: str | None = None,  # unpublished (UNPUBLISHED_PARAMETERS)
     ) -> dict:
         """Have the service safe make one call."""
+        retried = False  # a held retry of a spent id, bound here: replay only
         if not payload_bound(_ctx_request(ctx)):  # in process: no mount bound it
-            bind_send(
+            retried = bind_send(
                 gate,
                 _ctx_token(ctx),
                 "safe_transaction",
@@ -580,7 +583,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             data=data,
             intent=_for_token(grants, ctx, intent),
             request_id=request_id,
-            replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
+            replay_only=retried
+            or is_replay(_ctx_request(ctx), "safe_transaction", request_id),
             via_safe=True,
             replays=replays,
             carding=Carding(cards, None),
@@ -597,13 +601,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         request_id: str | None = None,
     ) -> dict:
         """Send one transaction from the agent EOA."""
-        if not payload_bound(_ctx_request(ctx)):  # in process: no mount bound it
-            bind_send(
-                gate,
-                _ctx_token(ctx),
-                "send_transaction",
-                {"chain": chain, "to": to, "value": value},
-            )
         return await _dispatch(
             signer.send,
             signer,
@@ -790,14 +787,15 @@ def payload_gate(
 
 def bind_send(
     gate: PayloadGate, token: str | None, tool: str, arguments: t.Mapping[str, t.Any]
-) -> None:
+) -> bool:
     """Bind a safe send's checked arguments to its payload id (`PayloadGate`).
 
     Every other tool binds nothing (a token that requires ids is refused the
-    EOA send and the digest by its grant). Raises `PayloadRefused`, audited.
+    EOA send and the digest by its grant). Raises `PayloadRefused`, audited;
+    returns True for a held retry of a spent id, to be sent replay-only.
     """
     if tool != "safe_transaction":
-        return
+        return False
     raw = arguments.get("value")
     try:  # refused as `_dispatch` would refuse it, before anything binds
         value = parse_amount(0 if raw is None else raw)
@@ -810,7 +808,9 @@ def bind_send(
         arguments.get("data"),
         operation=arguments.get("operation", OPERATION_CALL),
     )
-    gate.bind(token, call, arguments.get("payload_id"), arguments.get("request_id"))
+    return gate.bind(
+        token, call, arguments.get("payload_id"), arguments.get("request_id")
+    )
 
 
 def payload_bound(request: t.Any) -> bool:

@@ -261,15 +261,16 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
         request_id: str | None,
         *,
         held: Held = lambda request_id: False,
-    ) -> None:
+    ) -> bool:
         """Spend `payload_id` on `call`, or refuse it (`PayloadRefused`).
 
         Refused: an id this token was never issued (or one dropped for room),
         one past its expiry, one whose call is not `call`, and one a send
         has already spent, unless this send repeats that send's `request_id`
-        while the signer still holds that request (`held`): such a repeat
-        sends nothing new, so one permitted preflight allows at most one
-        execution by construction.
+        while the signer still holds that request (`held`). Returns True for
+        such a repeat, which the caller sends replay-only (the signer answers
+        it from the first send or refuses it, never sends it fresh), so one
+        permitted preflight allows at most one execution by construction.
         """
         scope, pid = _scope(token), payload_id.strip().lower()
         with self._lock:
@@ -289,7 +290,9 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
                 and held(request_id)
             ):
                 raise PayloadRefused("payload-spent", PAYLOAD_SPENT)
+            retry = issued.spent
             issued.spent, issued.request_id = True, request_id
+        return retry
 
 
 class PayloadGate:
@@ -327,19 +330,24 @@ class PayloadGate:
         call: SafeCall,
         payload_id: str | None,
         request_id: str | None,
-    ) -> None:
+    ) -> bool:
         """Bind a safe send to its payload id, or refuse it (`PayloadRefused`).
 
         No id is a send as ever, unless the token's grant requires one; an
         id at the off position is never read (the surfaces drop it first).
+        Returns True for a held retry of a spent id, which the surface must
+        send replay-only (`PayloadStore.redeem`).
         """
         try:
             if payload_id is None:
                 if self._requires(token):
                     raise PayloadRefused("payload-required", PAYLOAD_REQUIRED)
-                return
-            if self._store is not None:
-                self._store.redeem(token, payload_id, call, request_id, held=self._held)
+                return False
+            if self._store is None:
+                return False
+            return self._store.redeem(
+                token, payload_id, call, request_id, held=self._held
+            )
         except PayloadRefused as e:
             self._refused(e, chain=call.chain, to=call.target, value=str(call.value))
             raise

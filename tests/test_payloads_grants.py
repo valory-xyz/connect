@@ -34,6 +34,7 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import GuardError
 from connect.payloads import PayloadGate, PayloadRefused, PayloadStore, SafeCall
+from connect.send_cache import IdempotencyCache
 from connect.server import mcp_tools
 from connect.server.auth import GrantRefused, TokenGrant
 from connect.signer import Signer
@@ -617,6 +618,118 @@ def test_a_retry_under_its_request_id_sends_once(
     assert "payload-spent" in _spent(surface, send(client, "r2"))
     monkeypatch.setattr(test_signer, "holds_request", lambda *a, **k: False)
     assert "payload-spent" in _spent(surface, send(client, "r1"))
+    assert len(fake_w3.eth.sent) == 1
+
+
+class _InFlight:
+    """A signer request cache whose every request is still sending."""
+
+    def holds(self, key: str) -> bool:
+        """Every request is held: it is running."""
+        return bool(key)
+
+    def cached(self, key: str, stamp: str) -> str | None:
+        """None has completed."""
+        return None if key and stamp else key
+
+    def run(self, key: str, stamp: str, action: t.Callable[[], str]) -> str:
+        """Never reached: a held retry is replay-only."""
+        raise AssertionError(f"{key} would run again ({stamp}, {action})")
+
+
+def _answered(surface: str, answer: t.Any) -> str:
+    """Return a refused send's text, on either surface."""
+    if surface == "mcp":
+        return tool_error(rpc_message(answer))
+    assert answer.status_code == 400, answer.text
+    return answer.json()["detail"]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_held_retry_is_only_ever_a_replay(
+    client: TestClient,
+    fake_w3: FakeW3,
+    test_signer: Signer,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """Held at the gate, forgotten by the signer since: refused, not sent fresh."""
+    send = _send_mcp if surface == "mcp" else _send_rest
+    tool_answer(_call(client, "preflight_transaction", SEND))
+    _sent(surface, send(client, "r1"))
+    # between the gate and the signer the request was forgotten: the gate
+    # still reads it as held, the signer's cache no longer holds it
+    monkeypatch.setattr(test_signer, "holds_request", lambda *a, **k: True)
+    monkeypatch.setattr(test_signer, "_requests", IdempotencyCache())
+    refused = _answered(surface, send(client, "r1"))
+    assert "nothing was sent for this retry" in refused
+    assert len(fake_w3.eth.sent) == 1
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_retry_while_the_first_send_is_in_flight_is_refused(
+    client: TestClient,
+    fake_w3: FakeW3,
+    test_signer: Signer,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """A concurrent retry is refused as in flight, sending and drawing nothing."""
+    capped = _mint(client, max_value_per_session={"native": 10})
+    tool_answer(_call(client, "preflight_transaction", SEND, capped))
+    first = {**SEND, "payload_id": CALL.payload_id, "request_id": "r1"}
+    tool_answer(_call(client, "safe_transaction", first, capped))
+    with monkeypatch.context() as patched:  # the first send, still sending
+        patched.setattr(test_signer, "_requests", _InFlight())
+        if surface == "mcp":
+            answer = _call(client, "safe_transaction", first, capped)
+        else:
+            body = {**REST_SEND, "payload_id": CALL.payload_id, "request_id": "r1"}
+            answer = client.post(
+                "/safe-transaction", json=body, headers=_bearer(capped)
+            )
+        assert "already in flight" in _answered(surface, answer)
+    assert len(fake_w3.eth.sent) == 1
+    # the retry drew nothing: 5 of the 10 are still there for a fresh send
+    other = {**SEND, "value": "5", "data": "0xabce"}
+    tool_answer(_call(client, "preflight_transaction", other, capped))
+    pid = SafeCall.of("testchain", RECIPIENT, 5, "0xabce").payload_id
+    tool_answer(_call(client, "safe_transaction", {**other, "payload_id": pid}, capped))
+    assert len(fake_w3.eth.sent) == 2
+
+
+def test_a_request_id_another_token_holds_executes_nothing_twice(
+    client: TestClient,
+    fake_w3: FakeW3,
+    test_signer: Signer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A's spent id under R, while B's send holds R: A gets B's hash, nothing new."""
+    token_a, token_b = _mint(client), _mint(client)
+    tool_answer(_call(client, "preflight_transaction", SEND, token_a))
+    under_r = {**SEND, "payload_id": CALL.payload_id, "request_id": "R"}
+
+    def refuse(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        """Refuse A's first send before it is broadcast, releasing R."""
+        raise GuardError(texts.GUARD_NO_SELF_CALL)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(test_signer, "_guard_or_floor", refuse)
+        _error(client, "safe_transaction", under_r, token_a)  # A's id is spent
+    b_hash = tool_answer(
+        _call(client, "safe_transaction", {**SEND, "request_id": "R"}, token_b)
+    )["tx_hash"]
+    assert len(fake_w3.eth.sent) == 1
+    retry = _call(client, "safe_transaction", under_r, token_a)
+    # the identical call under R: B's hash is answered, nothing signed anew
+    assert tool_answer(retry)["tx_hash"] == b_hash
+    assert len(fake_w3.eth.sent) == 1
+    # and a call that differs under R is refused, never sent
+    other = {**SEND, "data": "0xabce"}
+    tool_answer(_call(client, "preflight_transaction", other, token_a))
+    pid = SafeCall.of("testchain", RECIPIENT, 5, "0xabce").payload_id
+    changed = {**other, "payload_id": pid, "request_id": "R"}
+    assert "different call" in _error(client, "safe_transaction", changed, token_a)
     assert len(fake_w3.eth.sent) == 1
 
 

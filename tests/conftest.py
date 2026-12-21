@@ -1295,8 +1295,9 @@ class FakeBoundary:
 
     def bind_payload(
         self, token: str | None, name: str, arguments: dict[str, t.Any]
-    ) -> None:
+    ) -> bool:
         """Bind nothing: no payload ids behind this boundary."""
+        return False
 
     async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
         """Run every message, as a transport given a well-formed request does."""

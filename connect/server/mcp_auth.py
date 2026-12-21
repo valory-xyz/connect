@@ -67,8 +67,11 @@ class ToolBoundary(t.Protocol):
 
     def bind_payload(
         self, token: str | None, name: str, arguments: dict[str, t.Any]
-    ) -> None:
-        """Bind a checked send's payload id; raise `PayloadRefused`, audited."""
+    ) -> bool:
+        """Bind a checked send's payload id; raise `PayloadRefused`, audited.
+
+        True for a held retry of a spent id, which is sent replay-only.
+        """
 
     async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
         """Whether the transport would run `message`, so a call it drops is not charged."""
@@ -168,8 +171,10 @@ class AuthMiddleware:  # pylint: disable=too-many-instance-attributes
         try:
             # authorized as the tool reads them, so an unread extra counts for nothing
             arguments = self._check(name, arguments)
-            # the payload id before any cap: a refused one draws nothing
-            self._bind(token, name, arguments)
+            # the payload id before any cap: a refused one draws nothing; a
+            # held retry of a spent id is sent replay-only, never fresh
+            if self._bind(token, name, arguments):
+                replays.add((name, str(arguments["request_id"])))
             spared = self._grants.authorize(token, name, arguments)
             if spared is not None:
                 replays.add((name, spared))
