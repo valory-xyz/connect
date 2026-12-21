@@ -1159,7 +1159,9 @@ retry. Once the answer reports the charge, the draw is refunded down to it
 charge is unknown keeps the whole draw, and a request that paid nothing (not
 sent, refused by the mech, its `request_id` in flight or reused, or a replay
 of a spend-uncertain id, which sends nothing again while its first attempt
-keeps its own draw) gives
+keeps its own draw; the chat completions endpoint answers that replay as
+possibly charged, on purpose, since an endpoint replay draws nothing to
+give back) gives
 the whole draw back, so a retry while the first is still in flight does not
 spend the budget. The reported charge is the mech's
 own report, which nothing binds: a dishonest mech could report less than it
@@ -1399,7 +1401,7 @@ timing line, with the chat tool.
   Every refusal before payment is audited as a `refusal` naming its code.
 - **Boot id:** every answer of `/v1/chat/completions` and `/v1/models`,
   success or error, streamed or not, carries `x-connect-boot-id`, a random
-  id drawn once per process and constant for its life. The ledger of keys,
+  id drawn once each time the app is built and constant for its life. The ledger of keys,
   the merging of identical requests and the test interface's replay map
   are in memory, so a restart loses them: a client resending under an
   `Idempotency-Key` should compare boot ids, since a changed id means the

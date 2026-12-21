@@ -23,11 +23,7 @@ import threading
 import typing as t
 
 MAX_CACHED_REQUESTS = 1024
-# the chat completions endpoint's mech request ids (`completions.ledger_id`)
-# start with this, and sit in a ledger of their own (`MechLedgers`), so a long
-# session's model calls never evict the MCP tools' `mech_request` ids. A key
-# is resent within seconds or minutes of its first attempt, so 1024 settled
-# completions cover any client's retry window many times over
+# every completion's mech request id; kept in its own ledger (README)
 COMPLETION_ID_PREFIX = "completion:"
 MAX_CACHED_COMPLETIONS = 1024
 # how long a repeat waits for the attempt already running its id. Longer than

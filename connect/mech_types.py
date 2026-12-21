@@ -98,11 +98,11 @@ class MechError(Exception):
 
 
 class MechNotSent(MechError):
-    """A request whose nonce is free: it never reached the mech.
+    """A request that bought nothing: it never reached the mech.
 
-    Or the mech answered it only with a 503 that stood through every resend
-    (`mech-nonce-gap`), admitting nothing. Nothing was paid for, so a
-    caller's request_id is free to use again.
+    Nothing was paid for, so `request()` frees the caller's request_id, and
+    a resend under it may succeed. A refusal a resend would not change (a
+    `mech-nonce-gap` among them) is a `MechNotSentFinal`.
     """
 
 
@@ -112,7 +112,8 @@ class MechNotSentFinal(MechNotSent):
     The request was posted and the mech answered 503 throughout
     (`mech-nonce-gap`), or it was refused for good: a price over the cap,
     explicit nonces off, a prompt the chat tool refuses, a replay with
-    nothing settled. A caller must change something before asking again.
+    nothing settled. `request()` frees the request_id, since nothing was
+    bought, but a caller must change something before asking again.
     """
 
 

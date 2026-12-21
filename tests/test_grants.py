@@ -20,6 +20,7 @@
 """Scoped tokens."""
 
 import asyncio
+import dataclasses
 import json
 import threading
 import time
@@ -35,6 +36,7 @@ from connect import signer as signer_module
 from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.idempotency import ReplayMap
 from connect.mech_types import (
     MechAnswerUnknown,
     MechNotSent,
@@ -2120,6 +2122,56 @@ def test_mcp_a_spend_uncertain_replay_gives_its_draw_back(
         response = _mcp_call(client, capped, "mech_request", arguments)
         assert _refused_rule(response) != "token-mech-session-cap"
     assert len(asked) == 2
+
+
+def test_mcp_a_repeat_the_replay_map_answers_gives_its_draw_back(  # pylint: disable=too-many-arguments
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    mech_service: t.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over /mcp at `replay_id_strict` off: one payment, the repeat's draw refunded."""
+    asked: list[str | None] = []
+
+    def request(*args: t.Any, **kwargs: t.Any) -> dict:
+        asked.append(kwargs.get("request_id"))
+        return {"request_ids": ["1"], "payment": 10}
+
+    monkeypatch.setattr(mech_service, "request", request)
+    switches = dataclasses.replace(test_signer.switches, replay_id_strict=False)
+    app = make_app(test_signer, app_config, activity, WORKSPACE, switches)
+    assert isinstance(app.state.mcp.replays, ReplayMap)
+    with TestClient(app, base_url="http://127.0.0.1:8716") as client:
+        _pay_twice_under_one_id(client, asked)
+
+
+def _pay_twice_under_one_id(client: TestClient, asked: list[str | None]) -> None:
+    """Pay under "r1" twice, then under "r2", within a session cap of 20."""
+    capped = client.post(
+        "/tokens",
+        json={
+            "scopes": ["mech"],
+            "max_mech_payment": 10,
+            "max_mech_payment_per_session": 20,
+            **LIVE,
+        },
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+
+    def pay_mech(request_id: str) -> str | None:
+        arguments = {"prompt": "q", "tool": "t", "max_payment": "10"}
+        return _refused_rule(
+            _mcp_call(
+                client, capped, "mech_request", {**arguments, "request_id": request_id}
+            )
+        )
+
+    assert pay_mech("r1") is None  # 10 kept
+    assert pay_mech("r1") is None  # the map's answer, marked replayed: 10 back
+    assert pay_mech("r2") is None  # without that refund, 30 > 20
+    assert asked == ["r1", "r2"]
 
 
 def test_mcp_a_mech_request_that_paid_nothing_gives_its_whole_draw_back(

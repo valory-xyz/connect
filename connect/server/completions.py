@@ -131,11 +131,7 @@ TOOL_CALL_KEYS = ("tool_calls", "function_call")
 # ledger for completions (`idempotency.MechLedgers`), apart from the MCP
 # tools' ids, and in the test interface's one replay map
 REPLAY_PREFIX = COMPLETION_ID_PREFIX
-# the answers about a mech payment, each of which tells a stock client
-# whether it may resend: `x-should-retry: true` only where a resend under the
-# same key is safe and may succeed (`CompletionError.retry`: every slot
-# taken, the key in flight, a refusal before anything was posted to the
-# mech); false on every other, paid or not
+# the answers about a mech payment, each with `x-should-retry` (README)
 PAYMENT_KINDS = (NOT_CHARGED, CHARGED, POSSIBLY_CHARGED)
 
 DO_NOT_RESEND = "do not resend it"

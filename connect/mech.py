@@ -395,7 +395,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 )
                 return merged
             payload = attempt()
-        except Exception as e:
+        except BaseException as e:  # an exit too: never leave the id held
             if planned is not None and not isinstance(e, (MechNotSent, MechRefused)):
                 self._requests.complete(
                     request_id,
@@ -409,7 +409,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         self._requests.complete(request_id, payload, stamp)
         return payload
 
-    def _uncertain(self, plan: RequestPlan, error: Exception, request_id: str) -> dict:
+    def _uncertain(self, plan: RequestPlan, e: BaseException, request_id: str) -> dict:
         """Record that a request was sent and its outcome is unknown.
 
         Releasing the id here would be the friendly-looking mistake: the
@@ -421,14 +421,14 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             chain=plan.chain,
             tool=plan.tool,
             request_id=request_id,
-            error=str(error),
+            error=str(e),
         )
         # the ids a lost answer left pending, kept for a replay to name
-        pending = list(getattr(error, "pending_request_ids", None) or [])
+        pending = list(getattr(e, "pending_request_ids", None) or [])
         return {
             "chain": plan.chain,
             "spend": SPEND_UNCERTAIN,
-            "error": str(error),
+            "error": str(e),
             "uncertain_request_ids": pending,
         }
 

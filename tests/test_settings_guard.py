@@ -4612,6 +4612,31 @@ class TestMech:
         ]
         assert UNSAID in refusals[0]["detail"]
 
+    def test_an_exit_never_leaves_the_id_held(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A BaseException frees the id before payment, keeps it uncertain after."""
+        monkeypatch.setattr(patched_mech, "raises", SystemExit(1))  # past paying
+        with pytest.raises(SystemExit):
+            self._job(mech_service, "job-x")
+        patched_mech.raises = None
+        with pytest.raises(MechSpendUncertain):  # not MechRequestInFlight
+            self._job(mech_service, "job-x")
+        stopped = SystemExit(1)
+
+        def exits(*_args: t.Any, **_kwargs: t.Any) -> t.NoReturn:
+            raise stopped
+
+        with monkeypatch.context() as patch:  # before anything is paid
+            patch.setattr(mech_service, "_prepare", exits)
+            with pytest.raises(SystemExit):
+                self._job(mech_service, "job-y")
+        assert self._job(mech_service, "job-y")["delivery_results"]
+        assert len(patched_mech.calls) == 2
+
     def test_a_spend_uncertain_replay_names_the_ids_left_pending(
         self,
         mech_service: MechService,
