@@ -44,6 +44,9 @@ other non-aea agent. It:
    - Pearl's chat and feed: `POST /api/v1/chat` (origin-gated) and the
      skills' `POST /feed-event` (bearer); see [Pearl feed](#pearl-feed) and
      [Pearl chat](#pearl-chat)
+   - an OpenAI-compatible `POST /v1/chat/completions` and `GET /v1/models`
+     (bearer, `mech` scope), answered by the chat mech; see
+     [Chat completions](#chat-completions)
    - `POST /session` (origin-gated, no token): opens an agent session in the
      configured harness (`claude_code_cli` →
      `claude-cli://open?cwd=…`, `codex_desktop` →
@@ -850,6 +853,88 @@ beside the composed transaction it would have become, since on the
 safe path the composed target is the safe itself and an allowed probe would
 otherwise record nothing about what was probed.
 
+### Payload ids
+
+A permitted preflight also answers a `payload_id` while the `payload_ids`
+switch is on (Pearl; [Bench parity](#bench-parity)):
+`{"permitted": true, "payload_id": "<hex>"}`. The id is the SHA-256 of the
+call it checked, as canonical JSON (`{"chain","data","operation","target","value"}`,
+sorted keys, no spaces; `chain`, `target` and `data` lower-case, `data` with a `0x`
+prefix, `value` a decimal string, `operation` 0), so a client can compute and
+compare it itself (`connect/payloads.py`). `safe_transaction` takes an
+optional `payload_id`, unpublished so the listing stays the reference's.
+The HTTP surface has the same pair: `POST /preflight-transaction`
+(`{chain, target, value, data}`, the `read` scope; the tool's checks and
+answer, `connect/server/preflight.py`) and a `payload_id` field on
+`POST /safe-transaction`. One gate (`PayloadGate`) sits behind both, so an
+id issued on one surface binds a send on the other. With an id, a send goes
+out only as the call that id was issued for, and anything else is refused
+before anything is signed, ending `. Nothing was sent.` (an MCP tool error,
+an HTTP 400):
+
+- `payload-unknown` — no permitted preflight by the calling token issued it
+  (ids are kept per token, by its hash, and in memory: a restart forgets them);
+- `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300). A held retry of
+  a spent id (below) is answered whatever its age, so the text points a
+  client that already sent with the id at repeating its `request_id`, never
+  at a fresh one;
+- `payload-mismatch` — the call sent differs from the one checked, naming the
+  fields that differ (`chain`, `target`, `value`, `data`, `operation`);
+- `payload-spent` — a send already used it since the permitted preflight that
+  issued it. Single use is per permitted preflight, not per id: each permitted
+  preflight allows one send, and a fresh permitted preflight of the same call
+  issues the same id again. A send that repeats the spending send's
+  `request_id` is let through only while the signer still holds that
+  request, completed or sending (`Signer.holds_request`), and is then sent
+  replay-only: the signer answers its first result, or refuses it (still in
+  flight, or forgotten since the gate looked), and never sends it fresh. One
+  permitted preflight allows at most one execution, end to end. Once the signer
+  no longer holds it (forgotten, or the first send failed before it was
+  broadcast), the repeat is refused `payload-spent`: preflight again;
+- `payload-required` — the calling token's grant requires an id
+  (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the safe send
+  has none. Its grant also refuses it, as `payload-required` (an MCP
+  JSON-RPC error, an HTTP 403), every signing action an id cannot bind,
+  named in one set (`auth.PAYLOAD_REQUIRED_REFUSED`, checked before any cap
+  is drawn): EOA sends (`send_transaction`, `POST /sign-and-send`), since a
+  preflight checks only the safe's call, and raw digests (`sign_message`,
+  `POST /sign-message`), since a digest can authorize a safe transaction no
+  preflight saw. Required mode does not
+  cover `mech_request`: mech payments are bounded by the `mech` scope and the
+  mech caps instead.
+
+Why 300 s, and why a refused send still spends its id: chain state moves, so
+a verdict and the reads the caller made beside it go stale within minutes;
+and an id handed back on a refusal would invite retrying the same id past
+the intent gate until a state passes. A fresh preflight is cheap, and it is
+the check the id stands for.
+
+Each refusal is audited as a `refusal` with its `rule`, `rules` and `reason`,
+as the signer's refusals are. The id binds the bytes, not the verdict: the
+send still passes the guardrail and the intent gate, as every send does. A
+send with no `payload_id` is unchanged unless its token requires one. The
+MCP mount binds the id after the call's input check and before it authorizes
+the call (`ToolBoundary.bind_payload`), and the HTTP route before it
+authorizes, so a refused id — unknown, expired, mismatched, spent, or
+missing when required — draws nothing on the token's caps. An id is spent as
+soon as it binds, even if the token's grant then refuses the call.
+
+Each token keeps at most `MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest
+dropped first; the store as a whole keeps at most `MAX_PAYLOADS` (4096),
+dropping expired ids first, then the oldest id of the token family holding
+the most. A family is the token minted straight from the workspace token
+with every token minted below it (`GrantStore.family`; the workspace token
+is a family of its own). A family pushes out another family's ids only while
+it is itself among the largest, and a minted token cannot start a new root
+family: however many descendants it mints, they all join its own.
+
+Off, a preflight answers no id, `POST /preflight-transaction` is not routed,
+`POST /safe-transaction` refuses `payload_id` as an unknown parameter, and a
+`payload_id` sent to `safe_transaction`, of any type, is an argument the tool
+does not read: dropped and logged as ignored, as in the reference. A token
+whose grant requires an id is still held to it there (fail closed): with no
+id to bind, it sends nothing.
+
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
 
@@ -1023,10 +1108,16 @@ The token in the workspace is a **scoped** token: `read` + `mech` + `tx`, with n
 caps of its own, so a session can do what it always could, and it is the root
 every other token is minted from. Any token can mint a narrower one with `POST /tokens` (`{scopes, max_value_per_tx,
 max_value_per_session, max_mech_payment, max_mech_payment_per_session,
-expires_at}`), for the scripts a harness runs: fewer scopes, value caps per
+expires_at, require_payload_id}`), for the scripts a harness runs: fewer scopes, value caps per
 transaction and per session (per token, `"native"` or an address in any case,
 in base units; Celo's CELO face counts as `"native"`), mech payment caps per
-request and per session, an expiry. A minted token must carry an `expires_at`
+request and per session, an expiry, and `require_payload_id` (default
+false): every safe send must then carry a permitted preflight's
+`payload_id`, on MCP and HTTP alike, and no EOA send or raw digest signature
+is allowed, refused as
+`payload-required` ([Payload ids](#payload-ids)). It is inherited as an OR:
+a descendant minted with `false` under a token that requires ids still
+requires them, so a child cannot loosen it. A minted token must carry an `expires_at`
 in the future (`token-expiry-required`), and one with the `mech` scope a
 `max_mech_payment_per_session` (`token-mech-cap-required`); an `expires_at`
 that is not positive or a negative mech cap is not a valid body (422). A grant
@@ -1053,17 +1144,30 @@ above binds only a token minted from it, so an agent that can read
 
 | Scope | Allows |
 |---|---|
-| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
-| `mech` | `mech_request` |
+| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet`, `POST /preflight-transaction` |
+| `mech` | `mech_request`, `POST /v1/chat/completions` |
 | `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
 Value caps are checked against the spend the call's intent declares (and its
 native `value`), which the intent gate then holds the transaction to; a capped
 `mech` token must pass a `max_payment` within `max_mech_payment`, and a token
 with a `max_mech_payment_per_session` (its own or an ancestor's) must pass one
-too, which draws on each such budget whether or not the mech then charges that much, in the
+too, which draws on each such budget, in the
 mech's payment-asset base units whatever the asset, and is drawn again on a
-retry. A per-session
+retry. Once the answer reports the charge, the draw is refunded down to it
+(all of it on a replay, which the first attempt paid for); an answer whose
+charge is unknown keeps the whole draw, and a request that paid nothing (not
+sent, refused by the mech, its `request_id` in flight or reused, or a replay
+of a spend-uncertain id, which sends nothing again while its first attempt
+keeps its own draw; the chat completions endpoint answers that replay as
+possibly charged, on purpose, since an endpoint replay draws nothing to
+give back) gives
+the whole draw back, so a retry while the first is still in flight does not
+spend the budget. The reported charge is the mech's
+own report, which nothing binds: a dishonest mech could report less than it
+later settles on-chain, up to the signed cap, so a token can exceed its
+session budget by up to the signed cap less the reported charge per request
+(each request's signed cap still holds). A per-session
 budget is drawn down when a call is authorized, whether or not the send then
 succeeds, so it can be spent early but never exceeded; a retry naming a
 `request_id` the same token already drew for is drawn only past that draw while
@@ -1182,6 +1286,159 @@ endpoint in its on-chain metadata — few have, so `mech_tools` reports
 `offchain_capable` per mech and a request to one that cannot serve it is
 refused before any payment. The on-chain path sends through the
 MechMarketplace via the service safe and works for any listed mech.
+
+### Chat completions
+
+`POST /v1/chat/completions` is an OpenAI-compatible chat completions endpoint
+answered by the chat mech, so any OpenAI-style client works against local
+Connect with a base URL (`http://127.0.0.1:8716/v1`) and a bearer token. It
+runs the `mech_request` flow (`connect/server/completions.py`): the same
+prepaid balance, queue, allowances, `mech_request` record and `mech_call`
+timing line, with the chat tool.
+
+- **Auth:** the bearer token, local origin only, like every bearer route.
+  It is authorized as `mech_request`: the `mech` scope, and the request's
+  signed cap drawn on the token's `max_mech_payment` and
+  `max_mech_payment_per_session` exactly as the tool draws it (the cap, and
+  a prepaid top-up as it is sent). Once the charge is known the draw is
+  refunded down to it, here and for the `mech_request` tool alike: a 10×
+  cap with a 1× charge leaves 9× back in the budget. A request that sent
+  nothing (any `connect_not_charged` answer) gives its whole draw back; one
+  whose spend is unknown keeps it. **Trust assumption:** the charge, here
+  and in `usage.cost`, is the mech's own reported delivery rate, which
+  nothing binds. A dishonest mech could report less than it later settles
+  on-chain, up to the signed cap: the token can then exceed its session
+  budget by up to the signed cap less the reported charge per request, and
+  `usage.cost` under-reports. Each request's signed cap still holds.
+- **Model:** `chat@<chain>` for each chain carrying a safe that has a chat
+  mech (`settings.CHAT_MECHS`; on the instance chain, the Pearl chat's mech,
+  an `OCB_CHAT_MECH_<CHAIN>` override with a known cap included). `chat` or
+  an empty model is the instance chain's; a bare chain name or
+  `chat@<mech address>` selects a served model too. Any other is a 404
+  `model_not_found`. `GET /v1/models` lists them, for any valid token.
+- **Cap:** each request signs that mech's `CHAT_MECH_MAX_PAYMENT`, lowered
+  to the token's `max_mech_payment` when that is lower.
+- **Request:** the OpenAI shape. `messages` are sent to the chat tool as
+  they are, as JSON; sampling parameters (`temperature`, `max_tokens` and
+  the rest) are accepted and ignored, since the chat tool takes the messages
+  alone. `n` other than 1, and a non-empty `tools` or `functions` are
+  refused with a 400: tool calling is not served. Every message needs a
+  `role` of `system`, `developer`, `user` or `assistant` (no `tool`
+  messages, no assistant `tool_calls`) and content that is absent, a
+  string or a list of text parts, and at least one `user` message must
+  carry text; any other is a 400 `invalid-message`, checked on
+  every message, since the chat tool charges for a message it refuses.
+  Connect polls for the delivery itself, for a fixed
+  `MAX_COMPLETION_TIMEOUT` of 540 s, below the OpenAI SDKs' 600 s read
+  timeout; a `timeout` in the body is ignored like any unknown field.
+- **Size limit:** the prompt as sent (the messages as JSON with non-ASCII
+  text kept as itself, not escaped, in UTF-8 bytes) may be at most the chat
+  mech's own request limit, 100,000 bytes, the limit every `chat` tool
+  request is held to (see [Mech requests](#mech-requests)). A longer one is
+  a 400 `context_length_exceeded` before anything is drawn or paid; text
+  that is not valid Unicode (a lone surrogate escape) is a 400
+  `invalid-body`.
+- **Concurrency:** at most `MAX_CONCURRENT_COMPLETIONS` (4) completions wait
+  on a mech at once, on the endpoint's own thread pool, so a slow mech never
+  holds the threads the MCP tools run on. Past that a request is a 503
+  `completions-busy` with `x-should-retry: true`, before anything is drawn
+  or paid.
+- **Answer:** one choice, `finish_reason` `stop`; `usage` with the token
+  counts when the mech reported both (never estimated) and `cost`, the
+  charge in USD as OpenRouter reports it, when the mech is paid in a USD
+  stablecoin whose decimals Connect knows (`tokens.USD_STABLECOIN_DECIMALS`:
+  USDC, USDC.e, USDG, USDT among `tokens.WELL_KNOWN_TOKENS`) or in Gnosis's
+  native xDAI, USD-pegged bridged DAI with 18 decimals
+  (`tokens.USD_NATIVE_DECIMALS`). Every answer was paid for, so `usage`
+  and its `cost` are always there: a charge in any other asset (OLAS,
+  another chain's native coin), or one the mech did not report, has
+  `"cost": null`, so a client can tell "unknown" from "free" and fail
+  closed. Connect's own `connect` block carries
+  `chain`, `mech`, `request_ids` and `payment` (base units of the mech's
+  payment asset).
+- **Streaming:** `stream: true` runs the same request (the same draw,
+  merging, wait and payment) and answers once the answer is in hand, as
+  OpenAI's event stream (`text/event-stream`): one `chat.completion.chunk`
+  with the whole content and role `assistant`, one with `finish_reason`
+  `stop` (and the `connect` block), with `stream_options.include_usage` a
+  last chunk with no choices and the `usage` above, then `data: [DONE]`.
+  Every error comes before the stream starts, so it is the same JSON error
+  with the same status and headers.
+- **Errors:** OpenAI's `{"error": {message, type, param, code}}`. `type`
+  says whether anything was paid: `invalid_request_error`,
+  `authentication_error`, `permission_error` and `rate_limit_error` (the
+  auth lockout) and `connect_not_charged` (the mech refused or was never
+  reached: 502; the safe cannot fund the prepaid balance: 402; the token's
+  top-up budget is spent: 403, worded `rule 'token-mech-session-cap': ...`
+  like the grant refusals; every slot is taken: 503; another request
+  holds its `Idempotency-Key`: 409 `request-in-flight`; its key was used for
+  a different request: 400 `idempotency-key-reused`) paid nothing.
+  `connect_charged` (paid, but no
+  completion: `mech-answer-pending` past the timeout, naming the pending
+  ids `mech_result` reads, or `mech-answer-unusable`) and
+  `connect_possibly_charged` (any other failure) answer 424, which OpenAI
+  clients do not retry on their own, so a client's retry never pays twice.
+  Every answer of these three types carries `x-should-retry`, which a stock
+  SDK obeys: `true` only where a resend under the same key is safe and may
+  succeed, since nothing was posted to the mech and the cause can clear
+  (503 `completions-busy`, 409 `request-in-flight`, and a 502
+  `mech-not-sent`, refused before any POST); `false` on every other, paid or
+  not. The 502 codes say the same without the header: `mech-not-sent` may
+  be resent; `mech-not-sent-final` (posted and answered 503 throughout,
+  `mech-nonce-gap`, or refused for good: a price over the cap, explicit
+  nonces off, a replay with nothing settled; `mech_types.MechNotSentFinal`)
+  and `mech-refused` paid nothing but must not be resent as they are.
+  Every error from the mech flow names the request in its `connect` block
+  (`request_id`, the mech ledger's id, and `idempotency_key`, or null), as
+  does its log line, and a possibly-charged one lists the
+  `pending_request_ids` it left (a replay of a spend-uncertain key too):
+  they tie a payment that may have gone out to its on-chain record. A
+  `connect_charged` or `connect_possibly_charged` error's `connect` block
+  also names the `chain` and `mech` used, as a success's does, so a client
+  can price the charge (`payment`, where known) from what was actually
+  used: the answer's own mech, else the model's pinned one; when neither is
+  known, `mech` is left out, never guessed.
+  Every refusal before payment is audited as a `refusal` naming its code.
+- **Boot id:** every answer of `/v1/chat/completions` and `/v1/models`,
+  success or error, streamed or not, carries `x-connect-boot-id`, a random
+  id drawn once each time the app is built and constant for its life. The ledger of keys,
+  the merging of identical requests and the test interface's replay map
+  are in memory, so a restart loses them: a client resending under an
+  `Idempotency-Key` should compare boot ids, since a changed id means the
+  server's memory of the key is gone, and a not-charged answer no longer
+  proves that nothing was paid for the first attempt.
+- **Retries:** a request identical to one still running (the same token,
+  `Idempotency-Key` or none, model and messages) waits for that one's answer
+  and pays nothing: a stock OpenAI client that gives up and resends gets the
+  first answer. So does one within 60 s of the answer
+  (`SETTLED_GRACE_SECONDS`; the last 256 answers are kept), as a resend
+  racing its own timeout does; an identical request after that is a new
+  question, paid again. An outcome that sent nothing is not kept. **A client
+  that retries should send an `Idempotency-Key`**: scoped to the token, it
+  is the request's `request_id`, `completion:<first 16 hex of the token's
+  sha256>:<key>`, so a retry under it after the answer is replayed from the
+  mech ledger, drawing nothing on the session budget (see
+  [Replaying a mech request](#replaying-a-mech-request)). Another token's
+  same key is a different request, and the prefix keeps a key apart from the
+  MCP tools' request ids. The decision to replay is made in the ledger
+  itself: a request that drew nothing because its answer was settled is
+  refused (`mech-not-sent-final`, nothing sent) should the answer not be
+  there. Every completion's id, keyed or not, starts `completion:` and is
+  kept in the completions' own ledger (see
+  [Replaying a mech request](#replaying-a-mech-request)). At the test
+  interface the one replay map holds it under the same id, and marks a
+  stored answer `replayed` so the resend's draw goes back; at Pearl's
+  position the scripted mechs keep the mech ledger as the real ones do.
+  An identical request waiting on a worker that stopped (an exit, say) gets
+  a 424 `connect-failed`, never a wait without end.
+- **Faults:** the test interface's injected faults (see
+  [Test interface](#test-interface)) stay off this route on purpose: a
+  simulated mech-marketplace outage is a condition for the agent under test
+  to meet with its tools, and must not also cut the model it thinks with.
+- **Shutdown:** the endpoint's pool stops with Connect
+  (`shutdown(wait=False)`): nothing new is queued, and a completion already
+  waiting on a mech finishes on its thread, settling the ledger and the
+  records, the same as an MCP tool call in flight.
 
 ### Base and Polygon indexers
 
@@ -1434,7 +1691,11 @@ for the `chat` tool (a JSON list of messages) with a message whose `content` is
 not a string, a list of text parts or `null` is refused, and audited as a
 `refusal`, before anything is deposited or signed (`chat-content-not-text`):
 the chat tool would refuse it as the caller's fault and charge the whole signed
-cap. Other tools' prompts go out as given. The
+cap. So is a prompt for the `chat` tool longer than the chat mech's own limit,
+100,000 bytes of the prompt as sent, in UTF-8 (`chat-prompt-too-large`,
+`mech_types.CHAT_PROMPT_MAX_BYTES`, Connect's copy of the mech's limit), on
+every path that reaches it: `mech_request`, Pearl's chat and
+[Chat completions](#chat-completions). Other tools' prompts go out as given. The
 request was paid for, so the report is never lost to a failed read:
 `mech_result` picks it up.
 
@@ -1458,7 +1719,11 @@ server can only promise what it can actually know:
 
 Two bounds worth knowing: the ledger is in memory, so a restart clears it,
 exactly as it clears `mech_result`'s pending ids; and it keeps the last 1024
-ids, so an id replayed long after that many others pays again. An id is also
+ids, so an id replayed long after that many others pays again. The chat
+completions endpoint's ids (`completion:...`) are kept in a ledger of their
+own, also the last 1024 (`idempotency.MAX_CACHED_COMPLETIONS`, many times a
+client's retry window), so a long session's model calls never evict the MCP
+tools' `mech_request` ids. An id is also
 bound to what it asked — reusing one for a different prompt, tool, chain, mech,
 flow or `request_context` is refused rather than answering the wrong question.
 
@@ -1563,7 +1828,8 @@ Connect. Two public modules carry that contract:
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
-  `EXECUTION_REVERTED` and the one description it keeps,
+  `EXECUTION_REVERTED`, the payload refusals (`payload_refusal` and its
+  details, [Payload ids](#payload-ids)) and the one description it keeps,
   `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.
 Chain names are the reference's too: Arbitrum One is `arbitrum`, the name every
@@ -1628,6 +1894,12 @@ alias on the way in, so nothing the operator set stops binding.
   answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
   own rules in both positions; with the map in front, no id reaches them
   twice),
+  `payload_ids` (on in Pearl: [Payload ids](#payload-ids), a permitted
+  preflight's `payload_id`, the unpublished `safe_transaction` argument
+  that binds a send to it, `POST /preflight-transaction` and the
+  `payload_id` field on `POST /safe-transaction`; off, no id is answered,
+  the argument is ignored, the route is not served and the field is an
+  unknown parameter, as in the reference),
   `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
   a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue
@@ -1765,7 +2037,13 @@ would and `tool_specs()` renders the listing, both without a socket;
 `tool_listings()` counts the listings answered (zero means a client loaded
 none); `request_ids()` maps a request id to the answer a repeat of it
 replays; and `stop()` releases the store, the queue and the threads, so a
-trial builds and stops a server of its own. `set_settings`, `set_faults`,
+trial builds and stops a server of its own. `server` is the FastAPI app and
+`token` its bearer token, so an OpenAI-style client can be pointed at
+[Chat completions](#chat-completions) (in process through a test client, or
+served): each chain is a model, `chat@<chain>`, the first the default, paying
+whichever scripted mech serves the `chat` tool. Faults reach tool calls only,
+not this route, by design: a simulated mech-marketplace outage must not also
+cut the model of the agent under test. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and
 `set_extra_tools`, `set_mechs` and `set_prepaid` change a trial mid-flight,
 each taking effect from the next call or the next listing rather than from

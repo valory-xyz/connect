@@ -136,6 +136,27 @@ WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
     },
 }
 
+# the well-known tokens above that are USD stablecoins, with their decimals:
+# an amount of one reads as dollars without a chain read
+USD_STABLECOIN_DECIMALS: dict[str, int] = {"USDC": 6, "USDC.e": 6, "USDG": 6, "USDT": 6}
+# the chains whose native coin is USD-pegged, with its decimals: Gnosis's
+# xDAI is bridged DAI
+USD_NATIVE_DECIMALS: dict[str, int] = {"gnosis": 18}
+
+
+def usd_stablecoin_decimals(chain: str, asset: str) -> int | None:
+    """Return the decimals of `asset` on `chain` if it is a USD stablecoin Connect knows.
+
+    `asset` is a token address, or NATIVE_KEY for the chain's native coin.
+    """
+    if asset == NATIVE_KEY:
+        return USD_NATIVE_DECIMALS.get(chain)
+    for symbol, address in WELL_KNOWN_TOKENS.get(chain, {}).items():
+        if address.lower() == asset.lower():
+            return USD_STABLECOIN_DECIMALS.get(symbol)
+    return None
+
+
 _decimals_cache: dict[tuple[str, str], int] = {}
 _symbol_cache: dict[tuple[str, str], str] = {}
 

@@ -26,6 +26,7 @@ transport and nowhere else, which a recording function shows better than a
 node would.
 """
 
+import dataclasses
 import json
 import threading
 import typing as t
@@ -42,6 +43,8 @@ from connect import config as config_module
 from connect import keystore, testing, texts
 from connect.chain_read import SELECTORS, SYMBOL_SELECTOR
 from connect.intent import NATIVE_LOG_ADDRESS
+from connect.mech_types import MechNotSent, MechNotSentFinal, MechRequestInFlight
+from connect.server.completions import CompletionRunner
 from connect.settings import MODE_RESTRICTED
 from connect.signer import Signer
 from connect.switches import TEST_INTERFACE
@@ -1046,6 +1049,118 @@ def paid(
     )
     yield built
     built.stop()
+
+
+def _completion(
+    app: testing.ConnectApp, headers: dict | None = None, **body: t.Any
+) -> t.Any:
+    """Post one OpenAI chat completion to the app's own HTTP surface."""
+    client = TestClient(app.server, base_url="http://127.0.0.1:8716")
+    return client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [{"role": "user", "content": "hi"}], **body},
+        headers={"Authorization": f"Bearer {app.token}", **(headers or {})},
+    )
+
+
+def test_chat_completions_are_answered_by_the_scripted_chat_mech(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """An OpenAI client pointed at the app pays the mech serving `chat`."""
+    paid.set_prepaid(PRICE)
+    response = _completion(paid, model=f"chat@{CHAIN}")
+    assert response.status_code == 200
+    answer = response.json()
+    prompt = json.dumps([{"role": "user", "content": "hi"}])
+    assert answer["choices"][0]["message"]["content"] == f"chat says {prompt}"
+    assert answer["connect"]["payment"] == PRICE
+    assert script.asked == [{"prompt": prompt, "tool": "chat", "mech": CHAT_MECH}]
+    assert paid.prepaid(CHAIN) == 0
+    models = TestClient(paid.server, base_url="http://127.0.0.1:8716").get(
+        "/v1/models", headers={"Authorization": f"Bearer {paid.token}"}
+    )
+    assert [m["id"] for m in models.json()["data"]] == [f"chat@{CHAIN}"]
+
+
+def test_a_chat_completion_s_idempotency_key_pays_once(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """At the test interface the one replay map holds the key: a repeat replays."""
+    paid.set_prepaid(2 * PRICE)
+    first = _completion(paid, {"Idempotency-Key": "turn-1"})
+    again = _completion(paid, {"Idempotency-Key": "turn-1"})
+    assert first.json()["choices"] == again.json()["choices"]
+    assert len(script.asked) == 1
+    assert paid.prepaid(CHAIN) == PRICE
+
+
+def test_a_chat_completion_s_key_is_apart_from_a_tool_s_request_id(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """The key has its own namespace in the one replay map: no collision."""
+    paid.set_prepaid(2 * PRICE)
+    paid.call(
+        "mech_request",
+        {"chain": CHAIN, "prompt": "q", "tool": "prediction", "request_id": "turn-1"},
+    )
+    answer = _completion(paid, {"Idempotency-Key": "turn-1"})
+    assert answer.status_code == 200
+    assert [asked["tool"] for asked in script.asked] == ["prediction", "chat"]
+
+
+@pytest.fixture
+def strict(
+    paid: testing.ConnectApp, monkeypatch: pytest.MonkeyPatch
+) -> t.Iterator[testing.ConnectApp]:
+    """Return the app at Pearl's `replay_id_strict`, its merge window closed at once."""
+    state = paid.server.state
+    switches = dataclasses.replace(TEST_INTERFACE, replay_id_strict=True)
+    monkeypatch.setattr(state.signer, "_switches", switches)
+    monkeypatch.setattr(state.mcp, "replays", None)
+    runner = CompletionRunner(grace=0)  # each resend past the merge window
+    monkeypatch.setattr(state, "completions", runner)
+    yield paid
+    runner.close()
+
+
+def test_at_pearl_s_position_a_keyed_resend_replays_and_a_reuse_is_refused(
+    strict: testing.ConnectApp, script: Script
+) -> None:
+    """The scripted flow keeps the mech ledger: one payment per key and ask."""
+    strict.set_prepaid(2 * PRICE)
+    first = _completion(strict, {"Idempotency-Key": "turn-1"})
+    again = _completion(strict, {"Idempotency-Key": "turn-1"})
+    assert first.status_code == again.status_code == 200
+    assert first.json()["choices"] == again.json()["choices"]
+    assert len(script.asked) == 1
+    assert strict.prepaid(CHAIN) == PRICE
+    reused = _completion(
+        strict,
+        {"Idempotency-Key": "turn-1"},
+        messages=[{"role": "user", "content": "something else"}],
+    )
+    assert reused.status_code == 400
+    assert reused.json()["error"]["code"] == "idempotency-key-reused"
+    assert len(script.asked) == 1
+
+
+def test_at_pearl_s_position_the_scripted_ledger_refuses_as_the_real_one(
+    strict: testing.ConnectApp, script: Script
+) -> None:
+    """In flight, nothing to replay, and a refused send that frees its id."""
+    mechs = strict.server.state.mech
+    ask = {"chain": CHAIN, "priority_mech": PRED_MECH}
+    mechs._requests.reserve("r1")  # pylint: disable=protected-access
+    with pytest.raises(MechRequestInFlight):
+        mechs.request("q", "prediction", request_id="r1", **ask)
+    with pytest.raises(MechNotSentFinal):
+        mechs.request("q", "prediction", request_id="r2", replay_only=True, **ask)
+    with pytest.raises(MechNotSent):  # over the cap: nothing paid, the id freed
+        mechs.request("q", "prediction", request_id="r3", max_payment=1, **ask)
+    strict.set_prepaid(PRICE)
+    assert mechs.request("q", "prediction", request_id="r3", **ask)["payment"] == PRICE
+    assert mechs.has_answer("r3")
+    assert len(script.asked) == 1
 
 
 def test_mech_tools_answers_from_the_script(

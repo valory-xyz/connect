@@ -122,6 +122,7 @@ class GuardError(Exception):
     def __init__(self, text: GuardText) -> None:
         """Hold the refusal."""
         super().__init__(text)
+        self.text = text  # the refusal as Connect worded it
 
 
 # How long a registered allowance stays consumable. Arming must happen before

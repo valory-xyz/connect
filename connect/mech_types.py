@@ -33,6 +33,7 @@ from mech_client import (
     OffchainTopUpFailed,
     PreSignHook,
     RULE_ANSWER_UNKNOWN,
+    RULE_NONCE_GAP,
     RULE_NONCE_TAKEN,
     RULE_REQUEST_REJECTED,
     RequestIdMismatch,
@@ -58,7 +59,7 @@ from connect.signer_errors import (
     cause_matches,
     logged_cause,
 )
-from connect.texts import tool_failed
+from connect.texts import MECH_OVER_CAP, tool_failed
 
 logger = logging.getLogger("agent")
 
@@ -97,16 +98,35 @@ class MechError(Exception):
 
 
 class MechNotSent(MechError):
-    """A request whose nonce is free: it never reached the mech.
+    """A request that bought nothing: it never reached the mech.
 
-    Or the mech answered it only with a 503 that stood through every resend
-    (`mech-nonce-gap`), admitting nothing. Nothing was paid for, so a
-    caller's request_id is free to use again.
+    Nothing was paid for, so `request()` frees the caller's request_id, and
+    a resend under it may succeed. A refusal a resend would not change (a
+    `mech-nonce-gap` among them) is a `MechNotSentFinal`.
+    """
+
+
+class MechNotSentFinal(MechNotSent):
+    """Nothing bought, and sending it again would not change that.
+
+    The request was posted and the mech answered 503 throughout
+    (`mech-nonce-gap`), or it was refused for good: a price over the cap,
+    explicit nonces off, a prompt the chat tool refuses, a replay with
+    nothing settled. `request()` frees the request_id, since nothing was
+    bought, but a caller must change something before asking again.
     """
 
 
 class MechNoTimeLeft(MechNotSent):
     """A request not sent because too little of its timeout was left to wait for an answer."""
+
+
+class MechRequestInFlight(MechError):
+    """A request id another attempt still holds: this call sent nothing."""
+
+
+class MechRequestIdReused(MechError):
+    """A request id already used for a different ask: this call sent nothing."""
 
 
 class MechRefused(MechError):
@@ -183,6 +203,46 @@ class MechAnswerUnknown(MechError):
         return self.message
 
 
+class MechSpendUncertain(MechError):
+    """A replay of a request whose spend is unknown: nothing is sent again.
+
+    `pending_request_ids` are the ids its first attempt left pending, which
+    tie the request to the on-chain record (empty if none was armed).
+    """
+
+    def __init__(self, message: str, pending_request_ids: list[str]) -> None:
+        """Initialize."""
+        super().__init__(message, pending_request_ids)
+        self.message = message
+        self.pending_request_ids = pending_request_ids
+
+    def __str__(self) -> str:
+        """Return the error a caller reads."""
+        return self.message
+
+
+def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
+    """Return the refusal to replay a request stored as spend-uncertain."""
+    return MechSpendUncertain(
+        f"request '{request_id}' reached the paying call and then "
+        f"failed ({payload.get('error')}), so this server cannot tell "
+        "whether it was paid for. Sending it again risks a second "
+        "payment — use a new id only if you accept that.",
+        list(payload.get("uncertain_request_ids") or []),
+    )
+
+
+# the failures this call paid nothing for, so its whole draw goes back: a
+# spend-uncertain replay sends nothing again (its first attempt kept its draw)
+NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (
+    MechNotSent,
+    MechRefused,
+    MechRequestInFlight,
+    MechRequestIdReused,
+    MechSpendUncertain,
+)
+
+
 class MechUnknownRequest(MechError):
     """No delivery is being awaited for this request id.
 
@@ -196,6 +256,8 @@ class MechUnknownRequest(MechError):
 SPEND_UNCERTAIN = "uncertain"
 # a chat message whose content the chat tool would refuse, and charge for
 RULE_CHAT_CONTENT = "chat-content-not-text"
+# a prompt longer than the chat tool serves, which it would refuse and charge for
+RULE_CHAT_SIZE = "chat-prompt-too-large"
 
 
 class PricedMech(t.NamedTuple):
@@ -367,6 +429,10 @@ def record_failed_runs(activity: ActivityLog, chain: str, report: t.Mapping) -> 
 
 # the chat tool, which charges the signed cap for a message it cannot serve
 CHAT_TOOL = "chat"
+# the chat mech's own request limit: it refuses a longer prompt (the messages
+# as JSON, in UTF-8 bytes) and still charges for it. The mech publishes no
+# reading of it, so this is Connect's copy
+CHAT_PROMPT_MAX_BYTES = 100_000
 
 
 def check_chat_prompt(  # pylint: disable=too-many-arguments
@@ -377,13 +443,38 @@ def check_chat_prompt(  # pylint: disable=too-many-arguments
     chain: str | None,
     request_id: str | None,
 ) -> None:
-    """Refuse, and audit, a chat for the chat tool whose message content is not text.
+    """Refuse, and audit, a prompt for the chat tool that the tool would refuse and charge.
 
-    The chat tool serves a message whose `content` is absent, a string or a
-    list of text parts, and charges the request for any other.
+    The chat tool serves a prompt of at most CHAT_PROMPT_MAX_BYTES, and a
+    message whose `content` is absent, a string or a list of text parts.
     """
-    if tool != CHAT_TOOL or not is_chat_prompt(prompt):
+    problem = chat_prompt_problem(prompt, tool)
+    if problem is None:
         return
+    rule, reason = problem
+    activity.record(
+        "refusal",
+        rule=rule,
+        chain=chain,
+        tool=tool,
+        request_id=request_id,
+        reason=reason,
+    )
+    raise MechNotSentFinal(f"rule '{rule}': {reason}; nothing was sent")
+
+
+def chat_prompt_problem(prompt: str, tool: str) -> tuple[str, str] | None:
+    """Return the rule and reason the chat tool would refuse `prompt` under, if any."""
+    if tool != CHAT_TOOL:
+        return None
+    size = len(prompt.encode())
+    if size > CHAT_PROMPT_MAX_BYTES:
+        return RULE_CHAT_SIZE, (
+            f"the prompt is {size} bytes, over the chat mech's "
+            f"{CHAT_PROMPT_MAX_BYTES}-byte limit"
+        )
+    if not is_chat_prompt(prompt):
+        return None
     for index, message in enumerate(json.loads(prompt)):
         content = message.get("content")
         if content is None or isinstance(content, str):
@@ -392,19 +483,24 @@ def check_chat_prompt(  # pylint: disable=too-many-arguments
             isinstance(part, dict) and part.get("type") == "text" for part in content
         ):
             continue
-        reason = (
+        return RULE_CHAT_CONTENT, (
             f"message {index} ({message.get('role')!r}) has content that is not "
             "a string or a list of text parts"
         )
-        activity.record(
-            "refusal",
-            rule=RULE_CHAT_CONTENT,
-            chain=chain,
-            tool=tool,
-            request_id=request_id,
-            reason=reason,
-        )
-        raise MechNotSent(f"rule '{RULE_CHAT_CONTENT}': {reason}; nothing was sent")
+    return None
+
+
+def over_cap(price: int, cap: int) -> MechNotSentFinal:
+    """Return the refusal of a mech priced above the request's cap."""
+    return MechNotSentFinal(MECH_OVER_CAP(price, cap))
+
+
+def nothing_to_replay(request_id: str) -> MechNotSentFinal:
+    """Return the refusal of a replay-only request whose id holds no answer."""
+    return MechNotSentFinal(
+        f"mech request '{request_id}' holds no settled answer to replay; nothing "
+        "was sent"
+    )
 
 
 def merge_outcomes(payload: dict, report: t.Mapping) -> None:
@@ -451,9 +547,12 @@ def refusal(error: NonceRefused, note: str) -> MechError:
     the nonce free (MechNotSent). `note` is the queue's stall note.
     """
     posted = error.rule in (RULE_REQUEST_REJECTED, RULE_NONCE_TAKEN)
-    return (MechRefused if posted else MechNotSent)(
-        f"rule '{error.rule}': {error}{note}"
-    )
+    # a nonce gap was posted too, and answered 503 throughout: not sent, and
+    # not to be resent as it is
+    kind: type[MechError] = MechRefused if posted else MechNotSent
+    if error.rule == RULE_NONCE_GAP:
+        kind = MechNotSentFinal
+    return kind(f"rule '{error.rule}': {error}{note}")
 
 
 def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechError:
@@ -523,7 +622,7 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
     def _on_request_id(self, request_id: bytes, nonce: int) -> None:
         if self._signed:  # a second id is mech-client's sequential resend
             self._drop()
-            raise MechNotSent(
+            raise MechNotSentFinal(
                 f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
                 "nonces, so nothing was bought; send it sequential nonces "
                 '(README, "One payer per safe: nonces")'

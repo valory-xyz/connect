@@ -57,16 +57,22 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
+from connect.mech_types import NOT_CHARGED_ERRORS
+from connect.payloads import PayloadGate, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
     GrantRefused,
     GrantStore,
+    PAYLOAD_BOUND,
     is_replay,
+    mech_top_up_budget,
     request_token,
+    settle_mech_draw,
     unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
+from connect.server.preflight import preflight
 from connect.server.receipts import (
     SEND_WAIT_SECONDS,
     Settled,
@@ -155,6 +161,9 @@ class ToolIntent(TypedDict, total=False):
 TOOLS_TAKING_TO_FOR_TARGET = frozenset(
     {"safe_transaction", "preflight_transaction", "simulate_transaction"}
 )
+
+# `safe_transaction`'s argument the `payload_ids` switch's off position does not read
+UNREAD_PAYLOAD_ID = frozenset({"payload_id"})
 
 # errors whose text Connect wrote for the caller; any other is a library's or
 # a bug's, which may carry an RPC URL and key, so it is logged, not forwarded
@@ -250,14 +259,43 @@ class ConnectMCP(FastMCP):
     """FastMCP with the reference's call boundary, nothing prepended to an error."""
 
     def __init__(
-        self, *, overrides: Overrides = NO_OVERRIDES, **settings: t.Any
+        self,
+        *,
+        overrides: Overrides = NO_OVERRIDES,
+        unread: t.Mapping[str, frozenset[str]] | None = None,
+        payloads: PayloadGate | None = None,
+        **settings: t.Any,
     ) -> None:
-        """Build the server with the reference's serverInfo version."""
+        """Build the server with the reference's serverInfo version.
+
+        `unread` names, per tool, the arguments a switch position does not
+        read: each is dropped and logged as ignored, of any type, as an
+        argument the tool never took would be. `payloads` is the gate the
+        mount binds a send's payload id through (`bind_payload`).
+        """
         super().__init__(**settings)
         # FastMCP takes no version; unset, the MCP SDK reports its own
         self._mcp_server.version = SERVER_INFO["version"]
         self._overrides = overrides
+        self._unread = unread or {}
+        self._payloads = payloads
         self._listed = 0
+        # the one map of request ids at `replay_id_strict` off (`build_mcp`),
+        # which `POST /v1/chat/completions` shares for its Idempotency-Key
+        self.replays: ReplayMap | None = None
+
+    def bind_payload(
+        self, token: str | None, name: str, arguments: dict[str, t.Any]
+    ) -> bool:
+        """Bind a checked send's payload id, before any cap is drawn on.
+
+        The mount calls it between `check_call` and authorizing, so a refused
+        id draws nothing; raises `PayloadRefused`, audited by the gate.
+        Returns True for a held retry, which the mount sends replay-only.
+        """
+        return self._payloads is not None and bind_send(
+            self._payloads, token, name, arguments
+        )
 
     async def list_tools(self) -> list[MCPTool]:
         """List the tools, each argument presented as the reference presents it."""
@@ -319,6 +357,7 @@ class ConnectMCP(FastMCP):
         taken = argument_names(tool.fn_metadata.arg_model)
         if name in TOOLS_TAKING_TO_FOR_TARGET:
             taken |= {"to"}
+        taken -= self._unread.get(name, frozenset())
         ignored = sorted(cut(k) for k in arguments.keys() - taken)
         if shadowed_to(name, arguments):
             ignored.append("to")
@@ -420,16 +459,24 @@ class ConnectMCP(FastMCP):
 
 
 def _replayed(
-    replays: ReplayMap | None, request_id: str | None, action: t.Callable[[], t.Any]
+    replays: ReplayMap | None,
+    request_id: str | None,
+    action: t.Callable[[], t.Any],
+    *,
+    mark_replayed: bool = False,
 ) -> t.Any:
     """Run `action`, at most once per `request_id` where one map holds them.
 
     `replays` is None at `replay_id_strict` (connect/switches.py), Pearl's
     position: each surface keeps its own request ids, and the signer and the
     mech ledger refuse a reused one that asks something else. Off, one map
-    holds every tool's, and a repeat answers the first call's answer (B19).
+    holds every tool's, and a repeat answers the first call's answer (B19),
+    marked `replayed` with `mark_replayed` (a mech request's, so its draw
+    goes back).
     """
-    return action() if replays is None else replays.run(request_id, action)
+    if replays is None:
+        return action()
+    return replays.run(request_id, action, mark_replayed=mark_replayed)
 
 
 def _published(tool: MCPTool) -> dict:
@@ -463,8 +510,15 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     grants: GrantStore,
     cards: FeedCards,
     overrides: Overrides = NO_OVERRIDES,
+    payloads: PayloadGate | None = None,
 ) -> ConnectMCP:
-    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`)."""
+    """Build mcp; `overrides` is the test interface's tool surface (`Overrides`).
+
+    `payloads` is the gate the HTTP routes share (`create_app` passes it, so
+    an id issued on one surface binds a send on the other); built here when
+    none is given.
+    """
+    gate = payloads or payload_gate(signer, grants, activity)
     # Read once per build: tool registration happens here while wallet_info's
     # mode key is added per call, and one snapshot keeps the MCP surface
     # internally consistent (a registered `settings` tool always comes with
@@ -482,7 +536,15 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         stateless_http=True,
         streamable_http_path="/",
         overrides=overrides,
+        # off, as in the reference: an unknown argument, never typed
+        unread=(
+            {}
+            if signer.switches.payload_ids
+            else {"safe_transaction": UNREAD_PAYLOAD_ID}
+        ),
+        payloads=gate,
     )
+    mcp.replays = replays
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
     async def wallet_info(chain: str | None = None) -> dict:
@@ -508,8 +570,25 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         ctx: Context | None = None,
         request_id: str | None = None,
         operation: SkipJsonSchema[Operation] = OPERATION_CALL,
+        payload_id: str | None = None,  # unpublished (UNPUBLISHED_PARAMETERS)
     ) -> dict:
         """Have the service safe make one call."""
+        retried = False  # a held retry of a spent id, bound here: replay only
+        if not payload_bound(_ctx_request(ctx)):  # in process: no mount bound it
+            retried = bind_send(
+                gate,
+                _ctx_token(ctx),
+                "safe_transaction",
+                {
+                    "chain": chain,
+                    "target": target,
+                    "value": value,
+                    "data": data,
+                    "operation": operation,
+                    "payload_id": payload_id,
+                    "request_id": request_id,
+                },
+            )
         return await _dispatch(
             functools.partial(signer.send_via_safe, operation=operation),
             signer,
@@ -519,7 +598,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             data=data,
             intent=_for_token(grants, ctx, intent),
             request_id=request_id,
-            replay_only=is_replay(_ctx_request(ctx), "safe_transaction", request_id),
+            replay_only=retried
+            or is_replay(_ctx_request(ctx), "safe_transaction", request_id),
             via_safe=True,
             replays=replays,
             carding=Carding(cards, None),
@@ -564,35 +644,18 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     ) -> dict:
         """Answer whether the token and the guardrail permit the safe's call."""
         del via_safe
-        refused = _token_refusal(
+        return await asyncio.to_thread(
+            preflight,
+            signer,
             grants,
-            ctx,
-            "safe_transaction",
-            {"chain": chain, "value": value, "intent": None},
-        )
-        if refused is not None:  # audited as the gate's own dry runs are
-            activity.record(
-                "checked",
-                chain=chain,
-                allowed=False,
-                reason=refused,
-                probed_target=target,
-                probed_value=str(value),
-                via_safe=True,
-            )
-            return {"permitted": False, "rule": refused}
-        reason, _ = await asyncio.to_thread(
-            signer.check,
-            chain,
-            target,
+            activity,
+            gate,
+            _ctx_token(ctx),
+            chain=chain,
+            target=target,
             value=parse_amount(value),
             data=data,
-            via_safe=True,
-            run_intent_gate=False,
         )
-        if reason is None:
-            return {"permitted": True}
-        return {"permitted": False, "rule": reason}
 
     @mcp.tool(
         description=TOOL_DESCRIPTIONS["simulate_transaction"], annotations=READ_ONLY
@@ -669,6 +732,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """Send a mech request and wait for its delivery."""
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
+        cap = None if max_payment is None else parse_amount(max_payment)
         send = functools.partial(
             cards.track_offchain_request,
             tool=tool,
@@ -682,15 +746,25 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 priority_mech=priority_mech,
                 auto_deposit=auto_deposit,
                 timeout=timeout,
-                max_payment=(
-                    None if max_payment is None else parse_amount(max_payment)
-                ),
+                max_payment=cap,
                 request_id=request_id,
                 top_up_budget=_top_up_budget(grants, ctx),
                 session_id=session_id,
             ),
         )
-        answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        try:
+            answer = await asyncio.to_thread(
+                functools.partial(
+                    _replayed, replays, request_id, send, mark_replayed=True
+                )
+            )
+        except NOT_CHARGED_ERRORS:
+            # nothing was paid for: the whole draw goes back, as the
+            # chat completions endpoint gives it back
+            grants.refund_mech(_ctx_token(ctx), cap)
+            raise
+        # the mount drew `cap`; what the mech charged under it goes back
+        settle_mech_draw(grants, _ctx_token(ctx), cap, answer)
         return answer if extras else reference.mech_request(answer)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
@@ -724,6 +798,52 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
     return mcp
 
 
+def payload_gate(
+    signer: Signer, grants: GrantStore, activity: ActivityLog
+) -> PayloadGate:
+    """Return the payload gate at the signer's `payload_ids` position."""
+    store = PayloadStore(family=grants.family) if signer.switches.payload_ids else None
+    return PayloadGate(
+        store,
+        requires=grants.requires_payload_id,
+        record=activity.record,
+        held=lambda request_id: signer.holds_request(request_id, via_safe=True),
+    )
+
+
+def bind_send(
+    gate: PayloadGate, token: str | None, tool: str, arguments: t.Mapping[str, t.Any]
+) -> bool:
+    """Bind a safe send's checked arguments to its payload id (`PayloadGate`).
+
+    Every other tool binds nothing (a token that requires ids is refused the
+    EOA send and the digest by its grant). Raises `PayloadRefused`, audited;
+    returns True for a held retry of a spent id, to be sent replay-only.
+    """
+    if tool != "safe_transaction":
+        return False
+    raw = arguments.get("value")
+    try:  # refused as `_dispatch` would refuse it, before anything binds
+        value = parse_amount(0 if raw is None else raw)
+    except (TypeError, ValueError) as e:
+        raise InputError(VALUE_REFUSED) from e
+    call = SafeCall.of(
+        arguments["chain"],
+        arguments["target"],
+        value,
+        arguments.get("data"),
+        operation=arguments.get("operation", OPERATION_CALL),
+    )
+    return gate.bind(
+        token, call, arguments.get("payload_id"), arguments.get("request_id")
+    )
+
+
+def payload_bound(request: t.Any) -> bool:
+    """Whether the MCP mount already bound this call's payload id."""
+    return bool(getattr(getattr(request, "state", None), PAYLOAD_BOUND, False))
+
+
 def _ctx_request(ctx: Context | None) -> t.Any:
     """Return the HTTP request behind this tool call, None when called in-process."""
     try:
@@ -754,37 +874,7 @@ def _top_up_budget(grants: GrantStore, ctx: Context | None) -> TopUpBudget | Non
     None for a call with no token: it never reached the mount, which
     authorizes every real call.
     """
-    token = _ctx_token(ctx)
-    if token is None:
-        return None
-
-    def draw(amount: int) -> str | None:
-        try:
-            grants.draw_mech_top_up(token, amount)
-        except GrantRefused as e:
-            return e.message
-        return None
-
-    return draw
-
-
-def _token_refusal(
-    grants: GrantStore, ctx: Context | None, action: str, arguments: dict
-) -> str | None:
-    """Return the refusal the token's grant gives `action`, drawing on nothing.
-
-    A dry run of the check the mount makes before the real call, so a
-    preflight answers with the cap the send would be refused under. A call
-    with no token never reached the mount, which authorizes every real call.
-    """
-    token = _ctx_token(ctx)
-    if token is None:
-        return None
-    try:
-        grants.authorize(token, action, arguments, draw=False)
-    except GrantRefused as e:
-        return e.message
-    return None
+    return mech_top_up_budget(grants, _ctx_token(ctx))
 
 
 async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals

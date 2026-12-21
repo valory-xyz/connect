@@ -75,6 +75,10 @@ class Switches:  # pylint: disable=too-many-instance-attributes
     # scripted mechs, so a second send path would never run (README, "Bench
     # parity")
     mech_queue_reports: bool = True
+    # payload ids (connect/payloads.py): a permitted preflight answers the
+    # `payload_id` of the call it checked, and a safe send carrying one sends
+    # only that call. Off, preflight answers none and the argument is ignored
+    payload_ids: bool = True
 
     @property
     def holds_no_intent_calls(self) -> bool:
@@ -102,4 +106,5 @@ TEST_INTERFACE = Switches(
     extra_response_fields=False,
     replay_id_strict=False,
     mech_queue_reports=False,
+    payload_ids=False,
 )
