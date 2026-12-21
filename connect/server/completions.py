@@ -47,6 +47,7 @@ from connect.idempotency import COMPLETION_ID_PREFIX
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechError,
     MechNotSent,
@@ -489,10 +490,7 @@ def _charge(payload: t.Mapping[str, t.Any]) -> dict:
 def _unanswered(
     payload: t.Mapping[str, t.Any], timeout: float, connect: t.Mapping[str, t.Any]
 ) -> CompletionError:
-    """Return the error for a paid request that brought no completion.
-
-    `connect` names its ids, and the chain and mech it paid.
-    """
+    """Return the error for a paid request that brought no completion."""
     charge = {**_charge(payload), "connect": dict(connect)}
     pending = list(payload.get("pending_request_ids") or [])
     paid = f"the mech was paid ({charge['payment']} base units)"
@@ -505,12 +503,13 @@ def _unanswered(
             f"the answer may still arrive (the mech_result tool reads {pending[0]})",
             extra={**charge, "pending_request_ids": pending},
         )
+    failed = payload.get("failed_runs")  # `mech_types.delivery_failure`'s case
     return CompletionError(
         PAID_STATUS,
         CHARGED,
         "mech-answer-unusable",
         f"{paid} but its delivery holds no completion; {DO_NOT_RESEND}",
-        extra=charge,
+        extra={**charge, **({"failed_runs": dict(failed)} if failed else {})},
     )
 
 
@@ -534,13 +533,9 @@ KEY_REFUSALS: dict[type[MechError], tuple[int, str, str]] = {
 def _failed(
     error: Exception, ids: t.Mapping[str, str | None], used: t.Mapping[str, str]
 ) -> CompletionError:
-    """Map a failure of the mech flow to its answer, naming the request's ids.
-
-    `ids` (the mech request id and the Idempotency-Key) go in the error's
-    `connect` block and the log line: they tie a payment that may have gone
-    out to its on-chain record. A failure that may have paid adds `used`,
-    the chain and mech (`_Ask.used`), to price the charge by.
-    """
+    """Map a failure of the mech flow to its answer, naming the request's ids."""
+    if isinstance(error, MechDeliveryFailed):
+        return _unanswered(error.payload, MAX_COMPLETION_TIMEOUT, {**ids, **used})
     failure = _classified(error, ids)
     paid = failure.kind != NOT_CHARGED
     failure.extra["connect"] = {**ids, **(used if paid else {})}
@@ -955,14 +950,12 @@ def _settled(
     drawn: int | None,
     send: t.Callable[[], dict],
 ) -> dict:
-    """Run `send`, and give back what it drew and did not spend.
-
-    The whole draw when it sent nothing (any `connect_not_charged` outcome);
-    down to the charge its answer reports when it was paid; none of it when
-    the spend is unknown. Every error names the request's ids.
-    """
+    """Run `send`, and give back what it drew and did not spend (README)."""
     try:
         payload = send()
+    except MechDeliveryFailed as e:
+        settle_mech_draw(grants, ask.token, drawn, e.payload)
+        raise _failed(e, ask.ids(), ask.used(e.payload)) from e
     except Exception as e:  # pylint: disable=broad-exception-caught
         error = _failed(e, ask.ids(), ask.used())
         if error.kind == NOT_CHARGED:

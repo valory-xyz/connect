@@ -356,7 +356,9 @@ with `launch: null`, so Pearl never offers a resend that would be a new paid
 question),
 `502` when a mech failure proves nothing was paid (`MechNotSent`,
 `MechRefused`, the refusals before payment included, a turn out of time apart), when the delivered
-answer has no usable reply, or when the chain has no chat mech, and `504` past
+answer has no usable reply or the mech failed every run of a paid request
+(`MechDeliveryFailed`: paid, and nothing more will come), or when the chain
+has no chat mech, and `504` past
 `CHAT_TIMEOUT_SECONDS`, when the turn has less than `MIN_MECH_SECONDS` of its
 `CHAT_TURN_SECONDS` left (counted from the turn's start; nothing is sent then,
 whether the chat's context, the mech's own reads, its prefund or its wait for
@@ -1375,7 +1377,9 @@ timing line, with the chat tool.
   a different request: 400 `idempotency-key-reused`) paid nothing.
   `connect_charged` (paid, but no
   completion: `mech-answer-pending` past the timeout, naming the pending
-  ids `mech_result` reads, or `mech-answer-unusable`) and
+  ids `mech_result` reads, or `mech-answer-unusable`, with `failed_runs`
+  when the mech failed every run: the same reading,
+  `mech_types.delivery_failure`, that makes `mech_request` an error) and
   `connect_possibly_charged` (any other failure) answer 424, which OpenAI
   clients do not retry on their own, so a client's retry never pays twice.
   Every answer of these three types carries `x-should-retry`, which a stock
@@ -1677,8 +1681,10 @@ comes back marked `replayed`.
 
 A request that returned before its delivery reports the ids still awaited in
 `pending_request_ids`; one whose delivery could not be read in that wait
-carries the cause in `watch_errors`, keyed by id; a chat delivery that cannot
-be read leaves the cause in `chat_error` instead of losing the report. A run
+carries the cause in `watch_errors`, keyed by id (the request was paid for,
+so the report is never lost to a failed read: `mech_result` picks it up); a
+chat delivery that cannot be read leaves the cause in `chat_error` instead
+of losing the report. A run
 the mech could not answer is named in `failed_runs` with its error and fault,
 and `reported_charges` carries what the mech reported charging for each
 request; both come back from `mech_result` too, and each failed run is
@@ -1686,7 +1692,39 @@ audited as `mech_run_failed` with its error, fault and charge. These, and
 the other fields in this section the reference has no equivalent of, reach a
 `mech_request` answer only while `extra_response_fields` is on
 ([Bench parity](#bench-parity)); they reach `mech_result` and the activity
-log in both positions. A chat prompt
+log in both positions.
+
+**Behaviour change:** a request whose every run the mech settled as failed
+(a reply truncated before any text, say: `TruncatedCompletionError`,
+`finish_reason='length'`) is an error, not an answer. `mech_request`
+returns an MCP tool error (`isError`, its text the only content, as every
+tool error) that starts `the mech failed the request and was paid for it`
+and names each run's error and fault, then `payment` (what the mech
+reported charging, in base units of its payment asset), `request_ids`,
+`chain` and `mech`, and ends `Sending the same request again pays again unless sent under the
+same request_id (a free replay).` `mech_result` answers a pending request
+it collects, whose every run the mech failed, with the same error (it
+draws nothing, so nothing is settled).
+The charge is kept on the token's session budget, as for an answer. Its
+`mech_call` record says `"outcome": "failed"`, agreeing with the
+`mech_run_failed` audit. The report is still kept under its `request_id`:
+a replay answers the same error, marked `(a replay: nothing was paid
+again)`, and draws nothing. A report with any run answered, or still
+pending, is answered as before. Before this, it was an answer with no
+completion and a `failed_runs` entry, which a client that read only the
+answer took for an empty reply. The Pearl chat and the feed card read it as
+before: a failed message, and a card with "No answer" and what was paid.
+While `extra_response_fields` is on (Pearl), the tool error also carries
+the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
+`mech` and `replayed` (off, the error is text only, as the reference's).
+On a replay, `payment` repeats the original charge with `replayed: true`,
+as a replayed answer does, so a client summing its spend should skip
+replayed entries; `payment` is null when the mech reported no charge.
+The bundled OCB (0.1.2) counts a model call toward its `--model-budget`
+only from an answer it read, so until it reads this error it leaves such a
+charge out of its own count; Connect's session budget still keeps it.
+
+A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is
 not a string, a list of text parts or `null` is refused, and audited as a
 `refusal`, before anything is deposited or signed (`chat-content-not-text`):
@@ -1695,9 +1733,7 @@ cap. So is a prompt for the `chat` tool longer than the chat mech's own limit,
 100,000 bytes of the prompt as sent, in UTF-8 (`chat-prompt-too-large`,
 `mech_types.CHAT_PROMPT_MAX_BYTES`, Connect's copy of the mech's limit), on
 every path that reaches it: `mech_request`, Pearl's chat and
-[Chat completions](#chat-completions). Other tools' prompts go out as given. The
-request was paid for, so the report is never lost to a failed read:
-`mech_result` picks it up.
+[Chat completions](#chat-completions). Other tools' prompts go out as given.
 
 What the id covers depends on where the first attempt stopped, because the
 server can only promise what it can actually know:

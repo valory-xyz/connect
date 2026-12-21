@@ -66,6 +66,7 @@ from connect.mech import MechService
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechError,
     MechNoTimeLeft,
@@ -598,6 +599,8 @@ def test_an_unpaid_message_is_402_and_writes_nothing(
         # possibly paid, an answer may still come: the same as a pending payload
         (MechAnswerUnknown("lost", ["1"]), 504, TIMED_OUT.words),
         (MechDepositUnknown("0x" + "ab" * 32), 504, TIMED_OUT.words),
+        # paid, and the mech failed every run: unusable, as an empty answer is
+        (MechDeliveryFailed({"request_ids": ["1"]}, "gnosis", None), 502, FAILED.words),
         # a paid answer that says nothing is never a blank bubble
         ({"completion": json.dumps({"reply": " ", "action": None})}, 502, FAILED.words),
     ],
