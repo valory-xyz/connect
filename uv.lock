@@ -1674,7 +1674,7 @@ wheels = [
 
 [[package]]
 name = "mech-client"
-version = "0.29.0"
+version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -1689,9 +1689,9 @@ dependencies = [
     { name = "setuptools" },
     { name = "tabulate" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/18/21b9485a359317b7a2b188884b63be59538372fb838c9d34ec35be10ae3f/mech_client-0.29.0.tar.gz", hash = "sha256:109ecaf52750d58e2c2a40bfab9afe279ae72a69e9ff2f5dfd3c570ddd91fa33", size = 305426, upload-time = "2026-12-15T10:56:55.906Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/f9/f93667c2d96c18521d7efb0773da97c8197e0a4e4f9a975c24c395f20c6c/mech_client-0.30.0.tar.gz", hash = "sha256:ce60a9f8b8aec0aafb6ac065856e3f5f8bda980071f9e076616d59502684d2cf", size = 296520, upload-time = "2026-12-21T12:28:27.276Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/f9/dfd94307531cc2d711dd0cb4ea159f8b4b6577f8b294b89cc86925c5bfe0/mech_client-0.29.0-py3-none-any.whl", hash = "sha256:3a49a952dae484933363b0ec5708207f941d3ba913e1eb10ce74084264c48c97", size = 385196, upload-time = "2026-12-15T10:56:54.859Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/84/d3655cf291541398b5257197cec6866fb2eb17699292d10da721627580b1/mech_client-0.30.0-py3-none-any.whl", hash = "sha256:503fdc010085adfea86afda08bd953352837e733862066a7f78efded30ff133e", size = 385592, upload-time = "2026-12-21T12:28:25.907Z" },
 ]
 
 [[package]]
@@ -1849,7 +1849,7 @@ requires-dist = [
     { name = "eth-account", specifier = ">=0.13.7,<0.14" },
     { name = "fastapi", specifier = ">=0.139.2,<0.140" },
     { name = "mcp", specifier = "==1.28.1" },
-    { name = "mech-client", specifier = "==0.29.0" },
+    { name = "mech-client", specifier = "==0.30.0" },
     { name = "open-aea-ledger-ethereum", specifier = "==2.2.10" },
     { name = "tomli-w", specifier = ">=1.2.0,<2" },
     { name = "uvicorn", specifier = ">=0.54.0,<0.55" },
