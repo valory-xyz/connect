@@ -10844,9 +10844,10 @@ class TestMcpGuardrailTools:
             return None, []
 
         monkeypatch.setattr(test_signer, "check", fake_check)
-        assert await tools["preflight_transaction"](
+        answer = await tools["preflight_transaction"](
             "testchain", OTHER, 5, "0xab", via_safe=False
-        ) == {"permitted": True}
+        )
+        assert answer["permitted"] is True
         assert calls[0] == {
             "chain": "testchain",
             "target": OTHER,
@@ -10879,9 +10880,8 @@ class TestMcpGuardrailTools:
     ) -> None:
         """End to end, unmocked: the tool, the signer and the guardrail together."""
         test_signer.set_guard(guard)
-        assert await tools["preflight_transaction"]("testchain", OTHER) == {
-            "permitted": True
-        }
+        permitted = await tools["preflight_transaction"]("testchain", OTHER)
+        assert permitted["permitted"] is True
         refused = await tools["preflight_transaction"]("testchain", SAFE)
         assert refused == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
 

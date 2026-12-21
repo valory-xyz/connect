@@ -30,6 +30,8 @@ INTEGER_PARAMETERS: t.Mapping[str, frozenset[str]] = {
 # taken but never published, so the listing stays the reference's (README, "Timing logs")
 UNPUBLISHED_PARAMETERS: t.Mapping[str, frozenset[str]] = {
     "mech_request": frozenset({"session_id"}),
+    # Connect's own (connect/payloads.py); the skill documents it (README, "Payload ids")
+    "safe_transaction": frozenset({"payload_id"}),
 }
 
 
