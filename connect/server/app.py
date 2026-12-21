@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
+import secrets
 import threading
 import typing as t
 from contextlib import asynccontextmanager
@@ -276,6 +277,11 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
         completions.router, dependencies=[Depends(completions.openai_auth(auth))]
     )
     app.add_exception_handler(completions.CompletionError, completions.error_response)
+    # added after TrustedHostMiddleware, so outermost: every completions
+    # answer, a Host refusal included, names this process, whose per-key
+    # memory a restart loses
+    app.state.boot_id = secrets.token_hex(8)
+    app.add_middleware(completions.BootId, boot_id=app.state.boot_id)
 
 
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals

@@ -112,6 +112,11 @@ NOT_SENT_STATUS = 502
 # every completion slot taken: refused before payment, and not retried at once
 BUSY_STATUS = 503
 RETRY_HEADER = "x-should-retry"
+# this process's id, on every answer of these routes: the ledger and the
+# merging are in memory, so a client resending under a key compares it, and
+# a new id means a not-charged answer no longer proves the first was unpaid
+BOOT_ID_HEADER = "x-connect-boot-id"
+BOOT_ID_PATHS = ("/v1/chat/completions", "/v1/models")
 
 # how long a completion waits for the mech's delivery: below the OpenAI SDKs'
 # 600 s read timeout, so a stock client is still listening when Connect answers
@@ -363,6 +368,33 @@ def ledger_id(token: str | None, key: str) -> str:
     """
     holder = hashlib.sha256((token or "").encode()).hexdigest()[:16]
     return f"{REPLAY_PREFIX}{holder}:{key}"
+
+
+class BootId:  # pylint: disable=too-few-public-methods
+    """ASGI middleware: `x-connect-boot-id` on every answer of `BOOT_ID_PATHS`.
+
+    Success and error, streamed or not, and refusals of the middleware
+    inside it. `boot_id` is drawn once per app, at build.
+    """
+
+    def __init__(self, app: t.Any, boot_id: str) -> None:
+        """Wrap `app`."""
+        self.app = app
+        self.header = (BOOT_ID_HEADER.encode(), boot_id.encode())
+
+    async def __call__(self, scope: dict, receive: t.Any, send: t.Any) -> None:
+        """Add the header to the response start of a completions route."""
+        if scope["type"] != "http" or scope["path"] not in BOOT_ID_PATHS:
+            await self.app(scope, receive, send)
+            return
+
+        async def stamped(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                message = {**message, "headers": [*headers, self.header]}
+            await send(message)
+
+        await self.app(scope, receive, stamped)
 
 
 def openai_auth(auth: t.Callable[[Request], None]) -> t.Callable[[Request], None]:

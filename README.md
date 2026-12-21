@@ -1301,6 +1301,14 @@ timing line, with the chat tool.
   `pending_request_ids` it left (a replay of a spend-uncertain key too):
   they tie a payment that may have gone out to its on-chain record.
   Every refusal before payment is audited as a `refusal` naming its code.
+- **Boot id:** every answer of `/v1/chat/completions` and `/v1/models`,
+  success or error, streamed or not, carries `x-connect-boot-id`, a random
+  id drawn once per process and constant for its life. The ledger of keys,
+  the merging of identical requests and the test interface's replay map
+  are in memory, so a restart loses them: a client resending under an
+  `Idempotency-Key` should compare boot ids, since a changed id means the
+  server's memory of the key is gone, and a not-charged answer no longer
+  proves that nothing was paid for the first attempt.
 - **Retries:** a request identical to one still running (the same token,
   `Idempotency-Key` or none, model and messages) waits for that one's answer
   and pays nothing: a stock OpenAI client that gives up and resends gets the

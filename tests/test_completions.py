@@ -540,6 +540,45 @@ def test_the_token_s_per_request_cap_lowers_the_signed_cap(
     assert _last_refusal(store_path) == ("refusal", "token-mech-session-cap")
 
 
+def test_every_answer_names_this_process_s_boot_id(
+    served: t.Any, client: TestClient
+) -> None:
+    """Success, error, stream and the model list: one id, the app's, throughout."""
+    boot = served.state.boot_id
+    stream = {"model": "chat", "messages": MESSAGES, "stream": True}
+    answers = [
+        post(client),
+        post(client, stream),
+        post(client, {"model": "gpt-5", "messages": MESSAGES}),  # 404
+        client.post("/v1/chat/completions", json={}, headers=headers("bad")),  # 401
+        client.get("/v1/models", headers=headers()),
+        client.get("/v1/models"),  # no token
+    ]
+    assert [a.status_code for a in answers] == [200, 200, 404, 401, 200, 401]
+    assert {a.headers["x-connect-boot-id"] for a in answers} == {boot}
+    assert len(boot) == 16
+    assert "x-connect-boot-id" not in client.get("/healthcheck").headers
+
+
+def test_each_app_draws_its_own_boot_id(
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    served: t.Any,
+) -> None:
+    """A restart is a new process with a new id: the client sees its memory lost."""
+    other = make_app(test_signer, app_config, activity, token=TOKEN)
+    try:
+        answer = TestClient(other, base_url="http://127.0.0.1:8716").get(
+            "/v1/models", headers=headers()
+        )
+        assert answer.headers["x-connect-boot-id"] == other.state.boot_id
+        assert other.state.boot_id != served.state.boot_id
+    finally:
+        other.state.completions.close()
+
+
 def test_the_app_closes_the_completions_pool_when_it_stops(
     served: t.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
