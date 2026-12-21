@@ -53,7 +53,7 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
-from connect.texts import UNAUTHORIZED_BODY
+from connect.texts import PAYLOAD_REQUIRED, PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
 
 Scope = t.Literal["read", "mech", "tx"]
 SCOPES: tuple[Scope, ...] = ("read", "mech", "tx")
@@ -67,6 +67,7 @@ GrantRule = t.Literal[
     "token-cap-per-tx",
     "token-cap-per-session",
     "token-cap-sign",
+    "payload-required",
     "token-mech-payment-cap",
     "token-mech-session-cap",
     "bad-intent",
@@ -97,6 +98,10 @@ ACTION_SCOPES: dict[str, Scope] = {
 }
 # `tx` actions that spend no value, so no value cap draws on them
 UNVALUED_TX_ACTIONS = frozenset({"sign_message", "feed_event"})
+# the signing actions a token that requires payload ids may not use: no
+# preflight id can bind an EOA send or a raw digest (a digest can authorize
+# a safe transaction no preflight saw); refused here, in one place
+PAYLOAD_REQUIRED_REFUSED = frozenset({"send_transaction", "sign_message"})
 
 # resolves an intent's token symbol on one chain: `Signer.token_by_symbol` (B18)
 TokenResolver = t.Callable[[str, str], str | None]
@@ -133,6 +138,10 @@ class TokenGrant(StrictBody):
     max_mech_payment: int | None = Field(default=None, ge=0)
     max_mech_payment_per_session: int | None = Field(default=None, ge=0)
     expires_at: int | None = Field(default=None, gt=0)  # unix seconds
+    # every safe send must carry a permitted preflight's payload_id, and no
+    # EOA send is allowed (connect/payloads.py); inherited as an OR, so a
+    # descendant's own False never lifts an ancestor's True
+    require_payload_id: bool = False
 
     @field_validator("max_value_per_tx", "max_value_per_session")
     @classmethod
@@ -167,6 +176,9 @@ AUTH_TOKEN = "auth_token"  # nosec B105 - a state key, not a credential
 REPLAYS = "replays"
 # and whether it authorized the call: a forwarded call without it is refused
 AUTHORIZED = "authorized"
+# and whether it bound the call's payload id (`PayloadGate`), before drawing
+# on any cap, so the tool does not bind it a second time
+PAYLOAD_BOUND = "payload_bound"
 
 
 class GrantRefused(Exception):
@@ -310,7 +322,8 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         # past the bound, which only draws again
         self._drawn: OrderedDict[tuple[str, str, str], dict[str, int]] = OrderedDict()
         self._lock = threading.Lock()
-        self._grants: dict[str, TokenGrant] = {_key(workspace_token): WORKSPACE_GRANT}
+        self._root = _key(workspace_token)
+        self._grants: dict[str, TokenGrant] = {self._root: WORKSPACE_GRANT}
         self._spent: dict[str, dict[str, int]] = {}
         self._mech_spent: dict[str, int] = {}
         # a minted token's parent: a session cap binds every descendant
@@ -406,6 +419,38 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
             raise _expired()
         return grant
 
+    def requires_payload_id(self, token: str | None) -> bool:
+        """Whether `token` or any ancestor's grant requires a payload id.
+
+        False for a call with no token (in process) and with `scoped_tokens`
+        off, where no grant binds anything. A lineage that cannot be read
+        (an ancestor pruned since) reads as True: it fails closed, and the
+        call is refused as expired anyway.
+        """
+        if not self._scoped or token is None:
+            return False
+        with self._lock:
+            try:
+                lineage = self._lineage(_key(token))
+            except GrantRefused:
+                return True
+        return any(grant.require_payload_id for _, grant in lineage)
+
+    def family(self, token: str | None) -> str | None:
+        """Return the key of `token`'s family: the token minted from the root.
+
+        The workspace token is a family of its own, and so is each token it
+        minted, with every token minted below it. A token no longer held (a
+        pruned ancestor) ends the walk where it stands.
+        """
+        if token is None:
+            return None
+        key = _key(token)
+        with self._lock:
+            while self._parents.get(key, self._root) != self._root:
+                key = self._parents[key]
+        return key
+
     def _lineage(self, key: str) -> list[tuple[str, TokenGrant]]:
         """Return `key` and every ancestor it was minted from, with their grants.
 
@@ -450,6 +495,11 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 "token-cap-sign",
                 "a value-capped token may not sign raw digests: a digest can "
                 "authorize a safe transaction that no cap or intent sees",
+            )
+        if action in PAYLOAD_REQUIRED_REFUSED and self.requires_payload_id(token):
+            raise GrantRefused(
+                "payload-required",
+                PAYLOAD_SIGN_REFUSED if action == "sign_message" else PAYLOAD_REQUIRED,
             )
         if scope == "tx" and action not in UNVALUED_TX_ACTIONS:
             return self._check_value(

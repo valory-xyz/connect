@@ -418,7 +418,7 @@ async def test_preflight_takes_to_as_its_target(mcp: FastMCP) -> None:
     content = await mcp.call_tool(
         "preflight_transaction", {"chain": "testchain", "to": RECIPIENT}
     )
-    assert json.loads(content[0].text) == {"permitted": True}  # type: ignore[index]
+    assert json.loads(content[0].text)["permitted"] is True  # type: ignore[index]
 
 
 async def _preflight(mcp: FastMCP, **arguments: t.Any) -> dict:
@@ -546,6 +546,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         extra_response_fields=False,
         replay_id_strict=False,
         mech_queue_reports=False,
+        payload_ids=False,
     )
     assert PRODUCTION == Switches(
         no_intent_policy="simulate-only",
@@ -559,6 +560,7 @@ def test_the_test_interface_takes_the_reference_s_positions() -> None:
         extra_response_fields=True,
         replay_id_strict=True,
         mech_queue_reports=True,
+        payload_ids=True,
     )
 
 

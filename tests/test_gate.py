@@ -1671,9 +1671,8 @@ class TestTools:
         monkeypatch.setattr(
             intent_module, "simulate", lambda *a, **k: pytest.fail("simulated")
         )
-        assert await tools["preflight_transaction"]("testchain", EOA, 5) == {
-            "permitted": True
-        }
+        answer = await tools["preflight_transaction"]("testchain", EOA, 5)
+        assert answer["permitted"] is True
 
     async def test_preflight_permits_a_call_that_would_revert(
         self, tools: dict[str, t.Callable], fake_w3: FakeW3
@@ -1681,9 +1680,10 @@ class TestTools:
         """The guardrail permits these bytes; whether they revert is not asked."""
         fake_w3.provider.status = "0x0"
         fake_w3.provider.error = {"message": "execution reverted"}
-        assert await tools["preflight_transaction"](
+        answer = await tools["preflight_transaction"](
             "testchain", TOKEN, data=TOKEN_CALL
-        ) == {"permitted": True}
+        )
+        assert answer["permitted"] is True
         assert fake_w3.provider.simulated == []
 
     async def test_simulate_transaction_tool(

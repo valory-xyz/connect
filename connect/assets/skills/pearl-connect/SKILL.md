@@ -69,6 +69,20 @@ cannot tell you is which to reach for:
   half-finished position. It checks your token and the guardrail and
   simulates nothing, so `permitted: true` does not mean the send passes the
   intent gate or succeeds; `simulate_transaction` tells you what the call would do.
+  If a permitted answer carries a `payload_id`, you may pass it to
+  `safe_transaction` with the same `chain`, `target`, `value` and `data`:
+  Connect then sends exactly the call it checked, or refuses
+  (`payload: rule '...'`, nothing sent) if the call changed, the id is unknown
+  or older than 5 minutes, or a send already used it. Each permitted preflight
+  allows one send; on a refusal, preflight again and use the id it answers.
+  If the answer carries no `payload_id`, send as usual without one. A skill
+  script does the same over HTTP: `POST /preflight-transaction`, then
+  `POST /safe-transaction` with `payload_id`. If a send is refused with
+  `payload: rule 'payload-required'`, your token sends only preflighted safe
+  calls: preflight every call and send it with its `payload_id`; the EOA
+  path (`send_transaction`) and `sign_message` are closed to such a token.
+  Required mode does not cover `mech_request`: the mech scope and mech caps
+  bound mech payments instead.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.

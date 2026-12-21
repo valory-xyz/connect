@@ -850,6 +850,88 @@ beside the composed transaction it would have become, since on the
 safe path the composed target is the safe itself and an allowed probe would
 otherwise record nothing about what was probed.
 
+### Payload ids
+
+A permitted preflight also answers a `payload_id` while the `payload_ids`
+switch is on (Pearl; [Bench parity](#bench-parity)):
+`{"permitted": true, "payload_id": "<hex>"}`. The id is the SHA-256 of the
+call it checked, as canonical JSON (`{"chain","data","operation","target","value"}`,
+sorted keys, no spaces; `chain`, `target` and `data` lower-case, `data` with a `0x`
+prefix, `value` a decimal string, `operation` 0), so a client can compute and
+compare it itself (`connect/payloads.py`). `safe_transaction` takes an
+optional `payload_id`, unpublished so the listing stays the reference's.
+The HTTP surface has the same pair: `POST /preflight-transaction`
+(`{chain, target, value, data}`, the `read` scope; the tool's checks and
+answer, `connect/server/preflight.py`) and a `payload_id` field on
+`POST /safe-transaction`. One gate (`PayloadGate`) sits behind both, so an
+id issued on one surface binds a send on the other. With an id, a send goes
+out only as the call that id was issued for, and anything else is refused
+before anything is signed, ending `. Nothing was sent.` (an MCP tool error,
+an HTTP 400):
+
+- `payload-unknown` — no permitted preflight by the calling token issued it
+  (ids are kept per token, by its hash, and in memory: a restart forgets them);
+- `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300). A held retry of
+  a spent id (below) is answered whatever its age, so the text points a
+  client that already sent with the id at repeating its `request_id`, never
+  at a fresh one;
+- `payload-mismatch` — the call sent differs from the one checked, naming the
+  fields that differ (`chain`, `target`, `value`, `data`, `operation`);
+- `payload-spent` — a send already used it since the permitted preflight that
+  issued it. Single use is per permitted preflight, not per id: each permitted
+  preflight allows one send, and a fresh permitted preflight of the same call
+  issues the same id again. A send that repeats the spending send's
+  `request_id` is let through only while the signer still holds that
+  request, completed or sending (`Signer.holds_request`), and is then sent
+  replay-only: the signer answers its first result, or refuses it (still in
+  flight, or forgotten since the gate looked), and never sends it fresh. One
+  permitted preflight allows at most one execution, end to end. Once the signer
+  no longer holds it (forgotten, or the first send failed before it was
+  broadcast), the repeat is refused `payload-spent`: preflight again;
+- `payload-required` — the calling token's grant requires an id
+  (`require_payload_id`, [Scoped tokens](#scoped-tokens)) and the safe send
+  has none. Its grant also refuses it, as `payload-required` (an MCP
+  JSON-RPC error, an HTTP 403), every signing action an id cannot bind,
+  named in one set (`auth.PAYLOAD_REQUIRED_REFUSED`, checked before any cap
+  is drawn): EOA sends (`send_transaction`, `POST /sign-and-send`), since a
+  preflight checks only the safe's call, and raw digests (`sign_message`,
+  `POST /sign-message`), since a digest can authorize a safe transaction no
+  preflight saw. Required mode does not
+  cover `mech_request`: mech payments are bounded by the `mech` scope and the
+  mech caps instead.
+
+Why 300 s, and why a refused send still spends its id: chain state moves, so
+a verdict and the reads the caller made beside it go stale within minutes;
+and an id handed back on a refusal would invite retrying the same id past
+the intent gate until a state passes. A fresh preflight is cheap, and it is
+the check the id stands for.
+
+Each refusal is audited as a `refusal` with its `rule`, `rules` and `reason`,
+as the signer's refusals are. The id binds the bytes, not the verdict: the
+send still passes the guardrail and the intent gate, as every send does. A
+send with no `payload_id` is unchanged unless its token requires one. The
+MCP mount binds the id after the call's input check and before it authorizes
+the call (`ToolBoundary.bind_payload`), and the HTTP route before it
+authorizes, so a refused id — unknown, expired, mismatched, spent, or
+missing when required — draws nothing on the token's caps. An id is spent as
+soon as it binds, even if the token's grant then refuses the call.
+
+Each token keeps at most `MAX_PAYLOADS_PER_TOKEN` (256) ids, its oldest
+dropped first; the store as a whole keeps at most `MAX_PAYLOADS` (4096),
+dropping expired ids first, then the oldest id of the token family holding
+the most. A family is the token minted straight from the workspace token
+with every token minted below it (`GrantStore.family`; the workspace token
+is a family of its own). A family pushes out another family's ids only while
+it is itself among the largest, and a minted token cannot start a new root
+family: however many descendants it mints, they all join its own.
+
+Off, a preflight answers no id, `POST /preflight-transaction` is not routed,
+`POST /safe-transaction` refuses `payload_id` as an unknown parameter, and a
+`payload_id` sent to `safe_transaction`, of any type, is an argument the tool
+does not read: dropped and logged as ignored, as in the reference. A token
+whose grant requires an id is still held to it there (fail closed): with no
+id to bind, it sends nothing.
+
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
 
@@ -1023,10 +1105,16 @@ The token in the workspace is a **scoped** token: `read` + `mech` + `tx`, with n
 caps of its own, so a session can do what it always could, and it is the root
 every other token is minted from. Any token can mint a narrower one with `POST /tokens` (`{scopes, max_value_per_tx,
 max_value_per_session, max_mech_payment, max_mech_payment_per_session,
-expires_at}`), for the scripts a harness runs: fewer scopes, value caps per
+expires_at, require_payload_id}`), for the scripts a harness runs: fewer scopes, value caps per
 transaction and per session (per token, `"native"` or an address in any case,
 in base units; Celo's CELO face counts as `"native"`), mech payment caps per
-request and per session, an expiry. A minted token must carry an `expires_at`
+request and per session, an expiry, and `require_payload_id` (default
+false): every safe send must then carry a permitted preflight's
+`payload_id`, on MCP and HTTP alike, and no EOA send or raw digest signature
+is allowed, refused as
+`payload-required` ([Payload ids](#payload-ids)). It is inherited as an OR:
+a descendant minted with `false` under a token that requires ids still
+requires them, so a child cannot loosen it. A minted token must carry an `expires_at`
 in the future (`token-expiry-required`), and one with the `mech` scope a
 `max_mech_payment_per_session` (`token-mech-cap-required`); an `expires_at`
 that is not positive or a negative mech cap is not a valid body (422). A grant
@@ -1053,7 +1141,7 @@ above binds only a token minted from it, so an agent that can read
 
 | Scope | Allows |
 |---|---|
-| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet` |
+| `read` | `wallet_info`, `mech_tools`, `mech_result`, `transaction_status`, `preflight_transaction`, `simulate_transaction`, `chain_call`, `get_abi`, `decode_calldata`, `settings`, `GET /wallet`, `POST /preflight-transaction` |
 | `mech` | `mech_request` |
 | `tx` | `safe_transaction`, `send_transaction`, `sign_message`, `POST /safe-transaction`, `POST /sign-and-send`, `POST /sign-message`, `POST /feed-event` |
 
@@ -1563,7 +1651,8 @@ Connect. Two public modules carry that contract:
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
-  `EXECUTION_REVERTED` and the one description it keeps,
+  `EXECUTION_REVERTED`, the payload refusals (`payload_refusal` and its
+  details, [Payload ids](#payload-ids)) and the one description it keeps,
   `transaction_status`'s, which names `pending` too. The bench imports
   the module, so a rename fails its suite.
 Chain names are the reference's too: Arbitrum One is `arbitrum`, the name every
@@ -1628,6 +1717,12 @@ alias on the way in, so nothing the operator set stops binding.
   answer (`idempotency.ReplayMap`). The signer and the mech ledger keep their
   own rules in both positions; with the map in front, no id reaches them
   twice),
+  `payload_ids` (on in Pearl: [Payload ids](#payload-ids), a permitted
+  preflight's `payload_id`, the unpublished `safe_transaction` argument
+  that binds a send to it, `POST /preflight-transaction` and the
+  `payload_id` field on `POST /safe-transaction`; off, no id is answered,
+  the argument is ignored, the route is not served and the field is an
+  unknown parameter, as in the reference),
   `mech_queue_reports` (on in Pearl: `GET /mech-queue` and the stalled note
   a refusal and a request's answer carry; off, the route is not registered and a stall
   reports nothing, since the reference has no queue of its own. The queue
