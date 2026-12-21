@@ -2218,7 +2218,16 @@ def test_mcp_a_delivery_the_mech_failed_is_a_charged_error(
         arguments = {"prompt": "q", "tool": "chat", "max_payment": max_payment}
         return _mcp_call(client, capped, "mech_request", arguments)
 
-    error = tool_error(rpc_message(ask("10")))
+    message = rpc_message(ask("10"))
+    error = tool_error(message)
+    # the charge as data too, so a client can count it without parsing text
+    assert message["result"]["structuredContent"] == {
+        "payment": 1,
+        "request_ids": ["ab"],
+        "chain": "gnosis",
+        "mech": mech,
+        "replayed": False,
+    }
     for named in (
         "paid for it",
         TRUNCATED,

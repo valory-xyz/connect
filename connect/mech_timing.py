@@ -193,8 +193,6 @@ class TimedMechCalls(abc.ABC):
                 except BaseException as e:
                     _write(_failed, timer, e)
                     raise
-                # every run failed: charged and unanswered, an error on every
-                # surface (the ledger keeps the report, so a replay is one too)
                 failure = delivery_failure(
                     payload,
                     payload.get("chain") or timer.chain,

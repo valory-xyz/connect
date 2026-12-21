@@ -270,7 +270,14 @@ Check these before composing a prompt:
   `delivery_results` entry is the failure, not an answer. The mech still
   charges for it: `reported_charges[request_id]` is what the mech reported
   charging for each request, in base units of its payment asset, at most the
-  cap signed into the request.
+  cap signed into the request. `failed_runs` appears in an answer only when
+  some runs failed and others were answered.
+- When the mech failed every run of a request, `mech_request` (and
+  `mech_result` for a request it collects) returns a tool error instead of an
+  answer: "the mech failed the request and was paid for it…", naming each
+  run's error and fault, the `payment`, `request_ids`, chain and mech. It was
+  charged. Repeating the call with the same `request_id` is a free replay that
+  answers the same error; a new request pays again.
 - A chat prompt for the `chat` tool is sent only when every message's
   `content` is a string, a list of `{"type": "text", ...}` parts, `null` or
   absent; any other content is refused first (`chat-content-not-text`), so put

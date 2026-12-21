@@ -496,9 +496,7 @@ def ask(state: ChatState, text: str) -> Reply:
         if any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(e)):
             logger.warning("chat message not paid: the daily top-up budget is spent")
             raise ChatFailed(LIMITED) from e
-        # a refusal proves nothing was paid, and a run the mech failed is paid
-        # and over; anything else may have spent, and "could not answer"
-        # would invite a resend that pays again
+        # unpaid, or paid for a run the mech failed: nothing more will come
         settled = isinstance(e, (MechNotSent, MechRefused, MechDeliveryFailed))
         logger.warning(
             "chat message not answered on %s from %s (%s): %s",

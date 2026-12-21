@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 from mcp.types import Tool as MCPTool
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, ConfigDict, Field, ValidationError, with_config
@@ -57,7 +58,11 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
-from connect.mech_types import MechDeliveryFailed, NOT_CHARGED_ERRORS
+from connect.mech_types import (
+    MechDeliveryFailed,
+    NOT_CHARGED_ERRORS,
+    failed_delivery_data,
+)
 from connect.payloads import PayloadGate, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
@@ -283,6 +288,8 @@ class ConnectMCP(FastMCP):
         # the one map of request ids at `replay_id_strict` off (`build_mcp`),
         # which `POST /v1/chat/completions` shares for its Idempotency-Key
         self.replays: ReplayMap | None = None
+        # `extra_response_fields`: a failed delivery's charge as structured data
+        self.structured_errors = False
 
     def bind_payload(
         self, token: str | None, name: str, arguments: dict[str, t.Any]
@@ -394,7 +401,18 @@ class ConnectMCP(FastMCP):
         if unauthorized_call(_ctx_request(self.get_context())):
             logger.warning("refused %s: it reached the tools unauthorized", cut(name))
             raise ToolError(UNAUTHORIZED_CALL)
-        return await self._call(name, arguments, convert=True)
+        try:
+            return await self._call(name, arguments, convert=True)
+        except ToolError as e:
+            failed = e.__cause__
+            if not (self.structured_errors and isinstance(failed, MechDeliveryFailed)):
+                raise
+            # the same text, plus the charge as data a client can count
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(e))],
+                structuredContent=failed_delivery_data(failed),
+                isError=True,
+            )
 
     async def answer(self, name: str, arguments: dict[str, t.Any]) -> t.Any:
         """Return the tool's own value, as an in-process caller reads it (T18).
@@ -545,6 +563,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         payloads=gate,
     )
     mcp.replays = replays
+    mcp.structured_errors = extras
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
     async def wallet_info(chain: str | None = None) -> dict:
@@ -764,7 +783,6 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             grants.refund_mech(_ctx_token(ctx), cap)
             raise
         except MechDeliveryFailed as e:
-            # charged and unanswered: the charge is kept, as on an answer
             settle_mech_draw(grants, _ctx_token(ctx), cap, e.payload)
             raise
         # the mount drew `cap`; what the mech charged under it goes back

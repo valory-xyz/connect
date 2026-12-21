@@ -233,13 +233,7 @@ def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
 
 
 class MechDeliveryFailed(MechError):
-    """A paid request every one of whose runs the mech settled as failed.
-
-    It was charged (`payment`, what the mech reported, at most the signed
-    cap) and brought no answer: a reply truncated before any text, say.
-    `payload` is the request's whole report, as the ledger keeps it, so a
-    replay under the same id answers the same error and pays nothing.
-    """
+    """A paid request whose every run the mech settled as failed (README)."""
 
     def __init__(self, payload: dict, chain: str | None, mech: str | None) -> None:
         """Initialize."""
@@ -274,15 +268,21 @@ class MechDeliveryFailed(MechError):
         return bool(self.payload.get("replayed"))
 
 
+def failed_delivery_data(error: MechDeliveryFailed) -> dict:
+    """Return what a client counts of a failed delivery: the charge and where it went."""
+    return {
+        "payment": error.payment,
+        "request_ids": error.request_ids,
+        "chain": error.chain,
+        "mech": error.mech,
+        "replayed": error.replayed,
+    }
+
+
 def delivery_failure(
     payload: t.Mapping[str, t.Any], chain: str | None, mech: str | None
 ) -> MechDeliveryFailed | None:
-    """Return the error for a report whose every run failed, else None.
-
-    The one reading both surfaces share: the MCP `mech_request` tool raises
-    it, and the chat completions endpoint answers it as a charged 424. A
-    report with a run still pending, or any run answered, is not one.
-    """
+    """Return the error for a report whose every run failed, else None."""
     runs = payload.get("failed_runs")
     if not isinstance(runs, dict):  # a malformed stored report is not one
         return None

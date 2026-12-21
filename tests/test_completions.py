@@ -842,8 +842,15 @@ def test_a_run_the_mech_failed_is_the_charged_424_the_mcp_tool_shares(
     assert body["failed_runs"] == report["failed_runs"]
     assert (body["connect"]["chain"], body["connect"]["mech"]) == ("testchain", MECH)
     # the charge of 1 was kept: a full draw of 7 no longer fits the budget of 7
-    fake.answer = {**fake.answer.payload, "completion": "hi", "failed_runs": None}
+    answered = {**failure.payload, "completion": "hi", "failed_runs": None}
+    fake.answer = answered
     assert _ask(client, "again", headers(token)).status_code == 403
+    # and no more than the charge: with a budget of 8, 1 + 7 still fits
+    fake.answer = failure
+    settled = _mech_token(served, 8)
+    assert _ask(client, "hello", headers(settled)).status_code == 424
+    fake.answer = answered
+    assert _ask(client, "again", headers(settled)).status_code == 200
 
 
 def test_the_shared_reading_takes_only_a_report_whose_every_run_failed() -> None:
