@@ -112,11 +112,6 @@ NOT_SENT_STATUS = 502
 # every completion slot taken: refused before payment, and not retried at once
 BUSY_STATUS = 503
 RETRY_HEADER = "x-should-retry"
-# this process's id, on every answer of these routes: the ledger and the
-# merging are in memory, so a client resending under a key compares it, and
-# a new id means a not-charged answer no longer proves the first was unpaid
-BOOT_ID_HEADER = "x-connect-boot-id"
-BOOT_ID_PATHS = ("/v1/chat/completions", "/v1/models")
 
 # how long a completion waits for the mech's delivery: below the OpenAI SDKs'
 # 600 s read timeout, so a stock client is still listening when Connect answers
@@ -370,33 +365,6 @@ def ledger_id(token: str | None, key: str) -> str:
     return f"{REPLAY_PREFIX}{holder}:{key}"
 
 
-class BootId:  # pylint: disable=too-few-public-methods
-    """ASGI middleware: `x-connect-boot-id` on every answer of `BOOT_ID_PATHS`.
-
-    Success and error, streamed or not, and refusals of the middleware
-    inside it. `boot_id` is drawn once per app, at build.
-    """
-
-    def __init__(self, app: t.Any, boot_id: str) -> None:
-        """Wrap `app`."""
-        self.app = app
-        self.header = (BOOT_ID_HEADER.encode(), boot_id.encode())
-
-    async def __call__(self, scope: dict, receive: t.Any, send: t.Any) -> None:
-        """Add the header to the response start of a completions route."""
-        if scope["type"] != "http" or scope["path"] not in BOOT_ID_PATHS:
-            await self.app(scope, receive, send)
-            return
-
-        async def stamped(message: dict) -> None:
-            if message["type"] == "http.response.start":
-                headers = list(message.get("headers") or [])
-                message = {**message, "headers": [*headers, self.header]}
-            await send(message)
-
-        await self.app(scope, receive, stamped)
-
-
 def openai_auth(auth: t.Callable[[Request], None]) -> t.Callable[[Request], None]:
     """Wrap the bearer check so its refusals read as OpenAI errors too."""
 
@@ -513,10 +481,13 @@ def _charge(payload: t.Mapping[str, t.Any]) -> dict:
 
 
 def _unanswered(
-    payload: t.Mapping[str, t.Any], timeout: float, ids: t.Mapping[str, str | None]
+    payload: t.Mapping[str, t.Any], timeout: float, connect: t.Mapping[str, t.Any]
 ) -> CompletionError:
-    """Return the error for a paid request that brought no completion, naming `ids`."""
-    charge = {**_charge(payload), "connect": dict(ids)}
+    """Return the error for a paid request that brought no completion.
+
+    `connect` names its ids, and the chain and mech it paid.
+    """
+    charge = {**_charge(payload), "connect": dict(connect)}
     pending = list(payload.get("pending_request_ids") or [])
     paid = f"the mech was paid ({charge['payment']} base units)"
     if pending:
@@ -554,15 +525,19 @@ KEY_REFUSALS: dict[type[MechError], tuple[int, str, str]] = {
 }
 
 
-def _failed(error: Exception, ids: t.Mapping[str, str | None]) -> CompletionError:
+def _failed(
+    error: Exception, ids: t.Mapping[str, str | None], used: t.Mapping[str, str]
+) -> CompletionError:
     """Map a failure of the mech flow to its answer, naming the request's ids.
 
     `ids` (the mech request id and the Idempotency-Key) go in the error's
     `connect` block and the log line: they tie a payment that may have gone
-    out to its on-chain record.
+    out to its on-chain record. A failure that may have paid adds `used`,
+    the chain and mech (`_Ask.used`), to price the charge by.
     """
     failure = _classified(error, ids)
-    failure.extra["connect"] = dict(ids)
+    paid = failure.kind != NOT_CHARGED
+    failure.extra["connect"] = {**ids, **(used if paid else {})}
     return failure
 
 
@@ -839,10 +814,12 @@ async def chat_completions(request: Request) -> dict | Response:
     except CompletionError:
         raise
     except Exception as e:  # pylint: disable=broad-exception-caught
-        raise _failed(e, ask.ids()) from e
+        raise _failed(e, ask.ids(), ask.used()) from e
     read = delivered(payload)
     if read is None:
-        raise _unanswered(payload, MAX_COMPLETION_TIMEOUT, ask.ids())
+        raise _unanswered(
+            payload, MAX_COMPLETION_TIMEOUT, {**ask.ids(), **ask.used(payload)}
+        )
     answer = _answer(model, ask.name, payload, *read)
     if not body.stream:
         return answer
@@ -865,6 +842,15 @@ class _Ask(t.NamedTuple):
     def ids(self) -> dict[str, str | None]:
         """Return the ids that tie this request to the mech's records."""
         return {"request_id": self.request_id, "idempotency_key": self.key}
+
+    def used(self, payload: t.Mapping[str, t.Any] | None = None) -> dict:
+        """Return the chain and mech a payment went to, the mech only if known.
+
+        The answer's own `mech` first, then the model's pinned one (the mech
+        flow pays only that one); a model that pins none leaves it unknown.
+        """
+        mech = (payload or {}).get("mech") or self.model.mech
+        return {"chain": self.model.chain, **({"mech": mech} if mech else {})}
 
 
 def _ask_for(request: Request, key: str | None, model: ChatModel, prompt: str) -> _Ask:
@@ -967,7 +953,7 @@ def _settled(
     try:
         payload = send()
     except Exception as e:  # pylint: disable=broad-exception-caught
-        error = _failed(e, ask.ids())
+        error = _failed(e, ask.ids(), ask.used())
         if error.kind == NOT_CHARGED:
             grants.refund_mech(ask.token, drawn)
         raise error from e

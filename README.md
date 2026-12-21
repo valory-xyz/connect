@@ -1299,7 +1299,12 @@ timing line, with the chat tool.
   (`request_id`, the mech ledger's id, and `idempotency_key`, or null), as
   does its log line, and a possibly-charged one lists the
   `pending_request_ids` it left (a replay of a spend-uncertain key too):
-  they tie a payment that may have gone out to its on-chain record.
+  they tie a payment that may have gone out to its on-chain record. A
+  `connect_charged` or `connect_possibly_charged` error's `connect` block
+  also names the `chain` and `mech` used, as a success's does, so a client
+  can price the charge (`payment`, where known) from what was actually
+  used: the answer's own mech, else the model's pinned one; when neither is
+  known, `mech` is left out, never guessed.
   Every refusal before payment is audited as a `refusal` naming its code.
 - **Boot id:** every answer of `/v1/chat/completions` and `/v1/models`,
   success or error, streamed or not, carries `x-connect-boot-id`, a random

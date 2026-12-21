@@ -60,6 +60,7 @@ from connect.server.auth import (
     RequireAuth,
     local_origin_gate,
 )
+from connect.server.boot_id import BootId
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
 from connect.server.mcp_tools import NO_OVERRIDES, Overrides, build_mcp
@@ -281,7 +282,7 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
     # answer, a Host refusal included, names this process, whose per-key
     # memory a restart loses
     app.state.boot_id = secrets.token_hex(8)
-    app.add_middleware(completions.BootId, boot_id=app.state.boot_id)
+    app.add_middleware(BootId, boot_id=app.state.boot_id)
 
 
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals

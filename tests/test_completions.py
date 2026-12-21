@@ -669,10 +669,13 @@ def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-a
         assert "do not resend it" in error(response)["message"]
     if code == "connect-failed":
         assert "bug" not in error(response)["message"]
-    # every error names the request, to reconcile with the on-chain record
+    # every error names the request, to reconcile with the on-chain record;
+    # one that may have paid, the chain and mech too, to price the charge by
+    used = {} if kind == NOT_CHARGED else {"chain": "testchain", "mech": MECH}
     assert error(response)["connect"] == {
         "request_id": fake.calls[0]["request_id"],
         "idempotency_key": None,
+        **used,
     }
 
 
@@ -685,10 +688,17 @@ def test_a_possibly_paid_failure_names_its_ids_in_the_body_and_the_log(
     assert error(response)["code"] == "mech-outcome-unknown"
     assert error(response)["pending_request_ids"] == ["0xab"]
     ledger = completions.ledger_id(TOKEN, "k9")
-    assert error(response)["connect"] == {"request_id": ledger, "idempotency_key": "k9"}
+    assert error(response)["connect"] == {
+        "request_id": ledger,
+        "idempotency_key": "k9",
+        "chain": "testchain",
+        "mech": MECH,
+    }
     fake.answer = MechSpendUncertain("cannot tell whether it was paid", ["0xcd"])
     replayed = post(client, **{"Idempotency-Key": "k10"})
     assert error(replayed)["pending_request_ids"] == ["0xcd"]
+    assert error(replayed)["connect"]["chain"] == "testchain"
+    assert error(replayed)["connect"]["mech"] == MECH
     fake.answer = RuntimeError("bug")
     with caplog.at_level("ERROR", logger="agent"):
         failed = post(client, **{"Idempotency-Key": "k11"})
@@ -716,14 +726,45 @@ def test_a_failure_that_may_have_paid_keeps_its_whole_draw(
 def test_an_answer_never_delivered_names_its_ids(
     client: TestClient, fake: FakeMech
 ) -> None:
-    """A paid request with no completion names the ledger id and the key too."""
-    fake.answer = {"request_ids": ["0x1"], "payment": 3, "pending_request_ids": ["0x1"]}
+    """A paid request with no completion names its ids, and the chain and mech paid."""
+    other = "0x" + "cd" * 20
+    fake.answer = {
+        "request_ids": ["0x1"],
+        "payment": 3,
+        "pending_request_ids": ["0x1"],
+        "mech": other,  # the answer's own mech is the one paid
+    }
     response = post(client, **{"Idempotency-Key": "k12"})
     assert error(response)["code"] == "mech-answer-pending"
+    assert error(response)["type"] == "connect_charged"
     assert error(response)["connect"] == {
         "request_id": completions.ledger_id(TOKEN, "k12"),
         "idempotency_key": "k12",
+        "chain": "testchain",
+        "mech": other,
     }
+    assert error(response)["payment"] == 3
+
+
+def test_a_charged_error_names_the_chain_and_never_guesses_the_mech(
+    served: t.Any, client: TestClient, fake: FakeMech
+) -> None:
+    """With no pinned mech and none in the answer, `mech` is left out, not guessed."""
+    served.state.chat_models = ChatModels(
+        {"chat@testchain": ChatModel("testchain", None, None)}, "chat@testchain"
+    )
+    fake.answer = {"request_ids": ["0x1"], "payment": 3}  # no completion
+    response = post(client)
+    assert error(response)["code"] == "mech-answer-unusable"
+    assert error(response)["type"] == "connect_charged"
+    assert error(response)["connect"]["chain"] == "testchain"
+    assert "mech" not in error(response)["connect"]
+    fake.answer = MechAnswerUnknown("answer lost", ["0xab"])
+    possibly = post(
+        client, {"model": "chat", "messages": [{"role": "user", "content": "b"}]}
+    )
+    assert error(possibly)["connect"]["chain"] == "testchain"
+    assert "mech" not in error(possibly)["connect"]
 
 
 def test_a_spent_top_up_budget_is_not_charged(
