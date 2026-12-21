@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from mech_client import NonceRefused, RULE_NONCE_GAP
 
 from connect.activity import ActivityLog
 from connect.chat import ChatMech
@@ -38,9 +39,14 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechError,
+    MechNoTimeLeft,
     MechNotSent,
+    MechNotSentFinal,
     MechRefused,
     MechTopUpShortfall,
+    nothing_to_replay,
+    over_cap,
+    refusal,
 )
 from connect.server import completions
 from connect.server.auth import GrantRefused, TokenGrant
@@ -64,6 +70,8 @@ CAP = 5_000
 MESSAGES = [{"role": "user", "content": "hello"}]
 NOT_CHARGED = "connect_not_charged"
 POSSIBLY = "connect_possibly_charged"
+# a request posted and answered 503 throughout: mech-client's nonce gap
+GAP = refusal(NonceRefused(RULE_NONCE_GAP, "503 through every resend"), "")
 
 
 class FakeMech:
@@ -519,6 +527,11 @@ def test_a_token_pruned_since_lookup_is_an_auth_error(
     ("raised", "status", "kind", "code", "retry"),
     [
         (MechNotSent("not sent"), 502, NOT_CHARGED, "mech-not-sent", "true"),
+        (MechNoTimeLeft("3s left"), 502, NOT_CHARGED, "mech-not-sent", "true"),
+        # posted (a nonce gap), or refused for good: not resent as it is
+        (GAP, 502, NOT_CHARGED, "mech-not-sent", "false"),
+        (over_cap(9, 5), 502, NOT_CHARGED, "mech-not-sent", "false"),
+        (nothing_to_replay("k"), 502, NOT_CHARGED, "mech-not-sent", "false"),
         (MechRefused("refused"), 502, NOT_CHARGED, "mech-refused", "false"),
         (MechTopUpShortfall("short"), 402, NOT_CHARGED, "insufficient-funds", "false"),
         (MechError("lost"), 424, POSSIBLY, "mech-outcome-unknown", "false"),
@@ -849,6 +862,7 @@ def test_a_key_in_flight_for_another_body_is_a_409_and_after_it_a_400(
         "connect_not_charged",
         "idempotency-key-reused",
     )
+    assert reused.headers["x-should-retry"] == "false"  # the key never clears
     assert mech.paid == [completions.ledger_id(TOKEN, "k1")]
 
 
@@ -1062,7 +1076,39 @@ def test_a_replay_with_nothing_settled_sends_nothing(
         "connect_not_charged",
         "mech-not-sent",
     )
+    assert response.headers["x-should-retry"] == "false"  # refused for good
     assert mech.paid == []
+
+
+def test_only_a_nonce_gap_of_the_unposted_rules_is_final() -> None:
+    """mech-client's nonce gap was posted; another unposted rule left nothing out."""
+    assert isinstance(GAP, MechNotSentFinal)
+    held = refusal(NonceRefused("mech-queue-locked", "locked"), "")
+    assert type(held) is MechNotSent  # pylint: disable=unidiomatic-typecheck
+    assert isinstance(
+        refusal(NonceRefused("mech-nonce-taken", "taken"), ""), MechRefused
+    )
+
+
+def test_a_failure_starting_an_authorized_request_gives_its_draw_back(
+    served: t.Any, fake: FakeMech, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool refuses the work (at shutdown, say): nothing sent, nothing drawn."""
+    client = TestClient(
+        served, base_url="http://127.0.0.1:8716", raise_server_exceptions=False
+    )
+    token = _mech_token(served, 7)
+    runner = served.state.completions
+    start = runner.start
+
+    def shut(*args: t.Any) -> None:
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(runner, "start", shut)
+    assert _ask(client, "hello", headers(token)).status_code == 500
+    assert fake.calls == []
+    monkeypatch.setattr(runner, "start", start)
+    assert _ask(client, "hello", headers(token)).status_code == 200  # all 7 left
 
 
 def _finished(runner: CompletionRunner, key: str, work: t.Callable[[], dict]) -> t.Any:

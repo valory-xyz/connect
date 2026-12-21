@@ -106,6 +106,7 @@ from connect.mech_types import (
     merge_outcomes,
     not_bought,
     nothing_to_replay,
+    over_cap,
     record_blocked,
     record_failed_runs,
     refusal,
@@ -117,7 +118,6 @@ from connect.mech_types import (
 )
 from connect.signer import Signer, SignerError
 from connect.signer_errors import cause_of
-from connect.texts import MECH_OVER_CAP
 
 logger = logging.getLogger("agent")
 
@@ -554,7 +554,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         if priced.rate > max_payment:
             detail = f"{priced.rate} > {max_payment}"
             self._blocked(chain, tool, "over-max-payment", detail)
-            raise MechNotSent(MECH_OVER_CAP(priced.rate, max_payment))
+            raise over_cap(priced.rate, max_payment)
         if read is not None:
             # before any allowance is armed, so a failure here spends nothing
             with call_log.phase("mech_report"):
@@ -629,7 +629,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             raise
         except MechPriceExceeded as e:  # mech-client's cap: nothing was paid
             self._blocked(plan.chain, plan.tool, "over-max-payment", str(e))
-            raise MechNotSent(MECH_OVER_CAP(e.price, e.max_price)) from e
+            raise over_cap(e.price, e.max_price) from e
         except NonceRefused as e:
             note = self.queue.note(plan.chain)
             deposited = getattr(e.__cause__, "deposited", 0)

@@ -2033,6 +2033,22 @@ def test_a_mech_draw_settles_to_the_charge_its_answer_reports(
         store.authorize(child, "mech_request", {"max_payment": left + 1})
 
 
+def test_the_refund_trusts_the_mech_s_reported_charge() -> None:
+    """Pinned, as decided: a reported charge under the signed cap refunds the rest.
+
+    Nothing binds the report: a mech reporting less than it settles lets the
+    token spend past its session budget by the difference. A change to this
+    must be deliberate.
+    """
+    store = grant_store(WORKSPACE)
+    child = store.mint(WORKSPACE, grant(max_mech_payment_per_session=10))
+    store.authorize(child, "mech_request", {"max_payment": 10})
+    auth_module.settle_mech_draw(store, child, 10, {"payment": 1})  # 9 back
+    store.authorize(child, "mech_request", {"max_payment": 9})  # 1 + 9 = 10
+    with pytest.raises(GrantRefused):
+        store.authorize(child, "mech_request", {"max_payment": 1})
+
+
 def test_mcp_a_mech_request_draws_only_what_the_mech_charged(
     client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

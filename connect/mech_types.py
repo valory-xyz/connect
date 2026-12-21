@@ -33,6 +33,7 @@ from mech_client import (
     OffchainTopUpFailed,
     PreSignHook,
     RULE_ANSWER_UNKNOWN,
+    RULE_NONCE_GAP,
     RULE_NONCE_TAKEN,
     RULE_REQUEST_REJECTED,
     RequestIdMismatch,
@@ -58,7 +59,7 @@ from connect.signer_errors import (
     cause_matches,
     logged_cause,
 )
-from connect.texts import tool_failed
+from connect.texts import MECH_OVER_CAP, tool_failed
 
 logger = logging.getLogger("agent")
 
@@ -102,6 +103,16 @@ class MechNotSent(MechError):
     Or the mech answered it only with a 503 that stood through every resend
     (`mech-nonce-gap`), admitting nothing. Nothing was paid for, so a
     caller's request_id is free to use again.
+    """
+
+
+class MechNotSentFinal(MechNotSent):
+    """Nothing bought, and sending it again would not change that.
+
+    The request was posted and the mech answered 503 throughout
+    (`mech-nonce-gap`), or it was refused for good: a price over the cap,
+    explicit nonces off, a prompt the chat tool refuses, a replay with
+    nothing settled. A caller must change something before asking again.
     """
 
 
@@ -408,7 +419,7 @@ def check_chat_prompt(  # pylint: disable=too-many-arguments
         request_id=request_id,
         reason=reason,
     )
-    raise MechNotSent(f"rule '{rule}': {reason}; nothing was sent")
+    raise MechNotSentFinal(f"rule '{rule}': {reason}; nothing was sent")
 
 
 def chat_prompt_problem(prompt: str, tool: str) -> tuple[str, str] | None:
@@ -438,9 +449,14 @@ def chat_prompt_problem(prompt: str, tool: str) -> tuple[str, str] | None:
     return None
 
 
-def nothing_to_replay(request_id: str) -> MechNotSent:
+def over_cap(price: int, cap: int) -> MechNotSentFinal:
+    """Return the refusal of a mech priced above the request's cap."""
+    return MechNotSentFinal(MECH_OVER_CAP(price, cap))
+
+
+def nothing_to_replay(request_id: str) -> MechNotSentFinal:
     """Return the refusal of a replay-only request whose id holds no answer."""
-    return MechNotSent(
+    return MechNotSentFinal(
         f"mech request '{request_id}' holds no settled answer to replay; nothing "
         "was sent"
     )
@@ -490,9 +506,12 @@ def refusal(error: NonceRefused, note: str) -> MechError:
     the nonce free (MechNotSent). `note` is the queue's stall note.
     """
     posted = error.rule in (RULE_REQUEST_REJECTED, RULE_NONCE_TAKEN)
-    return (MechRefused if posted else MechNotSent)(
-        f"rule '{error.rule}': {error}{note}"
-    )
+    # a nonce gap was posted too, and answered 503 throughout: not sent, and
+    # not to be resent as it is
+    kind: type[MechError] = MechRefused if posted else MechNotSent
+    if error.rule == RULE_NONCE_GAP:
+        kind = MechNotSentFinal
+    return kind(f"rule '{error.rule}': {error}{note}")
 
 
 def not_bought(error: Exception, what: str, *, posted: bool, note: str) -> MechError:
@@ -562,7 +581,7 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
     def _on_request_id(self, request_id: bytes, nonce: int) -> None:
         if self._signed:  # a second id is mech-client's sequential resend
             self._drop()
-            raise MechNotSent(
+            raise MechNotSentFinal(
                 f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
                 "nonces, so nothing was bought; send it sequential nonces "
                 '(README, "One payer per safe: nonces")'

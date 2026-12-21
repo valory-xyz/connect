@@ -39,14 +39,13 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.mech import MechService, no_live_mechs
 from connect.mech_budget import DEFAULT_MAX_PAYMENT
-from connect.mech_types import MechError, MechNotSent, request_key
+from connect.mech_types import MechError, MechNotSent, over_cap, request_key
 from connect.safe import TRANSFER_SELECTOR
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.texts import (
     MECH_DEPOSIT_FAILED,
     MECH_NO_PENDING,
     MECH_NO_PREPAID,
-    MECH_OVER_CAP,
     MECH_UNKNOWN,
 )
 
@@ -201,7 +200,7 @@ class ScriptedMechs(MechService):
             else max_payment
         )
         if price > cap:
-            raise MechNotSent(MECH_OVER_CAP(price, cap))
+            raise over_cap(price, cap)
         self._cover(chain, terms, price, auto_deposit=auto_deposit)
         self._prepaid[chain] = self.prepaid(chain) - price
         answer = self._backend.request(prompt=prompt, tool=tool, mech=mech)

@@ -744,6 +744,13 @@ def settle_mech_draw(
     A replayed answer was paid by its first attempt, so the whole draw goes
     back. An answer that reports no charge keeps the whole draw: the spend
     is unknown, and the budget errs on the side of the safe.
+
+    Trust assumption: the charge is the mech's own report (its delivery
+    rate), which nothing binds. A dishonest mech could report less than it
+    later settles on-chain, up to the signed cap, so a token may exceed its
+    session cap by up to (signed cap - reported charge) per request; each
+    request's signed cap still holds. Refunding to the report is a decision,
+    not an oversight.
     """
     if drawn is None or not isinstance(answer, dict):
         return

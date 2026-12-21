@@ -51,6 +51,7 @@ from connect.mech_types import (
     MechDepositUnknown,
     MechError,
     MechNotSent,
+    MechNotSentFinal,
     MechRefused,
     MechRequestIdReused,
     MechRequestInFlight,
@@ -131,11 +132,10 @@ TOOL_CALL_KEYS = ("tool_calls", "function_call")
 REPLAY_PREFIX = "completion:"
 # the answers about a mech payment, each of which tells a stock client
 # whether it may resend: `x-should-retry: true` only where a resend under the
-# same key is safe and may succeed (nothing was sent, and the cause may
-# clear: a slot frees, the request in flight settles, the mech is reached);
-# false on every other, paid or not
+# same key is safe and may succeed (`CompletionError.retry`: every slot
+# taken, the key in flight, a refusal before anything was posted to the
+# mech); false on every other, paid or not
 PAYMENT_KINDS = (NOT_CHARGED, CHARGED, POSSIBLY_CHARGED)
-RETRY_SAFE_CODES = ("completions-busy", "mech-not-sent", "request-in-flight")
 
 DO_NOT_RESEND = "do not resend it"
 UNWORDED_FAILURE = "the request failed inside Connect (the cause is in Connect's log)"
@@ -218,15 +218,17 @@ class CompletionError(Exception):
         message: str,
         param: str | None = None,
         extra: t.Mapping[str, t.Any] | None = None,
+        retry: bool = False,
     ) -> None:
-        """Initialize."""
-        super().__init__(status, kind, code, message, param, extra)
+        """Initialize; `retry`: a resend under the same key is safe and may succeed."""
+        super().__init__(status, kind, code, message, param, extra, retry)
         self.status = status
         self.kind = kind
         self.code = code
         self.message = message
         self.param = param
         self.extra = dict(extra or {})
+        self.retry = retry
 
     def body(self) -> dict:
         """Return the error body OpenAI clients read."""
@@ -247,8 +249,7 @@ async def error_response(request: Request, exc: Exception) -> JSONResponse:
     error = t.cast(CompletionError, exc)
     headers = None
     if error.kind in PAYMENT_KINDS:
-        safe = error.kind == NOT_CHARGED and error.code in RETRY_SAFE_CODES
-        headers = {RETRY_HEADER: "true" if safe else "false"}
+        headers = {RETRY_HEADER: "true" if error.retry else "false"}
     return JSONResponse(error.body(), status_code=error.status, headers=headers)
 
 
@@ -579,7 +580,9 @@ def _failed(error: Exception) -> CompletionError:
     """
     for refused, (status, code, words) in KEY_REFUSALS.items():
         if isinstance(error, refused):
-            return CompletionError(status, NOT_CHARGED, code, words)
+            # in flight clears once it settles; a reused key never does
+            retry = refused is MechRequestInFlight
+            return CompletionError(status, NOT_CHARGED, code, words, retry=retry)
     if isinstance(error, MechTopUpShortfall):
         return CompletionError(
             UNFUNDED_STATUS, NOT_CHARGED, "insufficient-funds", str(error)
@@ -596,7 +599,11 @@ def _failed(error: Exception) -> CompletionError:
         )
     if isinstance(error, (MechNotSent, MechRefused)):
         code = "mech-refused" if isinstance(error, MechRefused) else "mech-not-sent"
-        return CompletionError(NOT_SENT_STATUS, NOT_CHARGED, code, str(error))
+        # resent only when nothing was posted to the mech and it may clear
+        retry = not isinstance(error, (MechRefused, MechNotSentFinal))
+        return CompletionError(
+            NOT_SENT_STATUS, NOT_CHARGED, code, str(error), retry=retry
+        )
     if isinstance(error, (MechError, SignerError)):
         extra = {}
         if isinstance(error, MechAnswerUnknown):
@@ -869,6 +876,7 @@ def _busy() -> CompletionError:
         "completions-busy",
         f"{MAX_CONCURRENT_COMPLETIONS} completions are already waiting on a "
         "mech; nothing was sent: retry once one has answered",
+        retry=True,
     )
 
 
@@ -890,6 +898,24 @@ def _begin(request: Request, ask: _Ask, merged: str, future: Future) -> None:
         refused_route(request, state.activity, e)  # audited as the routes audit
         runner.abandon(merged, future, _grant_refused(e))
         return
+    try:
+        _start(state, ask, merged, future, drawn, replay)
+    except BaseException:
+        # nothing was sent (the pool refused it, at shutdown say): the
+        # draw goes back, and the caller abandons the claim
+        state.grants.refund_mech(ask.token, drawn)
+        raise
+
+
+def _start(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    state: t.Any,
+    ask: _Ask,
+    merged: str,
+    future: Future,
+    drawn: int | None,
+    replay: bool,
+) -> None:
+    """Queue an authorized request on the runner's pool."""
     send: t.Callable[[], dict] = functools.partial(
         state.mech.request,
         ask.prompt,
@@ -905,7 +931,7 @@ def _begin(request: Request, ask: _Ask, merged: str, future: Future) -> None:
     replays = state.mcp.replays
     if replays is not None and ask.key is not None:
         send = functools.partial(replays.run, ask.request_id, send)
-    runner.start(
+    state.completions.start(
         merged,
         future,
         functools.partial(_settled, state.grants, ask.token, drawn, send),

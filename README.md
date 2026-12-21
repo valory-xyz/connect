@@ -1068,7 +1068,11 @@ too, which draws on each such budget, in the
 mech's payment-asset base units whatever the asset, and is drawn again on a
 retry. Once the answer reports the charge, the draw is refunded down to it
 (all of it on a replay, which the first attempt paid for); an answer whose
-charge is unknown keeps the whole draw. A per-session
+charge is unknown keeps the whole draw. The reported charge is the mech's
+own report, which nothing binds: a dishonest mech could report less than it
+later settles on-chain, up to the signed cap, so a token can exceed its
+session budget by up to the signed cap less the reported charge per request
+(each request's signed cap still holds). A per-session
 budget is drawn down when a call is authorized, whether or not the send then
 succeeds, so it can be spent early but never exceeded; a retry naming a
 `request_id` the same token already drew for is drawn only past that draw while
@@ -1205,7 +1209,12 @@ timing line, with the chat tool.
   refunded down to it, here and for the `mech_request` tool alike: a 10×
   cap with a 1× charge leaves 9× back in the budget. A request that sent
   nothing (any `connect_not_charged` answer) gives its whole draw back; one
-  whose spend is unknown keeps it.
+  whose spend is unknown keeps it. **Trust assumption:** the charge, here
+  and in `usage.cost`, is the mech's own reported delivery rate, which
+  nothing binds. A dishonest mech could report less than it later settles
+  on-chain, up to the signed cap: the token can then exceed its session
+  budget by up to the signed cap less the reported charge per request, and
+  `usage.cost` under-reports. Each request's signed cap still holds.
 - **Model:** `chat@<chain>` for each chain carrying a safe that has a chat
   mech (`settings.CHAT_MECHS`; on the instance chain, the Pearl chat's mech,
   an `OCB_CHAT_MECH_<CHAIN>` override with a known cap included). `chat` or
@@ -1272,10 +1281,13 @@ timing line, with the chat tool.
   clients do not retry on their own, so a client's retry never pays twice.
   Every answer of these three types carries `x-should-retry`, which a stock
   SDK obeys: `true` only where a resend under the same key is safe and may
-  succeed, since nothing was sent and the cause can clear (503
-  `completions-busy`, 502 `mech-not-sent`, 409 `request-in-flight`);
-  `false` on every other, paid or not (so a 502 `mech-refused` is not
-  resent).
+  succeed, since nothing was posted to the mech and the cause can clear
+  (503 `completions-busy`, 409 `request-in-flight`, and a 502
+  `mech-not-sent` refused before any POST); `false` on every other, paid or
+  not. So a 502 `mech-refused` is not resent, nor a 502 `mech-not-sent`
+  that was posted (`mech-nonce-gap`) or is refused for good (a price over
+  the cap, explicit nonces off, a replay with nothing settled:
+  `mech_types.MechNotSentFinal`).
   Every refusal before payment is audited as a `refusal` naming its code.
 - **Retries:** a request identical to one still running (the same token,
   `Idempotency-Key` or none, model and messages) waits for that one's answer
