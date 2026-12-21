@@ -136,5 +136,5 @@ def test_ocb_cli_launches_the_installed_agent_with_its_model(
     ran_in, args = marker.read_text(encoding="utf-8").strip().split(" ", 1)
     assert Path(ran_in).samefile(store_path)
     # no bundle here, so no release that takes --session-id/--log-dir
-    assert args == f"--dir {store_path} --model mech:chat@{mech} --model-budget 1"
+    assert args == f"--dir {store_path} --model connect:chat@{mech} --model-budget 1"
     assert not (deployment / ocb.OCB_LOG_SUBDIR).exists()

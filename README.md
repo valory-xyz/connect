@@ -719,7 +719,7 @@ Nothing is installed for an operator who never selects `ocb_cli`.
 **Launch.** A terminal opens, the same way as for `codex_cli`, running
 
 ```sh
-<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
+<recorded path> --dir <STORE_PATH> --model 'connect:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
 ```
 
 by absolute path, without a PATH probe: uv's tool directory is not always on
@@ -739,9 +739,19 @@ created is logged, and OCB gets the command line without the flags. They are fla
 environment variables: on macOS the terminal opens through `open -a
 Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
-opens empty. Its model calls go through the `mech_request` MCP tool with that
-mech as `priority_mech`, so they are paid like any other mech request and pass
-the same guard. OCB's own guardrails apply unchanged. A failed install answers
+opens empty. Its model calls go to that mech through Connect's own
+[chat completions](#chat-completions) endpoint (`chat@<mech address>`), so
+they run the `mech_request` flow and are paid like any other mech request
+and pass the same guard. OCB reaches the endpoint at the URL, and with the
+token, of the workspace's MCP entry, which it reads itself, so the line
+carries neither; it reads the boot id from `GET /v1/models` at start-up.
+Lost responses are resent under the same idempotency key, and a Connect
+restart mid-call (a changed boot id) stops the turn with a notice.
+`--model-budget` counts in USD: a charge whose cost is unknown counts
+conservatively against it, and a paid failed delivery counts too. The launch
+passes no `--approval` (OCB's default, ask) and no cap flags, so OCB mints
+no session token. This needs OCB 0.1.4 or later, the first release whose
+`connect:` models run without extras. OCB's own guardrails apply unchanged. A failed install answers
 `reason: install_failed`; a terminal that would not open answers
 `reason: launch_failed`. Neither falls back to another harness: OCB is chosen
 for its spending guardrails, and landing in a tool without them must not
