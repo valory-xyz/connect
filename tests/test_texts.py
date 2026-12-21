@@ -237,6 +237,10 @@ CONNECT_GUARD = [
 # Connect's own texts outside the guardrail, pinned word for word
 CONNECT_OWN = [
     (
+        texts.unknown_chain("gnosiss", ["testchain", "base"]),
+        "unknown chain 'gnosiss'; configured chains: ['base', 'testchain']",
+    ),
+    (
         texts.AMOUNT_REFUSED,
         "rule 'bad-value': pass a decimal or 0x-hex string of base units",
     ),
@@ -265,6 +269,44 @@ CONNECT_OWN = [
         "safe_transaction failed (the cause is in Connect's log)",
     ),
     (texts.EXECUTION_REVERTED, "execution reverted"),
+    (
+        texts.payload_refusal("payload-unknown", texts.PAYLOAD_UNKNOWN),
+        "payload: rule 'payload-unknown': no permitted preflight_transaction by "
+        "this token answered that payload_id; run preflight_transaction again and "
+        "send the id it answers. Nothing was sent.",
+    ),
+    (
+        texts.PAYLOAD_SIGN_REFUSED,
+        "a token that requires a payload id may not sign raw digests: a digest "
+        "can authorize a safe transaction that no preflight saw",
+    ),
+    (
+        texts.payload_refusal("payload-required", texts.PAYLOAD_REQUIRED),
+        "payload: rule 'payload-required': this token sends only safe calls a "
+        "permitted preflight_transaction checked; preflight the call, then send it "
+        "with safe_transaction and the payload_id the preflight answers. Nothing "
+        "was sent.",
+    ),
+    (
+        texts.payload_refusal("payload-expired", texts.PAYLOAD_EXPIRED),
+        "payload: rule 'payload-expired': that payload_id has expired; run "
+        "preflight_transaction again (if a send was already made with this id, "
+        "repeat its request_id to read its result). Nothing was sent.",
+    ),
+    (
+        texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT),
+        "payload: rule 'payload-spent': a send already used that payload_id "
+        "since the preflight that issued it; each permitted preflight_transaction "
+        "allows one send, so preflight again, or repeat the first send's "
+        "request_id to read its result. Nothing was sent.",
+    ),
+    (
+        texts.payload_refusal(
+            "payload-mismatch", texts.payload_mismatch(["target", "value"])
+        ),
+        "payload: rule 'payload-mismatch': target, value differ from the call "
+        "preflight_transaction checked; send it unchanged. Nothing was sent.",
+    ),
     (
         texts.gate_token_cap_positions(f"{ADDR} #7"),
         f"moves {ADDR} #7 out, and a value-capped token may not move positions",

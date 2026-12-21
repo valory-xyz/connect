@@ -116,6 +116,56 @@ GUARDRAIL_PREFIX = "guardrail: rule "
 NOT_SENT_SUFFIX = ". Nothing was sent."
 MINED_PREFIX = "transaction 0x"
 
+# Connect's own: a safe send's `payload_id` that does not bind it
+# (connect/payloads.py, the `payload_ids` switch); the reference has none
+PayloadRule = t.Literal[
+    "payload-unknown",
+    "payload-expired",
+    "payload-mismatch",
+    "payload-spent",
+    "payload-required",
+]
+PAYLOAD_REQUIRED = (
+    "this token sends only safe calls a permitted preflight_transaction checked; "
+    "preflight the call, then send it with safe_transaction and the payload_id "
+    "the preflight answers"
+)
+PAYLOAD_SIGN_REFUSED = (
+    "a token that requires a payload id may not sign raw digests: a digest can "
+    "authorize a safe transaction that no preflight saw"
+)
+PAYLOAD_UNKNOWN = (
+    "no permitted preflight_transaction by this token answered that payload_id; "
+    "run preflight_transaction again and send the id it answers"
+)
+PAYLOAD_EXPIRED = (
+    "that payload_id has expired; run preflight_transaction again (if a send "
+    "was already made with this id, repeat its request_id to read its result)"
+)
+PAYLOAD_SPENT = (
+    "a send already used that payload_id since the preflight that issued it; "
+    "each permitted preflight_transaction allows one send, so preflight again, "
+    "or repeat the first send's request_id to read its result"
+)
+
+
+def unknown_chain(name: str, configured: t.Iterable[str]) -> str:
+    """Refuse a chain name no configured chain carries, listing those that are."""
+    return f"unknown chain '{name}'; configured chains: {sorted(configured)}"
+
+
+def payload_mismatch(differ: t.Sequence[str]) -> str:
+    """Name the fields of a send that differ from the call its id was issued for."""
+    return (
+        f"{', '.join(differ)} differ from the call preflight_transaction checked; "
+        "send it unchanged"
+    )
+
+
+def payload_refusal(rule: PayloadRule, detail: str) -> str:
+    """Word a payload refusal: its rule first, ending not-sent."""
+    return f"payload: rule '{rule}': {detail}{NOT_SENT_SUFFIX}"
+
 
 # every guardrail rule id; `guardrail_extra_rules` (connect/switches.py) lifts some
 GuardRule = t.Literal[

@@ -69,6 +69,20 @@ cannot tell you is which to reach for:
   half-finished position. It checks your token and the guardrail and
   simulates nothing, so `permitted: true` does not mean the send passes the
   intent gate or succeeds; `simulate_transaction` tells you what the call would do.
+  If a permitted answer carries a `payload_id`, you may pass it to
+  `safe_transaction` with the same `chain`, `target`, `value` and `data`:
+  Connect then sends exactly the call it checked, or refuses
+  (`payload: rule '...'`, nothing sent) if the call changed, the id is unknown
+  or older than 5 minutes, or a send already used it. Each permitted preflight
+  allows one send; on a refusal, preflight again and use the id it answers.
+  If the answer carries no `payload_id`, send as usual without one. A skill
+  script does the same over HTTP: `POST /preflight-transaction`, then
+  `POST /safe-transaction` with `payload_id`. If a send is refused with
+  `payload: rule 'payload-required'`, your token sends only preflighted safe
+  calls: preflight every call and send it with its `payload_id`; the EOA
+  path (`send_transaction`) and `sign_message` are closed to such a token.
+  Required mode does not cover `mech_request`: the mech scope and mech caps
+  bound mech payments instead.
 - `transaction_status` — settle a hash you already hold.
 - `sign_message` — raw digests, **unprefixed** (plain ecrecover semantics).
 - `mech_tools`, `mech_request`, `mech_result` — see "Mech requests" below.
@@ -256,7 +270,14 @@ Check these before composing a prompt:
   `delivery_results` entry is the failure, not an answer. The mech still
   charges for it: `reported_charges[request_id]` is what the mech reported
   charging for each request, in base units of its payment asset, at most the
-  cap signed into the request.
+  cap signed into the request. `failed_runs` appears in an answer only when
+  some runs failed and others were answered.
+- When the mech failed every run of a request, `mech_request` (and
+  `mech_result` for a request it collects) returns a tool error instead of an
+  answer: "the mech failed the request and was paid for it…", naming each
+  run's error and fault, the `payment`, `request_ids`, chain and mech. It was
+  charged. Repeating the call with the same `request_id` is a free replay that
+  answers the same error; a new request pays again.
 - A chat prompt for the `chat` tool is sent only when every message's
   `content` is a string, a list of `{"type": "text", ...}` parts, `null` or
   absent; any other content is refused first (`chat-content-not-text`), so put

@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
+import secrets
 import threading
 import typing as t
 from contextlib import asynccontextmanager
@@ -46,6 +47,7 @@ from connect.guard import Guard
 from connect.mech import MechService
 from connect.server import (
     chat_routes,
+    completions,
     pearl_routes,
     settings_routes,
     signer_routes,
@@ -58,9 +60,15 @@ from connect.server.auth import (
     RequireAuth,
     local_origin_gate,
 )
+from connect.server.boot_id import BootId
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
-from connect.server.mcp_tools import NO_OVERRIDES, Overrides, build_mcp
+from connect.server.mcp_tools import (
+    NO_OVERRIDES,
+    Overrides,
+    build_mcp,
+    payload_gate,
+)
 from connect.server.receipts import wait_mined
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
@@ -265,11 +273,56 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
         app.include_router(settings_routes.queue_router, dependencies=origin_gate)
     signing_auth = [Depends(auth)]
     app.include_router(signer_routes.router, dependencies=signing_auth)
+    # POST /safe-transaction with `payload_id` and POST /preflight-transaction,
+    # or the safe route as the reference has it
+    app.include_router(
+        (
+            signer_routes.payload_router
+            if switches.payload_ids
+            else signer_routes.safe_router
+        ),
+        dependencies=signing_auth,
+    )
     if switches.rest_signing_routes:
         app.include_router(signer_routes.eoa_router, dependencies=signing_auth)
     if switches.scoped_tokens:
         app.include_router(signer_routes.tokens_router, dependencies=signing_auth)
     app.include_router(chat_routes.feed_router, dependencies=signing_auth)
+    # the same bearer check, its refusals worded as OpenAI errors
+    app.include_router(
+        completions.router, dependencies=[Depends(completions.openai_auth(auth))]
+    )
+    app.add_exception_handler(completions.CompletionError, completions.error_response)
+    # outermost (added last), so a Host refusal carries it too; see boot_id.py
+    app.state.boot_id = secrets.token_hex(8)
+    app.add_middleware(BootId, boot_id=app.state.boot_id)
+
+
+def _serve_completions(
+    app: FastAPI,
+    config: AppConfig,
+    chat: ChatAgent,
+    chat_models: completions.ChatModels | None,
+) -> None:
+    """Give the completions endpoint its own bounded pool, closed with the app."""
+    app.state.completions = completions.CompletionRunner()
+    app.state.chat_models = (
+        completions.pearl_models(config, chat.mech)
+        if chat_models is None
+        else chat_models
+    )
+
+
+def _fresh_funds_state(app: FastAPI) -> None:
+    """Start /funds-status with nothing cached and no chain topped up."""
+    # stale from the start: the monotonic clock can begin near 0 after a boot
+    app.state.funds_cache = {
+        "at": float("-inf"),
+        "value": {},
+        "lock": threading.Lock(),
+    }
+    # chains whose last agent top-up succeeded, for /funds-status
+    app.state.topped_up = set()
 
 
 def create_app(  # pylint: disable=too-many-arguments,too-many-locals
@@ -286,11 +339,14 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     valuer: WalletValuer,
     chat: ChatAgent,
     overrides: Overrides = NO_OVERRIDES,
+    chat_models: completions.ChatModels | None = None,
 ) -> FastAPI:
     """Create app, at the signer's switch positions (`connect.switches`).
 
     `overrides` is the test interface's tool surface (`Overrides`); Pearl
     passes none, so the shipped server publishes and answers its own.
+    `chat_models` is what `POST /v1/chat/completions` serves; Pearl passes
+    none, so it serves each safe chain's chat mech (`completions.pearl_models`).
     """
     switches = signer.switches
     # the run's token is the workspace's scoped token (read + mech + tx);
@@ -302,6 +358,8 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         scoped=switches.scoped_tokens,
     )
     cards = FeedCards(feed, signer)
+    # one gate for both surfaces: an id issued on one binds a send on the other
+    payloads = payload_gate(signer, grants, activity)
     mcp = build_mcp(
         signer,
         config,
@@ -312,6 +370,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
         grants=grants,
         cards=cards,
         overrides=overrides,
+        payloads=payloads,
     )
 
     @asynccontextmanager
@@ -353,6 +412,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
                     await task
             mech.queue.close()  # release STORE_PATH's queue store
             cards.close()
+            running.state.completions.close()
 
     app = FastAPI(title="connect", lifespan=lifespan)
     # DNS-rebinding defense: a rebound hostname reaches the socket with the
@@ -360,6 +420,7 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
     limiter = AuthFailureLimiter(hardening=switches.auth_hardening)
     app.state.grants = grants
+    app.state.payloads = payloads
     # the one MCP server this app serves: `/mcp` mounts it and an in-process
     # caller runs it, so a listing is counted once however it was asked for
     app.state.mcp = mcp
@@ -374,17 +435,11 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     app.state.cards = cards
     app.state.valuer = valuer
     app.state.chat = chat
+    _serve_completions(app, config, chat, chat_models)
     # read by the signing routes after an action, so a dropped answer reads
     # the same on the HTTP surface as on the MCP one
     app.state.after_action = overrides.after_call
-    # stale from the start: the monotonic clock can begin near 0 after a boot
-    app.state.funds_cache = {
-        "at": float("-inf"),
-        "value": {},
-        "lock": threading.Lock(),
-    }
-    # chains whose last agent top-up succeeded, for /funds-status
-    app.state.topped_up = set()
+    _fresh_funds_state(app)
 
     @app.exception_handler(RequestValidationError)
     async def refused_body(request: Request, exc: RequestValidationError) -> Response:

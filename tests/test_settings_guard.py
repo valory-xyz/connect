@@ -115,11 +115,14 @@ from connect.mech import (
 )
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
 from connect.mech_types import (
+    CHAT_PROMPT_MAX_BYTES,
     DEFAULT_DELIVERY_TIMEOUT,
     ExplicitSend,
     MechAnswerUnknown,
+    MechDeliveryFailed,
     MechDepositUnknown,
     MechNoTimeLeft,
+    MechSpendUncertain,
     MechTopUpShortfall,
     Prefunded,
     PricedMech,
@@ -3634,11 +3637,19 @@ class TestMech:
         delivery: DeliveryResult,
         outcomes: dict,
     ) -> None:
-        """A failed run is named with its fault, apart from the answer; charges as reported."""
+        """A failed run is named with its fault, apart from the answer; charges as reported.
+
+        A request whose only run failed is an error, `MechDeliveryFailed`,
+        carrying the same report.
+        """
         patched_mech.result["deliveries"] = {"ab": delivery}
-        result = mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
+        try:
+            result = mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        except MechDeliveryFailed as e:
+            assert outcomes.get("failed_runs")
+            result = e.payload
         for key in ("failed_runs", "reported_charges"):
             assert result.get(key) == outcomes.get(key)
 
@@ -3759,6 +3770,69 @@ class TestMech:
             top_up_budget=None,
         )
 
+    def test_a_chat_prompt_over_the_chat_mech_s_limit_is_refused_unsent(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+    ) -> None:
+        """The call Pearl's chat and mech_request make: the bytes as sent, inclusive.
+
+        Plain text counts as the chat tool's prompt too; another tool's goes out.
+        """
+        limit = CHAT_PROMPT_MAX_BYTES
+        for prompt in ("é" * (limit // 2 + 1), json.dumps(["x" * limit])):
+            with pytest.raises(MechNotSent, match="rule 'chat-prompt-too-large'"):
+                mech_service.request(
+                    prompt, "chat", chain="testchain", top_up_budget=None
+                )
+        assert not patched_mech.calls
+        rules = [e["rule"] for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert rules == ["chat-prompt-too-large"] * 2
+        for prompt, tool in (("x" * limit, "chat"), ("x" * (limit + 1), "tool")):
+            mech_service.request(
+                prompt, tool, chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        assert len(patched_mech.calls) == 2
+
+    def test_a_replay_only_request_with_nothing_settled_sends_nothing(
+        self, mech_service: MechService, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """A caller that drew nothing to replay is never the one that pays."""
+        with pytest.raises(MechNotSent, match="holds no settled answer"):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                request_id="r1",
+                top_up_budget=None,
+                replay_only=True,
+            )
+        assert not patched_mech.calls
+        assert not mech_service.has_answer("r1")
+        first = mech_service.request(  # the id was never taken
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            request_id="r1",
+            top_up_budget=None,
+        )
+        assert mech_service.has_answer("r1")
+        again = mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            request_id="r1",
+            top_up_budget=None,
+            replay_only=True,
+        )
+        assert again["replayed"] is True
+        assert again["request_ids"] == first["request_ids"]
+        assert len(patched_mech.calls) == 1
+
     @pytest.mark.parametrize(
         "prompt",
         [
@@ -3859,9 +3933,11 @@ class TestMech:
         """The usual off-chain order: accepted first, the failure read by the resumed watch."""
         patched_mech.result["deliveries"] = {}  # acknowledged, not yet run
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
-        result = mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
+        with pytest.raises(MechDeliveryFailed) as failed:
+            mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        result = failed.value.payload
         assert "pending_request_ids" not in result
         assert result["failed_runs"] == {
             "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}
@@ -3905,9 +3981,8 @@ class TestMech:
         first = self._job(mech_service, "job-two")
         assert first["payment"] == 2 * rate
         if stored_before_signed_cap:
-            entry = mech_service._requests._results[
-                "job-two"
-            ]  # pylint: disable=protected-access
+            # pylint: disable-next=protected-access
+            entry = mech_service._requests._tools._results["job-two"]
             entry.payload.pop("signed_cap")
         monkeypatch.setattr(MechService, "_watch", staticmethod(_ab_only))
         again = self._job(mech_service, "job-two")
@@ -3937,7 +4012,10 @@ class TestMech:
         assert "failed_runs" not in first
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
         for _ in range(2):  # the pick-up, then the stored report
-            again = self._job(mech_service, "job-failed")
+            with pytest.raises(MechDeliveryFailed) as failed:
+                self._job(mech_service, "job-failed")
+            again = failed.value.payload
+            assert failed.value.replayed
             assert again["replayed"] is True
             assert again["failed_runs"] == {
                 "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}
@@ -3954,7 +4032,10 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
         store_path: Path,
     ) -> None:
-        """mech_result names a failed run too, not only the request's first answer."""
+        """mech_result raises a collected failed run as mech_request does.
+
+        The same `MechDeliveryFailed`, through the same `delivery_failure`.
+        """
         patched_mech.result["deliveries"] = {}  # still pending after the send
         mech_service.request(
             "q",
@@ -3965,7 +4046,12 @@ class TestMech:
             top_up_budget=None,
         )
         monkeypatch.setattr(MechService, "_watch", staticmethod(_failed_later))
-        delivery = mech_service.result("ab")
+        with pytest.raises(MechDeliveryFailed) as raised:
+            mech_service.result("ab")
+        assert (raised.value.chain, raised.value.mech) == ("testchain", OTHER)
+        assert raised.value.request_ids == ["ab"]
+        assert "payment 20000 " in str(raised.value)
+        delivery = raised.value.payload
         assert delivery["failed_runs"] == {
             "ab": {"error": FAILED_RUN_ERROR, "fault": FAULT_MECH}
         }
@@ -4547,6 +4633,47 @@ class TestMech:
             ("job-7", "spend-uncertain")
         ]
         assert UNSAID in refusals[0]["detail"]
+
+    def test_an_exit_never_leaves_the_id_held(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A BaseException frees the id before payment, keeps it uncertain after."""
+        monkeypatch.setattr(patched_mech, "raises", SystemExit(1))  # past paying
+        with pytest.raises(SystemExit):
+            self._job(mech_service, "job-x")
+        patched_mech.raises = None
+        with pytest.raises(MechSpendUncertain):  # not MechRequestInFlight
+            self._job(mech_service, "job-x")
+        stopped = SystemExit(1)
+
+        def exits(*_args: t.Any, **_kwargs: t.Any) -> t.NoReturn:
+            raise stopped
+
+        with monkeypatch.context() as patch:  # before anything is paid
+            patch.setattr(mech_service, "_prepare", exits)
+            with pytest.raises(SystemExit):
+                self._job(mech_service, "job-y")
+        assert self._job(mech_service, "job-y")["delivery_results"]
+        assert len(patched_mech.calls) == 2
+
+    def test_a_spend_uncertain_replay_names_the_ids_left_pending(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+    ) -> None:
+        """The refusal to replay keeps the ids that tie it to the on-chain record."""
+        patched_mech.raises = MechAnswerUnknown("answer lost", ["0xab"])
+        with pytest.raises(MechAnswerUnknown):
+            self._job(mech_service, "job-8")
+        patched_mech.raises = None
+        with pytest.raises(MechSpendUncertain) as refused:
+            self._job(mech_service, "job-8")
+        assert refused.value.pending_request_ids == ["0xab"]
+        assert "cannot tell whether it was paid" in str(refused.value)
+        assert len(patched_mech.calls) == 1
 
     def test_reusing_an_id_for_a_different_question_is_refused(
         self,
@@ -10764,9 +10891,10 @@ class TestMcpGuardrailTools:
             return None, []
 
         monkeypatch.setattr(test_signer, "check", fake_check)
-        assert await tools["preflight_transaction"](
+        answer = await tools["preflight_transaction"](
             "testchain", OTHER, 5, "0xab", via_safe=False
-        ) == {"permitted": True}
+        )
+        assert answer["permitted"] is True
         assert calls[0] == {
             "chain": "testchain",
             "target": OTHER,
@@ -10799,9 +10927,8 @@ class TestMcpGuardrailTools:
     ) -> None:
         """End to end, unmocked: the tool, the signer and the guardrail together."""
         test_signer.set_guard(guard)
-        assert await tools["preflight_transaction"]("testchain", OTHER) == {
-            "permitted": True
-        }
+        permitted = await tools["preflight_transaction"]("testchain", OTHER)
+        assert permitted["permitted"] is True
         refused = await tools["preflight_transaction"]("testchain", SAFE)
         assert refused == {"permitted": False, "rule": texts.GUARD_NO_SELF_CALL}
 

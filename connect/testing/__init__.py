@@ -63,6 +63,7 @@ from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechService
 from connect.server.app import create_app
+from connect.server.completions import any_mech_models
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_tools import ConnectMCP, Overrides
 from connect.signer import SendHooks, Signer
@@ -347,6 +348,9 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
                 before_call=self._before_call,
                 after_call=self._after_call,
             ),
+            # POST /v1/chat/completions pays whichever scripted mech serves
+            # the chat tool, on each chain; the first chain is the default
+            chat_models=any_mech_models(spec.name for spec in given.chains),
         )
         self.server.add_exception_handler(ResponseLost, _lost_response)
         self.token = token
@@ -500,6 +504,7 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
             return
         self._stopped = True
         self._cards.close()
+        self.server.state.completions.close()
         self._mech.queue.close()
         self._loop.close()
         shutil.rmtree(self._store, ignore_errors=True)

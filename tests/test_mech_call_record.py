@@ -25,11 +25,12 @@ import logging
 import threading
 import time
 import typing as t
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from mcp.server.fastmcp import FastMCP
-from mech_client import DeliveryResult, OffchainRequestRejected
+from mech_client import DeliveryResult, FAULT_MECH, OffchainRequestRejected, RunFailure
 from web3.datastructures import AttributeDict
 
 from connect import call_log
@@ -38,10 +39,17 @@ from connect import mech_allowances as allowances_module
 from connect import mech_timing
 from connect import mech_types as mech_types_module
 from connect.mech import MechService
-from connect.mech_types import MechError, MechNotSent, MechRefused
+from connect.mech_types import MechDeliveryFailed, MechError, MechNotSent, MechRefused
 from connect.signer import SignerError
 
-from tests.conftest import CALL_ID, Clock, FakeW3, SESSION_ID, mech_call_records
+from tests.conftest import (
+    CALL_ID,
+    Clock,
+    FakeW3,
+    SESSION_ID,
+    audit_entries,
+    mech_call_records,
+)
 from tests.test_settings_guard import FakeMarketplaceService, OTHER
 
 
@@ -819,3 +827,74 @@ def test_a_standalone_on_chain_mech_result_times_its_watch(
     assert first["outcome"] == "timed_out"
     assert (collected["outcome"], collected["offchain"]) == ("answered", False)
     assert list(collected["phases_ms"]) == WATCH_PHASES
+
+
+TRUNCATED = (
+    "TruncatedCompletionError: Response truncated before any reply "
+    "(finish_reason='length', max_tokens=4096)"
+)
+
+
+def test_a_delivery_the_mech_failed_and_charged_is_a_failed_call(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    store_path: Path,
+) -> None:
+    """The record agrees with the audit: failed, not answered; a replay too."""
+    patched_mech.result["deliveries"] = {
+        "ab": DeliveryResult(
+            "ab",
+            {"status": "failed", "error": TRUNCATED},
+            None,
+            actual_delivery_rate=1,
+            failure=RunFailure(error=TRUNCATED, fault=FAULT_MECH),
+        )
+    }
+    for _ in range(2):  # the paid call, then a replay of its stored report
+        with pytest.raises(MechDeliveryFailed) as failed:
+            ask(mech_service, request_id=CALL_ID)
+        assert (failed.value.chain, failed.value.mech) == ("testchain", OTHER)
+        assert failed.value.request_ids == ["ab"]
+        assert failed.value.payment == 1
+    assert failed.value.replayed
+    assert len(patched_mech.calls) == 1
+    (audited,) = [
+        e for e in audit_entries(store_path) if e["kind"] == "mech_run_failed"
+    ]
+    assert (audited["fault"], audited["charged"]) == ("mech", "1")
+    paid, replayed = mech_call_records(log_lines)
+    for record in (paid, replayed):
+        assert record["outcome"] == "failed"
+        assert (record["chain"], record["mech"]) == ("testchain", OTHER)
+        assert record["request_ids"] == ["ab"]
+
+
+def test_a_failed_run_mech_result_collects_is_the_same_error(
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pending at the send, failed when collected: the charged error, a failed record."""
+    patched_mech.result["deliveries"] = {}
+    ask(mech_service, request_id=CALL_ID, timeout=0.01)
+
+    async def failed(*_: object) -> dict:
+        return {
+            "ab": DeliveryResult(
+                "ab",
+                {"status": "failed", "error": TRUNCATED},
+                None,
+                actual_delivery_rate=1,
+                failure=RunFailure(error=TRUNCATED, fault=FAULT_MECH),
+            )
+        }
+
+    monkeypatch.setattr(MechService, "_watch", staticmethod(failed))
+    with pytest.raises(MechDeliveryFailed) as raised:
+        mech_service.result("ab")
+    assert (raised.value.payment, raised.value.request_ids) == (1, ["ab"])
+    assert (raised.value.chain, raised.value.mech) == ("testchain", OTHER)
+    collected = mech_call_records(log_lines)[-1]
+    assert collected["outcome"] == "failed"

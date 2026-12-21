@@ -27,6 +27,7 @@ Connect's, and the deposit leaves the safe through the signer like any other
 call, so it is guarded, gated and recorded (the written scope's T7, T21).
 """
 
+import functools
 import typing as t
 
 from eth_abi import encode as abi_encode
@@ -37,16 +38,25 @@ from connect import wallet
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
+from connect.idempotency import InFlightError
 from connect.mech import MechService, no_live_mechs
 from connect.mech_budget import DEFAULT_MAX_PAYMENT
-from connect.mech_types import MechError, MechNotSent, request_key
+from connect.mech_stamp import request_stamp
+from connect.mech_types import (
+    MechError,
+    MechNotSent,
+    MechRequestIdReused,
+    MechRequestInFlight,
+    nothing_to_replay,
+    over_cap,
+    request_key,
+)
 from connect.safe import TRANSFER_SELECTOR
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.texts import (
     MECH_DEPOSIT_FAILED,
     MECH_NO_PENDING,
     MECH_NO_PREPAID,
-    MECH_OVER_CAP,
     MECH_UNKNOWN,
 )
 
@@ -153,6 +163,7 @@ class ScriptedMechs(MechService):
         request_context: dict | None = None,
         top_up_budget: t.Any = None,
         session_id: str | None = None,
+        replay_only: bool = False,
     ) -> dict:
         """Pay a scripted mech for one answer, in the order the reference pays.
 
@@ -160,24 +171,64 @@ class ScriptedMechs(MechService):
         balance, which an auto-deposit tops up from the safe; the script is
         asked only once the answer is paid for.
 
-        At most one payment per caller-chosen `request_id` is the MCP
-        boundary's here, not this flow's: at `replay_id_strict` off, which is
-        the only position this class runs at, one map holds every tool's
-        request ids and a repeat answers the first call's answer, so a second
-        attempt never reaches a mech (B19, `idempotency.ReplayMap`). Pearl's
-        position keeps `MechService`'s own ledger, with its stamp and its
-        in-flight refusal.
+        At most one payment per caller-chosen `request_id`. At
+        `replay_id_strict` off, the reference's position, that is the MCP
+        boundary's: one map holds every tool's request ids and a repeat
+        answers the first call's answer, so no ledger is kept here (B19,
+        `idempotency.ReplayMap`). At Pearl's position it is `MechService`'s
+        ledger, as there: its stamp, its in-flight and reused-id refusals,
+        and `replay_only`.
         """
-        del legacy_on_chain, timeout, min_wait, request_context, top_up_budget
-        del request_id, session_id
-        return self._paid(
-            self._resolve_chain(chain),
+        del timeout, min_wait, top_up_budget, session_id
+        resolved = self._resolve_chain(chain)
+        pay = functools.partial(
+            self._paid, resolved, prompt, tool, priority_mech, auto_deposit, max_payment
+        )
+        if request_id is None or not self._signer.switches.replay_id_strict:
+            return pay()
+        stamp = request_stamp(
             prompt,
             tool,
-            priority_mech,
-            auto_deposit,
-            max_payment,
+            chain=resolved,
+            priority_mech=priority_mech,
+            legacy_on_chain=legacy_on_chain,
+            request_context=request_context,
         )
+        return self._ledgered(request_id, stamp, pay, replay_only=replay_only)
+
+    def _ledgered(
+        self,
+        request_id: str,
+        stamp: str,
+        pay: t.Callable[[], dict],
+        *,
+        replay_only: bool,
+    ) -> dict:
+        """Pay once per `request_id`; a repeat of the same ask replays the answer."""
+        try:
+            entry = self._requests.reserve(request_id)
+        except InFlightError:
+            raise MechRequestInFlight(
+                f"mech request '{request_id}' is already in flight; retry shortly"
+            ) from None
+        if entry is not None:
+            self._requests.release(request_id)
+            if entry.stamp != stamp:
+                raise MechRequestIdReused(
+                    f"request id '{request_id}' was already used for a different "
+                    "ask; choose a new id"
+                )
+            return {**entry.payload, "replayed": True}
+        if replay_only:
+            self._requests.release(request_id)
+            raise nothing_to_replay(request_id)
+        try:
+            payload = pay()
+        except BaseException:
+            self._requests.release(request_id)  # a script's refusal paid nothing
+            raise
+        self._requests.complete(request_id, payload, stamp)
+        return payload
 
     def _paid(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
@@ -199,7 +250,7 @@ class ScriptedMechs(MechService):
             else max_payment
         )
         if price > cap:
-            raise MechNotSent(MECH_OVER_CAP(price, cap))
+            raise over_cap(price, cap)
         self._cover(chain, terms, price, auto_deposit=auto_deposit)
         self._prepaid[chain] = self.prepaid(chain) - price
         answer = self._backend.request(prompt=prompt, tool=tool, mech=mech)

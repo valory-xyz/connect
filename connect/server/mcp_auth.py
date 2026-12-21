@@ -28,12 +28,14 @@ from mcp.types import INVALID_REQUEST as JSONRPC_INVALID_REQUEST
 from mcp.types import PARSE_ERROR as JSONRPC_PARSE_ERROR
 
 from connect.activity import ActivityLog
+from connect.payloads import PayloadRefused
 from connect.server.auth import (
     AUTHORIZED,
     AUTH_TOKEN,
     AuthFailureLimiter,
     GrantRefused,
     GrantStore,
+    PAYLOAD_BOUND,
     RATE_LIMIT_MESSAGE,
     REPLAYS,
     origin_is_local,
@@ -63,11 +65,19 @@ class ToolBoundary(t.Protocol):
     def check_call(self, name: str, arguments: dict[str, t.Any]) -> dict[str, t.Any]:
         """Raise `ToolError` on bad arguments; return them as the tool reads them."""
 
+    def bind_payload(
+        self, token: str | None, name: str, arguments: dict[str, t.Any]
+    ) -> bool:
+        """Bind a checked send's payload id; raise `PayloadRefused`, audited.
+
+        True for a held retry of a spent id, which is sent replay-only.
+        """
+
     async def will_dispatch(self, scope: t.Any, message: t.Any) -> bool:
         """Whether the transport would run `message`, so a call it drops is not charged."""
 
 
-class AuthMiddleware:
+class AuthMiddleware:  # pylint: disable=too-many-instance-attributes
     """Pure-ASGI equivalent of RequireAuth for mounted sub-apps (the MCP mount)."""
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -91,6 +101,7 @@ class AuthMiddleware:
         self._hardening = hardening
         self._tools = boundary.tool_names()
         self._check = boundary.check_call
+        self._bind = boundary.bind_payload
         self._will_dispatch = boundary.will_dispatch
 
     async def __call__(self, scope: t.Any, receive: t.Any, send: t.Any) -> None:
@@ -136,7 +147,13 @@ class AuthMiddleware:
         # read back by the tools through the MCP request context; a call
         # forwarded unauthorized is refused there rather than run
         scope.setdefault("state", {}).update(
-            {AUTH_TOKEN: token, REPLAYS: replays, AUTHORIZED: authorized}
+            {
+                AUTH_TOKEN: token,
+                REPLAYS: replays,
+                AUTHORIZED: authorized,
+                # every authorized tool call passed `bind_payload` in `_refusal`
+                PAYLOAD_BOUND: authorized,
+            }
         )
         await self._app(scope, _replay(body, receive), send)
 
@@ -154,9 +171,15 @@ class AuthMiddleware:
         try:
             # authorized as the tool reads them, so an unread extra counts for nothing
             arguments = self._check(name, arguments)
+            # the payload id before any cap: a refused one draws nothing; a
+            # held retry of a spent id is sent replay-only, never fresh
+            if self._bind(token, name, arguments):
+                replays.add((name, str(arguments["request_id"])))
             spared = self._grants.authorize(token, name, arguments)
             if spared is not None:
                 replays.add((name, spared))
+        except PayloadRefused as e:  # the gate audited it
+            return _rpc_tool_error(call.get("id"), str(e))
         except ToolError as e:
             self._refuse(INPUT_REFUSED_RULE, str(e), tool=name)
             return _rpc_tool_error(call.get("id"), str(e))

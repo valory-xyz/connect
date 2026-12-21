@@ -38,6 +38,7 @@ from connect.chains import ChainInfo, Transport, canonical_chain
 from connect.input_errors import InputError
 from connect.run_goal import check_target
 from connect.safe import ZERO_ADDRESS
+from connect.texts import unknown_chain
 
 logger = logging.getLogger("agent")
 
@@ -180,9 +181,7 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
         try:
             return self.chains[name.lower()]
         except KeyError:
-            raise InputError(
-                f"unknown chain '{name}'; configured chains: {sorted(self.chains)}"
-            ) from None
+            raise InputError(unknown_chain(name, self.chains)) from None
 
 
 def _parse_safes(raw: str) -> dict[str, str]:

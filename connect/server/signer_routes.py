@@ -19,8 +19,9 @@
 
 """Bearer-authed signing surface for skill scripts.
 
-Routes: /safe-transaction (act as the service safe), /sign-and-send (act as the
-EOA), /sign-message, /wallet.
+Routes: /safe-transaction (act as the service safe), /preflight-transaction
+(ask first; with the payload_ids switch), /sign-and-send (act as the EOA),
+/sign-message, /wallet.
 """
 
 import logging
@@ -31,6 +32,7 @@ from pydantic import Field, field_validator
 
 from connect import settings as settings_config
 from connect import wallet
+from connect.payloads import PayloadGate, PayloadRefused, SafeCall
 from connect.server.auth import (
     GrantRefused,
     TokenGrant,
@@ -39,6 +41,7 @@ from connect.server.auth import (
     request_token,
 )
 from connect.server.feed_cards import Carding, run_send
+from connect.server.preflight import preflight
 from connect.server.receipts import Settled, settled
 from connect.server.strict import ActionId, StrictBody
 from connect.signer import SignerError
@@ -47,6 +50,11 @@ logger = logging.getLogger("agent")
 
 
 router = APIRouter()
+# POST /safe-transaction as the reference has it: the payload_ids switch off
+safe_router = APIRouter()
+# POST /safe-transaction taking `payload_id`, and POST /preflight-transaction:
+# the payload_ids switch on
+payload_router = APIRouter()
 # the EOA's own signing route, served only with the rest_signing_routes switch
 eoa_router = APIRouter()
 # POST /tokens, served only with the scoped_tokens switch
@@ -92,6 +100,33 @@ class SafeTransactionRequest(_SendBody):
     target: str
     # the skill action the send belongs to (FeedCards.track_transfer)
     action_id: ActionId | None = None
+
+
+class SafePayloadRequest(SafeTransactionRequest):
+    """A safe call bound, when `payload_id` is given, to a permitted preflight's call.
+
+    Served only with the `payload_ids` switch: off, the body is
+    `SafeTransactionRequest`, which refuses `payload_id` as unknown.
+    """
+
+    payload_id: str | None = None
+
+
+class PreflightRequest(StrictBody):
+    """A safe call to ask about, as the preflight_transaction MCP tool takes it."""
+
+    chain: str
+    target: str
+    value: int = Field(default=0, ge=0)
+    data: str = "0x"
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _coerce_int(cls, v: object) -> object:
+        # as `_SendBody` reads it
+        if isinstance(v, str):
+            return int(v, 16) if v.startswith("0x") else int(v)
+        return v
 
 
 class SignMessageRequest(StrictBody):
@@ -170,6 +205,18 @@ def _authorize(request: Request, action: str, body: _SendBody | None = None) -> 
     return authorize_route(request, request.app.state.activity, action, arguments)
 
 
+def _bound(request: Request, bind: t.Callable[[PayloadGate, str | None], bool]) -> bool:
+    """Bind a send's payload id before any cap is drawn; a refusal is a 400.
+
+    The gate audits the refusal (`PayloadGate`). Returns True for a held
+    retry of a spent id, which is sent replay-only.
+    """
+    try:
+        return bind(request.app.state.payloads, request_token(request))
+    except PayloadRefused as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
 @eoa_router.post("/sign-and-send")
 def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
     """Sign and send one transaction from the agent EOA."""
@@ -184,14 +231,55 @@ def sign_and_send(body: SignAndSendRequest, request: Request) -> dict:
     )
 
 
-@router.post("/safe-transaction")
+@safe_router.post("/safe-transaction")
 def safe_transaction(body: SafeTransactionRequest, request: Request) -> dict:
     """Have the service safe make one call; the server composes the safe's tx.
 
     `target`, `value` and `data` are the call the *safe* makes, and the value
     leaves the safe.
     """
-    replay_only = _authorize(request, "safe_transaction", body)
+    return _safe_send(body, request, None)
+
+
+@payload_router.post("/safe-transaction")
+def safe_transaction_by_payload(body: SafePayloadRequest, request: Request) -> dict:
+    """Have the service safe make one call, bound to `payload_id` when given."""
+    return _safe_send(body, request, body.payload_id)
+
+
+@payload_router.post("/preflight-transaction")
+def preflight_transaction(body: PreflightRequest, request: Request) -> dict:
+    """Answer whether the token and the guardrail permit the safe's call.
+
+    The preflight_transaction MCP tool's answer: `{permitted}`, the refusal's
+    `rule`, and a permitted call's `payload_id`.
+    """
+    _authorize(request, "preflight_transaction")
+    state = request.app.state
+    return preflight(
+        state.signer,
+        state.grants,
+        state.activity,
+        state.payloads,
+        request_token(request),
+        chain=body.chain,
+        target=body.target,
+        value=body.value,
+        data=body.data,
+    )
+
+
+def _safe_send(
+    body: SafeTransactionRequest, request: Request, payload_id: str | None
+) -> dict:
+    """Bind, authorize and send one safe call; both safe routes' one path."""
+    call = SafeCall.of(body.chain, body.target, body.value, body.data)
+    retried = _bound(
+        request,
+        lambda gate, token: gate.bind(token, call, payload_id, body.request_id),
+    )
+    # `or` after both: the grant still authorizes (and audits) a held retry
+    replay_only = _authorize(request, "safe_transaction", body) or retried
     return _dispatch(
         request,
         request.app.state.signer.send_via_safe,
