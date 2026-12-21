@@ -60,7 +60,7 @@ from connect.activity import ActivityLog, MECH_REQUEST_KIND
 from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
-from connect.idempotency import InFlightError, LedgerEntry, RequestLedger
+from connect.idempotency import InFlightError, LedgerEntry, MechLedgers
 from connect.mech_allowances import MechAllowances, TopUpBudget, read_map_nonces
 from connect.mech_budget import (
     DEFAULT_MAX_PAYMENT,
@@ -91,6 +91,8 @@ from connect.mech_types import (
     MechError,
     MechNotSent,
     MechRefused,
+    MechRequestIdReused,
+    MechRequestInFlight,
     MechUnknownRequest,
     PendingDelivery,
     Prefunded,
@@ -103,18 +105,20 @@ from connect.mech_types import (
     lost_answer,
     merge_outcomes,
     not_bought,
+    nothing_to_replay,
+    over_cap,
     record_blocked,
     record_failed_runs,
     refusal,
     request_key,
     request_label,
     said,
+    spend_uncertain,
     time_left,
     watch_delivery,
 )
 from connect.signer import Signer, SignerError
 from connect.signer_errors import cause_of
-from connect.texts import MECH_OVER_CAP
 
 logger = logging.getLogger("agent")
 
@@ -149,7 +153,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         # requests that returned without a delivery, keyed by request id, so
         # mech_result can resume the watch a paid-for request deserves
         self._pending: dict[str, PendingDelivery] = {}
-        self._requests = RequestLedger()
+        self._requests = MechLedgers()
         self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
         self.queue = MechQueue(config, reports=signer.switches.mech_queue_reports)
@@ -265,6 +269,10 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """Read `mech`'s price on `chain`, a free marketplace read; return its service id."""
         return price_mech(self._read_service(chain), chain, mech).service_id
 
+    def has_answer(self, request_id: str) -> bool:
+        """Whether `request_id` settled here, so a repeat replays it and pays nothing."""
+        return self._requests.settled(request_id)
+
     def offchain_url(self, chain: str, service_id: int) -> str:
         """Read a mech's metadata on `chain`; return its off-chain endpoint.
 
@@ -311,6 +319,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         request_id: str | None,
         request_context: dict | None,
         top_up_budget: TopUpBudget | None,
+        replay_only: bool = False,
     ) -> dict:
         """Send the request `request` times (`mech_timing`)."""
         started = time.monotonic()
@@ -369,9 +378,12 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             entry = self._requests.reserve(request_id)
         except InFlightError:
             self._refused(request_id, "in-flight", "another call holds this id")
-            raise MechError(
+            raise MechRequestInFlight(
                 f"mech request '{request_id}' is already in flight; retry shortly"
             ) from None
+        if entry is None and replay_only:  # a caller that drew nothing pays nothing
+            self._requests.release(request_id)
+            raise nothing_to_replay(request_id)
         try:
             if entry is not None:
                 merged = self._replay(request_id, entry, stamp, timeout=timeout)
@@ -383,7 +395,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 )
                 return merged
             payload = attempt()
-        except Exception as e:
+        except BaseException as e:  # an exit too: never leave the id held
             if planned is not None and not isinstance(e, (MechNotSent, MechRefused)):
                 self._requests.complete(
                     request_id,
@@ -397,7 +409,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         self._requests.complete(request_id, payload, stamp)
         return payload
 
-    def _uncertain(self, plan: RequestPlan, error: Exception, request_id: str) -> dict:
+    def _uncertain(self, plan: RequestPlan, e: BaseException, request_id: str) -> dict:
         """Record that a request was sent and its outcome is unknown.
 
         Releasing the id here would be the friendly-looking mistake: the
@@ -409,9 +421,16 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             chain=plan.chain,
             tool=plan.tool,
             request_id=request_id,
-            error=str(error),
+            error=str(e),
         )
-        return {"chain": plan.chain, "spend": SPEND_UNCERTAIN, "error": str(error)}
+        # the ids a lost answer left pending, kept for a replay to name
+        pending = list(getattr(e, "pending_request_ids", None) or [])
+        return {
+            "chain": plan.chain,
+            "spend": SPEND_UNCERTAIN,
+            "error": str(e),
+            "uncertain_request_ids": pending,
+        }
 
     def _replay(  # pylint: disable=too-many-locals
         self, request_id: str, entry: LedgerEntry, stamp: str, *, timeout: float
@@ -425,7 +444,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """
         if entry.stamp is not None and entry.stamp != stamp:
             self._refused(request_id, "stamp-mismatch", "reused for a different ask")
-            raise MechError(
+            raise MechRequestIdReused(
                 f"request id '{request_id}' was already used for a different "
                 "prompt, tool, chain, mech, flow or context; choose a new id "
                 "rather than replaying this one, which would answer the wrong "
@@ -436,12 +455,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             self._refused(
                 request_id, "spend-uncertain", str(payload.get("error") or "")
             )
-            raise MechError(
-                f"request '{request_id}' reached the paying call and then "
-                f"failed ({payload.get('error')}), so this server cannot tell "
-                "whether it was paid for. Sending it again risks a second "
-                "payment — use a new id only if you accept that."
-            )
+            raise spend_uncertain(request_id, payload)
         waiting = list(payload.get("pending_request_ids") or [])
         if not waiting:
             return {**payload, "replayed": True}
@@ -543,7 +557,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         if priced.rate > max_payment:
             detail = f"{priced.rate} > {max_payment}"
             self._blocked(chain, tool, "over-max-payment", detail)
-            raise MechNotSent(MECH_OVER_CAP(priced.rate, max_payment))
+            raise over_cap(priced.rate, max_payment)
         if read is not None:
             # before any allowance is armed, so a failure here spends nothing
             with call_log.phase("mech_report"):
@@ -618,7 +632,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             raise
         except MechPriceExceeded as e:  # mech-client's cap: nothing was paid
             self._blocked(plan.chain, plan.tool, "over-max-payment", str(e))
-            raise MechNotSent(MECH_OVER_CAP(e.price, e.max_price)) from e
+            raise over_cap(e.price, e.max_price) from e
         except NonceRefused as e:
             note = self.queue.note(plan.chain)
             deposited = getattr(e.__cause__, "deposited", 0)

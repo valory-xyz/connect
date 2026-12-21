@@ -57,6 +57,7 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
+from connect.mech_types import NOT_CHARGED_ERRORS
 from connect.payloads import PayloadGate, PayloadStore, SafeCall
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
@@ -65,7 +66,9 @@ from connect.server.auth import (
     GrantStore,
     PAYLOAD_BOUND,
     is_replay,
+    mech_top_up_budget,
     request_token,
+    settle_mech_draw,
     unauthorized_call,
 )
 from connect.server.feed_cards import Carding, FeedCards, run_send
@@ -277,6 +280,9 @@ class ConnectMCP(FastMCP):
         self._unread = unread or {}
         self._payloads = payloads
         self._listed = 0
+        # the one map of request ids at `replay_id_strict` off (`build_mcp`),
+        # which `POST /v1/chat/completions` shares for its Idempotency-Key
+        self.replays: ReplayMap | None = None
 
     def bind_payload(
         self, token: str | None, name: str, arguments: dict[str, t.Any]
@@ -453,16 +459,24 @@ class ConnectMCP(FastMCP):
 
 
 def _replayed(
-    replays: ReplayMap | None, request_id: str | None, action: t.Callable[[], t.Any]
+    replays: ReplayMap | None,
+    request_id: str | None,
+    action: t.Callable[[], t.Any],
+    *,
+    mark_replayed: bool = False,
 ) -> t.Any:
     """Run `action`, at most once per `request_id` where one map holds them.
 
     `replays` is None at `replay_id_strict` (connect/switches.py), Pearl's
     position: each surface keeps its own request ids, and the signer and the
     mech ledger refuse a reused one that asks something else. Off, one map
-    holds every tool's, and a repeat answers the first call's answer (B19).
+    holds every tool's, and a repeat answers the first call's answer (B19),
+    marked `replayed` with `mark_replayed` (a mech request's, so its draw
+    goes back).
     """
-    return action() if replays is None else replays.run(request_id, action)
+    if replays is None:
+        return action()
+    return replays.run(request_id, action, mark_replayed=mark_replayed)
 
 
 def _published(tool: MCPTool) -> dict:
@@ -530,6 +544,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         ),
         payloads=gate,
     )
+    mcp.replays = replays
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
     async def wallet_info(chain: str | None = None) -> dict:
@@ -717,6 +732,7 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         """Send a mech request and wait for its delivery."""
         # mech-client manages its own event loops (asyncio.run + sync gql):
         # it must run in a worker thread, never on the server loop
+        cap = None if max_payment is None else parse_amount(max_payment)
         send = functools.partial(
             cards.track_offchain_request,
             tool=tool,
@@ -730,15 +746,25 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 priority_mech=priority_mech,
                 auto_deposit=auto_deposit,
                 timeout=timeout,
-                max_payment=(
-                    None if max_payment is None else parse_amount(max_payment)
-                ),
+                max_payment=cap,
                 request_id=request_id,
                 top_up_budget=_top_up_budget(grants, ctx),
                 session_id=session_id,
             ),
         )
-        answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        try:
+            answer = await asyncio.to_thread(
+                functools.partial(
+                    _replayed, replays, request_id, send, mark_replayed=True
+                )
+            )
+        except NOT_CHARGED_ERRORS:
+            # nothing was paid for: the whole draw goes back, as the
+            # chat completions endpoint gives it back
+            grants.refund_mech(_ctx_token(ctx), cap)
+            raise
+        # the mount drew `cap`; what the mech charged under it goes back
+        settle_mech_draw(grants, _ctx_token(ctx), cap, answer)
         return answer if extras else reference.mech_request(answer)
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["mech_result"], annotations=READ_ONLY)
@@ -848,18 +874,7 @@ def _top_up_budget(grants: GrantStore, ctx: Context | None) -> TopUpBudget | Non
     None for a call with no token: it never reached the mount, which
     authorizes every real call.
     """
-    token = _ctx_token(ctx)
-    if token is None:
-        return None
-
-    def draw(amount: int) -> str | None:
-        try:
-            grants.draw_mech_top_up(token, amount)
-        except GrantRefused as e:
-            return e.message
-        return None
-
-    return draw
+    return mech_top_up_budget(grants, _ctx_token(ctx))
 
 
 async def _dispatch(  # pylint: disable=too-many-arguments,too-many-locals

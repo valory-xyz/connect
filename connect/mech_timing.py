@@ -123,6 +123,7 @@ class TimedMechCalls(abc.ABC):
         request_context: dict | None = None,
         top_up_budget: TopUpBudget | None,
         session_id: str | None = None,
+        replay_only: bool = False,
     ) -> dict:
         """Send one mech request and wait for its delivery.
 
@@ -140,7 +141,8 @@ class TimedMechCalls(abc.ABC):
         "Mech requests", for what that covers and what it does not.
         ``session_id``, the id Connect gave the caller's session at launch,
         joins the call's lines to it; any other value is dropped. Every call
-        logs one `mech_call` record, however it ends.
+        logs one `mech_call` record, however it ends. ``replay_only`` answers
+        only from a settled ``request_id``, refusing (`MechNotSent`) to send.
         """
         timer = call_log.CallTimer(
             session_id=call_log.valid_session_id(session_id),
@@ -166,6 +168,7 @@ class TimedMechCalls(abc.ABC):
                         request_id=request_id,
                         request_context=request_context,
                         top_up_budget=top_up_budget,
+                        replay_only=replay_only,
                     )
                 except BaseException as e:
                     _write(_failed, timer, e)
@@ -236,6 +239,7 @@ class TimedMechCalls(abc.ABC):
         request_id: str | None,
         request_context: dict | None,
         top_up_budget: TopUpBudget | None,
+        replay_only: bool = False,
     ) -> dict:
         """Send the request (`MechService._request`)."""
 
