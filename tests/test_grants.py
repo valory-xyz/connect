@@ -41,6 +41,7 @@ from connect.mech_types import (
     MechRefused,
     MechRequestIdReused,
     MechRequestInFlight,
+    MechSpendUncertain,
 )
 from connect.server import auth as auth_module
 from connect.server import mcp_dispatch
@@ -2091,6 +2092,34 @@ def test_mcp_a_mech_request_draws_only_what_the_mech_charged(
     assert pay_mech() is None  # 12 drawn, a replay: all 10 back, 2
     assert pay_mech() is None  # 12 drawn, the charge unknown: all of it stays
     assert pay_mech() == "token-mech-session-cap"
+
+
+def test_mcp_a_spend_uncertain_replay_gives_its_draw_back(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over /mcp: replaying "r1" refused as spend-uncertain sends nothing, draws nothing."""
+    asked: list[str | None] = []
+
+    def request(*args: t.Any, **kwargs: t.Any) -> dict:
+        asked.append(kwargs.get("request_id"))
+        raise MechSpendUncertain("cannot tell whether it was paid", ["0xab"])
+
+    monkeypatch.setattr(mech_service, "request", request)
+    capped = client.post(
+        "/tokens",
+        json={
+            "scopes": ["mech"],
+            "max_mech_payment": 10,
+            "max_mech_payment_per_session": 12,
+            **LIVE,
+        },
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+    arguments = {"prompt": "q", "tool": "t", "max_payment": "10", "request_id": "r1"}
+    for _ in range(2):  # without the refund, the second is 20 > 12
+        response = _mcp_call(client, capped, "mech_request", arguments)
+        assert _refused_rule(response) != "token-mech-session-cap"
+    assert len(asked) == 2
 
 
 def test_mcp_a_mech_request_that_paid_nothing_gives_its_whole_draw_back(

@@ -3970,9 +3970,8 @@ class TestMech:
         first = self._job(mech_service, "job-two")
         assert first["payment"] == 2 * rate
         if stored_before_signed_cap:
-            entry = mech_service._requests._results[
-                "job-two"
-            ]  # pylint: disable=protected-access
+            # pylint: disable-next=protected-access
+            entry = mech_service._requests._tools._results["job-two"]
             entry.payload.pop("signed_cap")
         monkeypatch.setattr(MechService, "_watch", staticmethod(_ab_only))
         again = self._job(mech_service, "job-two")

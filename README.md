@@ -1069,7 +1069,9 @@ mech's payment-asset base units whatever the asset, and is drawn again on a
 retry. Once the answer reports the charge, the draw is refunded down to it
 (all of it on a replay, which the first attempt paid for); an answer whose
 charge is unknown keeps the whole draw, and a request that paid nothing (not
-sent, refused by the mech, or its `request_id` in flight or reused) gives
+sent, refused by the mech, its `request_id` in flight or reused, or a replay
+of a spend-uncertain id, which sends nothing again while its first attempt
+keeps its own draw) gives
 the whole draw back, so a retry while the first is still in flight does not
 spend the budget. The reported charge is the mech's
 own report, which nothing binds: a dishonest mech could report less than it
@@ -1290,11 +1292,12 @@ timing line, with the chat tool.
   SDK obeys: `true` only where a resend under the same key is safe and may
   succeed, since nothing was posted to the mech and the cause can clear
   (503 `completions-busy`, 409 `request-in-flight`, and a 502
-  `mech-not-sent` refused before any POST); `false` on every other, paid or
-  not. So a 502 `mech-refused` is not resent, nor a 502 `mech-not-sent`
-  that was posted (`mech-nonce-gap`) or is refused for good (a price over
-  the cap, explicit nonces off, a replay with nothing settled:
-  `mech_types.MechNotSentFinal`).
+  `mech-not-sent`, refused before any POST); `false` on every other, paid or
+  not. The 502 codes say the same without the header: `mech-not-sent` may
+  be resent; `mech-not-sent-final` (posted and answered 503 throughout,
+  `mech-nonce-gap`, or refused for good: a price over the cap, explicit
+  nonces off, a replay with nothing settled; `mech_types.MechNotSentFinal`)
+  and `mech-refused` paid nothing but must not be resent as they are.
   Every error from the mech flow names the request in its `connect` block
   (`request_id`, the mech ledger's id, and `idempotency_key`, or null), as
   does its log line, and a possibly-charged one lists the
@@ -1329,8 +1332,15 @@ timing line, with the chat tool.
   same key is a different request, and the prefix keeps a key apart from the
   MCP tools' request ids. The decision to replay is made in the ledger
   itself: a request that drew nothing because its answer was settled is
-  refused (`MechNotSent`, nothing sent) should the answer not be there. At
-  the test interface the one replay map holds it under the same id.
+  refused (`mech-not-sent-final`, nothing sent) should the answer not be
+  there. Every completion's id, keyed or not, starts `completion:` and is
+  kept in the completions' own ledger (see
+  [Replaying a mech request](#replaying-a-mech-request)). At the test
+  interface the one replay map holds it under the same id, and marks a
+  stored answer `replayed` so the resend's draw goes back; at Pearl's
+  position the scripted mechs keep the mech ledger as the real ones do.
+  An identical request waiting on a worker that stopped (an exit, say) gets
+  a 424 `connect-failed`, never a wait without end.
 - **Faults:** the test interface's injected faults (see
   [Test interface](#test-interface)) stay off this route on purpose: a
   simulated mech-marketplace outage is a condition for the agent under test
@@ -1619,7 +1629,11 @@ server can only promise what it can actually know:
 
 Two bounds worth knowing: the ledger is in memory, so a restart clears it,
 exactly as it clears `mech_result`'s pending ids; and it keeps the last 1024
-ids, so an id replayed long after that many others pays again. An id is also
+ids, so an id replayed long after that many others pays again. The chat
+completions endpoint's ids (`completion:...`) are kept in a ledger of their
+own, also the last 1024 (`idempotency.MAX_CACHED_COMPLETIONS`, many times a
+client's retry window), so a long session's model calls never evict the MCP
+tools' `mech_request` ids. An id is also
 bound to what it asked — reusing one for a different prompt, tool, chain, mech,
 flow or `request_context` is refused rather than answering the wrong question.
 

@@ -426,16 +426,24 @@ class ConnectMCP(FastMCP):
 
 
 def _replayed(
-    replays: ReplayMap | None, request_id: str | None, action: t.Callable[[], t.Any]
+    replays: ReplayMap | None,
+    request_id: str | None,
+    action: t.Callable[[], t.Any],
+    *,
+    mark_replayed: bool = False,
 ) -> t.Any:
     """Run `action`, at most once per `request_id` where one map holds them.
 
     `replays` is None at `replay_id_strict` (connect/switches.py), Pearl's
     position: each surface keeps its own request ids, and the signer and the
     mech ledger refuse a reused one that asks something else. Off, one map
-    holds every tool's, and a repeat answers the first call's answer (B19).
+    holds every tool's, and a repeat answers the first call's answer (B19),
+    marked `replayed` with `mark_replayed` (a mech request's, so its draw
+    goes back).
     """
-    return action() if replays is None else replays.run(request_id, action)
+    if replays is None:
+        return action()
+    return replays.run(request_id, action, mark_replayed=mark_replayed)
 
 
 def _published(tool: MCPTool) -> dict:
@@ -697,7 +705,11 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
             ),
         )
         try:
-            answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+            answer = await asyncio.to_thread(
+                functools.partial(
+                    _replayed, replays, request_id, send, mark_replayed=True
+                )
+            )
         except NOT_CHARGED_ERRORS:
             # nothing was paid for: the whole draw goes back, as the
             # chat completions endpoint gives it back

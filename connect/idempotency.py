@@ -23,6 +23,13 @@ import threading
 import typing as t
 
 MAX_CACHED_REQUESTS = 1024
+# the chat completions endpoint's mech request ids (`completions.ledger_id`)
+# start with this, and sit in a ledger of their own (`MechLedgers`), so a long
+# session's model calls never evict the MCP tools' `mech_request` ids. A key
+# is resent within seconds or minutes of its first attempt, so 1024 settled
+# completions cover any client's retry window many times over
+COMPLETION_ID_PREFIX = "completion:"
+MAX_CACHED_COMPLETIONS = 1024
 # how long a repeat waits for the attempt already running its id. Longer than
 # any action one can stand for (a send waits 60 s for its receipt, a mech
 # request at most its clamped timeout), so the wait ends because the first
@@ -93,6 +100,51 @@ class RequestLedger:
             self._in_flight.discard(key)
 
 
+class MechLedgers:
+    """The mech flow's ledgers: the completions endpoint's, and every other caller's.
+
+    The same interface as one `RequestLedger`, each id kept, and evicted,
+    in the ledger its prefix names.
+    """
+
+    def __init__(
+        self,
+        max_results: int = MAX_CACHED_REQUESTS,
+        max_completions: int = MAX_CACHED_COMPLETIONS,
+    ) -> None:
+        """Initialize both ledgers."""
+        self._tools = RequestLedger(max_results)
+        self._completions = RequestLedger(max_completions)
+
+    def _of(self, key: str) -> RequestLedger:
+        """Return the ledger `key` is kept in."""
+        completion = key.startswith(COMPLETION_ID_PREFIX)
+        return self._completions if completion else self._tools
+
+    def reserve(self, key: str) -> LedgerEntry | None:
+        """Claim `key` in its ledger (`RequestLedger.reserve`)."""
+        return self._of(key).reserve(key)
+
+    def settled(self, key: str) -> bool:
+        """Whether `key` holds a settled attempt in its ledger."""
+        return self._of(key).settled(key)
+
+    def complete(
+        self, key: str, payload: dict, stamp: str, *, spend_uncertain: bool = False
+    ) -> None:
+        """Store what `key` produced in its ledger, and release its claim."""
+        self._of(key).complete(key, payload, stamp, spend_uncertain=spend_uncertain)
+
+    def release(self, key: str) -> None:
+        """Release `key`'s claim in its ledger."""
+        self._of(key).release(key)
+
+
+def _marked(answer: t.Any) -> t.Any:
+    """Return a stored mech answer marked as replayed; anything else as it is."""
+    return {**answer, "replayed": True} if isinstance(answer, dict) else answer
+
+
 class ReplayMap:
     """One answer per caller-chosen request id, across every tool that takes one.
 
@@ -124,21 +176,30 @@ class ReplayMap:
         self._answers: dict[str, t.Any] = {}
         self._running: dict[str, threading.Event] = {}
 
-    def run(self, request_id: str | None, action: t.Callable[[], t.Any]) -> t.Any:
+    def run(
+        self,
+        request_id: str | None,
+        action: t.Callable[[], t.Any],
+        *,
+        mark_replayed: bool = False,
+    ) -> t.Any:
         """Run `action` at most once for `request_id`, or answer what it answered.
 
-        A call with no request id stands for nothing and is simply run.
+        A call with no request id stands for nothing and is simply run. With
+        `mark_replayed` (a mech request's), an answer read back is marked
+        `replayed`, as the mech ledger marks its own: this call paid nothing,
+        so its draw goes back (`auth.settle_mech_draw`).
         """
         if not request_id:
             return action()
         held, running = self._claim(request_id)
         if held is not _MISSING:
-            return held
+            return _marked(held) if mark_replayed else held
         if running is not None:
             running.wait(self._wait)
             answered = self._held(request_id)
             if answered is not _MISSING:
-                return answered
+                return _marked(answered) if mark_replayed else answered
             # that attempt failed, or outlasted the wait: run it here, where
             # the signer's and the mech ledger's own rules still apply
             return action()

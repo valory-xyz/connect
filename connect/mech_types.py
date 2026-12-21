@@ -142,15 +142,6 @@ class MechTopUpShortfall(MechRefused):
     """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
 
 
-# the failures that paid for nothing, so a caller's whole draw goes back
-NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (
-    MechNotSent,
-    MechRefused,
-    MechRequestInFlight,
-    MechRequestIdReused,
-)
-
-
 class MechDepositUnknown(MechError):
     """The 402 top-up's deposit was broadcast and may have landed (`SendUnknown`).
 
@@ -238,6 +229,17 @@ def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
         "payment — use a new id only if you accept that.",
         list(payload.get("uncertain_request_ids") or []),
     )
+
+
+# the failures this call paid nothing for, so its whole draw goes back: a
+# spend-uncertain replay sends nothing again (its first attempt kept its draw)
+NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (
+    MechNotSent,
+    MechRefused,
+    MechRequestInFlight,
+    MechRequestIdReused,
+    MechSpendUncertain,
+)
 
 
 class MechUnknownRequest(MechError):

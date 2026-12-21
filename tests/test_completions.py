@@ -22,6 +22,7 @@
 import asyncio
 import json
 import threading
+import time
 import typing as t
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from mech_client import NonceRefused, RULE_NONCE_GAP
 from connect.activity import ActivityLog
 from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
+from connect.idempotency import COMPLETION_ID_PREFIX, MechLedgers, ReplayMap
 from connect.mech_types import (
     CHAT_PROMPT_MAX_BYTES,
     MechAnswerUnknown,
@@ -57,6 +59,7 @@ from connect.server.completions import (
     CompletionError,
     CompletionRunner,
     MAX_COMPLETION_TIMEOUT,
+    SETTLED_GRACE_SECONDS,
 )
 from connect.settings import CHAT_MECHS
 from connect.signer import Signer
@@ -178,7 +181,8 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
     assert call["priority_mech"] == MECH
     assert call["max_payment"] == CAP
     assert call["timeout"] == MAX_COMPLETION_TIMEOUT
-    assert answer["id"] == f"chatcmpl-{call['request_id']}"
+    # in the completions' own ledger (`idempotency.MechLedgers`)
+    assert call["request_id"] == f"completion:{answer['id'].removeprefix('chatcmpl-')}"
     assert call["top_up_budget"] is not None
     assert call["replay_only"] is False
 
@@ -637,9 +641,10 @@ def test_a_token_pruned_since_lookup_is_an_auth_error(
         (MechNotSent("not sent"), 502, NOT_CHARGED, "mech-not-sent", "true"),
         (MechNoTimeLeft("3s left"), 502, NOT_CHARGED, "mech-not-sent", "true"),
         # posted (a nonce gap), or refused for good: not resent as it is
-        (GAP, 502, NOT_CHARGED, "mech-not-sent", "false"),
-        (over_cap(9, 5), 502, NOT_CHARGED, "mech-not-sent", "false"),
-        (nothing_to_replay("k"), 502, NOT_CHARGED, "mech-not-sent", "false"),
+        # with a code of their own, so the code alone says "do not resend"
+        (GAP, 502, NOT_CHARGED, "mech-not-sent-final", "false"),
+        (over_cap(9, 5), 502, NOT_CHARGED, "mech-not-sent-final", "false"),
+        (nothing_to_replay("k"), 502, NOT_CHARGED, "mech-not-sent-final", "false"),
         (MechRefused("refused"), 502, NOT_CHARGED, "mech-refused", "false"),
         (MechTopUpShortfall("short"), 402, NOT_CHARGED, "insufficient-funds", "false"),
         (MechError("lost"), 424, POSSIBLY, "mech-outcome-unknown", "false"),
@@ -1298,7 +1303,7 @@ def test_a_replay_with_nothing_settled_sends_nothing(
     assert response.status_code == 502
     assert (error(response)["type"], error(response)["code"]) == (
         "connect_not_charged",
-        "mech-not-sent",
+        "mech-not-sent-final",
     )
     assert response.headers["x-should-retry"] == "false"  # refused for good
     assert mech.paid == []
@@ -1352,6 +1357,87 @@ def _charged_error() -> dict:
 def _unsent_error() -> dict:
     """Raise an error before payment."""
     raise CompletionError(502, completions.NOT_CHARGED, "x", "not sent")
+
+
+def test_a_keyed_resend_the_replay_map_answers_gives_its_draw_back(
+    served: t.Any, fake: FakeMech, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At `replay_id_strict` off the map's stored answer is marked `replayed`."""
+    monkeypatch.setattr(served.state.mcp, "replays", ReplayMap())
+    runner = CompletionRunner(clock=clock)
+    monkeypatch.setattr(served.state, "completions", runner)
+    try:
+        client = TestClient(served, base_url="http://127.0.0.1:8716")
+        token = _mech_token(served, 14)  # two charges of 7
+        fake.answer = {**fake.answer, "payment": 7}
+        assert _ask(client, "hello", _keyed(token, "k")).status_code == 200
+        clock.now += SETTLED_GRACE_SECONDS + 1  # past the merge: the map answers
+        assert _ask(client, "hello", _keyed(token, "k")).status_code == 200
+        # the resend's draw went back, so 7 of 14 is spent and this one fits
+        assert _ask(client, "other", headers(token)).status_code == 200
+        assert len(fake.calls) == 2
+    finally:
+        runner.close()
+
+
+def test_a_waiter_on_the_replay_map_reads_a_marked_answer() -> None:
+    """A repeat that waited for the first attempt is marked too; others are not."""
+    replays = ReplayMap()
+    release = threading.Event()
+
+    def first() -> dict:
+        assert release.wait(10)
+        return {"payment": 1}
+
+    thread, answers = _in_thread(lambda: replays.run("r", first))
+    while not replays._running:  # pylint: disable=protected-access
+        time.sleep(0.01)
+    waiter, waited = _in_thread(lambda: replays.run("r", dict, mark_replayed=True))
+    release.set()
+    thread.join(10)
+    waiter.join(10)
+    assert answers == [{"payment": 1}]
+    assert waited == [{"payment": 1, "replayed": True}]
+    assert replays.run("r", dict) == {"payment": 1}  # unmarked unless asked
+    replays.run("s", lambda: "sent")
+    assert replays.run("s", dict, mark_replayed=True) == "sent"
+
+
+def test_completions_keep_a_ledger_apart_from_the_tools() -> None:
+    """A long session's model calls never evict an MCP tool's mech request id."""
+    ledgers = MechLedgers(max_results=2, max_completions=2)
+    ledgers.reserve("tool-1")
+    ledgers.complete("tool-1", {"payment": 1}, "stamp")
+    for index in range(5):
+        key = f"{completions.REPLAY_PREFIX}{index}"
+        assert ledgers.reserve(key) is None
+        ledgers.complete(key, {}, "stamp")
+    assert ledgers.settled("tool-1")
+    assert not ledgers.settled(f"{completions.REPLAY_PREFIX}0")  # its own LRU
+    assert ledgers.settled(f"{completions.REPLAY_PREFIX}4")
+    ledgers.reserve("tool-2")
+    ledgers.release("tool-2")
+    assert not ledgers.settled("tool-2")
+    assert completions.REPLAY_PREFIX == COMPLETION_ID_PREFIX
+
+
+def test_a_worker_that_stops_still_settles_its_waiters(clock: Clock) -> None:
+    """A BaseException (an exit, say) frees the slot and the key, kept as possibly paid."""
+    runner = CompletionRunner(workers=1, clock=clock)
+
+    def exits() -> dict:
+        raise SystemExit(3)
+
+    try:
+        stopped = _finished(runner, "a", exits)
+        assert isinstance(stopped.exception(), RuntimeError)
+        assert isinstance(stopped.exception().__cause__, SystemExit)
+        again = t.cast(tuple, runner.claim("a"))
+        assert again == (stopped, False)  # kept: an identical request gets it
+        # the one worker and slot are free for the next request
+        assert _finished(runner, "b", lambda: {"x": 1}).result() == {"x": 1}
+    finally:
+        runner.close()
 
 
 def test_settled_answers_are_kept_for_the_grace_period_and_bounded(

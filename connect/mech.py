@@ -60,7 +60,7 @@ from connect.activity import ActivityLog, MECH_REQUEST_KIND
 from connect.chains import mech_client_chain
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
 from connect.guard import Guard
-from connect.idempotency import InFlightError, LedgerEntry, RequestLedger
+from connect.idempotency import InFlightError, LedgerEntry, MechLedgers
 from connect.mech_allowances import MechAllowances, TopUpBudget, read_map_nonces
 from connect.mech_budget import (
     DEFAULT_MAX_PAYMENT,
@@ -153,7 +153,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         # requests that returned without a delivery, keyed by request id, so
         # mech_result can resume the watch a paid-for request deserves
         self._pending: dict[str, PendingDelivery] = {}
-        self._requests = RequestLedger()
+        self._requests = MechLedgers()
         self._details = DetailCache()
         # the one allocator on STORE_PATH: the app's lifespan closes it
         self.queue = MechQueue(config, reports=signer.switches.mech_queue_reports)

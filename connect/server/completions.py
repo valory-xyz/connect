@@ -43,6 +43,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
+from connect.idempotency import COMPLETION_ID_PREFIX
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
@@ -126,9 +127,10 @@ MAX_CONCURRENT_COMPLETIONS = 4
 CHAT_ROLES = ("system", "developer", "user", "assistant")
 # what a refused tool call is named by, on an assistant message
 TOOL_CALL_KEYS = ("tool_calls", "function_call")
-# the namespace of an Idempotency-Key's mech request id: in the mech ledger,
-# beside the MCP tools' request ids, and in the test interface's one replay map
-REPLAY_PREFIX = "completion:"
+# the namespace of every completion's mech request id: in the mech flow's own
+# ledger for completions (`idempotency.MechLedgers`), apart from the MCP
+# tools' ids, and in the test interface's one replay map
+REPLAY_PREFIX = COMPLETION_ID_PREFIX
 # the answers about a mech payment, each of which tells a stock client
 # whether it may resend: `x-should-retry: true` only where a resend under the
 # same key is safe and may succeed (`CompletionError.retry`: every slot
@@ -323,6 +325,14 @@ class CompletionRunner:
             self._settle(key, future, kept=not _sent_nothing(e))
             future.set_exception(e)
             return
+        except BaseException as e:
+            # the worker itself stopped (an exit, say): may have paid, so kept,
+            # and its waiters get an exception they can answer, not this one
+            self._settle(key, future, kept=True)
+            stopped = RuntimeError(f"the completion's worker stopped: {e!r}")
+            stopped.__cause__ = e
+            future.set_exception(stopped)
+            raise
         self._settle(key, future, kept=True)
         future.set_result(answer)
 
@@ -567,9 +577,14 @@ def _classified(error: Exception, ids: t.Mapping[str, str | None]) -> Completion
             403, NOT_CHARGED, "token-mech-session-cap", f"{rule}{words}"
         )
     if isinstance(error, (MechNotSent, MechRefused)):
-        code = "mech-refused" if isinstance(error, MechRefused) else "mech-not-sent"
-        # resent only when nothing was posted to the mech and it may clear
-        retry = not isinstance(error, (MechRefused, MechNotSentFinal))
+        # its own code for each: a client reading only the code still tells a
+        # resendable refusal from one posted or final
+        code = "mech-not-sent"
+        if isinstance(error, MechRefused):
+            code = "mech-refused"
+        elif isinstance(error, MechNotSentFinal):
+            code = "mech-not-sent-final"
+        retry = code == "mech-not-sent"
         return CompletionError(
             NOT_SENT_STATUS, NOT_CHARGED, code, str(error), retry=retry
         )
@@ -864,7 +879,7 @@ def _ask_for(request: Request, key: str | None, model: ChatModel, prompt: str) -
         prompt=prompt,
         max_payment=_max_payment(request, model),
         name=name,
-        request_id=name if key is None else ledger_id(token, key),
+        request_id=f"{REPLAY_PREFIX}{name}" if key is None else ledger_id(token, key),
     )
 
 
@@ -930,7 +945,7 @@ def _start(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     )
     replays = state.mcp.replays
     if replays is not None and ask.key is not None:
-        send = functools.partial(replays.run, ask.request_id, send)
+        send = functools.partial(replays.run, ask.request_id, send, mark_replayed=True)
     state.completions.start(
         merged,
         future,
