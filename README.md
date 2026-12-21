@@ -700,7 +700,7 @@ stderr otherwise; that line goes to the log and the
 `session_launch_failed` record, and `/session` answers `install_failed` in
 fixed words.
 On success, each `ocb-install: warning:` line it writes to stderr goes to
-the log at WARNING (OCB 0.1.2 writes one on Linux without bubblewrap, which
+the log at WARNING (OCB 0.1.2 and later write one on Linux without bubblewrap, which
 `ocb-agent`'s default `--sandbox auto` needs); the rest of its stderr is not
 logged.
 Connect records the path, with the requirement it installed
