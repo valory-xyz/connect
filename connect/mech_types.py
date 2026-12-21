@@ -232,6 +232,69 @@ def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
     )
 
 
+class MechDeliveryFailed(MechError):
+    """A paid request whose every run the mech settled as failed (README)."""
+
+    def __init__(self, payload: dict, chain: str | None, mech: str | None) -> None:
+        """Initialize."""
+        super().__init__(payload, chain, mech)
+        self.payload = payload
+        self.chain = chain
+        self.mech = mech
+        self.request_ids = list(payload.get("request_ids") or [])
+        self.payment = payload.get("payment")
+
+    def __str__(self) -> str:
+        """Return the error a caller reads: the charge, the ids, chain and mech."""
+        failed = self.payload.get("failed_runs")
+        runs = "; ".join(
+            f"{key}: {run.get('error')} (fault: {run.get('fault') or 'not reported'})"
+            for key, run in (failed.items() if isinstance(failed, dict) else ())
+            if isinstance(run, dict)
+        )
+        replayed = " (a replay: nothing was paid again)" if self.replayed else ""
+        payment = "not reported" if self.payment is None else self.payment
+        return (
+            f"the mech failed the request and was paid for it{replayed}: {runs}. "
+            f"payment {payment} (base units of the mech's payment asset), "
+            f"request_ids {self.request_ids}, chain {self.chain}, mech "
+            f"{self.mech}. Sending the same request again pays again unless "
+            "sent under the same request_id (a free replay)."
+        )
+
+    @property
+    def replayed(self) -> bool:
+        """Whether this answers a replay, which paid nothing this time."""
+        return bool(self.payload.get("replayed"))
+
+
+def failed_delivery_data(error: MechDeliveryFailed) -> dict:
+    """Return what a client counts of a failed delivery: the charge and where it went."""
+    return {
+        "payment": error.payment,
+        "request_ids": error.request_ids,
+        "chain": error.chain,
+        "mech": error.mech,
+        "replayed": error.replayed,
+    }
+
+
+def delivery_failure(
+    payload: t.Mapping[str, t.Any], chain: str | None, mech: str | None
+) -> MechDeliveryFailed | None:
+    """Return the error for a report whose every run failed, else None."""
+    runs = payload.get("failed_runs")
+    if not isinstance(runs, dict):  # a malformed stored report is not one
+        return None
+    ids = [request_key(key) for key in payload.get("request_ids") or []]
+    failed = {request_key(key) for key in runs}
+    if not ids or payload.get("pending_request_ids") or not failed.issuperset(ids):
+        return None
+    # a completion read from a failed run's body (text before a truncation)
+    # is dropped on purpose: the mech settled the run as failed
+    return MechDeliveryFailed(dict(payload), chain, mech)
+
+
 # the failures this call paid nothing for, so its whole draw goes back: a
 # spend-uncertain replay sends nothing again (its first attempt kept its draw)
 NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (

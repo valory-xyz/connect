@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
+from connect import call_log
 from connect import intent as intent_module
 from connect import signer as signer_module
 from connect import texts
@@ -2172,6 +2173,111 @@ def _pay_twice_under_one_id(client: TestClient, asked: list[str | None]) -> None
     assert pay_mech("r1") is None  # the map's answer, marked replayed: 10 back
     assert pay_mech("r2") is None  # without that refund, 30 > 20
     assert asked == ["r1", "r2"]
+
+
+TRUNCATED = "TruncatedCompletionError: Response truncated before any reply"
+
+
+def test_mcp_a_delivery_the_mech_failed_is_a_charged_error(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over /mcp: a charged run with no reply is an error naming what was paid.
+
+    The draw settles on the charge, as for an answer; an answered delivery is
+    unchanged.
+    """
+    mech = "0x" + "cd" * 20
+    answered = {"request_ids": ["ef"], "payment": 9, "delivery_results": {"ef": 1}}
+    reports = [
+        {
+            "request_ids": ["ab"],
+            "payment": 1,
+            "failed_runs": {"ab": {"error": TRUNCATED, "fault": "mech"}},
+            "reported_charges": {"ab": "1"},
+        },
+        answered,
+    ]
+
+    def flow(*_args: t.Any, **_kwargs: t.Any) -> dict:
+        call_log.note(chain="gnosis", mech=mech)  # as the plan notes them
+        return reports.pop(0)
+
+    monkeypatch.setattr(mech_service, "_request", flow)
+    capped = client.post(
+        "/tokens",
+        json={
+            "scopes": ["mech"],
+            "max_mech_payment": 10,
+            "max_mech_payment_per_session": 10,
+            **LIVE,
+        },
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+
+    def ask(max_payment: str) -> t.Any:
+        arguments = {"prompt": "q", "tool": "chat", "max_payment": max_payment}
+        return _mcp_call(client, capped, "mech_request", arguments)
+
+    message = rpc_message(ask("10"))
+    error = tool_error(message)
+    # the charge as data too, so a client can count it without parsing text
+    assert message["result"]["structuredContent"] == {
+        "payment": 1,
+        "request_ids": ["ab"],
+        "chain": "gnosis",
+        "mech": mech,
+        "replayed": False,
+    }
+    for named in (
+        "paid for it",
+        TRUNCATED,
+        "payment 1 ",
+        "request_ids ['ab']",
+        "chain gnosis",
+        f"mech {mech}",
+    ):
+        assert named in error
+    assert _refused_rule(ask("10")) == "token-mech-session-cap"  # 1 kept: 11 > 10
+    assert tool_answer(ask("9")) == answered  # 1 + 9: the charge kept, no more
+
+
+def _failed_delivery_message(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> dict:
+    """Ask `mech_request` once over /mcp for a report the mech failed; the message."""
+    report = {
+        "request_ids": ["ab"],
+        "payment": 1,
+        "failed_runs": {"ab": {"error": TRUNCATED, "fault": "mech"}},
+    }
+
+    def flow(*_args: t.Any, **_kwargs: t.Any) -> dict:
+        call_log.note(chain="gnosis", mech="0x" + "cd" * 20)
+        return dict(report)
+
+    monkeypatch.setattr(mech_service, "_request", flow)
+    arguments = {"prompt": "q", "tool": "chat", "max_payment": "10"}
+    return rpc_message(_mcp_call(client, WORKSPACE, "mech_request", arguments))
+
+
+def test_mcp_a_failed_delivery_s_data_is_held_to_extra_response_fields(  # pylint: disable=too-many-arguments
+    client: TestClient,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    make_app: t.Callable,
+    mech_service: t.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off, as the reference: the same error text, and no structuredContent."""
+    on = _failed_delivery_message(client, mech_service, monkeypatch)
+    switches = dataclasses.replace(test_signer.switches, extra_response_fields=False)
+    app = make_app(test_signer, app_config, activity, WORKSPACE, switches)
+    with TestClient(app, base_url="http://127.0.0.1:8716") as plain:
+        off = _failed_delivery_message(plain, mech_service, monkeypatch)
+    assert on["result"]["structuredContent"]["payment"] == 1
+    assert "structuredContent" not in off["result"]
+    assert tool_error(off) == tool_error(on)
 
 
 def test_mcp_a_mech_request_that_paid_nothing_gives_its_whole_draw_back(
