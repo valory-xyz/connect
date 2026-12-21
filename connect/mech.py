@@ -113,6 +113,7 @@ from connect.mech_types import (
     request_key,
     request_label,
     said,
+    spend_uncertain,
     time_left,
     watch_delivery,
 )
@@ -422,7 +423,14 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             request_id=request_id,
             error=str(error),
         )
-        return {"chain": plan.chain, "spend": SPEND_UNCERTAIN, "error": str(error)}
+        # the ids a lost answer left pending, kept for a replay to name
+        pending = list(getattr(error, "pending_request_ids", None) or [])
+        return {
+            "chain": plan.chain,
+            "spend": SPEND_UNCERTAIN,
+            "error": str(error),
+            "uncertain_request_ids": pending,
+        }
 
     def _replay(  # pylint: disable=too-many-locals
         self, request_id: str, entry: LedgerEntry, stamp: str, *, timeout: float
@@ -447,12 +455,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             self._refused(
                 request_id, "spend-uncertain", str(payload.get("error") or "")
             )
-            raise MechError(
-                f"request '{request_id}' reached the paying call and then "
-                f"failed ({payload.get('error')}), so this server cannot tell "
-                "whether it was paid for. Sending it again risks a second "
-                "payment — use a new id only if you accept that."
-            )
+            raise spend_uncertain(request_id, payload)
         waiting = list(payload.get("pending_request_ids") or [])
         if not waiting:
             return {**payload, "replayed": True}

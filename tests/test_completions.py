@@ -43,6 +43,7 @@ from connect.mech_types import (
     MechNotSent,
     MechNotSentFinal,
     MechRefused,
+    MechSpendUncertain,
     MechTopUpShortfall,
     nothing_to_replay,
     over_cap,
@@ -162,6 +163,7 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
         "prompt_tokens": 3,
         "completion_tokens": 2,
         "total_tokens": 5,
+        "cost": None,  # testchain's asset has no USD figure
     }
     assert answer["connect"] == {
         "chain": "testchain",
@@ -181,12 +183,12 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
     assert call["replay_only"] is False
 
 
-def test_usage_is_left_out_unless_the_mech_reported_both_counts(
+def test_token_counts_are_left_out_unless_the_mech_reported_both(
     client: TestClient, fake: FakeMech
 ) -> None:
-    """No estimate: a missing count leaves `usage` out."""
+    """No estimate: a missing count leaves the counts out, and `usage` is still there."""
     fake.answer = {**fake.answer, "usage": {"prompt_tokens": 3}}
-    assert "usage" not in post(client).json()
+    assert post(client).json()["usage"] == {"cost": None}
 
 
 def test_a_delivery_the_flow_did_not_read_is_read_with_mech_client(
@@ -302,6 +304,39 @@ def test_a_prompt_at_the_limit_is_sent(client: TestClient, fake: FakeMech) -> No
     assert len(fake.calls[0]["prompt"].encode()) == CHAT_PROMPT_MAX_BYTES
 
 
+@pytest.mark.parametrize(("char", "width"), [("中", 3), ("😀", 4)])
+def test_the_limit_counts_utf_8_bytes_not_escapes(
+    client: TestClient, fake: FakeMech, char: str, width: int
+) -> None:
+    """CJK and emoji text is sent as itself and measured in UTF-8 bytes."""
+    overhead = len(json.dumps([{"role": "user", "content": ""}]).encode())
+    fits = (CHAT_PROMPT_MAX_BYTES - overhead) // width
+    body = {"model": "chat", "messages": [{"role": "user", "content": char * fits}]}
+    assert post(client, body).status_code == 200  # escaped, 2-3x over the limit
+    sent = fake.calls[0]["prompt"]
+    assert char in sent
+    assert len(sent.encode()) == overhead + fits * width
+    over = [{"role": "user", "content": char * (fits + 1)}]
+    response = post(client, {"model": "chat", "messages": over})
+    assert error(response)["code"] == "context_length_exceeded"
+    assert len(fake.calls) == 1
+
+
+def test_a_lone_surrogate_is_an_invalid_body(
+    client: TestClient, fake: FakeMech, store_path: Path
+) -> None:
+    """Text that cannot be sent as UTF-8 is refused as the client's, not a 500."""
+    response = client.post(
+        "/v1/chat/completions",
+        content=b'{"model": "chat", "messages": [{"role": "user", "content": "a\\ud800"}]}',
+        headers={**headers(), "content-type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert error(response)["code"] == "invalid-body"
+    assert fake.calls == []
+    assert audit_entries(store_path)[-1]["rule"] == "invalid-body"
+
+
 IMAGE = [{"type": "image_url", "image_url": {}}]
 
 
@@ -321,6 +356,13 @@ IMAGE = [{"type": "image_url", "image_url": {}}]
             [
                 {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": None, "tool_calls": [{"id": "c"}]},
+            ],
+            "messages[1]: tool calls",
+        ),
+        (  # the legacy function call is a tool call too
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": None, "function_call": {"name": "f"}},
             ],
             "messages[1]: tool calls",
         ),
@@ -455,9 +497,9 @@ def mint(served: t.Any, **grant: t.Any) -> str:
 
 
 def test_a_token_without_the_mech_scope_is_refused(
-    served: t.Any, client: TestClient, fake: FakeMech
+    served: t.Any, client: TestClient, fake: FakeMech, store_path: Path
 ) -> None:
-    """The mech_request scope, as the tool needs it."""
+    """The mech_request scope, as the tool needs it; audited as a refusal."""
     token = mint(served, scopes=("read",))
     response = client.post(
         "/v1/chat/completions",
@@ -470,12 +512,19 @@ def test_a_token_without_the_mech_scope_is_refused(
         "token-scope",
     )
     assert fake.calls == []
+    assert _last_refusal(store_path) == ("refusal", "token-scope")
+
+
+def _last_refusal(store_path: Path) -> tuple[str, str]:
+    """Return the kind and rule of the last audit entry."""
+    entry = audit_entries(store_path)[-1]
+    return entry["kind"], entry["rule"]
 
 
 def test_the_token_s_per_request_cap_lowers_the_signed_cap(
-    served: t.Any, client: TestClient, fake: FakeMech
+    served: t.Any, client: TestClient, fake: FakeMech, store_path: Path
 ) -> None:
-    """A lower per-request cap is what the request signs, and is drawn."""
+    """A lower per-request cap is what the request signs, and is drawn; refusals audited."""
     token = mint(
         served, scopes=("mech",), max_mech_payment=7, max_mech_payment_per_session=10
     )
@@ -488,6 +537,26 @@ def test_the_token_s_per_request_cap_lowers_the_signed_cap(
     assert second.status_code == 403
     assert error(second)["code"] == "token-mech-session-cap"
     assert len(fake.calls) == 1
+    assert _last_refusal(store_path) == ("refusal", "token-mech-session-cap")
+
+
+def test_the_app_closes_the_completions_pool_when_it_stops(
+    served: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown stops the endpoint's pool: nothing new is queued after it."""
+    runner = served.state.completions
+    closed: list[bool] = []
+    close = runner.close
+
+    def closing() -> None:
+        closed.append(True)
+        close()
+
+    monkeypatch.setattr(runner, "close", closing)
+    with TestClient(served, base_url="http://127.0.0.1:8716") as client:
+        assert post(client).status_code == 200
+        assert closed == []
+    assert closed == [True]
 
 
 def test_a_model_with_no_cap_signs_the_token_s(
@@ -561,6 +630,61 @@ def test_a_failure_says_whether_anything_was_paid(  # pylint: disable=too-many-a
         assert "do not resend it" in error(response)["message"]
     if code == "connect-failed":
         assert "bug" not in error(response)["message"]
+    # every error names the request, to reconcile with the on-chain record
+    assert error(response)["connect"] == {
+        "request_id": fake.calls[0]["request_id"],
+        "idempotency_key": None,
+    }
+
+
+def test_a_possibly_paid_failure_names_its_ids_in_the_body_and_the_log(
+    client: TestClient, fake: FakeMech, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The ledger id, the key and the pending ids tie the error to a payment."""
+    fake.answer = MechAnswerUnknown("answer lost", ["0xab"])
+    response = post(client, **{"Idempotency-Key": "k9"})
+    assert error(response)["code"] == "mech-outcome-unknown"
+    assert error(response)["pending_request_ids"] == ["0xab"]
+    ledger = completions.ledger_id(TOKEN, "k9")
+    assert error(response)["connect"] == {"request_id": ledger, "idempotency_key": "k9"}
+    fake.answer = MechSpendUncertain("cannot tell whether it was paid", ["0xcd"])
+    replayed = post(client, **{"Idempotency-Key": "k10"})
+    assert error(replayed)["pending_request_ids"] == ["0xcd"]
+    fake.answer = RuntimeError("bug")
+    with caplog.at_level("ERROR", logger="agent"):
+        failed = post(client, **{"Idempotency-Key": "k11"})
+    ledger = completions.ledger_id(TOKEN, "k11")
+    assert error(failed)["connect"]["request_id"] == ledger
+    assert f"request_id {ledger}, Idempotency-Key k11" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raised", [MechAnswerUnknown("answer lost", ["0xab"]), RuntimeError("bug")]
+)
+def test_a_failure_that_may_have_paid_keeps_its_whole_draw(
+    served: t.Any, client: TestClient, fake: FakeMech, raised: Exception
+) -> None:
+    """A capped token cannot spend past its cap by failing after payment."""
+    token = _mech_token(served, 7)
+    fake.answer = raised
+    assert _ask(client, "hello", headers(token)).status_code == 424  # 7 of 7 drawn
+    fake.answer = FakeMech().answer
+    refused = _ask(client, "other", headers(token))
+    assert error(refused)["code"] == "token-mech-session-cap"
+    assert len(fake.calls) == 1
+
+
+def test_an_answer_never_delivered_names_its_ids(
+    client: TestClient, fake: FakeMech
+) -> None:
+    """A paid request with no completion names the ledger id and the key too."""
+    fake.answer = {"request_ids": ["0x1"], "payment": 3, "pending_request_ids": ["0x1"]}
+    response = post(client, **{"Idempotency-Key": "k12"})
+    assert error(response)["code"] == "mech-answer-pending"
+    assert error(response)["connect"] == {
+        "request_id": completions.ledger_id(TOKEN, "k12"),
+        "idempotency_key": "k12",
+    }
 
 
 def test_a_spent_top_up_budget_is_not_charged(
@@ -763,8 +887,13 @@ def gated_fixture(  # pylint: disable=too-many-arguments
 ) -> t.Iterator[tuple[t.Any, GatedMech]]:
     """Return the app over the real mech ledger, its payments gated."""
     app = make_app(test_signer, app_config, activity, token=TOKEN)
+    # two models, so an ask is told apart by the model it names
     app.state.chat_models = ChatModels(
-        {"chat@testchain": ChatModel("testchain", MECH, CAP)}, "chat@testchain"
+        {
+            "chat@testchain": ChatModel("testchain", MECH, CAP),
+            "chat@otherchain": ChatModel("otherchain", MECH, CAP),
+        },
+        "chat@testchain",
     )
     app.state.completions.close()
     app.state.completions = CompletionRunner(clock=clock)
@@ -836,6 +965,21 @@ def test_a_stock_client_s_retry_after_its_timeout_pays_once(
     assert len(mech.paid) == 1
     clock.now += 2
     assert post(client).json()["choices"][0]["message"]["content"] == "answer 2"
+
+
+def test_the_same_messages_to_another_model_are_another_request(
+    gated: tuple[t.Any, GatedMech], clock: Clock
+) -> None:
+    """Within the grace, a model of another chain pays its own mech, not a replay."""
+    served, mech = gated
+    client = TestClient(served, base_url="http://127.0.0.1:8716")
+    first = post(client, {"model": "chat@testchain", "messages": MESSAGES})
+    clock.now += 1
+    other = post(client, {"model": "chat@otherchain", "messages": MESSAGES})
+    assert len(mech.paid) == 2
+    assert first.json()["connect"]["chain"] == "testchain"
+    assert other.json()["connect"]["chain"] == "otherchain"
+    assert other.json()["choices"][0]["message"]["content"] == "answer 2"
 
 
 def test_a_key_in_flight_for_another_body_is_a_409_and_after_it_a_400(
@@ -1264,6 +1408,7 @@ def test_a_streamed_completion_ends_with_usage_when_asked(
         "prompt_tokens": 3,
         "completion_tokens": 2,
         "total_tokens": 5,
+        "cost": None,
     }
     assert done == "[DONE]"
 
@@ -1361,7 +1506,7 @@ def test_a_cost_alone_is_still_usage(
         ("base", {"type": "usdc"}, True),
     ],
 )
-def test_a_charge_in_any_other_asset_has_no_cost(  # pylint: disable=too-many-arguments
+def test_a_charge_in_any_other_asset_has_a_null_cost(  # pylint: disable=too-many-arguments
     served: t.Any,
     client: TestClient,
     fake: FakeMech,
@@ -1369,11 +1514,28 @@ def test_a_charge_in_any_other_asset_has_no_cost(  # pylint: disable=too-many-ar
     info: t.Any,
     payment: t.Any,
 ) -> None:
-    """Only a known USD stablecoin reads as dollars; `connect.payment` still says it."""
+    """Only a known USD asset reads as dollars: null, not left out, so "unknown" is not "free".
+
+    `connect.payment` still says what was paid, streamed or not.
+    """
     served.state.chat_models = ChatModels(
         {f"chat@{chain}": ChatModel(chain, MECH, CAP)}, f"chat@{chain}"
     )
-    fake.answer = {**fake.answer, "payment": payment, "payment_info": info}
+    fake.answer = {
+        "request_ids": ["0x1"],
+        "payment": payment,
+        "payment_info": info,
+        "completion": "ok",  # no token counts either
+    }
     answer = post(client).json()
-    assert "cost" not in answer["usage"]
+    assert answer["usage"] == {"cost": None}
     assert answer["connect"]["payment"] == payment
+    body = {
+        "model": "chat",
+        "messages": MESSAGES,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    *_, usage, done = events(post(client, body))
+    assert usage["usage"] == {"cost": None}
+    assert done == "[DONE]"

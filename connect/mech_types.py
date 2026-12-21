@@ -142,6 +142,15 @@ class MechTopUpShortfall(MechRefused):
     """The mech asked for a top-up (HTTP 402) and the safe's balance was short of it."""
 
 
+# the failures that paid for nothing, so a caller's whole draw goes back
+NOT_CHARGED_ERRORS: tuple[type[MechError], ...] = (
+    MechNotSent,
+    MechRefused,
+    MechRequestInFlight,
+    MechRequestIdReused,
+)
+
+
 class MechDepositUnknown(MechError):
     """The 402 top-up's deposit was broadcast and may have landed (`SendUnknown`).
 
@@ -200,6 +209,35 @@ class MechAnswerUnknown(MechError):
     def __str__(self) -> str:
         """Return the error a caller reads."""
         return self.message
+
+
+class MechSpendUncertain(MechError):
+    """A replay of a request whose spend is unknown: nothing is sent again.
+
+    `pending_request_ids` are the ids its first attempt left pending, which
+    tie the request to the on-chain record (empty if none was armed).
+    """
+
+    def __init__(self, message: str, pending_request_ids: list[str]) -> None:
+        """Initialize."""
+        super().__init__(message, pending_request_ids)
+        self.message = message
+        self.pending_request_ids = pending_request_ids
+
+    def __str__(self) -> str:
+        """Return the error a caller reads."""
+        return self.message
+
+
+def spend_uncertain(request_id: str, payload: dict) -> MechSpendUncertain:
+    """Return the refusal to replay a request stored as spend-uncertain."""
+    return MechSpendUncertain(
+        f"request '{request_id}' reached the paying call and then "
+        f"failed ({payload.get('error')}), so this server cannot tell "
+        "whether it was paid for. Sending it again risks a second "
+        "payment — use a new id only if you accept that.",
+        list(payload.get("uncertain_request_ids") or []),
+    )
 
 
 class MechUnknownRequest(MechError):

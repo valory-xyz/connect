@@ -35,6 +35,13 @@ from connect import signer as signer_module
 from connect import texts
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.mech_types import (
+    MechAnswerUnknown,
+    MechNotSent,
+    MechRefused,
+    MechRequestIdReused,
+    MechRequestInFlight,
+)
 from connect.server import auth as auth_module
 from connect.server import mcp_dispatch
 from connect.server import mcp_tools as mcp_tools_module
@@ -2084,6 +2091,51 @@ def test_mcp_a_mech_request_draws_only_what_the_mech_charged(
     assert pay_mech() is None  # 12 drawn, a replay: all 10 back, 2
     assert pay_mech() is None  # 12 drawn, the charge unknown: all of it stays
     assert pay_mech() == "token-mech-session-cap"
+
+
+def test_mcp_a_mech_request_that_paid_nothing_gives_its_whole_draw_back(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over /mcp: retries refused in flight, unsent or refused leave the budget whole."""
+    outcomes: list[t.Any] = [
+        MechRequestInFlight("still running"),
+        MechRequestInFlight("still running"),
+        MechNotSent("not sent"),
+        MechRefused("refused"),
+        MechRequestIdReused("reused"),
+        MechAnswerUnknown("lost", ["0xab"]),
+    ]
+
+    def request(*args: t.Any, **kwargs: t.Any) -> dict:
+        raise outcomes.pop(0)
+
+    monkeypatch.setattr(mech_service, "request", request)
+    capped = client.post(
+        "/tokens",
+        json={
+            "scopes": ["mech"],
+            "max_mech_payment": 10,
+            "max_mech_payment_per_session": 12,
+            **LIVE,
+        },
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+
+    def pay_mech() -> dict:
+        return _mcp_call(
+            client,
+            capped,
+            "mech_request",
+            {"prompt": "q", "tool": "t", "max_payment": "10"},
+        )
+
+    # each reaches the mech and fails there; without the refund the second
+    # would pass the cap and be refused before it
+    for left in range(5, -1, -1):
+        assert _refused_rule(pay_mech()) != "token-mech-session-cap"
+        assert len(outcomes) == left
+    # the last was possibly paid: its 10 stay drawn, and 10 more pass 12
+    assert _refused_rule(pay_mech()) == "token-mech-session-cap"
 
 
 def test_mcp_a_chat_prompt_over_the_chat_mech_s_limit_is_refused_unsent(

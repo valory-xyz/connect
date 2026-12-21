@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from connect.activity import ActivityLog
 from connect.config import AppConfig
+from connect.mech_types import MechAnswerUnknown, MechNotSent, MechRefused
 from connect.server.completions import ChatModel, ChatModels
 from connect.signer import Signer
 
@@ -120,6 +121,37 @@ def test_the_sdk_reads_a_refusal_before_the_stream_as_its_error(
         client.chat.completions.create(model="gpt-5", messages=MESSAGES, stream=True)
     assert refused.value.code == "model_not_found"
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("raised", "tries", "status"),
+    [
+        (MechNotSent("not reached"), 3, 502),  # resendable: the SDK's 2 retries
+        (MechRefused("refused"), 1, 502),
+        (MechAnswerUnknown("answer lost", ["0xab"]), 1, 424),
+    ],
+)
+def test_the_sdk_s_own_retries_obey_x_should_retry(
+    sdk: tuple[t.Any, FakeMech],
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    tries: int,
+    status: int,
+) -> None:
+    """The default `max_retries=2`: only a refusal before anything was posted is resent."""
+    monkeypatch.setattr(  # no backoff sleeps in a test
+        openai._base_client.BaseClient,  # pylint: disable=protected-access
+        "_calculate_retry_timeout",
+        lambda *args, **kwargs: 0.0,
+    )
+    client, fake = sdk
+    fake.answer = raised
+    with pytest.raises(openai.APIStatusError) as failed:
+        client.with_options(max_retries=2).chat.completions.create(
+            model="chat", messages=MESSAGES
+        )
+    assert failed.value.status_code == status
+    assert len(fake.calls) == tries
 
 
 def test_litellm_builds_the_stream_back_into_one_answer(

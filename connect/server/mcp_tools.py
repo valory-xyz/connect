@@ -57,6 +57,7 @@ from connect.input_errors import (
 from connect.intent import AgentIntent, parse_amount
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
+from connect.mech_types import NOT_CHARGED_ERRORS
 from connect.safe import OPERATION_CALL, Operation
 from connect.server import mcp_dispatch, tool_schema
 from connect.server.auth import (
@@ -695,7 +696,13 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 session_id=session_id,
             ),
         )
-        answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        try:
+            answer = await asyncio.to_thread(_replayed, replays, request_id, send)
+        except NOT_CHARGED_ERRORS:
+            # nothing was paid for: the whole draw goes back, as the
+            # chat completions endpoint gives it back
+            grants.refund_mech(_ctx_token(ctx), cap)
+            raise
         # the mount drew `cap`; what the mech charged under it goes back
         settle_mech_draw(grants, _ctx_token(ctx), cap, answer)
         return answer if extras else reference.mech_request(answer)

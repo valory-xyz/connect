@@ -121,6 +121,7 @@ from connect.mech_types import (
     MechAnswerUnknown,
     MechDepositUnknown,
     MechNoTimeLeft,
+    MechSpendUncertain,
     MechTopUpShortfall,
     Prefunded,
     PricedMech,
@@ -4611,6 +4612,22 @@ class TestMech:
             ("job-7", "spend-uncertain")
         ]
         assert UNSAID in refusals[0]["detail"]
+
+    def test_a_spend_uncertain_replay_names_the_ids_left_pending(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+    ) -> None:
+        """The refusal to replay keeps the ids that tie it to the on-chain record."""
+        patched_mech.raises = MechAnswerUnknown("answer lost", ["0xab"])
+        with pytest.raises(MechAnswerUnknown):
+            self._job(mech_service, "job-8")
+        patched_mech.raises = None
+        with pytest.raises(MechSpendUncertain) as refused:
+            self._job(mech_service, "job-8")
+        assert refused.value.pending_request_ids == ["0xab"]
+        assert "cannot tell whether it was paid" in str(refused.value)
+        assert len(patched_mech.calls) == 1
 
     def test_reusing_an_id_for_a_different_question_is_refused(
         self,

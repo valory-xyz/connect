@@ -1068,7 +1068,10 @@ too, which draws on each such budget, in the
 mech's payment-asset base units whatever the asset, and is drawn again on a
 retry. Once the answer reports the charge, the draw is refunded down to it
 (all of it on a replay, which the first attempt paid for); an answer whose
-charge is unknown keeps the whole draw. The reported charge is the mech's
+charge is unknown keeps the whole draw, and a request that paid nothing (not
+sent, refused by the mech, or its `request_id` in flight or reused) gives
+the whole draw back, so a retry while the first is still in flight does not
+spend the budget. The reported charge is the mech's
 own report, which nothing binds: a dishonest mech could report less than it
 later settles on-chain, up to the signed cap, so a token can exceed its
 session budget by up to the signed cap less the reported charge per request
@@ -1236,11 +1239,13 @@ timing line, with the chat tool.
   Connect polls for the delivery itself, for a fixed
   `MAX_COMPLETION_TIMEOUT` of 540 s, below the OpenAI SDKs' 600 s read
   timeout; a `timeout` in the body is ignored like any unknown field.
-- **Size limit:** the prompt as sent (the messages as JSON, in UTF-8 bytes)
-  may be at most the chat mech's own request limit, 100,000 bytes, the
-  limit every `chat` tool request is held to (see
-  [Mech requests](#mech-requests)). A longer one is a 400
-  `context_length_exceeded` before anything is drawn or paid.
+- **Size limit:** the prompt as sent (the messages as JSON with non-ASCII
+  text kept as itself, not escaped, in UTF-8 bytes) may be at most the chat
+  mech's own request limit, 100,000 bytes, the limit every `chat` tool
+  request is held to (see [Mech requests](#mech-requests)). A longer one is
+  a 400 `context_length_exceeded` before anything is drawn or paid; text
+  that is not valid Unicode (a lone surrogate escape) is a 400
+  `invalid-body`.
 - **Concurrency:** at most `MAX_CONCURRENT_COMPLETIONS` (4) completions wait
   on a mech at once, on the endpoint's own thread pool, so a slow mech never
   holds the threads the MCP tools run on. Past that a request is a 503
@@ -1252,9 +1257,11 @@ timing line, with the chat tool.
   stablecoin whose decimals Connect knows (`tokens.USD_STABLECOIN_DECIMALS`:
   USDC, USDC.e, USDG, USDT among `tokens.WELL_KNOWN_TOKENS`) or in Gnosis's
   native xDAI, USD-pegged bridged DAI with 18 decimals
-  (`tokens.USD_NATIVE_DECIMALS`); `usage` is left out only when neither is
-  known, and a charge in any other asset (OLAS, another chain's native
-  coin) has no `cost`. Connect's own `connect` block carries
+  (`tokens.USD_NATIVE_DECIMALS`). Every answer was paid for, so `usage`
+  and its `cost` are always there: a charge in any other asset (OLAS,
+  another chain's native coin), or one the mech did not report, has
+  `"cost": null`, so a client can tell "unknown" from "free" and fail
+  closed. Connect's own `connect` block carries
   `chain`, `mech`, `request_ids` and `payment` (base units of the mech's
   payment asset).
 - **Streaming:** `stream: true` runs the same request (the same draw,
@@ -1288,6 +1295,11 @@ timing line, with the chat tool.
   that was posted (`mech-nonce-gap`) or is refused for good (a price over
   the cap, explicit nonces off, a replay with nothing settled:
   `mech_types.MechNotSentFinal`).
+  Every error from the mech flow names the request in its `connect` block
+  (`request_id`, the mech ledger's id, and `idempotency_key`, or null), as
+  does its log line, and a possibly-charged one lists the
+  `pending_request_ids` it left (a replay of a spend-uncertain key too):
+  they tie a payment that may have gone out to its on-chain record.
   Every refusal before payment is audited as a `refusal` naming its code.
 - **Retries:** a request identical to one still running (the same token,
   `Idempotency-Key` or none, model and messages) waits for that one's answer

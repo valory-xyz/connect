@@ -40,11 +40,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from mech_client import chat_report
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
-from connect.mech_budget import payment_asset
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
@@ -55,6 +53,7 @@ from connect.mech_types import (
     MechRefused,
     MechRequestIdReused,
     MechRequestInFlight,
+    MechSpendUncertain,
     MechTopUpShortfall,
     RULE_CHAT_SIZE,
     chat_prompt_problem,
@@ -67,6 +66,7 @@ from connect.server.auth import (
     request_token,
     settle_mech_draw,
 )
+from connect.server.completion_reading import delivered, openai_usage, usd_cost
 from connect.settings import CHAT_MECHS
 from connect.signer_errors import (
     SignerError,
@@ -74,7 +74,6 @@ from connect.signer_errors import (
     cause_chain,
     logged_cause,
 )
-from connect.tokens import usd_stablecoin_decimals
 
 if t.TYPE_CHECKING:  # pragma: no cover
     from connect.chat import ChatMech
@@ -481,60 +480,11 @@ def _charge(payload: t.Mapping[str, t.Any]) -> dict:
     }
 
 
-def _completion(payload: t.Mapping[str, t.Any]) -> tuple[str, dict] | None:
-    """Return the completion and token usage a delivery carries, if any.
-
-    Connect's own reading (`completion`, `usage`) first; a delivery the flow
-    did not read, as the test interface's scripted mechs answer, is read with
-    mech-client's `chat_report`.
-    """
-    text = payload.get("completion")
-    if isinstance(text, str) and text.strip():
-        return text, dict(payload.get("usage") or {})
-    for data in (payload.get("delivery_results") or {}).values():
-        report = chat_report(data)
-        if report is not None and report["completion"].strip():
-            return report["completion"], dict(report["usage"])
-    return None
-
-
-def _usage(counts: t.Mapping[str, int], cost: float | None) -> dict | None:
-    """Return OpenAI's `usage`: the token counts when the mech reported both, the cost.
-
-    None when neither is known: nothing is estimated.
-    """
-    usage: dict[str, t.Any] = {}
-    prompt, completion = counts.get("prompt_tokens"), counts.get("completion_tokens")
-    if prompt is not None and completion is not None:
-        usage.update(
-            prompt_tokens=prompt,
-            completion_tokens=completion,
-            total_tokens=prompt + completion,
-        )
-    if cost is not None:
-        usage["cost"] = cost
-    return usage or None
-
-
-def _cost(payload: t.Mapping[str, t.Any], chain: str) -> float | None:
-    """Return the charge in USD, as OpenRouter's `usage.cost` reads it, if known.
-
-    Only for a mech paid in a well-known USD stablecoin, whose decimals turn
-    base units into dollars; any other asset (xDAI, OLAS) has no USD figure.
-    """
-    payment, info = payload.get("payment"), payload.get("payment_info")
-    if not isinstance(payment, int) or isinstance(payment, bool):
-        return None
-    if not isinstance(info, dict):
-        return None
-    asset = payment_asset(info.get("type"), chain)
-    decimals = None if asset is None else usd_stablecoin_decimals(chain, asset)
-    return None if decimals is None else payment / 10**decimals
-
-
-def _unanswered(payload: t.Mapping[str, t.Any], timeout: float) -> CompletionError:
-    """Return the error for a paid request that brought no completion."""
-    charge = _charge(payload)
+def _unanswered(
+    payload: t.Mapping[str, t.Any], timeout: float, ids: t.Mapping[str, str | None]
+) -> CompletionError:
+    """Return the error for a paid request that brought no completion, naming `ids`."""
+    charge = {**_charge(payload), "connect": dict(ids)}
     pending = list(payload.get("pending_request_ids") or [])
     paid = f"the mech was paid ({charge['payment']} base units)"
     if pending:
@@ -572,7 +522,19 @@ KEY_REFUSALS: dict[type[MechError], tuple[int, str, str]] = {
 }
 
 
-def _failed(error: Exception) -> CompletionError:
+def _failed(error: Exception, ids: t.Mapping[str, str | None]) -> CompletionError:
+    """Map a failure of the mech flow to its answer, naming the request's ids.
+
+    `ids` (the mech request id and the Idempotency-Key) go in the error's
+    `connect` block and the log line: they tie a payment that may have gone
+    out to its on-chain record.
+    """
+    failure = _classified(error, ids)
+    failure.extra["connect"] = dict(ids)
+    return failure
+
+
+def _classified(error: Exception, ids: t.Mapping[str, str | None]) -> CompletionError:
     """Map a failure of the mech flow to its answer: whether anything was paid.
 
     Only a refusal proves nothing was paid (as the Pearl chat reads it);
@@ -606,7 +568,7 @@ def _failed(error: Exception) -> CompletionError:
         )
     if isinstance(error, (MechError, SignerError)):
         extra = {}
-        if isinstance(error, MechAnswerUnknown):
+        if isinstance(error, (MechAnswerUnknown, MechSpendUncertain)):
             extra["pending_request_ids"] = list(error.pending_request_ids)
         return CompletionError(
             PAID_STATUS,
@@ -615,7 +577,12 @@ def _failed(error: Exception) -> CompletionError:
             f"{error}; it may have been paid for: {DO_NOT_RESEND}",
             extra=extra,
         )
-    logger.error("chat completion failed: %s", logged_cause(error))
+    logger.error(
+        "chat completion failed (request_id %s, Idempotency-Key %s): %s",
+        ids.get("request_id"),
+        ids.get("idempotency_key"),
+        logged_cause(error),
+    )
     return CompletionError(
         PAID_STATUS,
         POSSIBLY_CHARGED,
@@ -685,7 +652,20 @@ def _checked(request: Request, body: CompletionRequest) -> tuple[ChatModel, str]
                 "messages",
             ),
         )
-    prompt = json.dumps(body.messages)
+    # as UTF-8, so the byte limit counts what is sent and the model reads
+    # the characters rather than their escapes
+    prompt = json.dumps(body.messages, ensure_ascii=False)
+    try:
+        prompt.encode()
+    except UnicodeEncodeError as e:  # a lone surrogate, sent as an escape
+        raise _refuse(
+            request,
+            _invalid(
+                "invalid-body",
+                "messages: the text is not valid Unicode (a lone surrogate)",
+                "messages",
+            ),
+        ) from e
     # the mech flow's own check (`check_chat_prompt`), made here before the
     # budget is drawn, and answered as OpenAI words an over-long context
     refused = chat_prompt_problem(prompt, CHAT_TOOL)
@@ -740,9 +720,7 @@ def _answer(  # pylint: disable=too-many-arguments
             **_charge(payload),
         },
     }
-    usage = _usage(counts, _cost(payload, model.chain))
-    if usage is not None:
-        answer["usage"] = usage
+    answer["usage"] = openai_usage(counts, usd_cost(payload, model.chain))
     return answer
 
 
@@ -829,10 +807,10 @@ async def chat_completions(request: Request) -> dict | Response:
     except CompletionError:
         raise
     except Exception as e:  # pylint: disable=broad-exception-caught
-        raise _failed(e) from e
-    read = _completion(payload)
+        raise _failed(e, ask.ids()) from e
+    read = delivered(payload)
     if read is None:
-        raise _unanswered(payload, MAX_COMPLETION_TIMEOUT)
+        raise _unanswered(payload, MAX_COMPLETION_TIMEOUT, ask.ids())
     answer = _answer(model, ask.name, payload, *read)
     if not body.stream:
         return answer
@@ -851,6 +829,10 @@ class _Ask(t.NamedTuple):
     name: str
     # the mech request id: the key scoped to the token (`ledger_id`), or `name`
     request_id: str
+
+    def ids(self) -> dict[str, str | None]:
+        """Return the ids that tie this request to the mech's records."""
+        return {"request_id": self.request_id, "idempotency_key": self.key}
 
 
 def _ask_for(request: Request, key: str | None, model: ChatModel, prompt: str) -> _Ask:
@@ -934,13 +916,13 @@ def _start(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     state.completions.start(
         merged,
         future,
-        functools.partial(_settled, state.grants, ask.token, drawn, send),
+        functools.partial(_settled, state.grants, ask, drawn, send),
     )
 
 
 def _settled(
     grants: GrantStore,
-    token: str | None,
+    ask: _Ask,
     drawn: int | None,
     send: t.Callable[[], dict],
 ) -> dict:
@@ -948,16 +930,16 @@ def _settled(
 
     The whole draw when it sent nothing (any `connect_not_charged` outcome);
     down to the charge its answer reports when it was paid; none of it when
-    the spend is unknown.
+    the spend is unknown. Every error names the request's ids.
     """
     try:
         payload = send()
     except Exception as e:  # pylint: disable=broad-exception-caught
-        error = _failed(e)
+        error = _failed(e, ask.ids())
         if error.kind == NOT_CHARGED:
-            grants.refund_mech(token, drawn)
+            grants.refund_mech(ask.token, drawn)
         raise error from e
-    settle_mech_draw(grants, token, drawn, payload)
+    settle_mech_draw(grants, ask.token, drawn, payload)
     return payload
 
 
