@@ -267,10 +267,11 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
         Refused: an id this token was never issued (or one dropped for room),
         one past its expiry, one whose call is not `call`, and one a send
         has already spent, unless this send repeats that send's `request_id`
-        while the signer still holds that request (`held`). Returns True for
-        such a repeat, which the caller sends replay-only (the signer answers
-        it from the first send or refuses it, never sends it fresh), so one
-        permitted preflight allows at most one execution by construction.
+        while the signer still holds that request (`held`), whatever the id's
+        age. Returns True for such a repeat, which the caller sends
+        replay-only (the signer answers it from the first send or refuses it,
+        never sends it fresh), so one permitted preflight allows at most one
+        execution by construction.
         """
         scope, pid = _scope(token), payload_id.strip().lower()
         with self._lock:
@@ -278,21 +279,25 @@ class PayloadStore:  # pylint: disable=too-many-instance-attributes
             issued = None if ids is None else ids.get(pid)
             if issued is None:
                 raise PayloadRefused("payload-unknown", PAYLOAD_UNKNOWN)
-            if self._clock() >= issued.expires:
-                self._drop((scope, pid))
-                raise PayloadRefused("payload-expired", PAYLOAD_EXPIRED)
             differ = issued.call.differs(call)
             if differ:
                 raise PayloadRefused("payload-mismatch", payload_mismatch(differ))
-            if issued.spent and not (
-                request_id is not None
+            if (
+                issued.spent
+                and request_id is not None
                 and request_id == issued.request_id
                 and held(request_id)
             ):
+                # replay-only, whatever its age: the signer answers the
+                # first send, so a refusal here would only invite a fresh one
+                return True
+            if self._clock() >= issued.expires:
+                self._drop((scope, pid))
+                raise PayloadRefused("payload-expired", PAYLOAD_EXPIRED)
+            if issued.spent:
                 raise PayloadRefused("payload-spent", PAYLOAD_SPENT)
-            retry = issued.spent
             issued.spent, issued.request_id = True, request_id
-        return retry
+        return False
 
 
 class PayloadGate:

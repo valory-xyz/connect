@@ -871,7 +871,10 @@ an HTTP 400):
 
 - `payload-unknown` — no permitted preflight by the calling token issued it
   (ids are kept per token, by its hash, and in memory: a restart forgets them);
-- `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300);
+- `payload-expired` — older than `PAYLOAD_TTL_SECONDS` (300). A held retry of
+  a spent id (below) is answered whatever its age, so the text points a
+  client that already sent with the id at repeating its `request_id`, never
+  at a fresh one;
 - `payload-mismatch` — the call sent differs from the one checked, naming the
   fields that differ (`chain`, `target`, `value`, `data`, `operation`);
 - `payload-spent` — a send already used it since the permitted preflight that

@@ -290,7 +290,8 @@ CONNECT_OWN = [
     (
         texts.payload_refusal("payload-expired", texts.PAYLOAD_EXPIRED),
         "payload: rule 'payload-expired': that payload_id has expired; run "
-        "preflight_transaction again. Nothing was sent.",
+        "preflight_transaction again (if a send was already made with this id, "
+        "repeat its request_id to read its result). Nothing was sent.",
     ),
     (
         texts.payload_refusal("payload-spent", texts.PAYLOAD_SPENT),

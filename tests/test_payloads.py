@@ -188,6 +188,28 @@ def test_an_id_expires() -> None:
     assert _refusal(store, "tok", pid, CALL, None).rule == "payload-unknown"
 
 
+def test_a_held_retry_outlives_the_id_s_expiry() -> None:
+    """Replay-only whatever its age; an unheld or fresh send past it is expired."""
+    clock = Clock()
+    store = PayloadStore(clock=clock, ttl=300)
+    pid = store.issue("tok", CALL)
+    assert store.redeem("tok", pid, CALL, "r1") is False
+    clock.now = 301
+    assert store.redeem("tok", pid, CALL, "r1", held={"r1"}.__contains__) is True
+    refused = _refusal(store, "tok", pid, CALL, "r1")  # no longer held
+    assert refused.rule == "payload-expired"
+    assert str(refused) == texts.payload_refusal(
+        "payload-expired", texts.PAYLOAD_EXPIRED
+    )
+    unspent = store.issue("tok", SafeCall.of("testchain", RECIPIENT, 6, "0x"))
+    clock.now = 700
+    late = SafeCall.of("testchain", RECIPIENT, 6, "0x")
+    held = {"r2"}.__contains__
+    assert _refusal(store, "tok", unspent, late, "r2", held=held).rule == (
+        "payload-expired"
+    )
+
+
 def test_a_fresh_preflight_issues_the_id_afresh() -> None:
     """Preflighting a spent call again permits one more send, with a new expiry."""
     clock = Clock()
@@ -376,7 +398,7 @@ def test_a_send_with_no_id_is_unchanged(client: TestClient, fake_w3: FakeW3) -> 
 
 
 @pytest.mark.parametrize("payload_id", ["nope", 5, {"not": "an id"}, None])
-def test_the_test_interface_has_no_payload_ids(  # pylint: disable=too-many-arguments
+def test_the_test_interface_has_no_payload_ids(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     make_app: t.Callable,
     test_signer: Signer,
     app_config: AppConfig,

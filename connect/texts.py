@@ -138,7 +138,10 @@ PAYLOAD_UNKNOWN = (
     "no permitted preflight_transaction by this token answered that payload_id; "
     "run preflight_transaction again and send the id it answers"
 )
-PAYLOAD_EXPIRED = "that payload_id has expired; run preflight_transaction again"
+PAYLOAD_EXPIRED = (
+    "that payload_id has expired; run preflight_transaction again (if a send "
+    "was already made with this id, repeat its request_id to read its result)"
+)
 PAYLOAD_SPENT = (
     "a send already used that payload_id since the preflight that issued it; "
     "each permitted preflight_transaction allows one send, so preflight again, "

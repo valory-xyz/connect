@@ -621,6 +621,32 @@ def test_a_retry_under_its_request_id_sends_once(
     assert len(fake_w3.eth.sent) == 1
 
 
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_held_retry_past_the_ttl_replays(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    make_app: t.Callable,
+    test_signer: Signer,
+    app_config: AppConfig,
+    activity: ActivityLog,
+    fake_w3: FakeW3,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    """301 s on, a repeat the signer holds answers the first hash, sending nothing."""
+    now = [0.0]
+    clocked = functools.partial(PayloadStore, clock=lambda: now[0])
+    monkeypatch.setattr(mcp_tools, "PayloadStore", clocked)
+    send = _send_mcp if surface == "mcp" else _send_rest
+    with _app(make_app, test_signer, app_config, activity, PRODUCTION) as client:
+        tool_answer(_call(client, "preflight_transaction", SEND))
+        first = _sent(surface, send(client, "r1"))
+        now[0] = 301.0
+        assert _sent(surface, send(client, "r1")) == first
+        assert len(fake_w3.eth.sent) == 1
+        expired = _spent(surface, send(client, "r2"))  # not held: expired
+        assert "payload-expired" in expired
+    assert len(fake_w3.eth.sent) == 1
+
+
 class _InFlight:
     """A signer request cache whose every request is still sending."""
 
