@@ -381,26 +381,14 @@ def test_deployment_addresses_are_checksummed(chain_id: int) -> None:
 
 
 def test_a_chain_without_v2_or_v4_yields_no_such_candidates() -> None:
-    """Gnosis has v3 only; the missing versions are skipped, not an error."""
-
-    class _W3:
-        """Web3 stub that fails if a missing-version lookup reaches the chain."""
-
-        class eth:  # pylint: disable=invalid-name
-            """Eth namespace."""
-
-            @staticmethod
-            def call(_tx: dict) -> bytes:
-                """Any call here means we tried a version the chain lacks."""
-                raise AssertionError("called the chain for an absent version")
-
+    """Gnosis has v3 only; the missing versions ask nothing, and are not an error."""
     assert "v2_factory" not in uniswap.deployment(100)
     assert "v4_state_view" not in uniswap.deployment(100)
     assert (
-        uniswap._v2_candidate(_W3(), 100, USDG, NVDA) is None
+        uniswap._v2_lookups(100, USDG, NVDA) == []
     )  # pylint: disable=protected-access
     assert (
-        uniswap._v4_candidates(_W3(), 100, USDG, NVDA) == []
+        uniswap._v4_lookups(100, USDG, NVDA) == []
     )  # pylint: disable=protected-access
 
 
@@ -937,8 +925,28 @@ def test_quote_pool_scores_a_revert_zero_but_lets_transport_errors_through(
 def cache_file_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the discovery cache at a throwaway file."""
     path = tmp_path / "stocktokens.pools.json"
-    monkeypatch.setattr(pools, "CACHE_FILE", path)
+    monkeypatch.setattr(pools, "cache_file", lambda: path)
     return path
+
+
+def test_the_pool_cache_sits_in_the_workspace_whatever_the_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside the MCP config the client finds; the cwd's only outside a workspace."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(
+        pools.evm, "load_mcp_config_dir", lambda: ("http://x", "token", tmp_path)
+    )
+    assert pools.cache_file() == tmp_path / pools.CACHE_NAME
+
+    def nowhere() -> t.NoReturn:
+        """Find no config, as outside a workspace."""
+        raise FileNotFoundError(".mcp.json not found in cwd or parents")
+
+    monkeypatch.setattr(pools.evm, "load_mcp_config_dir", nowhere)
+    assert pools.cache_file() == Path(pools.CACHE_NAME)
 
 
 class _BlockW3:
@@ -1164,15 +1172,23 @@ def test_discover_output_composes_with_best_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The library's own two functions must work in sequence."""
-    monkeypatch.setattr(uniswap, "_v2_candidate", lambda *a: None)
-    monkeypatch.setattr(uniswap, "_v4_candidates", lambda *a: [])
-    monkeypatch.setattr(
-        uniswap,
-        "_v3_candidates",
-        lambda *a: [{"version": "v3", "fee": 500, "address": LIVE_NVDA_USDG_V3_500}],
-    )
+
+    def answers(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Name one v3 pool at the 500 tier, and nothing else."""
+        found = []
+        for _target, data in calls:
+            fee = int.from_bytes(data[-32:], "big")
+            at_500 = data[:4] == uniswap.SEL_GET_POOL and fee == 500
+            word = int(LIVE_NVDA_USDG_V3_500, 16) if at_500 else 0
+            found.append((True, word.to_bytes(32, "big")))
+        return found
+
+    monkeypatch.setattr(uniswap, "multicall", answers)
     monkeypatch.setattr(uniswap, "quote_pool", lambda *a: 42)
     found = uniswap.discover(None, 4663, NVDA, USDG.lower())
+    assert [(p["version"], p.get("address")) for p in found] == [
+        ("v3", LIVE_NVDA_USDG_V3_500)
+    ]
     assert found[0]["quote_address"] == USDG
     pool, out = uniswap.best_route(None, 4663, USDG, NVDA, 10, found)
     assert (pool, out) == (found[0], 42)
@@ -1212,10 +1228,26 @@ def test_discover_orders_priced_pools_before_the_singleton(
     }
     monkeypatch.setattr(uniswap, "discover", lambda *a, **k: [thin, deep, singleton])
     monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
-    monkeypatch.setattr(
-        pools.evm, "balance_of", lambda _w3, _q, pool, _d: 9.0 if pool == NVDA else 1.0
-    )
+    batches: list[list] = []
+
+    def balances(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Answer balanceOf: 9 USDG in the NVDA-addressed pool, 1 elsewhere."""
+        batches.append(calls)
+        return [
+            (
+                True,
+                (
+                    (9 if data.endswith(bytes.fromhex(NVDA[2:])) else 1) * 10**6
+                ).to_bytes(32, "big"),
+            )
+            for _target, data in calls
+        ]
+
+    monkeypatch.setattr(pools.evm, "multicall", balances)
     found = pools.discover(None, NVDA, "USDG")
+    assert len(batches) == 1  # both depths in one read; the v4 pool needs none
+    assert [target for target, _ in batches[0]] == [pools.stocktokens.USDG] * 2
+    assert [pool.get("quote_depth") for pool in found] == [9.0, 1.0, None]
     assert [pool["version"] for pool in found] == ["v3", "v3", "v4"]
     assert found[0]["fee"] == 3000
     assert all(pool["quote"] == "USDG" for pool in found)
@@ -1353,8 +1385,9 @@ class _FakeSigner:
         """Return the wallet entry the skill reads the safe from."""
         return {"safe": self._safe, "rpc": "http://localhost"}
 
-    def send_transaction(self, tx: dict) -> str:
+    def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
         """Record and return a hash."""
+        del request_id
         self.sent.append(tx)
         self.sent_under.append(self._action_id)
         return "0x" + f"{len(self.sent):064x}"
@@ -1933,12 +1966,24 @@ class _DiscoveryW3:
         """Pretend these v3 fee tiers exist, and optionally one v4 pool."""
         self.eth = self
         self.probed: list[int] = []
+        self.batches = 0
         self._v3_fees = v3_fees
         self._v4 = v4
 
     def call(self, tx: dict) -> bytes:
-        """Answer getPool/getPair/getLiquidity from the stub's configuration."""
+        """Answer getPool/getPair/getLiquidity from the stub's configuration.
+
+        A Multicall3 batch is answered call by call, counted in `batches`.
+        """
         data = tx["data"]
+        if data[:4] == evm.SEL_AGGREGATE3:
+            self.batches += 1
+            (batch,) = abi_decode(["(address,bool,bytes)[]"], data[4:])
+            answers = [
+                (True, self.call({"to": target, "data": sub}))
+                for target, _allow, sub in batch
+            ]
+            return abi_encode(["(bool,bytes)[]"], [answers])
         if data[:4] == uniswap.SEL_GET_PAIR:
             return (0).to_bytes(32, "big")
         if data[:4] == uniswap.SEL_GET_POOL:
@@ -1957,6 +2002,55 @@ def test_discovery_probes_every_v3_fee_tier() -> None:
     found = uniswap.discover(w3, CHAIN_ID, NVDA, USDG)
     assert tuple(w3.probed) == uniswap.V3_FEES
     assert [pool["fee"] for pool in found if pool["version"] == "v3"] == [500, 3000]
+    assert w3.batches == 1  # every lookup in one Multicall3 read
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"), [((False, b""), "reverted"), ((True, b"\x01"), "returned 1")]
+)
+def test_discovery_refuses_a_lookup_the_chain_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch, answer: tuple[bool, bytes], said: str
+) -> None:
+    """A reverted or short read is not "no pool here": it stops discovery."""
+    monkeypatch.setattr(uniswap, "multicall", lambda _w3, calls: [answer] * len(calls))
+    with pytest.raises(evm.SwapError, match=f"{said}.*pool lookup"):
+        uniswap.discover(None, CHAIN_ID, NVDA, USDG)
+
+
+def test_a_depth_the_quote_token_did_not_answer_stops_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unread balance is not an empty pool; with no priced pool nothing is read."""
+    pool: uniswap.PoolV3 = {"version": "v3", "fee": 500, "address": NVDA}
+    monkeypatch.setattr(uniswap, "discover", lambda *a, **k: [dict(pool)])
+    monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
+    monkeypatch.setattr(pools.evm, "multicall", lambda _w3, calls: [(False, b"")])
+    with pytest.raises(evm.SwapError, match="did not answer balanceOf"):
+        pools.discover(None, NVDA, "USDG")
+    assert pools._depths(None, USDG, [], 6) == []  # pylint: disable=protected-access
+
+
+def test_census_shows_each_ticker_as_it_is_read_then_ranks_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Progress goes to stderr as each ticker lands; stdout carries the ranking."""
+    monkeypatch.setattr(
+        pools.stocktokens,
+        "asset_registry",
+        lambda: {"TSLA": {"address": USDG}, "NVDA": {"address": NVDA}},
+    )
+    monkeypatch.setattr(pools.evm, "connect", lambda _chain: (None, None))
+    depth = {USDG: 5.0, NVDA: 50.0}
+    monkeypatch.setattr(
+        pools,
+        "cached_discover",
+        lambda _w3, token, _q, _r: [{**V3_POOL, "quote_depth": depth[token]}],
+    )
+    args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
+    assert pools._cmd_census(args) == 0  # pylint: disable=protected-access
+    out, err = capsys.readouterr()
+    assert err.splitlines() == ["census 1/2: TSLA 5 USDG", "census 2/2: NVDA 50 USDG"]
+    assert [line.split()[0] for line in out.splitlines()] == ["NVDA", "TSLA"]
 
 
 def test_discovery_drops_the_zero_address_and_keeps_v4() -> None:
@@ -2386,7 +2480,7 @@ def test_a_failed_sell_shows_the_usdg_it_was_quoted(
     monkeypatch.setattr(
         _FakeSigner,
         "send_transaction",
-        lambda self, tx: (_ for _ in ()).throw(refusal),
+        lambda self, tx, request_id=None: (_ for _ in ()).throw(refusal),
     )
     card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6]))
     assert card["reason"] == "The trade was refused before it was signed."
@@ -2678,7 +2772,9 @@ def test_a_fresh_venv_is_built_by_the_newest_versioned_python(tmp_path: Path) ->
     (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
     log = tmp_path / "built-by.log"
     bin_dir = tmp_path / "bin"
-    _fake_pythons(bin_dir, log, python3_13=0, python3_12=312, python3_11=311, python3=309)
+    _fake_pythons(
+        bin_dir, log, python3_13=0, python3_12=312, python3_11=311, python3=309
+    )
     path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
     result = _bootstrap(tmp_path, PATH=path)
@@ -2756,8 +2852,13 @@ class _AnsweringW3:
         self.answers = answers
 
     def call(self, tx: dict) -> bytes:
-        """Look the selector up."""
-        return self.answers.get(bytes(tx["data"])[:4], b"")
+        """Look the selector up; a Multicall3 batch looks up each of its calls."""
+        data = bytes(tx["data"])
+        if data[:4] == evm.SEL_AGGREGATE3:
+            (batch,) = abi_decode(["(address,bool,bytes)[]"], data[4:])
+            answers = [(True, self.answers.get(sub[:4], b"")) for _, _, sub in batch]
+            return abi_encode(["(bool,bytes)[]"], [answers])
+        return self.answers.get(data[:4], b"")
 
 
 def _word(value: int) -> bytes:
@@ -2801,8 +2902,9 @@ def test_missing_factories_and_quoters_are_handled_per_version(
     bare: uniswap.Deployment = {"universal_router": PERMIT2, "permit2": PERMIT2}
     monkeypatch.setitem(uniswap.DEPLOYMENTS, 999, bare)
     assert (
-        uniswap._v3_candidates(None, 999, USDG, NVDA) == []
+        uniswap._v3_lookups(999, USDG, NVDA) == []
     )  # pylint: disable=protected-access
+    assert uniswap.discover(None, 999, USDG, NVDA) == []  # nothing to ask
     with pytest.raises(evm.SwapError, match="no quoter_v2"):
         uniswap._quote_v3(
             None, 999, V3_POOL, USDG, NVDA, 1
@@ -2898,7 +3000,7 @@ def test_a_refused_trade_reports_a_short_reason(
     del traded
     signer = _FakeSigner()
 
-    def refuse(tx: dict) -> str:
+    def refuse(tx: dict, request_id: t.Optional[str] = None) -> str:
         raise signer_client.SignerRequestError.answered(
             403, "rule 'intent': " + "; ".join(["problem"] * 200)
         )

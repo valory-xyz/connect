@@ -77,6 +77,13 @@ V2_POOL: uniswap.PoolV2 = {
     "address": to_checksum_address("0x" + "22" * 20),
     "quote_address": WETH,
 }
+_SENT_LOG_PATH = evm.sent_log_path
+
+
+@pytest.fixture(autouse=True)
+def _no_send_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record no send unless a test asks: the log would land in a real workspace."""
+    monkeypatch.setattr(evm, "sent_log_path", lambda: None)
 
 
 class _CallW3:
@@ -128,10 +135,12 @@ class _Signer:
     def __init__(self, error: t.Optional[Exception] = None) -> None:
         """Fail every send with this error, when given."""
         self.sent: list[dict] = []
+        self.request_ids: list[t.Optional[str]] = []
         self._error = error
 
-    def send_transaction(self, tx: dict) -> str:
+    def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
         """Record and return a hash."""
+        self.request_ids.append(request_id)
         if self._error is not None:
             raise self._error
         self.sent.append(tx)
@@ -255,6 +264,88 @@ def test_send_calls_passes_value_and_confirms_each(
     assert evm.summary(landed) == [f"wrap ETH: 0x{1:064x}", f"approve: 0x{2:064x}"]
     assert all(sent.receipt["status"] == 1 for sent in landed)
     assert "wrap ETH: 0x" in capsys.readouterr().out
+
+
+def test_send_calls_records_each_send_before_its_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The request id is recorded before the send, the hash the moment it is known.
+
+    The receipt wait here never ends (it raises), yet the hash is already on
+    stdout and in the log: a run killed while waiting loses neither.
+    """
+    log = tmp_path / evm.SENT_LOG
+    monkeypatch.setattr(evm, "sent_log_path", lambda: log)
+    signer = _Signer()
+    seen_at_send: list[list[dict]] = []
+    send = signer.send_transaction
+
+    def send_and_look(tx: dict, request_id: t.Optional[str] = None) -> str:
+        """Read the log as it stands when the signer is asked."""
+        seen_at_send.append(
+            [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        )
+        return send(tx, request_id=request_id)
+
+    monkeypatch.setattr(signer, "send_transaction", send_and_look)
+    w3 = _ReceiptW3(error=TimeoutError("slow"))
+    with pytest.raises(evm.SendError, match="has not confirmed"):
+        evm.send_calls(w3, signer, [evm.weth_deposit_call(WETH, 3)])
+
+    (request_id,) = signer.request_ids
+    assert request_id
+    (before,) = seen_at_send
+    assert [(r["event"], r["request_id"], r["value"]) for r in before] == [
+        ("sending", request_id, "3")
+    ]
+    records = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    tx_hash = f"0x{1:064x}"
+    assert records[-1]["event"] == "sent"
+    assert (records[-1]["what"], records[-1]["tx_hash"]) == ("wrap ETH", tx_hash)
+    assert records[-1]["request_id"] == request_id
+    assert f"sent wrap ETH: {tx_hash} (request_id {request_id})" in (
+        capsys.readouterr().out
+    )
+
+
+def test_each_call_gets_its_own_request_id() -> None:
+    """Two calls of one run are two sends, never one replayed."""
+    signer = _Signer()
+    calls = [evm.weth_deposit_call(WETH, 1), evm.weth_deposit_call(WETH, 1)]
+    evm.send_calls(_ReceiptW3(), signer, calls)
+    assert len(set(signer.request_ids)) == 2
+
+
+def test_the_send_log_lives_in_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """It sits beside the MCP config the client found; without one, a NOTE and no log."""
+    monkeypatch.setattr(
+        evm, "load_mcp_config_dir", lambda: ("http://x", "token", tmp_path)
+    )
+    assert _SENT_LOG_PATH() == tmp_path / evm.SENT_LOG
+
+    def nowhere() -> t.NoReturn:
+        """Find no config, as outside a workspace."""
+        raise FileNotFoundError(".mcp.json not found in cwd or parents")
+
+    monkeypatch.setattr(evm, "load_mcp_config_dir", nowhere)
+    assert _SENT_LOG_PATH() is None
+    assert "not recorded" in capsys.readouterr().err
+
+
+def test_a_send_log_that_cannot_be_written_only_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The send goes ahead; recording it is never what stops a trade."""
+    monkeypatch.setattr(evm, "sent_log_path", lambda: tmp_path / "missing" / "log")
+    landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 1)])
+    assert len(landed) == 1
+    assert "could not record a send" in capsys.readouterr().err
 
 
 def test_send_calls_names_a_send_that_failed() -> None:
@@ -503,20 +594,48 @@ def test_apply_slippage_floors_the_amount(
     assert evm.apply_slippage(amount, slippage) == floor
 
 
-def test_print_dry_run_prints_one_line_per_call(
+def test_print_dry_run_prints_each_call_in_full_and_decoded(
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """Each call prints its target, value (zero when absent) and calldata head."""
-    data = "0x" + "ab" * 40
+    """Target, value (zero when absent), the whole calldata, its decoding and intent."""
+    approve = evm.erc20_approval_call(TOKEN, SAFE, 5, "approve")
+    unknown = "0x" + "ab" * 40
     evm.print_dry_run(
         [
-            {"to": TOKEN, "data": data, "what": "approve"},
-            {"to": WETH, "data": "0x", "what": "wrap ETH", "value": 7},
+            approve,
+            evm.weth_deposit_call(WETH, 7),
+            {"to": WETH, "data": unknown, "what": "other"},
+            {"to": WETH, "data": "0xzz", "what": "garbled"},
+            {"to": WETH, "data": "0x095ea7b3", "what": "short approve"},
         ]
     )
+    intent = json.dumps(approve["intent"], sort_keys=True)
+    deposit = json.dumps(evm.weth_deposit_call(WETH, 7)["intent"], sort_keys=True)
     assert capsys.readouterr().out.splitlines() == [
-        f"dry-run approve: to={TOKEN} value=0 data={data[:74]}...",
-        f"dry-run wrap ETH: to={WETH} value=7 data=0x...",
+        "dry-run approve:",
+        f"  to={TOKEN}",
+        "  value=0",
+        f"  data={approve['data']}",
+        f"  call=approve(spender={SAFE.lower()}, amount=5)",
+        f"  intent={intent}",
+        "dry-run wrap ETH:",
+        f"  to={WETH}",
+        "  value=7",
+        "  data=0xd0e30db0",
+        "  call=deposit()",
+        f"  intent={deposit}",
+        "dry-run other:",
+        f"  to={WETH}",
+        "  value=0",
+        f"  data={unknown}",
+        "dry-run garbled:",
+        f"  to={WETH}",
+        "  value=0",
+        "  data=0xzz",
+        "dry-run short approve:",
+        f"  to={WETH}",
+        "  value=0",
+        "  data=0x095ea7b3",
     ]
 
 

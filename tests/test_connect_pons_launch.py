@@ -629,7 +629,8 @@ def test_eth_launch_and_buy_command_dry_run(
     assert simulated["to"] == pons.LAUNCH_ROUTER
     assert simulated["value"] == hex(FEE + 10**16)
     assert (
-        f"dry-run launch and buy: to={pons.LAUNCH_ROUTER} value={FEE + 10**16}" in out
+        f"dry-run launch and buy:\n  to={pons.LAUNCH_ROUTER}\n"
+        f"  value={FEE + 10**16}\n" in out
     )
     assert not sent
 

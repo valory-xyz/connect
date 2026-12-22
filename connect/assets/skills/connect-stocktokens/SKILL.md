@@ -40,6 +40,8 @@ eval "$(bash scripts/bootstrap_env.sh)"   # sets $PY and the TLS trust store
 
 It creates or reuses `.venv` at the workspace root — the same venv
 connect-polymarket uses, so the two skills share it. `CONNECT_STOCKTOKENS_VENV` moves it.
+It needs Python 3.11+: the interpreter is `CONNECT_PYTHON` when set, else the
+newest of `python3.13`, `python3.12` and `python3.11` on PATH, else `python3`.
 Never install into the system Python. A `ModuleNotFoundError` from these scripts
 means this step was skipped, not that a file is missing.
 
@@ -64,7 +66,9 @@ USDG in safe --approve--> Permit2 --approve--> UniversalRouter --execute--> Stoc
 ranks them by pool depth — the way to answer "where is the liquidity?". Both
 `pools.py` commands take `--quote USDG|WETH` (default USDG).
 
-Add `--dry-run` to `buy` or `sell` to print the calls without sending them.
+Add `--dry-run` to `buy` or `sell` to print the calls without sending them:
+each call's target, value and whole calldata, an approval decoded to its
+spender and amount, and the intent the signer will hold it to.
 It never asks the signer for anything: the permit carries a placeholder
 signature, and the real signature is made only when the trade is sent, so
 the printed calls match a real run except for those bytes. `quote` never
@@ -79,7 +83,11 @@ that shape from the start. Do not try to work around a refusal any other way.
 
 **Re-running is not a no-op.** `buy` and `sell` send fresh transactions every
 time: a repeat places another trade. `pools.py` is safe to re-run — it only
-reads.
+reads. Each send prints `sent <what>: <hash> (request_id <id>)` the moment
+the signer answers, before waiting for its receipt, and appends the same to
+`pearl-connect.sends.jsonl` at the workspace root (the request id before the
+send, the hash after). After an interrupted run, check those hashes before
+trading again.
 
 ## What the numbers mean
 
@@ -178,4 +186,7 @@ the **safe** the caller, so the tokens land in the safe.
   broadcast with "Transaction rejected by chain policy" — no hash, nonce
   untouched. Report it; there is nothing to retry.
 - The public RPC rate-limits aggressively. Pool discovery is cached for an
-  hour in `stocktokens.pools.json`; do not loop `--refresh`.
+  hour in `stocktokens.pools.json` at the workspace root, whatever the cwd;
+  do not loop `--refresh`. Each ticker's pool lookups, and then its depth
+  reads, go out as one Multicall3 call each; `census` prints each ticker on
+  stderr as it is read.

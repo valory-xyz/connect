@@ -19,11 +19,13 @@
 
 """Chain access and primitives: the signer's web3, calls, decimals, ERC-20."""
 
+import json
 import math
 import secrets
 import sys
 import time
 import typing as t
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -47,6 +49,7 @@ try:
         SendOutcome,
         TradeTitle,
         connect,
+        load_mcp_config_dir,
         send_outcome,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
@@ -67,6 +70,9 @@ DEFAULT_MAX_IMPACT_BPS = 500.0
 MAX_IMPACT_CEILING_BPS = 2000.0
 LOG_BACKOFF_CAP_S = 5.0
 MULTICALL3 = to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
+# one JSON line per send, in the workspace: the request id before it is sent,
+# the hash once the signer answers (`send_calls`)
+SENT_LOG = "pearl-connect.sends.jsonl"
 
 
 class Call(t.TypedDict):
@@ -101,6 +107,12 @@ SEL_WETH_WITHDRAW = selector("withdraw(uint256)")
 SEL_NAME = selector("name()")
 SEL_SYMBOL = selector("symbol()")
 SEL_AGGREGATE3 = selector("aggregate3((address,bool,bytes)[])")
+# the calls this module builds, which a dry run names with their arguments
+_DECODABLE: dict[bytes, tuple[str, list[tuple[str, str]]]] = {
+    SEL_ERC20_APPROVE: ("approve", [("spender", "address"), ("amount", "uint256")]),
+    SEL_WETH_DEPOSIT: ("deposit", []),
+    SEL_WETH_WITHDRAW: ("withdraw", [("amount", "uint256")]),
+}
 
 
 def read_web3(chain: str, public_rpc: str) -> tuple[Web3, t.Optional[str]]:
@@ -177,13 +189,38 @@ def apply_slippage(amount: int, slippage: float) -> int:
     return int(amount * (1 - Decimal(str(slippage)) / 100))
 
 
+def _decoded_call(data: str) -> t.Optional[str]:
+    """Name a call this module builds and its arguments, from its calldata; else None."""
+    try:
+        raw = bytes.fromhex(data.removeprefix("0x"))
+        known = _DECODABLE.get(raw[:4])
+        if known is None:
+            return None
+        name, fields = known
+        values = abi_decode([kind for _, kind in fields], raw[4:])
+    except Exception:  # pylint: disable=broad-except
+        return None
+    shown = ", ".join(f"{field}={value}" for (field, _), value in zip(fields, values))
+    return f"{name}({shown})"
+
+
 def print_dry_run(calls: list[Call]) -> None:
-    """Print one line per call a dry run would have sent."""
+    """Print each call a dry run would have sent: in full, then what it decodes to.
+
+    The calldata is printed whole, so it can be checked or replayed as is;
+    a call this module builds is also named with its arguments, and every
+    call's intent (what the signer will hold it to) is printed beside it.
+    """
     for call in calls:
-        print(
-            f"dry-run {call['what']}: to={call['to']} "
-            f"value={call.get('value') or 0} data={call['data'][:74]}..."
-        )
+        print(f"dry-run {call['what']}:")
+        print(f"  to={call['to']}")
+        print(f"  value={call.get('value') or 0}")
+        print(f"  data={call['data']}")
+        decoded = _decoded_call(call["data"])
+        if decoded is not None:
+            print(f"  call={decoded}")
+        if "intent" in call:
+            print(f"  intent={json.dumps(call['intent'], sort_keys=True)}")
 
 
 def is_native(token: str) -> bool:
@@ -546,19 +583,61 @@ class SendError(SwapError):
         return str(self.args[0])
 
 
+def sent_log_path() -> t.Optional[Path]:
+    """Return the workspace's SENT_LOG, or None (after a NOTE) when there is no workspace."""
+    try:
+        return load_mcp_config_dir()[2] / SENT_LOG
+    except (OSError, LookupError, ValueError) as exc:
+        print(
+            f"NOTE: no workspace found ({type(exc).__name__}), so sends are not "
+            f"recorded in {SENT_LOG}; their hashes are still printed",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
+    """Append one line to the send log; a write that fails only warns."""
+    if log is None:
+        return
+    line = json.dumps({"at": round(time.time(), 3), **record})
+    try:
+        with log.open("a", encoding="utf-8") as out:
+            out.write(line + "\n")
+    except OSError as exc:
+        print(f"warning: could not record a send in {log} ({exc})", file=sys.stderr)
+
+
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     """Send each call and confirm it before sending the next.
 
     A reverted approval makes the swap behind it impossible, and a reverted
     swap looks exactly like a successful one in a tx hash alone.
 
+    Each call's request id is chosen and recorded in the workspace's SENT_LOG
+    before it is sent, and its hash is printed and recorded the moment the
+    signer answers, before the receipt wait: a run killed after that still
+    leaves both. Sending the same call again under that request id replays
+    the first send's answer rather than sending it twice.
+
     Raises:
         SendError: when a call reverts or does not confirm, naming what landed.
     """
     landed: list[Sent] = []
+    log = sent_log_path() if calls else None
     for call in calls:
+        request_id = str(uuid.uuid4())
+        _record_send(
+            log,
+            event="sending",
+            what=call["what"],
+            request_id=request_id,
+            to=call["to"],
+            value=str(call.get("value") or 0),
+            data=call["data"],
+        )
         try:
-            tx_hash = signer.send_transaction(dict(call))
+            tx_hash = signer.send_transaction(dict(call), request_id=request_id)
         except Exception as exc:  # pylint: disable=broad-except
             outcome = send_outcome(exc)
             raise SendError(
@@ -567,6 +646,14 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 landed,
                 outcome=outcome,
             ) from exc
+        print(f"sent {call['what']}: {tx_hash} (request_id {request_id})", flush=True)
+        _record_send(
+            log,
+            event="sent",
+            what=call["what"],
+            request_id=request_id,
+            tx_hash=tx_hash,
+        )
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
                 tx_hash, timeout=RECEIPT_TIMEOUT_S, poll_latency=RECEIPT_POLL_S
@@ -586,7 +673,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 landed,
                 outcome=REVERTED_ON_CHAIN,
             )
-        print(f"{call['what']}: {tx_hash}")
+        print(f"{call['what']}: {tx_hash}", flush=True)
         landed.append(Sent(call["what"], tx_hash, receipt))
     return landed
 

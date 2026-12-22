@@ -34,6 +34,7 @@ import time
 import typing as t
 from pathlib import Path
 
+from eth_abi import encode as abi_encode
 from web3 import Web3
 
 import _bootstrap  # noqa: F401  pylint: disable=unused-import  # isort: split
@@ -43,21 +44,62 @@ import state  # noqa: E402  pylint: disable=wrong-import-position
 import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
 import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 
-CACHE_FILE = Path("stocktokens.pools.json")
+CACHE_NAME = "stocktokens.pools.json"
 CACHE_MAX_AGE_S = 3600.0
 
 
+def cache_file() -> Path:
+    """Where the pool cache lives: the workspace root, whatever the cwd.
+
+    Outside a workspace (no MCP config to be found) it is the cwd's, as
+    before.
+    """
+    try:
+        return evm.load_mcp_config_dir()[2] / CACHE_NAME
+    except (OSError, LookupError, ValueError):
+        return Path(CACHE_NAME)
+
+
+def _depths(
+    w3: Web3,
+    quote: str,
+    pools: t.Sequence[t.Union[uniswap.PoolV2, uniswap.PoolV3]],
+    decimals: int,
+) -> list[float]:
+    """Each pool's quote-asset balance in whole units, read in one Multicall3 batch.
+
+    Raises:
+        SwapError: when a read reverts or answers less than a word.
+    """
+    if not pools:
+        return []
+    answers = evm.multicall(
+        w3,
+        [
+            (quote, evm.SEL_BALANCE_OF + abi_encode(["address"], [pool["address"]]))
+            for pool in pools
+        ],
+    )
+    depths = []
+    for pool, (ok, raw) in zip(pools, answers):
+        if not ok or len(raw) < 32:
+            raise evm.SwapError(
+                f"{quote} did not answer balanceOf({pool['address']}); "
+                f"it may not be a token here"
+            )
+        depths.append(int.from_bytes(raw[:32], "big") / 10**decimals)
+    return depths
+
+
 def discover(w3: Web3, token: str, quote_name: str = "USDG") -> list[uniswap.Pool]:
-    """Candidate pools for a ticker, with a depth reading for the priced ones."""
+    """Candidate pools for a ticker, with a live depth reading for the priced ones."""
     quote = stocktokens.QUOTE_ASSETS[quote_name]
     decimals = evm.token_decimals(w3, quote)
     candidates = uniswap.discover(w3, stocktokens.CHAIN_ID, token, quote)
     priced = [c for c in candidates if c["version"] != "v4"]
     singleton = [c for c in candidates if c["version"] == "v4"]
-    for candidate in priced:
-        candidate["quote_depth"] = evm.balance_of(
-            w3, quote, candidate["address"], decimals
-        )
+    for candidate, depth in zip(priced, _depths(w3, quote, priced, decimals)):
+        candidate["quote_depth"] = depth
     priced.sort(key=lambda c: float(c.get("quote_depth", 0.0)), reverse=True)
     singleton.sort(key=lambda c: int(c["liquidity"]), reverse=True)
     found: list[uniswap.Pool] = [*priced, *singleton]
@@ -70,7 +112,7 @@ def discover(w3: Web3, token: str, quote_name: str = "USDG") -> list[uniswap.Poo
 def _validated(raw: t.Any, token: str, quote_name: str) -> list[uniswap.Pool]:
     """Pools read back from disk, checked before they can reach the router.
 
-    The cache is a plain file in the agent's cwd, so an entry is untrusted
+    The cache is a plain file in the agent's workspace, so an entry is untrusted
     input, and ``verify_execute`` cannot be what validates it: that compares
     the calldata against this same entry. Every field discovery would have
     chosen is therefore re-derived or re-checked here, and every address is
@@ -150,12 +192,12 @@ def _check_address(pool: dict[str, t.Any], derived: str) -> None:
         )
 
 
-def _load_cache() -> dict[str, t.Any]:
+def _load_cache(path: Path) -> dict[str, t.Any]:
     """Read cached discovery, or an empty book when there is none or it is corrupt."""
-    if not CACHE_FILE.exists():
+    if not path.exists():
         return {}
     try:
-        cached = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+        cached = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         print(f"pool cache unusable ({exc}); rediscovering", file=sys.stderr)
         return {}
@@ -166,7 +208,8 @@ def cached_discover(
     w3: Web3, token: str, quote_name: str = "USDG", refresh: bool = False
 ) -> list[uniswap.Pool]:
     """Discovery behind an hour-long cache; the public RPC rate-limits hard."""
-    cache = _load_cache()
+    path = cache_file()
+    cache = _load_cache(path)
     key = f"{token}:{quote_name}"
     entry = cache.get(key)
     if not refresh and isinstance(entry, dict):
@@ -179,7 +222,7 @@ def cached_discover(
         "block": w3.eth.block_number,
         "pools": pools,
     }
-    state.write_json_atomic(CACHE_FILE, cache)
+    state.write_json_atomic(path, cache)
     return pools
 
 
@@ -210,10 +253,17 @@ def _cmd_census(args: argparse.Namespace) -> int:
     registry = stocktokens.asset_registry()
     w3, _ = evm.connect(stocktokens.CHAIN)
     rows = []
-    for symbol, asset in list(registry.items())[: args.limit]:
+    walked = list(registry.items())[: args.limit]
+    for done, (symbol, asset) in enumerate(walked, start=1):
         found = cached_discover(w3, asset["address"], args.quote, args.refresh)
-        rows.append(
-            (sum(float(p.get("quote_depth", 0.0)) for p in found), symbol, found)
+        depth = sum(float(p.get("quote_depth", 0.0)) for p in found)
+        rows.append((depth, symbol, found))
+        # each ticker as it is read, so a long walk shows progress; the
+        # ranking below is what stdout carries
+        print(
+            f"census {done}/{len(walked)}: {symbol} {depth:,.0f} {args.quote}",
+            file=sys.stderr,
+            flush=True,
         )
     rows.sort(reverse=True, key=lambda row: row[0])
     for depth, symbol, found in rows:

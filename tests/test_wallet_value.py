@@ -1392,7 +1392,7 @@ def test_wallet_info_reads_the_chains_at_once_and_answers_in_their_order(
     late = threading.Event()
 
     def chain(balance: int, *, slow: bool) -> ChainW3:
-        """A chain whose native read meets the other chain's before answering."""
+        """Return a chain whose native read meets the other chain's before answering."""
         w3 = ChainW3({}, balance=balance)
 
         def get_balance(address: str) -> int:

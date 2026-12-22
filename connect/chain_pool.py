@@ -40,7 +40,6 @@ from web3.types import RPCEndpoint, RPCResponse
 from connect.chains import Transport
 from connect.config import AppConfig
 
-
 # A read that has not answered in this long is stalled: failing it lets the
 # rotation retry it (or the caller report the chain unreadable) instead of
 # holding the call for the longer budget below.
@@ -107,7 +106,6 @@ class _MethodTimeout(Mapping[str, float]):
     def __len__(self) -> int:
         """Return the number of keys."""
         return 1
-
 
 
 class _TimedRotatingProvider(RotatingHTTPProvider):

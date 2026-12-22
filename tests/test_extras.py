@@ -1950,8 +1950,10 @@ class TestSignerExtras:
         SEND_TIMEOUT_SECONDS, so a stalled read fails fast while a send that
         reached the node is not given up on early.
         """
-        provider = chain_pool._TimedRotatingProvider(  # pylint: disable=protected-access
-            ["https://rpc.example.test"]
+        provider = (
+            chain_pool._TimedRotatingProvider(  # pylint: disable=protected-access
+                ["https://rpc.example.test"]
+            )
         )
         assert provider.rpc_count == 1  # no chainlist endpoints added
         timeouts: list[float] = []
