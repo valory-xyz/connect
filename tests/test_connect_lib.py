@@ -366,6 +366,33 @@ def test_a_closed_stdout_loses_no_hash(
     assert [r["tx_hash"] for r in records if r["event"] == "sent"] == hashes
 
 
+class _GonePipe(io.StringIO):
+    """A stream whose reader has gone: every write fails as a closed pipe does."""
+
+    def write(self, text: str) -> int:
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_an_unwritable_log_and_closed_pipes_stop_no_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `2>&1 | head` and no writable log, every warning fails, yet both calls land."""
+    monkeypatch.setattr(evm, "sent_log_path", lambda: tmp_path / "gone" / "log")
+    monkeypatch.setattr(sys, "stdout", _GonePipe())
+    monkeypatch.setattr(sys, "stderr", _GonePipe())
+    signer = _Signer()
+    calls = [
+        evm.erc20_approval_call(WETH, SAFE, 3, "approve"),
+        evm.weth_deposit_call(WETH, 3),
+    ]
+    landed = evm.send_calls(_ReceiptW3(), signer, calls)
+    assert [sent.tx_hash for sent in landed] == [f"0x{1:064x}", f"0x{2:064x}"]
+    assert len(signer.sent) == 2
+    assert all(sent.receipt["status"] == 1 for sent in landed)
+    assert not (tmp_path / "gone").exists()
+
+
 def test_each_call_gets_its_own_request_id() -> None:
     """Two calls of one run are two sends, never one replayed."""
     signer = _Signer()

@@ -597,14 +597,25 @@ def sent_log_path() -> t.Optional[Path]:
     try:
         return find_workspace() / SENT_LOG
     except OSError as exc:  # the cwd itself is gone
-        print(
+        _warn(
             f"NOTE: the current directory cannot be resolved "
             f"({type(exc).__name__}), so sends are not recorded in {SENT_LOG} "
             f"(outside a workspace it would be the current directory's); "
-            f"their hashes are still printed",
-            file=sys.stderr,
+            f"their hashes are still printed"
         )
         return None
+
+
+def _warn(text: str) -> None:
+    """Print a line on stderr that can never stop a send.
+
+    Every stderr line of `send_calls` goes through here: with `2>&1 | head`
+    stderr is the same closed pipe as stdout, and a BrokenPipeError raised
+    between two sends would leave a broadcast call unconfirmed and the
+    next one unsent.
+    """
+    with contextlib.suppress(OSError):
+        print(text, file=sys.stderr)
 
 
 def _say(text: str) -> None:
@@ -618,8 +629,7 @@ def _say(text: str) -> None:
     except BrokenPipeError:
         # non-fatal by design: the hash is already in SENT_LOG, and stopping
         # here would leave a broadcast send unconfirmed and unreported
-        with contextlib.suppress(OSError):  # stderr may be the same closed pipe
-            print(f"NOTE: stdout is closed; not shown: {text}", file=sys.stderr)
+        _warn(f"NOTE: stdout is closed; not shown: {text}")
 
 
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
@@ -636,7 +646,7 @@ def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
         with log.open("a", encoding="utf-8") as out:
             out.write(line)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"warning: could not record a send in {log} ({exc})", file=sys.stderr)
+        _warn(f"warning: could not record a send in {log} ({exc})")
 
 
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
