@@ -1631,6 +1631,15 @@ def test_this_build_bundles_ocb() -> None:
     assert version == default.group(1)
 
 
+def test_the_bundled_ocb_runs_the_launch_s_connect_model() -> None:
+    """An older bundle cannot run `connect:chat@<mech>` from a [facilitator] install."""
+    bundle = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR
+    _, version = ocb._bundled_ocb(lambda: bundle)  # pylint: disable=W0212
+    release = tuple(int(part) for part in version.split("."))
+    assert release >= ocb.OCB_CONNECT_MODEL_SINCE
+    assert "connect:chat@" in ocb.ocb_command(Path("/o"), MECH, Path("/d"))
+
+
 @POSIX_ONLY
 def test_the_bundled_script_takes_the_version_connect_passes(tmp_path: Path) -> None:
     """Connect runs `sh install.sh <VERSION>`; the real script must read it there."""

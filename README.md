@@ -751,7 +751,13 @@ restart mid-call (a changed boot id) stops the turn with a notice.
 conservatively against it, and a paid failed delivery counts too. The launch
 passes no `--approval` (OCB's default, ask) and no cap flags, so OCB mints
 no session token. This needs OCB 0.1.4 or later, the first release whose
-`connect:` models run without extras. OCB's own guardrails apply unchanged. A failed install answers
+`connect:` models run without extras (`ocb.OCB_CONNECT_MODEL_SINCE`; a test
+fails if the bundled `VERSION` is older). OCB runs one session per
+workspace, under a lock it holds while the session is open: a crash, a kill
+or a closed window releases it. An OCB terminal left open across a Connect
+restart keeps the lock, so launching OCB again from Pearl prints "another
+ocb-agent session is running" and exits (its `--agent-subdir` hint cannot be
+given from Pearl's launch). Close the old terminal first. OCB's own guardrails apply unchanged. A failed install answers
 `reason: install_failed`; a terminal that would not open answers
 `reason: launch_failed`. Neither falls back to another harness: OCB is chosen
 for its spending guardrails, and landing in a tool without them must not

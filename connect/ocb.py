@@ -61,6 +61,9 @@ _RECORD_KEY_INFO = b"pearl-connect ocb install record v1"
 OCB_EXECUTABLE = "ocb-agent"
 # under Connect's working directory, where Pearl's log export reads it
 OCB_LOG_SUBDIR = "ocb"
+# first OCB release running the launch's `connect:` model from a [facilitator]
+# install (README, "OCB"); the bundled VERSION must be at or past it
+OCB_CONNECT_MODEL_SINCE: tuple[int, ...] = (0, 1, 4)
 # first OCB release taking --session-id/--log-dir, None until one does (README, "OCB")
 OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
