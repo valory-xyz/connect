@@ -1730,9 +1730,10 @@ the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 On a replay, `payment` repeats the original charge with `replayed: true`,
 as a replayed answer does, so a client summing its spend should skip
 replayed entries; `payment` is null when the mech reported no charge.
-The bundled OCB (0.1.2) counts a model call toward its `--model-budget`
-only from an answer it read, so until it reads this error it leaves such a
-charge out of its own count; Connect's session budget still keeps it.
+The bundled OCB (0.1.4) makes its model calls through
+[Chat completions](#chat-completions), not this tool, and counts a charged
+error there (`connect_charged`) toward its `--model-budget`; Connect's
+session budget keeps the charge either way.
 
 A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is
