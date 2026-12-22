@@ -47,6 +47,7 @@ try:
         REVERTED_BEFORE_SIGNING,
         REVERTED_ON_CHAIN,
         SendOutcome,
+        SignerRequestError,
         TradeTitle,
         connect,
         load_mcp_config_dir,
@@ -597,14 +598,19 @@ def sent_log_path() -> t.Optional[Path]:
 
 
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
-    """Append one line to the send log; a write that fails only warns."""
+    """Append one line to the send log; a record that fails only warns.
+
+    The line goes out in a single write, so a concurrent run's lines do not
+    interleave with it. A field JSON cannot hold, or a log that cannot be
+    written, must not stop the send the record is about.
+    """
     if log is None:
         return
-    line = json.dumps({"at": round(time.time(), 3), **record})
     try:
+        line = json.dumps({"at": round(time.time(), 3), **record}) + "\n"
         with log.open("a", encoding="utf-8") as out:
-            out.write(line + "\n")
-    except OSError as exc:
+            out.write(line)
+    except (OSError, TypeError, ValueError) as exc:
         print(f"warning: could not record a send in {log} ({exc})", file=sys.stderr)
 
 
@@ -733,4 +739,5 @@ __all__ = [
     "REFUSED_BEFORE_SIGNING",
     "REVERTED_BEFORE_SIGNING",
     "REVERTED_ON_CHAIN",
+    "SignerRequestError",
 ]

@@ -29,7 +29,7 @@ import typing as t
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_utils import keccak, to_checksum_address
-from evm import Call, SwapError, check_fields, selector
+from evm import Call, SignerRequestError, SwapError, check_fields, selector
 from web3 import Web3
 
 EIP712_DOMAIN_TYPEHASH = keccak(
@@ -223,8 +223,10 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
     the router would still have accepted.
 
     Raises:
-        SwapError: when the owner is not a safe.
-        PermitRefused: when the signer refuses.
+        SwapError: when the owner is not a safe, or signing fails another way.
+        PermitRefused: when the signer answers no (a 4xx), so the caller may
+            re-plan with approvals; an unreachable or failing signer is not
+            a refusal.
     """
     raw = bytes(
         w3.eth.call({"to": permit2, "data": allowance_call(owner, token, spender)})
@@ -241,13 +243,20 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
         )
     if placeholder:
         return permit_input(details, spender, sig_deadline, PLACEHOLDER_SIGNATURE)
+    # only the signer's own "no" (a 4xx) is a refusal; a transport error, a
+    # 5xx or an unreadable answer stops the trade
+    failed = "the permit could not be signed ({}); nothing was sent"
     try:
         signature = signer.sign_digest(safe_message_digest(domain_separator, digest))
-    except Exception as exc:  # pylint: disable=broad-except
+    except SignerRequestError as exc:
+        if exc.status is None or not 400 <= exc.status < 500:
+            raise SwapError(failed.format(exc)) from exc
         raise PermitRefused(
             f"the signer refused the permit signature ({exc}); try with "
             f"--separate-approvals to approve in its own transaction instead"
         ) from exc
+    except Exception as exc:  # pylint: disable=broad-except
+        raise SwapError(failed.format(exc)) from exc
     return permit_input(details, spender, sig_deadline, bytes.fromhex(signature[2:]))
 
 

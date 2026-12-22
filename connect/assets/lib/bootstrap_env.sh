@@ -47,33 +47,34 @@ shift 3
 # caller carried on. Emitting a failing command makes that eval fail loudly.
 trap 'echo "echo \"$SKILL: bootstrap FAILED, see errors above\" >&2; false"' ERR
 
-# A trust-store variable naming a file that is not there fails every TLS
-# handshake, pip's included; it is dropped here rather than handed on.
+# A trust-store variable naming a path that is not there fails every TLS
+# handshake, pip's included; it is dropped here rather than handed on. Any
+# path that is there is kept: a CA directory is a valid trust store too.
 for CERT_VAR in SSL_CERT_FILE REQUESTS_CA_BUNDLE; do
   CERT_PATH="$(printenv "$CERT_VAR" || true)"
-  if [ -n "$CERT_PATH" ] && [ ! -f "$CERT_PATH" ]; then
-    echo "$SKILL: ignoring $CERT_VAR, which names a missing file" >&2
+  if [ -n "$CERT_PATH" ] && [ ! -e "$CERT_PATH" ]; then
+    echo "$SKILL: ignoring $CERT_VAR, which names a missing path" >&2
     unset "$CERT_VAR"
   fi
 done
 
-# Whether a directory is the workspace root. The server installs the
-# pearl-connect skill there on every boot, which marks it without reading
-# .mcp.json, the file holding the token; .mcp.json is the older marker.
+# Whether a directory is the workspace root: it holds the pearl-connect skill
+# (the server installs it there on every boot, so this needs no read of the
+# token-holding .mcp.json) or a .mcp.json. The Python client's
+# `find_workspace` takes the same nearest match, so the venv and the skills'
+# state land in one directory. What a directory this process may not search
+# holds is not there (`-e` cannot see it), so the walk goes on past it.
 is_workspace() {
-  [ -d "$1/.claude/skills/pearl-connect" ] || [ -d "$1/.agents/skills/pearl-connect" ]
-}
-has_mcp_config() {
-  [ -f "$1/.mcp.json" ]
+  [ -d "$1/.claude/skills/pearl-connect" ] || [ -d "$1/.agents/skills/pearl-connect" ] ||
+    [ -e "$1/.mcp.json" ]
 }
 
-# Walk up from a directory to the first one passing the test named by $2. A
-# directory this process may not enter or read is passed over, not an error.
+# Walk up from a directory to the first workspace root.
 find_up() {
   local dir
   dir="$(cd "$1" 2>/dev/null && pwd)" || return 1
   while :; do
-    if "$2" "$dir" 2>/dev/null; then
+    if is_workspace "$dir" 2>/dev/null; then
       printf '%s\n' "$dir"
       return 0
     fi
@@ -82,20 +83,32 @@ find_up() {
   done
 }
 
+# A config this process can see but may not read is refused, as the Python
+# client refuses it: Connect's address and token would be unknown, and a
+# script must not go on to find another workspace's config further up.
+refuse_unreadable() {
+  if [ -e "$1" ] && [ ! -r "$1" ]; then
+    MSG="$SKILL: $1 is there but this process may not read it; let it read the file, or name a config it may read in OCB_MCP_CONFIG"
+    printf 'echo %q >&2; false\n' "$MSG"
+    exit 1
+  fi
+}
+
 OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
-# OCB_MCP_CONFIG names this session's own MCP config (a harness sets it): its
-# directory is the workspace, wherever the cwd is, as for the Python client.
+# OCB_MCP_CONFIG names this session's own MCP config (a harness sets it). It
+# gives the scripts Connect's URL and token only; the workspace, and so the
+# venv, is still found below.
 SESSION_CONFIG="$(printenv OCB_MCP_CONFIG || true)"
+if [ -n "$SESSION_CONFIG" ]; then
+  refuse_unreadable "$SESSION_CONFIG"
+fi
 if [ -n "$OVERRIDDEN" ]; then
   VENV="$OVERRIDDEN"
-elif [ -n "$SESSION_CONFIG" ] && [ -f "$SESSION_CONFIG" ]; then
-  VENV="$(cd "$(dirname "$SESSION_CONFIG")" && pwd)/.venv"
 else
   # cwd first, matching the Python client's search; then the script's own
   # location, so invoking it by absolute path from elsewhere still works.
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  WORKSPACE="$(find_up "$PWD" is_workspace || find_up "$SCRIPT_DIR" is_workspace ||
-    find_up "$PWD" has_mcp_config || find_up "$SCRIPT_DIR" has_mcp_config || true)"
+  WORKSPACE="$(find_up "$PWD" || find_up "$SCRIPT_DIR" || true)"
   if [ -z "$WORKSPACE" ]; then
     echo "$SKILL: neither the current directory nor this script's own, nor" \
       "any of their parents, holds the installed skills (or .mcp.json), so" \
@@ -103,6 +116,9 @@ else
       "inside the workspace, or set $VENV_OVERRIDE to choose the" \
       "venv location yourself" >&2
     false  # not `exit 1`: an explicit exit does NOT fire the ERR trap
+  fi
+  if [ -z "$SESSION_CONFIG" ] || [ ! -e "$SESSION_CONFIG" ]; then
+    refuse_unreadable "$WORKSPACE/.mcp.json"
   fi
   VENV="$WORKSPACE/.venv"
 fi
@@ -114,13 +130,16 @@ PY="$VENV/bin/python"
 READY="$VENV/$SENTINEL"
 
 # CONNECT_PYTHON first (a harness points it at its own interpreter); else the
-# newest versioned python3 that runs, since a bare python3 is often older
-# than the 3.11 the shared venv needs; else python3.
+# newest versioned python3 that can build a venv, since a bare python3 is
+# often older than the 3.11 the shared venv needs; else python3. "Can build"
+# means venv and ensurepip import: Debian ships ensurepip separately, and an
+# interpreter without it would `venv --clear` a working venv before failing.
 PYTHON="${CONNECT_PYTHON:-}"
 if [ -z "$PYTHON" ]; then
   PYTHON=python3
   for CANDIDATE in python3.13 python3.12 python3.11; do
-    if command -v "$CANDIDATE" >/dev/null 2>&1 && "$CANDIDATE" -c pass 2>/dev/null; then
+    if command -v "$CANDIDATE" >/dev/null 2>&1 &&
+      "$CANDIDATE" -c 'import venv, ensurepip' 2>/dev/null; then
       PYTHON="$CANDIDATE"
       break
     fi

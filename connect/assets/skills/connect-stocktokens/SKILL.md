@@ -41,7 +41,8 @@ eval "$(bash scripts/bootstrap_env.sh)"   # sets $PY and the TLS trust store
 It creates or reuses `.venv` at the workspace root — the same venv
 connect-polymarket uses, so the two skills share it. `CONNECT_STOCKTOKENS_VENV` moves it.
 It needs Python 3.11+: the interpreter is `CONNECT_PYTHON` when set, else the
-newest of `python3.13`, `python3.12` and `python3.11` on PATH, else `python3`.
+newest of `python3.13`, `python3.12` and `python3.11` on PATH that can build a
+venv (has `ensurepip`), else `python3`.
 Never install into the system Python. A `ModuleNotFoundError` from these scripts
 means this step was skipped, not that a file is missing.
 
@@ -78,7 +79,8 @@ to bypass the hour-long pool cache.
 **If the signer refuses to sign the permit**, `buy` and `sell` fall back on
 their own, in the same run and before anything is sent: the allowance goes
 on-chain as its own transaction and nothing needs signing. Three calls
-instead of two, and one NOTE line says so. `--separate-approvals` asks for
+instead of two, and one NOTE line says so. A signer that is unreachable or
+fails is not a refusal: the trade stops, and nothing was sent. `--separate-approvals` asks for
 that shape from the start. Do not try to work around a refusal any other way.
 
 **Re-running is not a no-op.** `buy` and `sell` send fresh transactions every

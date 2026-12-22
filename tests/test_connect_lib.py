@@ -19,11 +19,13 @@
 
 """Unit tests for the shared skill modules."""
 
+import contextlib
 import http.client
 import io
 import json
 import math
 import sys
+import types
 import typing as t
 import urllib.error
 from email.message import Message
@@ -346,6 +348,30 @@ def test_a_send_log_that_cannot_be_written_only_warns(
     landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 1)])
     assert len(landed) == 1
     assert "could not record a send" in capsys.readouterr().err
+
+
+def test_a_send_record_json_cannot_hold_only_warns(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A field JSON cannot hold is warned about, never raised; good lines are one write each."""
+    writes: list[str] = []
+
+    class _Log:
+        """A log path whose handle records each write."""
+
+        @contextlib.contextmanager
+        def open(self, *args: t.Any, **kwargs: t.Any) -> t.Iterator[t.Any]:
+            """Open a handle that appends each write to `writes`."""
+            yield types.SimpleNamespace(write=writes.append)
+
+    log = t.cast(Path, _Log())
+    evm._record_send(log, step="sending", value=object())  # not JSON
+    evm._record_send(log, step="sending", value=10**18, what="x")
+    evm._record_send(log, step="sent", tx_hash="0xab")
+    assert "could not record a send" in capsys.readouterr().err
+    assert len(writes) == 2  # one write per record, each a whole line
+    assert all(line.endswith("\n") and line.count("\n") == 1 for line in writes)
+    assert [json.loads(line)["step"] for line in writes] == ["sending", "sent"]
 
 
 def test_send_calls_names_a_send_that_failed() -> None:

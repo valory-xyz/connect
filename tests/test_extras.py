@@ -28,6 +28,7 @@ import subprocess  # nosec B404 - runs our own interpreter under test
 import sys
 import threading
 import time as time_module
+import types
 import typing as t
 from pathlib import Path
 
@@ -1988,6 +1989,63 @@ class TestSignerExtras:
         assert read < send
         assert timeouts == [read, read, send, send, send, send, send, send, read]
 
+    @pytest.mark.parametrize("urls", [1, 2, 3, 5])
+    def test_a_stalled_read_fails_within_the_rotations_own_retries(
+        self, monkeypatch: pytest.MonkeyPatch, urls: int
+    ) -> None:
+        """Only the rotation retries a timed-out read; web3 adds none per attempt.
+
+        A read stalled on every URL is tried 3 times with one URL, 5 with two
+        and 7 with three or more, each attempt bounded by READ_TIMEOUT_SECONDS.
+        """
+        monkeypatch.setattr(rpc_rotation.time, "sleep", lambda seconds: None)
+        provider = (
+            chain_pool._TimedRotatingProvider(  # pylint: disable=protected-access
+                [f"https://rpc{i}.example.test" for i in range(urls)]
+            )
+        )
+        attempts: list[float] = []
+
+        def stall(endpoint_uri: str, data: bytes, **kwargs: t.Any) -> bytes:
+            """Time out as a stalled node does."""
+            attempts.append(kwargs["timeout"])
+            raise TimeoutError("Read timed out.")  # as requests words it
+
+        for pooled in provider._providers:  # pylint: disable=protected-access
+            assert pooled.exception_retry_configuration is None
+            monkeypatch.setattr(
+                pooled._request_session_manager,  # pylint: disable=protected-access
+                "make_post_request",
+                stall,
+            )
+        with pytest.raises(TimeoutError):
+            provider.make_request(t.cast(t.Any, "eth_call"), [])
+        assert attempts == [chain_pool.READ_TIMEOUT_SECONDS] * (min(6, 2 * urls) + 1)
+
+    def test_the_pool_builds_its_http_clients_with_the_timed_provider(self) -> None:
+        """A chain with no transport of its own gets the timed rotating provider."""
+
+        class _Config:
+            """The one lookup the pool makes: an HTTP chain with a known id."""
+
+            def chain(self, name: str) -> t.Any:
+                """Return the chain's config."""
+                del name
+                return types.SimpleNamespace(
+                    transport=None,
+                    rpc_url="https://rpc.example.test",
+                    info={"chain_id": 100},
+                )
+
+        state = chain_pool._ChainPool(  # pylint: disable=protected-access
+            t.cast(t.Any, _Config())
+        ).get("gnosis")
+        assert state.chain_id == 100  # no network call was made
+        assert isinstance(
+            state.w3.provider,
+            chain_pool._TimedRotatingProvider,  # pylint: disable=protected-access
+        )
+
     def test_the_timeout_mapping_has_one_key(self) -> None:
         """The request kwargs are a mapping holding `timeout` alone."""
         kwargs = chain_pool._MethodTimeout()  # pylint: disable=protected-access
@@ -1995,7 +2053,7 @@ class TestSignerExtras:
         with pytest.raises(KeyError):
             kwargs["headers"]  # pylint: disable=pointless-statement
 
-    def test_a_send_and_a_safe_send_keep_the_send_budget_for_their_reads(
+    def test_sends_checks_and_previews_keep_the_send_budget_for_their_reads(
         self,
         monkeypatch: pytest.MonkeyPatch,
         test_signer: Signer,
@@ -2022,8 +2080,22 @@ class TestSignerExtras:
         with pytest.raises(SignerError, match="stop here"):
             test_signer.send_via_safe("testchain", "0x" + "aa" * 20)
 
+        # the preview and the check run the same calls (fork snapshot and
+        # revert, impersonation, balance reads), so they get the same budget
+        assert test_signer.check("testchain", "0x" + "aa" * 20)[0] == "stop here"
+        assert test_signer.refusal_reason("testchain", "0x" + "aa" * 20) == "stop here"
+
+        def evaluate(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+            """Record the timeout the simulation's calls would get, then stop."""
+            seen.append(chain_pool.call_timeout("evm_snapshot"))
+            raise SignerError("stop here")
+
+        monkeypatch.setattr(test_signer, "_evaluate", evaluate)
+        with pytest.raises(SignerError, match="stop here"):
+            test_signer.simulate("testchain", "0x" + "aa" * 20)
+
         send = chain_pool.SEND_TIMEOUT_SECONDS
-        assert seen == [send, send]
+        assert seen == [send] * 5
         # outside a send, the same read is a read again
         assert chain_pool.call_timeout("eth_call") == chain_pool.READ_TIMEOUT_SECONDS
 

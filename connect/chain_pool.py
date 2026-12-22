@@ -114,6 +114,14 @@ class _TimedRotatingProvider(RotatingHTTPProvider):
     def __init__(self, rpc_urls: list[str]) -> None:
         """Initialize, without a chain id (no chainlist endpoints added)."""
         super().__init__(rpc_urls, request_kwargs=t.cast(dict, _MethodTimeout()))
+        # The rotation retries a failed call itself (at most 6 times, 2 per
+        # URL, waiting 1-5 s between). web3's own retries inside each attempt
+        # (5 more, for reads) would multiply that: a stalled read could hold
+        # a call for minutes. With them off, a read stalled on every URL
+        # fails after 3 attempts with one URL (about 33 s), 5 with two (about
+        # 62 s) and 7 with three or more (about 92 s).
+        for pooled in self._providers:
+            pooled.exception_retry_configuration = t.cast(t.Any, None)
 
     def make_request(self, method: RPCEndpoint, params: t.Any) -> RPCResponse:
         """Make the call with the timeout its method gets."""

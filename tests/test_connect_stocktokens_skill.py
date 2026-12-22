@@ -714,6 +714,45 @@ def test_plan_swap_rejects_a_permit_for_the_wrong_amount(
         )
 
 
+def _refusing_signer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, asked: list[bool]
+) -> None:
+    """Run the real signed_action, its signer failing with `error`."""
+    real = permit.signed_action
+
+    def _signing(
+        w3: object, chain_id: int, signer: object, *rest: t.Any, **kwargs: t.Any
+    ) -> bytes:
+        """Swap in the signing stubs, keeping the router's own arguments."""
+        del w3, signer
+        asked.append(True)
+        return real(_SigningW3(), chain_id, _FailingSigner(error), *rest, **kwargs)
+
+    monkeypatch.setattr(permit, "signed_action", _signing)
+
+
+def test_plan_swap_does_not_fall_back_when_the_signer_fails(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signer that errors (here a 5xx) stops the trade: it did not say no."""
+    del traded
+    asked: list[bool] = []
+    _refusing_signer(monkeypatch, _ANSWERED(500, "internal error"), asked)
+    with pytest.raises(evm.SwapError, match="could not be signed") as raised:
+        swap.plan_swap(
+            _StubW3(),
+            "NVDA",
+            USDG,
+            NVDA,
+            1_000 * 10**6,
+            0.5,
+            SAFE,
+            signer=object(),
+        )
+    assert not isinstance(raised.value, permit.PermitRefused)
+    assert asked == [True]
+
+
 def test_plan_swap_falls_back_to_separate_approvals_when_the_permit_is_refused(
     traded: dict,
     monkeypatch: pytest.MonkeyPatch,
@@ -727,13 +766,7 @@ def test_plan_swap_falls_back_to_separate_approvals_when_the_permit_is_refused(
     """
     del traded
     asked: list[bool] = []
-
-    def _refuse(*args: object, **kwargs: object) -> bytes:
-        """Refuse as signed_action does when the signer says no."""
-        asked.append(True)
-        raise permit.PermitRefused("the signer refused the permit signature")
-
-    monkeypatch.setattr(permit, "signed_action", _refuse)
+    _refusing_signer(monkeypatch, _ANSWERED(403, "rule 'sign-message'"), asked)
     plan = swap.plan_swap(
         _StubW3(),
         "NVDA",
@@ -860,18 +893,52 @@ def test_signed_action_refuses_an_owner_that_is_not_a_safe() -> None:
         _signed(_SigningW3(domain=b""), _Signer())
 
 
-def test_signed_action_points_at_the_fallback_when_signing_is_refused() -> None:
-    """A refused digest tells the caller the flag that works instead."""
+class _FailingSigner:
+    """Signer stub whose sign_digest raises the error it was given."""
 
-    class _Signer:
-        """Signer stub that refuses."""
+    def __init__(self, error: Exception) -> None:
+        self.error = error
 
-        def sign_digest(self, digest: bytes) -> str:
-            """Refuse the way the guard would."""
-            raise RuntimeError("raw digest signing is not allowed")
+    def sign_digest(self, digest: bytes) -> str:
+        """Fail the way the signer client does."""
+        raise self.error
 
-    with pytest.raises(permit.PermitRefused, match="--separate-approvals"):
-        _signed(_SigningW3(), _Signer())
+
+_ANSWERED = signer_client.SignerRequestError.answered
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (_ANSWERED(400, "guardrail: rule 'no-raw-digest'"), True),
+        (_ANSWERED(403, "rule 'sign-message': not allowed"), True),
+        (_ANSWERED(401, "unauthorized"), True),
+        (_ANSWERED(500, "internal error"), False),
+        (_ANSWERED(502, "bad gateway"), False),
+        (signer_client.SignerRequestError("no status"), False),
+        (OSError("connection refused"), False),  # urllib's URLError is one
+        (TimeoutError("timed out"), False),
+        (KeyError("signature"), False),  # an answer without the field
+        (ValueError("not JSON"), False),
+    ],
+)
+def test_signed_action_calls_only_the_signers_no_a_refusal(
+    error: Exception, refused: bool
+) -> None:
+    """Only a 4xx from the signer may fall back to approvals.
+
+    A refused digest names the flag that works instead. A signer that is down,
+    failing or answering nonsense is not a refusal, so it stops the trade
+    rather than quietly switching to on-chain approvals.
+    """
+    with pytest.raises(evm.SwapError) as raised:
+        _signed(_SigningW3(), _FailingSigner(error))
+    assert isinstance(raised.value, permit.PermitRefused) is refused
+    assert raised.value.__cause__ is error
+    if refused:
+        assert "--separate-approvals" in str(raised.value)
+    else:
+        assert "nothing was sent" in str(raised.value)
 
 
 def test_best_route_takes_the_highest_quote(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2697,46 +2764,129 @@ def test_a_trust_store_variable_naming_a_missing_file_is_dropped(
     assert "REQUESTS_CA_BUNDLE" not in result.stderr
     assert "export SSL_CERT_FILE=/fake/cacert.pem" in result.stdout
 
+    # a CA directory is a trust store too, so it is kept
+    kept = _bootstrap(tmp_path, SSL_CERT_FILE=str(tmp_path))
+    assert kept.returncode == 0, kept.stderr
+    assert "ignoring" not in kept.stderr
+
 
 @needs_bash
 def test_the_workspace_is_found_by_its_installed_skills(tmp_path: Path) -> None:
-    """The root is marked by the pearl-connect skill the server installs, not the token file.
-
-    And it wins over a nearer .mcp.json, which marks a harness's own
-    directory rather than the workspace.
-    """
+    """The root is marked by the pearl-connect skill the server installs, not the token file."""
     (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
     venv = _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
-    nested = tmp_path / "harness" / "work"
+    nested = tmp_path / "work" / "deeper"
     nested.mkdir(parents=True)
-    (tmp_path / "harness" / ".mcp.json").write_text("{}", encoding="utf-8")
     result = _bootstrap(nested)
     assert result.returncode == 0, result.stderr
     assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
 
 
 @needs_bash
-def test_the_session_config_variable_names_the_workspace(tmp_path: Path) -> None:
-    """OCB_MCP_CONFIG's directory is the workspace, from any cwd; a stale one is ignored."""
-    session = tmp_path / "session"
-    venv = _venv_with_pip_log(session, sentinels=(".bootstrap-connect-stocktokens",))
-    config = session / "broker.json"
-    config.write_text("{}", encoding="utf-8")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    result = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
+@pytest.mark.parametrize(
+    ("home_marker", "project_marker"),
+    [
+        (".claude/skills/pearl-connect", ".mcp.json"),
+        (".mcp.json", ".claude/skills/pearl-connect"),
+    ],
+)
+def test_the_nearest_workspace_marker_wins(
+    tmp_path: Path, home_marker: str, project_marker: str
+) -> None:
+    """A home-level workspace never takes the venv from a nearer project.
+
+    Either marker counts, the nearest wins: the Python client's
+    `find_workspace` takes the same one, so the venv and the skills' state
+    files share a directory.
+    """
+    home, project = tmp_path, tmp_path / "project"
+    for root, marker in ((home, home_marker), (project, project_marker)):
+        (root / marker).parent.mkdir(parents=True, exist_ok=True)
+        if marker == ".mcp.json":
+            (root / marker).write_text("{}", encoding="utf-8")
+        else:
+            (root / marker).mkdir()
+    _venv_with_pip_log(home, sentinels=(".bootstrap-connect-stocktokens",))
+    venv = _venv_with_pip_log(project, sentinels=(".bootstrap-connect-stocktokens",))
+    nested = project / "src"
+    nested.mkdir()
+    result = _bootstrap(nested)
     assert result.returncode == 0, result.stderr
     assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
-
-    stale = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(tmp_path / "gone.json"))
-    assert "could not be located" in stale.stderr
+    assert signer_client.find_workspace(nested) == project.resolve()
 
 
-# A python stand-in: answers the version query with VERSION, runs `-c pass`,
-# and on `-m venv DIR` logs its own name and builds a venv stub with a pip.
+@needs_bash
+def test_the_session_config_variable_does_not_move_the_workspace(
+    tmp_path: Path,
+) -> None:
+    """OCB_MCP_CONFIG gives the URL and token; the venv stays in the workspace.
+
+    The config's directory may be a harness's own, temporary or read-only.
+    A stale one is ignored.
+    """
+    session = tmp_path / "session"
+    session.mkdir()
+    config = session / "broker.json"
+    config.write_text("{}", encoding="utf-8")
+    workspace_dir = tmp_path / "ws"
+    (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    venv = _venv_with_pip_log(
+        workspace_dir, sentinels=(".bootstrap-connect-stocktokens",)
+    )
+    result = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(config))
+    assert result.returncode == 0, result.stderr
+    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
+    assert not (session / ".venv").exists()
+
+    stale = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(tmp_path / "gone.json"))
+    assert stale.returncode == 0, stale.stderr
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    lost = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
+    assert "could not be located" in lost.stderr
+
+
+@needs_bash
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a user that file modes apply to",
+)
+@pytest.mark.parametrize("which", ["session", "workspace"])
+def test_a_config_this_process_may_not_read_is_refused(
+    tmp_path: Path, which: str
+) -> None:
+    """A config it can see but not read stops the bootstrap, as it stops the client.
+
+    The session config is checked wherever it is; the workspace's own
+    .mcp.json when no session config stands in for it.
+    """
+    _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    config = tmp_path / (".mcp.json" if which == "workspace" else "broker.json")
+    config.write_text("{}", encoding="utf-8")
+    (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    config.chmod(0)
+    try:
+        session = str(config) if which == "session" else ""
+        result = _bootstrap(tmp_path, OCB_MCP_CONFIG=session)
+    finally:
+        config.chmod(0o600)
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout  # shell-quoted, for the eval
+
+
+# A python stand-in: answers the version query with VERSION, runs `-c pass`
+# (and the venv probe, unless it has no ensurepip), and on `-m venv DIR` logs
+# its own name and builds a venv stub with a pip.
 _FAKE_PYTHON = """#!/bin/sh
 case "$1" in
-  -c) case "$2" in *version_info*) echo {version} ;; *) exit 0 ;; esac ;;
+  -c) case "$2" in
+    *version_info*) echo {version} ;;
+    *ensurepip*) exit {no_ensurepip} ;;
+    *) exit 0 ;;
+  esac ;;
   --version) echo "Python {dotted}" ;;
   -m)
     echo "$(basename "$0")" >> "{log}"
@@ -2750,14 +2900,23 @@ esac
 
 
 def _fake_pythons(directory: Path, log: Path, **versions: int) -> None:
-    """Write a stand-in per name (python3_12=312 writes python3.12); 0 runs nothing."""
+    """Write a stand-in per name (python3_12=312 writes python3.12).
+
+    0 runs nothing; a negative version runs but has no ensurepip (Debian's
+    python3.X without python3.X-venv).
+    """
     directory.mkdir(parents=True, exist_ok=True)
     for name, version in versions.items():
         path = directory / name.replace("_", ".")
         if version:
-            dotted = f"{version // 100}.{version % 100}"
+            dotted = f"{abs(version) // 100}.{abs(version) % 100}"
             path.write_text(
-                _FAKE_PYTHON.format(version=version, dotted=dotted, log=log),
+                _FAKE_PYTHON.format(
+                    version=abs(version),
+                    dotted=dotted,
+                    log=log,
+                    no_ensurepip=int(version < 0),
+                ),
                 encoding="utf-8",
             )
         else:
@@ -2769,14 +2928,15 @@ def _fake_pythons(directory: Path, log: Path, **versions: int) -> None:
 def test_a_fresh_venv_is_built_by_the_newest_versioned_python(tmp_path: Path) -> None:
     """python3.13, .12 and .11 are tried before a bare python3, which is often older.
 
-    One that does not run is passed over; CONNECT_PYTHON, when set, is used
-    without probing.
+    One that does not run is passed over, and so is one without ensurepip,
+    which would `venv --clear` a working venv and then fail; CONNECT_PYTHON,
+    when set, is used without probing.
     """
     (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
     log = tmp_path / "built-by.log"
     bin_dir = tmp_path / "bin"
     _fake_pythons(
-        bin_dir, log, python3_13=0, python3_12=312, python3_11=311, python3=309
+        bin_dir, log, python3_13=-313, python3_12=312, python3_11=311, python3=309
     )
     path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
