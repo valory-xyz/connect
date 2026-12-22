@@ -2840,12 +2840,15 @@ def _fake_venv(root: Path, complete: bool = True, built_by: str = "python3") -> 
 
 
 def _run_bootstrap(cwd: Path, env_extra: dict | None = None):
+    # CONNECT_PYTHON is `python3` unless a test names one: otherwise a newer
+    # versioned Python on the runner would be chosen, and rebuild the stubs
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "CONNECT_PYTHON": "python3"}
     return subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
         ["bash", str(BOOTSTRAP)],
         cwd=str(cwd),
         capture_output=True,
         text=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(cwd), **(env_extra or {})},
+        env={**env, **(env_extra or {})},
         check=False,
     )
 
