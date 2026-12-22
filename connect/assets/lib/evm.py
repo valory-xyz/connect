@@ -615,7 +615,9 @@ def _say(text: str) -> None:
     try:
         print(text, flush=True)
     except BrokenPipeError:
-        pass
+        # non-fatal by design: the hash is already in SENT_LOG, and stopping
+        # here would leave a broadcast send unconfirmed and unreported
+        print(f"NOTE: stdout is closed; not shown: {text}", file=sys.stderr)
 
 
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:

@@ -37,8 +37,6 @@ from eth_abi import encode as abi_encode
 from eth_utils import to_checksum_address
 from web3.exceptions import Web3RPCError
 
-from tests.conftest import REAL_SENT_LOG_PATH
-
 LIB = Path(__file__).resolve().parent.parent / "connect" / "assets" / "lib"
 sys.path.insert(0, str(LIB))
 
@@ -81,7 +79,9 @@ V2_POOL: uniswap.PoolV2 = {
     "address": to_checksum_address("0x" + "22" * 20),
     "quote_address": WETH,
 }
-_SENT_LOG_PATH = REAL_SENT_LOG_PATH  # conftest stubs evm's in every test
+# the real one, saved at import: conftest's autouse fixture stubs evm's in
+# every test
+_SENT_LOG_PATH = evm.sent_log_path
 
 
 class _CallW3:
@@ -338,10 +338,16 @@ def test_a_closed_stdout_loses_no_hash(
             raise BrokenPipeError(32, "Broken pipe")
 
     monkeypatch.setattr(evm, "_record_send", record)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setattr(sys, "stdout", _ClosedPipe())
     landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 3)])
     assert [sent.tx_hash for sent in landed] == [f"0x{1:064x}"]
     assert events[:3] == ["record sending", "record sent", "print"]
+    # said on stderr instead, the hash included
+    assert f"stdout is closed; not shown: sent wrap ETH: 0x{1:064x}" in (
+        stderr.getvalue()
+    )
     records = [
         json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
     ]

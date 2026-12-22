@@ -1245,10 +1245,6 @@ def _no_handed_token() -> t.Iterator[None]:
         yield
 
 
-# the real one, for the tests of where the send log goes
-REAL_SENT_LOG_PATH = evm.sent_log_path
-
-
 @pytest.fixture(autouse=True)
 def _no_send_log() -> t.Iterator[None]:
     """Record no send unless a test asks, in every test file.
