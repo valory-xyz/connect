@@ -3021,8 +3021,17 @@ else:
 
 
 def _python3(directory: Path, version: str, log: Path) -> Path:
-    """Write the `python3` stand-in reporting `version` into `directory`."""
+    """Write the `python3` stand-in reporting `version` into `directory`.
+
+    The versioned names the bootstrap tries before a bare python3 are written
+    there too, as interpreters that run nothing: with `directory` first on
+    PATH they hide the machine's own, so the stand-in is the one chosen.
+    """
     directory.mkdir(exist_ok=True)
+    for versioned in ("python3.13", "python3.12", "python3.11"):
+        hidden = directory / versioned
+        hidden.write_text("#!/bin/sh\nexit 1\n")
+        hidden.chmod(0o755)
     python3 = directory / "python3"
     python3.write_text(
         _PYTHON3.format(executable=sys.executable, version=version, log=log)

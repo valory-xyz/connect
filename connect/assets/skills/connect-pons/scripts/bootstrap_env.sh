@@ -25,5 +25,6 @@ if [ ! -f "$SHARED" ]; then
   echo "echo \"connect-pons: shared bootstrap missing at $SHARED\" >&2; false"
   exit 1
 fi
-exec bash "$SHARED" connect-pons CONNECT_PONS_VENV .bootstrap-connect-pons \
+# the venv is shared, and pearl-connect's signer_client.py needs Python 3.11
+CONNECT_MIN_PYTHON=3.11 exec bash "$SHARED" connect-pons CONNECT_PONS_VENV .bootstrap-connect-pons \
   "web3>=7.15,<8" certifi

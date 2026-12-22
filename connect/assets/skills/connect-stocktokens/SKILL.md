@@ -71,9 +71,11 @@ the printed calls match a real run except for those bytes. `quote` never
 sends anything and does not take the flag. Every command takes `--refresh`
 to bypass the hour-long pool cache.
 
-**If the signer refuses to sign the permit**, rerun with
-`--separate-approvals`: the allowance then goes on-chain as its own
-transaction and nothing needs signing. Three calls instead of two. The refusal message says this too; do not try to work around it any other way.
+**If the signer refuses to sign the permit**, `buy` and `sell` fall back on
+their own, in the same run and before anything is sent: the allowance goes
+on-chain as its own transaction and nothing needs signing. Three calls
+instead of two, and one NOTE line says so. `--separate-approvals` asks for
+that shape from the start. Do not try to work around a refusal any other way.
 
 **Re-running is not a no-op.** `buy` and `sell` send fresh transactions every
 time: a repeat places another trade. `pools.py` is safe to re-run — it only

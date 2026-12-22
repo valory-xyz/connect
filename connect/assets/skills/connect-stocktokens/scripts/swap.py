@@ -23,7 +23,8 @@ Usage:
     python swap.py quote --symbol NVDA --usdg 1000
     python swap.py buy   --symbol NVDA --usdg 1000 [--slippage 0.5] [--dry-run]
     python swap.py sell  --symbol NVDA --shares 4.7 [--slippage 0.5] [--dry-run]
-    ... [--separate-approvals] when the signer will not sign a permit digest
+    ... [--separate-approvals] to approve on-chain without asking for a permit
+    (a buy or sell whose permit the signer refuses falls back to this itself)
 """
 
 import argparse
@@ -38,6 +39,7 @@ import _bootstrap  # noqa: F401  pylint: disable=unused-import  # isort: split
 
 import cli  # noqa: E402  pylint: disable=wrong-import-position
 import evm  # noqa: E402  pylint: disable=wrong-import-position
+import permit  # noqa: E402  pylint: disable=wrong-import-position
 import pools  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
 import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
@@ -177,19 +179,32 @@ def plan_swap(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     gap = stocktokens.check_price_gap(quoted_out, reference, max_gap_bps)
     floor = evm.apply_slippage(quoted_out, slippage)
 
-    routed = router.router_swap(
-        w3,
-        signer,
-        account,
-        stocktokens.CHAIN_ID,
-        pool,
-        token_in,
-        token_out,
-        amount,
-        floor,
-        separate_approvals,
-        dry_run=dry_run,
-    )
+    def route(separate: bool) -> router.RouterSwap:
+        return router.router_swap(
+            w3,
+            signer,
+            account,
+            stocktokens.CHAIN_ID,
+            pool,
+            token_in,
+            token_out,
+            amount,
+            floor,
+            separate,
+            dry_run=dry_run,
+        )
+
+    try:
+        routed = route(separate_approvals)
+    except permit.PermitRefused:
+        # refused while planning, before anything was sent: the same trade
+        # with its allowance as an on-chain approval needs no signature
+        print(
+            "NOTE: the signer will not sign the permit; approving in a separate "
+            "transaction instead (one more call)",
+            file=sys.stderr,
+        )
+        routed = route(True)
     shares_out = quoted_out / 10**decimals_out
     whole_in = amount / 10**decimals_in
     plan: Plan = {

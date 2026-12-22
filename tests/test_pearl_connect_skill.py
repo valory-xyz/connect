@@ -382,6 +382,56 @@ def test_base_url_handles_the_url_the_server_actually_writes(tmp_path) -> None:
     assert not base_url.rstrip("/").endswith("/mcp")
 
 
+def test_the_session_config_variable_comes_before_the_walk(
+    tmp_path, monkeypatch
+) -> None:
+    """$OCB_MCP_CONFIG names this session's config, found from any cwd.
+
+    A stale one falls back to the walk, and an explicit `start` is a walk
+    from there, whatever the variable says.
+    """
+    session, workspace_dir = tmp_path / "session", tmp_path / "ws"
+    session.mkdir()
+    workspace_dir.mkdir()
+    _write_mcp_config(session, "http://127.0.0.1:1/mcp/")
+    named = session / "broker.json"
+    (session / ".mcp.json").rename(named)
+    _write_mcp_config(workspace_dir, "http://127.0.0.1:2/mcp/")
+    monkeypatch.chdir(workspace_dir)
+
+    monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
+    base_url, _, root = signer_client.load_mcp_config_dir()
+    assert (base_url, root) == ("http://127.0.0.1:1", session.resolve())
+    base_url, _, _ = signer_client.load_mcp_config_dir(workspace_dir)
+    assert base_url == "http://127.0.0.1:2"
+
+    monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
+    base_url, _, root = signer_client.load_mcp_config_dir()
+    assert (base_url, root) == ("http://127.0.0.1:2", workspace_dir.resolve())
+
+
+def test_a_config_this_process_may_not_read_is_passed_over(
+    tmp_path, monkeypatch
+) -> None:
+    """A sandbox can close the nearer config: the walk keeps going rather than raising."""
+    monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    _write_mcp_config(closed, "http://127.0.0.1:4/mcp/")
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: t.Any, **kwargs: t.Any) -> str:
+        """Refuse the nearer config the way a sandbox does."""
+        if self.parent == closed.resolve():
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    base_url, _, root = signer_client.load_mcp_config_dir(closed)
+    assert (base_url, root) == ("http://127.0.0.1:3", tmp_path.resolve())
+
+
 def _as_client_error(response) -> Exception:
     """Return the error signer_client raises for this HTTP answer."""
     error = urllib.error.HTTPError(

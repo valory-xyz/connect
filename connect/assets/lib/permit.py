@@ -55,6 +55,10 @@ SEL_DOMAIN_SEPARATOR = selector("domainSeparator()")
 SEL_APPROVE = selector("approve(address,address,uint160,uint48)")
 
 
+class PermitRefused(SwapError):
+    """The signer would not sign the permit; nothing was sent, so a caller may re-plan."""
+
+
 class PermitDetails(t.NamedTuple):
     """One token's Permit2 allowance for one spender."""
 
@@ -219,7 +223,8 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
     the router would still have accepted.
 
     Raises:
-        SwapError: when the owner is not a safe, or the signer refuses.
+        SwapError: when the owner is not a safe.
+        PermitRefused: when the signer refuses.
     """
     raw = bytes(
         w3.eth.call({"to": permit2, "data": allowance_call(owner, token, spender)})
@@ -239,7 +244,7 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
     try:
         signature = signer.sign_digest(safe_message_digest(domain_separator, digest))
     except Exception as exc:  # pylint: disable=broad-except
-        raise SwapError(
+        raise PermitRefused(
             f"the signer refused the permit signature ({exc}); try with "
             f"--separate-approvals to approve in its own transaction instead"
         ) from exc

@@ -47,12 +47,33 @@ shift 3
 # caller carried on. Emitting a failing command makes that eval fail loudly.
 trap 'echo "echo \"$SKILL: bootstrap FAILED, see errors above\" >&2; false"' ERR
 
-# Walk up from a directory looking for the workspace marker.
-find_workspace() {
+# A trust-store variable naming a file that is not there fails every TLS
+# handshake, pip's included; it is dropped here rather than handed on.
+for CERT_VAR in SSL_CERT_FILE REQUESTS_CA_BUNDLE; do
+  CERT_PATH="$(printenv "$CERT_VAR" || true)"
+  if [ -n "$CERT_PATH" ] && [ ! -f "$CERT_PATH" ]; then
+    echo "$SKILL: ignoring $CERT_VAR, which names a missing file" >&2
+    unset "$CERT_VAR"
+  fi
+done
+
+# Whether a directory is the workspace root. The server installs the
+# pearl-connect skill there on every boot, which marks it without reading
+# .mcp.json, the file holding the token; .mcp.json is the older marker.
+is_workspace() {
+  [ -d "$1/.claude/skills/pearl-connect" ] || [ -d "$1/.agents/skills/pearl-connect" ]
+}
+has_mcp_config() {
+  [ -f "$1/.mcp.json" ]
+}
+
+# Walk up from a directory to the first one passing the test named by $2. A
+# directory this process may not enter or read is passed over, not an error.
+find_up() {
   local dir
   dir="$(cd "$1" 2>/dev/null && pwd)" || return 1
   while :; do
-    if [ -f "$dir/.mcp.json" ]; then
+    if "$2" "$dir" 2>/dev/null; then
       printf '%s\n' "$dir"
       return 0
     fi
@@ -62,16 +83,23 @@ find_workspace() {
 }
 
 OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
+# OCB_MCP_CONFIG names this session's own MCP config (a harness sets it): its
+# directory is the workspace, wherever the cwd is, as for the Python client.
+SESSION_CONFIG="$(printenv OCB_MCP_CONFIG || true)"
 if [ -n "$OVERRIDDEN" ]; then
   VENV="$OVERRIDDEN"
+elif [ -n "$SESSION_CONFIG" ] && [ -f "$SESSION_CONFIG" ]; then
+  VENV="$(cd "$(dirname "$SESSION_CONFIG")" && pwd)/.venv"
 else
   # cwd first, matching the Python client's search; then the script's own
   # location, so invoking it by absolute path from elsewhere still works.
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  WORKSPACE="$(find_workspace "$PWD" || find_workspace "$SCRIPT_DIR" || true)"
+  WORKSPACE="$(find_up "$PWD" is_workspace || find_up "$SCRIPT_DIR" is_workspace ||
+    find_up "$PWD" has_mcp_config || find_up "$SCRIPT_DIR" has_mcp_config || true)"
   if [ -z "$WORKSPACE" ]; then
-    echo "$SKILL: no .mcp.json in the current directory or any" \
-      "parent, so the agent workspace could not be located — run this from" \
+    echo "$SKILL: neither the current directory nor this script's own, nor" \
+      "any of their parents, holds the installed skills (or .mcp.json), so" \
+      "the agent workspace could not be located — run this from" \
       "inside the workspace, or set $VENV_OVERRIDE to choose the" \
       "venv location yourself" >&2
     false  # not `exit 1`: an explicit exit does NOT fire the ERR trap
@@ -85,7 +113,19 @@ PY="$VENV/bin/python"
 # idempotent) instead of being reused forever with missing imports.
 READY="$VENV/$SENTINEL"
 
-PYTHON="${CONNECT_PYTHON:-python3}"
+# CONNECT_PYTHON first (a harness points it at its own interpreter); else the
+# newest versioned python3 that runs, since a bare python3 is often older
+# than the 3.11 the shared venv needs; else python3.
+PYTHON="${CONNECT_PYTHON:-}"
+if [ -z "$PYTHON" ]; then
+  PYTHON=python3
+  for CANDIDATE in python3.13 python3.12 python3.11; do
+    if command -v "$CANDIDATE" >/dev/null 2>&1 && "$CANDIDATE" -c pass 2>/dev/null; then
+      PYTHON="$CANDIDATE"
+      break
+    fi
+  done
+fi
 # a bin/python that cannot run (its base Python is gone) is rebuilt, ready or not
 BROKEN=""
 if { [ -L "$PY" ] || [ -x "$PY" ]; } && ! "$PY" -c pass 2>/dev/null; then

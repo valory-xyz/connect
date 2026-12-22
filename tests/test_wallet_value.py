@@ -1379,6 +1379,64 @@ def test_an_unreadable_native_balance_is_an_error_not_a_reported_one(
     assert overview["actionable_chains"] == []
 
 
+def test_wallet_info_reads_the_chains_at_once_and_answers_in_their_order(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Each chain's read waits on the other's: it only finishes if both run at once.
+
+    The first configured chain is also the slower one, so an answer ordered
+    by completion would put it last.
+    """
+    # both chains read the safe and the EOA balance: the barrier trips twice
+    both = threading.Barrier(2, timeout=5)
+    late = threading.Event()
+
+    def chain(balance: int, *, slow: bool) -> ChainW3:
+        """A chain whose native read meets the other chain's before answering."""
+        w3 = ChainW3({}, balance=balance)
+
+        def get_balance(address: str) -> int:
+            both.wait()
+            if slow:
+                late.wait(0.2)
+            return balance
+
+        w3.eth.get_balance = get_balance  # type: ignore[method-assign]
+        return w3
+
+    signer, config = make_signer(
+        account,
+        store_path,
+        {"polygon": chain(7, slow=True), "gnosis": chain(9, slow=False)},
+    )
+
+    answer = wallet.tool_overview(config, signer)
+
+    assert list(answer["chains"]) == ["polygon", "gnosis"]
+    assert answer["chains"]["polygon"]["balances"]["native"] == "7"
+    assert answer["chains"]["gnosis"]["balances"]["native"] == "9"
+
+
+def test_one_unreadable_chain_still_fails_the_whole_answer(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """Reading in parallel changes nothing here: a later chain's failure still raises."""
+    gnosis = ChainW3({}, balance=0)
+
+    def unreachable(address: str) -> int:
+        raise ConnectionError(f"rpc down for {address}")
+
+    gnosis.eth.get_balance = unreachable  # type: ignore[method-assign]
+    signer, config = make_signer(
+        account, store_path, {"polygon": ChainW3({}, balance=7), "gnosis": gnosis}
+    )
+
+    with pytest.raises(
+        wallet.BalanceUnreadable, match=re.escape(wallet.BALANCE_READ_FAILED)
+    ):
+        wallet.tool_overview(config, signer)
+
+
 def test_a_token_with_no_readable_symbol_is_not_a_known_token(
     account: LocalAccount, store_path: Path
 ) -> None:

@@ -25,6 +25,7 @@ Also the agent top-up rule (README, "Agent top-up").
 import logging
 import typing as t
 from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -258,10 +259,18 @@ def tool_overview(config: AppConfig, signer: Signer, *, extras: bool = True) -> 
     reference reads it, so no caller mistakes an unreadable chain for an empty
     one.
     """
-    chains = {
-        chain: _chain_answer(config, signer, chain, chain_config, extras=extras)
-        for chain, chain_config in config.chains.items()
-    }
+    # one round trip's latency, not one per chain; the answers keep the
+    # configured order, and the first unreadable chain in that order raises
+    with ThreadPoolExecutor(
+        max_workers=max(len(config.chains), 1), thread_name_prefix="wallet-read"
+    ) as pool:
+        futures = {
+            chain: pool.submit(
+                _chain_answer, config, signer, chain, chain_config, extras=extras
+            )
+            for chain, chain_config in config.chains.items()
+        }
+        chains = {chain: future.result() for chain, future in futures.items()}
     return {
         "eoa": signer.address,
         "chains": chains,

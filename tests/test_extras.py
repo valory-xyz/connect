@@ -1940,6 +1940,91 @@ class TestSignerExtras:
         assert asked == ["eth_getBalance", "eth_call"]
         assert [answer["result"] for answer in answers] == ["0x1", "0x2"]
 
+    def test_a_read_times_out_sooner_than_a_send(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each HTTP request carries the timeout of the call it makes.
+
+        A read gets READ_TIMEOUT_SECONDS; a broadcast, a receipt read, a
+        simulation and any call made inside `sending()` keep the longer
+        SEND_TIMEOUT_SECONDS, so a stalled read fails fast while a send that
+        reached the node is not given up on early.
+        """
+        provider = chain_pool._TimedRotatingProvider(  # pylint: disable=protected-access
+            ["https://rpc.example.test"]
+        )
+        assert provider.rpc_count == 1  # no chainlist endpoints added
+        timeouts: list[float] = []
+
+        def post(endpoint_uri: str, data: bytes, **kwargs: t.Any) -> bytes:
+            """Record the timeout the request was given and answer it."""
+            timeouts.append(kwargs["timeout"])
+            return b'{"jsonrpc": "2.0", "id": 0, "result": "0x1"}'
+
+        pooled = provider._providers[0]  # pylint: disable=protected-access
+        monkeypatch.setattr(
+            pooled._request_session_manager,  # pylint: disable=protected-access
+            "make_post_request",
+            post,
+        )
+
+        for method in (
+            "eth_call",
+            "eth_getBalance",
+            "eth_sendRawTransaction",
+            "eth_sendTransaction",
+            "eth_getTransactionReceipt",
+            "eth_simulateV1",
+            "debug_traceTransaction",
+        ):
+            provider.make_request(t.cast(t.Any, method), [])
+        with chain_pool.sending():
+            provider.make_request(t.cast(t.Any, "eth_call"), [])
+        provider.make_request(t.cast(t.Any, "eth_call"), [])
+
+        read, send = chain_pool.READ_TIMEOUT_SECONDS, chain_pool.SEND_TIMEOUT_SECONDS
+        assert read < send
+        assert timeouts == [read, read, send, send, send, send, send, send, read]
+
+    def test_the_timeout_mapping_has_one_key(self) -> None:
+        """The request kwargs are a mapping holding `timeout` alone."""
+        kwargs = chain_pool._MethodTimeout()  # pylint: disable=protected-access
+        assert dict(kwargs) == {"timeout": chain_pool.READ_TIMEOUT_SECONDS}
+        with pytest.raises(KeyError):
+            kwargs["headers"]  # pylint: disable=pointless-statement
+
+    def test_a_send_and_a_safe_send_keep_the_send_budget_for_their_reads(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        test_signer: Signer,
+        fake_w3: FakeW3,
+    ) -> None:
+        """The nonce, gas and fee reads of a send are part of it, and get its timeout."""
+        seen: list[float] = []
+        pending = fake_w3.eth.get_transaction_count
+
+        def count(address: str, block_identifier: str | None = None) -> int:
+            """Record the timeout a read here would get."""
+            seen.append(chain_pool.call_timeout("eth_getTransactionCount"))
+            return pending(address, block_identifier)
+
+        monkeypatch.setattr(fake_w3.eth, "get_transaction_count", count)
+        test_signer.send("testchain", to="0x" + "aa" * 20)
+
+        def compose(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+            """Record the timeout the safe's nonce read would get, then stop."""
+            seen.append(chain_pool.call_timeout("eth_call"))
+            raise SignerError("stop here")
+
+        monkeypatch.setattr(test_signer, "_compose_safe_call", compose)
+        with pytest.raises(SignerError, match="stop here"):
+            test_signer.send_via_safe("testchain", "0x" + "aa" * 20)
+
+        send = chain_pool.SEND_TIMEOUT_SECONDS
+        assert seen == [send, send]
+        # outside a send, the same read is a read again
+        assert chain_pool.call_timeout("eth_call") == chain_pool.READ_TIMEOUT_SECONDS
+
     def test_broadcast_failure(
         self,
         store_path: Path,

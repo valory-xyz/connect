@@ -41,7 +41,7 @@ from web3.types import TxParams
 from connect import intent as intent_module
 from connect import safe as safe_module
 from connect.activity import ActivityLog, TRANSACTION_KIND
-from connect.chain_pool import _ChainPool, _ChainState
+from connect.chain_pool import _ChainPool, _ChainState, sending
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError, checked_exec, floor
 from connect.safe import OPERATION_CALL, Operation
@@ -225,6 +225,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         """W3."""
         return self._chains.get(chain).w3
 
+    @sending()  # a send's reads keep the send budget too (`chain_pool`)
     def send(  # pylint: disable=too-many-arguments
         self,
         chain: str,
@@ -410,6 +411,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             raise SignerError(COMPOSE_FAILED) from e
         return safe, calldata
 
+    @sending()
     def send_via_safe(  # pylint: disable=too-many-arguments
         self,
         chain: str,

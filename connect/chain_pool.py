@@ -25,8 +25,10 @@ import _ChainPool`` still resolves. One client per chain, built on first use,
 each with the nonce lock its sends take.
 """
 
+import contextlib
 import threading
 import typing as t
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider, parse_rpc_urls
@@ -37,6 +39,92 @@ from web3.types import RPCEndpoint, RPCResponse
 
 from connect.chains import Transport
 from connect.config import AppConfig
+
+
+# A read that has not answered in this long is stalled: failing it lets the
+# rotation retry it (or the caller report the chain unreadable) instead of
+# holding the call for the longer budget below.
+READ_TIMEOUT_SECONDS = 10
+# A send keeps the longer budget: giving up early on a broadcast that reached
+# the node only turns a landed transaction into an unknown one, and a send's
+# own reads (nonce, gas, fees, the intent gate's simulation) are part of it.
+SEND_TIMEOUT_SECONDS = 30
+# The calls that get SEND_TIMEOUT_SECONDS wherever they are made: broadcasts,
+# receipt reads (receipt waits poll eth_getTransactionReceipt) and the intent
+# gate's simulations, which `simulate` also runs before a send. Every call
+# made inside `sending()` gets it too.
+SLOW_METHODS = frozenset(
+    {
+        "eth_sendRawTransaction",
+        "eth_sendTransaction",
+        "eth_getTransactionReceipt",
+        "eth_simulateV1",
+        "debug_traceTransaction",
+    }
+)
+
+# What the calling thread is doing: `method` (the call in flight) and
+# `sending` (inside `sending()`).
+_CALL = threading.local()
+
+
+@contextlib.contextmanager
+def sending() -> Iterator[None]:
+    """Give every call this thread makes the send budget, until the block ends."""
+    before = getattr(_CALL, "sending", False)
+    _CALL.sending = True
+    try:
+        yield
+    finally:
+        _CALL.sending = before
+
+
+def call_timeout(method: str | None) -> float:
+    """Return the timeout this thread's call of `method` gets."""
+    if method in SLOW_METHODS or getattr(_CALL, "sending", False):
+        return SEND_TIMEOUT_SECONDS
+    return READ_TIMEOUT_SECONDS
+
+
+class _MethodTimeout(Mapping[str, float]):
+    """The pooled providers' `request_kwargs`: a timeout set per call.
+
+    `HTTPProvider` reads its request kwargs on every request; this mapping
+    answers `timeout` from the call the thread is making, which
+    `_TimedRotatingProvider.make_request` names around each call.
+    """
+
+    def __getitem__(self, key: str) -> float:
+        """Return the timeout of the call this thread is making."""
+        if key != "timeout":
+            raise KeyError(key)
+        return call_timeout(getattr(_CALL, "method", None))
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate the one key."""
+        return iter(("timeout",))
+
+    def __len__(self) -> int:
+        """Return the number of keys."""
+        return 1
+
+
+
+class _TimedRotatingProvider(RotatingHTTPProvider):
+    """The rotating provider, with a read timeout shorter than a send's."""
+
+    def __init__(self, rpc_urls: list[str]) -> None:
+        """Initialize, without a chain id (no chainlist endpoints added)."""
+        super().__init__(rpc_urls, request_kwargs=t.cast(dict, _MethodTimeout()))
+
+    def make_request(self, method: RPCEndpoint, params: t.Any) -> RPCResponse:
+        """Make the call with the timeout its method gets."""
+        before = getattr(_CALL, "method", None)
+        _CALL.method = str(method)
+        try:
+            return super().make_request(method, params)
+        finally:
+            _CALL.method = before
 
 
 class _GivenTransport(JSONBaseProvider):
@@ -108,10 +196,7 @@ class _ChainPool:
         w3 = Web3(
             _GivenTransport(chain_config.transport)
             if chain_config.transport is not None
-            else RotatingHTTPProvider(
-                parse_rpc_urls(chain_config.rpc_url),
-                request_kwargs={"timeout": 30},
-            )
+            else _TimedRotatingProvider(parse_rpc_urls(chain_config.rpc_url))
         )
         # PoA chains (Polygon above all) pad extraData past 32 bytes, which web3
         # refuses, failing every send at fee estimation; a no-op elsewhere.
