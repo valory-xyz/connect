@@ -23,12 +23,13 @@ Every router input carries an undocumented ``uint256[] minHopPriceX36``; omit
 it and the router reverts with SliceOutOfBounds().
 """
 
+import functools
 import typing as t
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_utils import keccak, to_checksum_address
-from evm import SwapError, call_address, call_int, check_fields, is_native, selector
+from evm import SwapError, call_int, check_fields, is_native, multicall, selector
 from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
@@ -249,68 +250,125 @@ def pool_address(chain_id: int, token_a: str, token_b: str, fee: int) -> str:
     return _create2(factory, salt, init_code_hash)
 
 
-def _v2_candidate(
-    w3: Web3, chain_id: int, token: str, quote: str
-) -> t.Optional[PoolV2]:
-    """Find the v2 pair for a token/quote couple, when the factory has one."""
-    factory = deployment(chain_id).get("v2_factory")
-    if factory is None:
-        return None
-    data = SEL_GET_PAIR + abi_encode(["address", "address"], [token, quote])
-    address = call_address(w3, factory, data)
+class _Lookup(t.NamedTuple):
+    """One discovery read: the call, and the pool its one-word answer names, if any."""
+
+    target: str
+    data: bytes
+    pool: t.Callable[[int], t.Optional[Pool]]
+
+
+def _address(word: int) -> t.Optional[str]:
+    """Read an address answer; the zero address is no pool."""
+    return to_checksum_address(f"0x{word:040x}") if word else None
+
+
+def _v2_pair(word: int) -> t.Optional[PoolV2]:
+    """Return the v2 pair getPair answered, if the factory named one."""
+    address = _address(word)
     if address is None:
         return None
     pair: PoolV2 = {"version": "v2", "fee": V2_FEE, "address": address}
     return pair
 
 
-def _v3_candidates(w3: Web3, chain_id: int, token: str, quote: str) -> list[PoolV3]:
-    """Every v3 fee tier with a deployed pool for this couple."""
+def _v3_pool(fee: int, word: int) -> t.Optional[PoolV3]:
+    """Return the v3 pool getPool answered at this fee, if the factory named one."""
+    address = _address(word)
+    if address is None:
+        return None
+    pool: PoolV3 = {"version": "v3", "fee": fee, "address": address}
+    return pool
+
+
+def _v4_pool(
+    fee: int, spacing: int, pool_id: bytes, liquidity: int
+) -> t.Optional[PoolV4]:
+    """Return the hook-less v4 pool at this tier, if it holds in-range liquidity."""
+    if not liquidity:
+        return None
+    pool: PoolV4 = {
+        "version": "v4",
+        "fee": fee,
+        "tick_spacing": spacing,
+        "hooks": NO_HOOKS,
+        "pool_id": "0x" + pool_id.hex(),
+        "liquidity": liquidity,
+    }
+    return pool
+
+
+def _v2_lookups(chain_id: int, token: str, quote: str) -> list[_Lookup]:
+    """Return the v2 factory's getPair for this couple, when the chain has one."""
+    factory = deployment(chain_id).get("v2_factory")
+    if factory is None:
+        return []
+    data = SEL_GET_PAIR + abi_encode(["address", "address"], [token, quote])
+    return [_Lookup(factory, data, _v2_pair)]
+
+
+def _v3_lookups(chain_id: int, token: str, quote: str) -> list[_Lookup]:
+    """Return the v3 factory's getPool at every fee tier, when the chain has one."""
     factory = deployment(chain_id).get("v3_factory")
     if factory is None:
         return []
-    found = []
-    for fee in V3_FEES:
-        data = SEL_GET_POOL + abi_encode(
-            ["address", "address", "uint24"], [token, quote, fee]
+    return [
+        _Lookup(
+            factory,
+            SEL_GET_POOL
+            + abi_encode(["address", "address", "uint24"], [token, quote, fee]),
+            functools.partial(_v3_pool, fee),
         )
-        address = call_address(w3, factory, data)
-        if address is not None:
-            pool: PoolV3 = {"version": "v3", "fee": fee, "address": address}
-            found.append(pool)
-    return found
+        for fee in V3_FEES
+    ]
 
 
-def _v4_candidates(w3: Web3, chain_id: int, token: str, quote: str) -> list[PoolV4]:
-    """Hook-less v4 pools at the standard tiers, with in-range liquidity."""
+def _v4_lookups(chain_id: int, token: str, quote: str) -> list[_Lookup]:
+    """Return StateView's in-range liquidity reads of every hook-less standard tier."""
     state_view = deployment(chain_id).get("v4_state_view")
     if state_view is None:
         return []
-    found = []
+    lookups = []
     for fee, spacing in V4_TIERS:
         pool_id = v4_pool_id(token, quote, fee, spacing, NO_HOOKS)
-        liquidity = call_int(w3, state_view, SEL_GET_LIQUIDITY + pool_id)
-        if liquidity:
-            pool: PoolV4 = {
-                "version": "v4",
-                "fee": fee,
-                "tick_spacing": spacing,
-                "hooks": NO_HOOKS,
-                "pool_id": "0x" + pool_id.hex(),
-                "liquidity": liquidity,
-            }
-            found.append(pool)
-    return found
+        lookups.append(
+            _Lookup(
+                state_view,
+                SEL_GET_LIQUIDITY + pool_id,
+                functools.partial(_v4_pool, fee, spacing, pool_id),
+            )
+        )
+    return lookups
 
 
 def discover(w3: Web3, chain_id: int, token: str, quote: str) -> list[Pool]:
-    """Every candidate pool for a token against one quote asset, v2/v3 then v4."""
+    """Every candidate pool for a token against one quote asset, v2/v3 then v4.
+
+    Every factory and StateView read goes out in one Multicall3 batch.
+
+    Raises:
+        SwapError: when a read reverts or answers less than a word; "the
+            contract said no pool" and "the node said nothing" differ.
+    """
+    lookups = [
+        *_v2_lookups(chain_id, token, quote),
+        *_v3_lookups(chain_id, token, quote),
+        *_v4_lookups(chain_id, token, quote),
+    ]
+    if not lookups:
+        return []
     pairs: list[Pool] = []
-    pair = _v2_candidate(w3, chain_id, token, quote)
-    if pair is not None:
-        pairs.append(pair)
-    pairs.extend(_v3_candidates(w3, chain_id, token, quote))
-    pairs.extend(_v4_candidates(w3, chain_id, token, quote))
+    answers = multicall(w3, [(lookup.target, lookup.data) for lookup in lookups])
+    for lookup, (ok, raw) in zip(lookups, answers):
+        if not ok or len(raw) < 32:
+            said = "reverted" if not ok else f"returned {len(raw)} bytes"
+            raise SwapError(
+                f"{lookup.target} {said} for a pool lookup; it may not be a "
+                f"contract here"
+            )
+        pool = lookup.pool(int.from_bytes(raw[:32], "big"))
+        if pool is not None:
+            pairs.append(pool)
     for pool in pairs:
         pool["quote_address"] = to_checksum_address(quote)
     return pairs

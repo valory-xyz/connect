@@ -29,7 +29,7 @@ import typing as t
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_utils import keccak, to_checksum_address
-from evm import Call, SwapError, check_fields, selector
+from evm import Call, SignerRequestError, SwapError, check_fields, selector
 from web3 import Web3
 
 EIP712_DOMAIN_TYPEHASH = keccak(
@@ -53,6 +53,15 @@ PLACEHOLDER_SIGNATURE = bytes(65)
 SEL_ALLOWANCE = selector("allowance(address,address,address)")
 SEL_DOMAIN_SEPARATOR = selector("domainSeparator()")
 SEL_APPROVE = selector("approve(address,address,uint160,uint48)")
+
+
+# the signer's answers that mean it will not sign this digest: the guard's
+# refusal (400) and a scoped token without the right (403)
+PERMIT_REFUSALS = frozenset({400, 403})
+
+
+class PermitRefused(SwapError):
+    """The signer would not sign the permit; nothing was sent, so a caller may re-plan."""
 
 
 class PermitDetails(t.NamedTuple):
@@ -219,7 +228,9 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
     the router would still have accepted.
 
     Raises:
-        SwapError: when the owner is not a safe, or the signer refuses.
+        SwapError: when the owner is not a safe, or signing fails another way.
+        PermitRefused: when the signer will not sign digests (a status in
+            PERMIT_REFUSALS), so the caller may re-plan with approvals.
     """
     raw = bytes(
         w3.eth.call({"to": permit2, "data": allowance_call(owner, token, spender)})
@@ -236,13 +247,22 @@ def signed_action(  # pylint: disable=too-many-arguments,too-many-positional-arg
         )
     if placeholder:
         return permit_input(details, spender, sig_deadline, PLACEHOLDER_SIGNATURE)
+    # only an answer that means "no digest signing" is a refusal: the guard's
+    # 400 or a scoped token's 403. An expired token (401), the auth rate
+    # limit (429), a 5xx, a transport error or an unreadable answer stops the
+    # trade: an on-chain approval would not help, or would be needless.
+    failed = "the permit could not be signed ({}); nothing was sent"
     try:
         signature = signer.sign_digest(safe_message_digest(domain_separator, digest))
-    except Exception as exc:  # pylint: disable=broad-except
-        raise SwapError(
+    except SignerRequestError as exc:
+        if exc.status not in PERMIT_REFUSALS:
+            raise SwapError(failed.format(exc)) from exc
+        raise PermitRefused(
             f"the signer refused the permit signature ({exc}); try with "
             f"--separate-approvals to approve in its own transaction instead"
         ) from exc
+    except Exception as exc:  # pylint: disable=broad-except
+        raise SwapError(failed.format(exc)) from exc
     return permit_input(details, spender, sig_deadline, bytes.fromhex(signature[2:]))
 
 

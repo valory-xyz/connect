@@ -34,6 +34,7 @@ import ast
 import http.client
 import io
 import json
+import os
 import sys
 import time
 import typing as t
@@ -380,6 +381,175 @@ def test_base_url_handles_the_url_the_server_actually_writes(tmp_path) -> None:
     base_url, _, _ = signer_client.load_mcp_config_dir(tmp_path)
     assert base_url == f"http://{BIND_HOST}:{AGENT_HTTP_PORT}"
     assert not base_url.rstrip("/").endswith("/mcp")
+
+
+def test_the_session_config_variable_comes_before_the_walk(
+    tmp_path, monkeypatch
+) -> None:
+    """$OCB_MCP_CONFIG names this session's config, found from any cwd.
+
+    It gives the URL and token only: the workspace is still the one the cwd
+    is in, not the config's directory (a harness's, maybe temporary or
+    read-only). An explicit `start` is a search from there, whatever the
+    variable says. One naming a missing file is an error: falling back to
+    the workspace's config would sign with its root token in place of the
+    session's narrower one.
+    """
+    session, workspace_dir = tmp_path / "session", tmp_path / "ws"
+    session.mkdir()
+    workspace_dir.mkdir()
+    _write_mcp_config(session, "http://127.0.0.1:1/mcp/")
+    named = session / "broker.json"
+    (session / ".mcp.json").rename(named)
+    _write_mcp_config(workspace_dir, "http://127.0.0.1:2/mcp/")
+    monkeypatch.chdir(workspace_dir)
+
+    monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
+    base_url, _, root = signer_client.load_mcp_config_dir()
+    assert (base_url, root) == ("http://127.0.0.1:1", workspace_dir.resolve())
+    base_url, _, _ = signer_client.load_mcp_config_dir(workspace_dir)
+    assert base_url == "http://127.0.0.1:2"
+
+    monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
+    with pytest.raises(FileNotFoundError, match="OCB_MCP_CONFIG") as raised:
+        signer_client.load_mcp_config_dir()
+    assert "127.0.0.1:2" not in str(raised.value)
+
+    # set but empty (a harness expanding a missing path to "") is no "unset"
+    for blank in ("", "  "):
+        monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, blank)
+        with pytest.raises(ValueError, match="set but empty"):
+            signer_client.load_mcp_config_dir()
+
+
+def _sandboxed(
+    monkeypatch: pytest.MonkeyPatch, paths: set[Path], listable: bool = True
+) -> None:
+    """Deny `paths` as a sandbox's `(deny file-read* (literal ...))` does.
+
+    Reading and stat both fail with EPERM, metadata being a read too, while
+    the directory still lists the file. Unless `listable`, the directory
+    cannot be listed either (EACCES), as one this process may not search.
+    """
+    real_read_text, real_stat, real_listdir = Path.read_text, Path.stat, os.listdir
+    errno = 1 if listable else 13
+
+    def read_text(self: Path, *args: t.Any, **kwargs: t.Any) -> str:
+        """Refuse to read a denied file."""
+        if self in paths:
+            raise PermissionError(errno, "Operation not permitted", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    def stat(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        """Refuse to stat a denied file."""
+        if self in paths:
+            raise PermissionError(errno, "Operation not permitted", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    def listdir(path: t.Any = ".") -> list[str]:
+        """List a denied file's directory only if it is listable."""
+        if not listable and Path(path) in {p.parent for p in paths}:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_listdir(path)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(os, "listdir", listdir)
+
+
+def test_a_config_this_process_may_not_read_is_an_error(tmp_path, monkeypatch) -> None:
+    """A sandbox-denied config stops the search: its stat fails too, but it is listed.
+
+    Going on would find a parent's config: another workspace's Connect and
+    root token, with the send log and pool cache written there too.
+    """
+    monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    _write_mcp_config(closed, "http://127.0.0.1:4/mcp/")
+    _sandboxed(monkeypatch, {(closed / ".mcp.json").resolve()})
+    with pytest.raises(PermissionError, match="may not read it") as raised:
+        signer_client.load_mcp_config_dir(closed)
+    assert "127.0.0.1:3" not in str(raised.value)
+    assert isinstance(raised.value.__cause__, PermissionError)
+    assert signer_client.find_workspace(closed) == closed.resolve()
+
+
+def test_a_workspace_without_its_own_config_never_takes_a_parents(
+    tmp_path, monkeypatch
+) -> None:
+    """The config is the workspace's own: none is read from above its root."""
+    monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
+    workspace_dir = tmp_path / "ws"
+    (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="not found in the workspace"):
+        signer_client.load_mcp_config_dir(workspace_dir)
+
+
+def test_a_directory_this_process_may_not_list_is_passed_over(
+    tmp_path, monkeypatch
+) -> None:
+    """What a directory it can neither list nor search holds is not there."""
+    monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    _write_mcp_config(closed, "http://127.0.0.1:4/mcp/")
+    _sandboxed(monkeypatch, {(closed / ".mcp.json").resolve()}, listable=False)
+    base_url, _, root = signer_client.load_mcp_config_dir(closed)
+    assert (base_url, root) == ("http://127.0.0.1:3", tmp_path.resolve())
+
+
+@pytest.mark.parametrize("listable", [True, False])
+def test_a_session_config_this_process_may_not_read_is_an_error(
+    tmp_path, monkeypatch, listable
+) -> None:
+    """A session config it may not read is refused, never swapped for the workspace's.
+
+    The skills' bootstrap refuses it too.
+    """
+    named = tmp_path / "session" / "broker.json"
+    named.parent.mkdir()
+    named.write_text("{}", encoding="utf-8")
+    _write_mcp_config(tmp_path, "http://127.0.0.1:2/mcp/")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
+    _sandboxed(monkeypatch, {named.resolve()}, listable=listable)
+    with pytest.raises(PermissionError, match="OCB_MCP_CONFIG"):
+        signer_client.load_mcp_config_dir()
+
+
+@pytest.mark.parametrize(
+    ("markers", "expected"),
+    [
+        # the nearest directory holding either marker wins
+        (
+            {"home": ".mcp.json", "home/proj": ".claude/skills/pearl-connect"},
+            "home/proj",
+        ),
+        (
+            {"home": ".claude/skills/pearl-connect", "home/proj": ".mcp.json"},
+            "home/proj",
+        ),
+        ({"home/proj": ".agents/skills/pearl-connect"}, "home/proj"),
+        ({"home": ".mcp.json"}, "home"),
+    ],
+)
+def test_the_workspace_is_the_nearest_directory_with_a_marker(
+    tmp_path, markers, expected
+) -> None:
+    """A home-level workspace above a nearer project never wins."""
+    for directory, marker in markers.items():
+        (tmp_path / directory / marker).parent.mkdir(parents=True, exist_ok=True)
+        if marker == ".mcp.json":
+            _write_mcp_config(tmp_path / directory, "http://127.0.0.1:2/mcp/")
+        else:
+            (tmp_path / directory / marker).mkdir()
+    start = tmp_path / "home" / "proj" / "sub"
+    start.mkdir(parents=True)
+    assert signer_client.find_workspace(start) == (tmp_path / expected).resolve()
 
 
 def _as_client_error(response) -> Exception:

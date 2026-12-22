@@ -381,26 +381,14 @@ def test_deployment_addresses_are_checksummed(chain_id: int) -> None:
 
 
 def test_a_chain_without_v2_or_v4_yields_no_such_candidates() -> None:
-    """Gnosis has v3 only; the missing versions are skipped, not an error."""
-
-    class _W3:
-        """Web3 stub that fails if a missing-version lookup reaches the chain."""
-
-        class eth:  # pylint: disable=invalid-name
-            """Eth namespace."""
-
-            @staticmethod
-            def call(_tx: dict) -> bytes:
-                """Any call here means we tried a version the chain lacks."""
-                raise AssertionError("called the chain for an absent version")
-
+    """Gnosis has v3 only; the missing versions ask nothing, and are not an error."""
     assert "v2_factory" not in uniswap.deployment(100)
     assert "v4_state_view" not in uniswap.deployment(100)
     assert (
-        uniswap._v2_candidate(_W3(), 100, USDG, NVDA) is None
+        uniswap._v2_lookups(100, USDG, NVDA) == []
     )  # pylint: disable=protected-access
     assert (
-        uniswap._v4_candidates(_W3(), 100, USDG, NVDA) == []
+        uniswap._v4_lookups(100, USDG, NVDA) == []
     )  # pylint: disable=protected-access
 
 
@@ -726,6 +714,107 @@ def test_plan_swap_rejects_a_permit_for_the_wrong_amount(
         )
 
 
+def _refusing_signer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, asked: list[bool]
+) -> None:
+    """Run the real signed_action, its signer failing with `error`."""
+    real = permit.signed_action
+
+    def _signing(
+        w3: object, chain_id: int, signer: object, *rest: t.Any, **kwargs: t.Any
+    ) -> bytes:
+        """Swap in the signing stubs, keeping the router's own arguments."""
+        del w3, signer
+        asked.append(True)
+        return real(_SigningW3(), chain_id, _FailingSigner(error), *rest, **kwargs)
+
+    monkeypatch.setattr(permit, "signed_action", _signing)
+
+
+def test_plan_swap_does_not_fall_back_when_the_signer_fails(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signer that errors (here a 5xx) stops the trade: it did not say no."""
+    del traded
+    asked: list[bool] = []
+    _refusing_signer(monkeypatch, _ANSWERED(500, "internal error"), asked)
+    with pytest.raises(evm.SwapError, match="could not be signed") as raised:
+        swap.plan_swap(
+            _StubW3(),
+            "NVDA",
+            USDG,
+            NVDA,
+            1_000 * 10**6,
+            0.5,
+            SAFE,
+            signer=object(),
+        )
+    assert not isinstance(raised.value, permit.PermitRefused)
+    assert asked == [True]
+
+
+def test_plan_swap_falls_back_to_separate_approvals_when_the_permit_is_refused(
+    traded: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A refused permit is re-planned with on-chain approvals, in the same run.
+
+    The refusal comes while planning, before anything is sent, so the same
+    trade with its allowance as its own transaction is safe to build: three
+    calls, no signature, and one line saying so.
+    """
+    del traded
+    asked: list[bool] = []
+    _refusing_signer(monkeypatch, _ANSWERED(403, "rule 'sign-message'"), asked)
+    plan = swap.plan_swap(
+        _StubW3(),
+        "NVDA",
+        USDG,
+        NVDA,
+        1_000 * 10**6,
+        0.5,
+        SAFE,
+        signer=object(),
+    )
+    assert asked == [True]  # asked once; the fallback asks for nothing
+    assert [call["what"] for call in plan["calls"]] == [
+        "approve Permit2",
+        "approve router",
+        "swap",
+    ]
+    assert plan["permit"] == "separate transaction"
+    assert uniswap.permit_action_in(plan["calls"][-1]["data"]) is None
+    noted = [line for line in capsys.readouterr().err.splitlines() if line]
+    assert len(noted) == 1
+    assert "separate transaction" in noted[0]
+    assert "rule 'sign-message'" in noted[0]  # the signer's reason, shown
+
+
+def test_plan_swap_does_not_fall_back_from_other_permit_failures(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a refusal is re-planned: an owner that is not a safe still stops the trade."""
+    del traded
+
+    def _not_a_safe(*args: object, **kwargs: object) -> bytes:
+        """Fail as signed_action does for an owner with no domainSeparator()."""
+        raise evm.SwapError("did not answer domainSeparator()")
+
+    monkeypatch.setattr(permit, "signed_action", _not_a_safe)
+    with pytest.raises(evm.SwapError, match="domainSeparator"):
+        swap.plan_swap(
+            _StubW3(),
+            "NVDA",
+            USDG,
+            NVDA,
+            1_000 * 10**6,
+            0.5,
+            SAFE,
+            signer=object(),
+        )
+
+
 class _SigningW3:
     """A web3 that answers the reads signed_action makes."""
 
@@ -805,18 +894,57 @@ def test_signed_action_refuses_an_owner_that_is_not_a_safe() -> None:
         _signed(_SigningW3(domain=b""), _Signer())
 
 
-def test_signed_action_points_at_the_fallback_when_signing_is_refused() -> None:
-    """A refused digest tells the caller the flag that works instead."""
+class _FailingSigner:
+    """Signer stub whose sign_digest raises the error it was given."""
 
-    class _Signer:
-        """Signer stub that refuses."""
+    def __init__(self, error: Exception) -> None:
+        self.error = error
 
-        def sign_digest(self, digest: bytes) -> str:
-            """Refuse the way the guard would."""
-            raise RuntimeError("raw digest signing is not allowed")
+    def sign_digest(self, digest: bytes) -> str:
+        """Fail the way the signer client does."""
+        raise self.error
 
-    with pytest.raises(evm.SwapError, match="--separate-approvals"):
-        _signed(_SigningW3(), _Signer())
+
+_ANSWERED = signer_client.SignerRequestError.answered
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (_ANSWERED(400, "guardrail: rule 'no-raw-digest'"), True),
+        (_ANSWERED(403, "rule 'sign-message': not allowed"), True),
+        # an expired token or the auth rate limit is no "no": an on-chain
+        # approval would fail too, or be needless
+        (_ANSWERED(401, "rule 'token-expired': expired"), False),
+        (_ANSWERED(429, "too many failed authentication attempts"), False),
+        (_ANSWERED(404, "not found"), False),
+        (_ANSWERED(500, "internal error"), False),
+        (_ANSWERED(502, "bad gateway"), False),
+        (signer_client.SignerRequestError("no status"), False),
+        (OSError("connection refused"), False),  # urllib's URLError is one
+        (TimeoutError("timed out"), False),
+        (KeyError("signature"), False),  # an answer without the field
+        (ValueError("not JSON"), False),
+    ],
+)
+def test_signed_action_calls_only_the_signers_no_a_refusal(
+    error: Exception, refused: bool
+) -> None:
+    """Only the guard's 400 and a scoped token's 403 may fall back to approvals.
+
+    A refused digest names the flag that works instead. An expired token, the
+    auth rate limit, a signer that is down, failing or answering nonsense is
+    not a refusal, so it stops the trade rather than quietly switching to
+    on-chain approvals.
+    """
+    with pytest.raises(evm.SwapError) as raised:
+        _signed(_SigningW3(), _FailingSigner(error))
+    assert isinstance(raised.value, permit.PermitRefused) is refused
+    assert raised.value.__cause__ is error
+    if refused:
+        assert "--separate-approvals" in str(raised.value)
+    else:
+        assert "nothing was sent" in str(raised.value)
 
 
 def test_best_route_takes_the_highest_quote(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -870,8 +998,26 @@ def test_quote_pool_scores_a_revert_zero_but_lets_transport_errors_through(
 def cache_file_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the discovery cache at a throwaway file."""
     path = tmp_path / "stocktokens.pools.json"
-    monkeypatch.setattr(pools, "CACHE_FILE", path)
+    monkeypatch.setattr(pools, "cache_file", lambda: path)
     return path
+
+
+def test_the_pool_cache_sits_in_the_workspace_whatever_the_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the workspace root its markers name, with no config read; else the cwd's."""
+    (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    nested = tmp_path / "work" / "deeper"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    assert pools.cache_file() == tmp_path.resolve() / pools.CACHE_NAME  # no .mcp.json
+
+    def gone() -> t.NoReturn:
+        """Fail as a deleted cwd does."""
+        raise FileNotFoundError("cwd is gone")
+
+    monkeypatch.setattr(pools.evm, "find_workspace", gone)
+    assert pools.cache_file() == Path(pools.CACHE_NAME)
 
 
 class _BlockW3:
@@ -1097,15 +1243,23 @@ def test_discover_output_composes_with_best_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The library's own two functions must work in sequence."""
-    monkeypatch.setattr(uniswap, "_v2_candidate", lambda *a: None)
-    monkeypatch.setattr(uniswap, "_v4_candidates", lambda *a: [])
-    monkeypatch.setattr(
-        uniswap,
-        "_v3_candidates",
-        lambda *a: [{"version": "v3", "fee": 500, "address": LIVE_NVDA_USDG_V3_500}],
-    )
+
+    def answers(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Name one v3 pool at the 500 tier, and nothing else."""
+        found = []
+        for _target, data in calls:
+            fee = int.from_bytes(data[-32:], "big")
+            at_500 = data[:4] == uniswap.SEL_GET_POOL and fee == 500
+            word = int(LIVE_NVDA_USDG_V3_500, 16) if at_500 else 0
+            found.append((True, word.to_bytes(32, "big")))
+        return found
+
+    monkeypatch.setattr(uniswap, "multicall", answers)
     monkeypatch.setattr(uniswap, "quote_pool", lambda *a: 42)
     found = uniswap.discover(None, 4663, NVDA, USDG.lower())
+    assert [(p["version"], p.get("address")) for p in found] == [
+        ("v3", LIVE_NVDA_USDG_V3_500)
+    ]
     assert found[0]["quote_address"] == USDG
     pool, out = uniswap.best_route(None, 4663, USDG, NVDA, 10, found)
     assert (pool, out) == (found[0], 42)
@@ -1145,10 +1299,26 @@ def test_discover_orders_priced_pools_before_the_singleton(
     }
     monkeypatch.setattr(uniswap, "discover", lambda *a, **k: [thin, deep, singleton])
     monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
-    monkeypatch.setattr(
-        pools.evm, "balance_of", lambda _w3, _q, pool, _d: 9.0 if pool == NVDA else 1.0
-    )
+    batches: list[list] = []
+
+    def balances(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Answer balanceOf: 9 USDG in the NVDA-addressed pool, 1 elsewhere."""
+        batches.append(calls)
+        return [
+            (
+                True,
+                (
+                    (9 if data.endswith(bytes.fromhex(NVDA[2:])) else 1) * 10**6
+                ).to_bytes(32, "big"),
+            )
+            for _target, data in calls
+        ]
+
+    monkeypatch.setattr(pools.evm, "multicall", balances)
     found = pools.discover(None, NVDA, "USDG")
+    assert len(batches) == 1  # both depths in one read; the v4 pool needs none
+    assert [target for target, _ in batches[0]] == [pools.stocktokens.USDG] * 2
+    assert [pool.get("quote_depth") for pool in found] == [9.0, 1.0, None]
     assert [pool["version"] for pool in found] == ["v3", "v3", "v4"]
     assert found[0]["fee"] == 3000
     assert all(pool["quote"] == "USDG" for pool in found)
@@ -1286,8 +1456,9 @@ class _FakeSigner:
         """Return the wallet entry the skill reads the safe from."""
         return {"safe": self._safe, "rpc": "http://localhost"}
 
-    def send_transaction(self, tx: dict) -> str:
+    def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
         """Record and return a hash."""
+        del request_id
         self.sent.append(tx)
         self.sent_under.append(self._action_id)
         return "0x" + f"{len(self.sent):064x}"
@@ -1866,12 +2037,24 @@ class _DiscoveryW3:
         """Pretend these v3 fee tiers exist, and optionally one v4 pool."""
         self.eth = self
         self.probed: list[int] = []
+        self.batches = 0
         self._v3_fees = v3_fees
         self._v4 = v4
 
     def call(self, tx: dict) -> bytes:
-        """Answer getPool/getPair/getLiquidity from the stub's configuration."""
+        """Answer getPool/getPair/getLiquidity from the stub's configuration.
+
+        A Multicall3 batch is answered call by call, counted in `batches`.
+        """
         data = tx["data"]
+        if data[:4] == evm.SEL_AGGREGATE3:
+            self.batches += 1
+            (batch,) = abi_decode(["(address,bool,bytes)[]"], data[4:])
+            answers = [
+                (True, self.call({"to": target, "data": sub}))
+                for target, _allow, sub in batch
+            ]
+            return abi_encode(["(bool,bytes)[]"], [answers])
         if data[:4] == uniswap.SEL_GET_PAIR:
             return (0).to_bytes(32, "big")
         if data[:4] == uniswap.SEL_GET_POOL:
@@ -1890,6 +2073,55 @@ def test_discovery_probes_every_v3_fee_tier() -> None:
     found = uniswap.discover(w3, CHAIN_ID, NVDA, USDG)
     assert tuple(w3.probed) == uniswap.V3_FEES
     assert [pool["fee"] for pool in found if pool["version"] == "v3"] == [500, 3000]
+    assert w3.batches == 1  # every lookup in one Multicall3 read
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"), [((False, b""), "reverted"), ((True, b"\x01"), "returned 1")]
+)
+def test_discovery_refuses_a_lookup_the_chain_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch, answer: tuple[bool, bytes], said: str
+) -> None:
+    """A reverted or short read is not "no pool here": it stops discovery."""
+    monkeypatch.setattr(uniswap, "multicall", lambda _w3, calls: [answer] * len(calls))
+    with pytest.raises(evm.SwapError, match=f"{said}.*pool lookup"):
+        uniswap.discover(None, CHAIN_ID, NVDA, USDG)
+
+
+def test_a_depth_the_quote_token_did_not_answer_stops_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unread balance is not an empty pool; with no priced pool nothing is read."""
+    pool: uniswap.PoolV3 = {"version": "v3", "fee": 500, "address": NVDA}
+    monkeypatch.setattr(uniswap, "discover", lambda *a, **k: [dict(pool)])
+    monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
+    monkeypatch.setattr(pools.evm, "multicall", lambda _w3, calls: [(False, b"")])
+    with pytest.raises(evm.SwapError, match="did not answer balanceOf"):
+        pools.discover(None, NVDA, "USDG")
+    assert pools._depths(None, USDG, [], 6) == []  # pylint: disable=protected-access
+
+
+def test_census_shows_each_ticker_as_it_is_read_then_ranks_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Progress goes to stderr as each ticker lands; stdout carries the ranking."""
+    monkeypatch.setattr(
+        pools.stocktokens,
+        "asset_registry",
+        lambda: {"TSLA": {"address": USDG}, "NVDA": {"address": NVDA}},
+    )
+    monkeypatch.setattr(pools.evm, "connect", lambda _chain: (None, None))
+    depth = {USDG: 5.0, NVDA: 50.0}
+    monkeypatch.setattr(
+        pools,
+        "cached_discover",
+        lambda _w3, token, _q, _r: [{**V3_POOL, "quote_depth": depth[token]}],
+    )
+    args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
+    assert pools._cmd_census(args) == 0  # pylint: disable=protected-access
+    out, err = capsys.readouterr()
+    assert err.splitlines() == ["census 1/2: TSLA 5 USDG", "census 2/2: NVDA 50 USDG"]
+    assert [line.split()[0] for line in out.splitlines()] == ["NVDA", "TSLA"]
 
 
 def test_discovery_drops_the_zero_address_and_keeps_v4() -> None:
@@ -2286,6 +2518,27 @@ def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
     assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
 
 
+def test_a_closed_stderr_still_reports_a_sell_whose_usdg_cannot_be_read(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning printed after the send can't stop the card when stderr has gone."""
+
+    class _ClosedPipe:
+        """A stderr whose reader has gone."""
+
+        def write(self, text: str) -> int:
+            """Fail as a closed pipe does."""
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            """Fail as a closed pipe does."""
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stderr", _ClosedPipe())
+    card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6, None]))
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
 def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2319,7 +2572,7 @@ def test_a_failed_sell_shows_the_usdg_it_was_quoted(
     monkeypatch.setattr(
         _FakeSigner,
         "send_transaction",
-        lambda self, tx: (_ for _ in ()).throw(refusal),
+        lambda self, tx, request_id=None: (_ for _ in ()).throw(refusal),
     )
     card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6]))
     assert card["reason"] == "The trade was refused before it was signed."
@@ -2425,12 +2678,24 @@ def _bash_works() -> bool:
 needs_bash = pytest.mark.skipif(not _bash_works(), reason="no POSIX bash here")
 
 
-def _venv_with_pip_log(root: Path, sentinels: tuple[str, ...] = ()) -> Path:
-    """Build a venv stub whose pip records its arguments instead of installing."""
+def _venv_with_pip_log(
+    root: Path, sentinels: tuple[str, ...] = (), version: int = 399
+) -> Path:
+    """Build a venv stub whose pip records its arguments instead of installing.
+
+    Its python answers the bootstrap's version query with `version` (major *
+    100 + minor; by default newer than any real interpreter, so the machine's
+    own Python never rebuilds it upward) and anything else with the
+    trust-store path.
+    """
     venv = root / ".venv"
     (venv / "bin").mkdir(parents=True)
     python = venv / "bin" / "python"
-    python.write_text("#!/bin/sh\necho /fake/cacert.pem\n", encoding="utf-8")
+    python.write_text(
+        f'#!/bin/sh\ncase "$*" in *version_info*) echo {version} ;;\n'
+        "*) echo /fake/cacert.pem ;; esac\n",
+        encoding="utf-8",
+    )
     pip = venv / "bin" / "pip"
     pip.write_text(f'#!/bin/sh\necho "$@" >> {venv}/pip.log\n', encoding="utf-8")
     python.chmod(0o755)
@@ -2486,6 +2751,368 @@ def test_the_venv_location_can_be_overridden(tmp_path: Path) -> None:
     result = _bootstrap(tmp_path, CONNECT_STOCKTOKENS_VENV=str(venv))
     assert result.returncode == 0, result.stderr
     assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
+
+
+@needs_bash
+def test_the_shared_venv_needs_python_3_11_here_too(tmp_path: Path) -> None:
+    """pearl-connect's client needs 3.11, so this wrapper holds the floor polymarket does."""
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    venv = _venv_with_pip_log(tmp_path, version=310)
+    # the machine's own Python, if newer, would rebuild the venv upward instead
+    old = tmp_path / "old"
+    _fake_pythons(old, tmp_path / "built-by.log", python3=310)
+    result = _bootstrap(tmp_path, CONNECT_PYTHON=str(old / "python3"))
+    assert "export PY=" not in result.stdout
+    assert "needs\\ Python\\ 3.11+" in result.stdout  # shell-quoted, for the eval
+    assert not (venv / "pip.log").exists()
+    assert "CONNECT_MIN_PYTHON=3.11" in BOOTSTRAP.read_text(encoding="utf-8")
+    pons = SKILL.parents[1] / "connect-pons" / "scripts" / "bootstrap_env.sh"
+    assert "CONNECT_MIN_PYTHON=3.11" in pons.read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_a_trust_store_variable_naming_a_missing_file_is_dropped(
+    tmp_path: Path,
+) -> None:
+    """A stale SSL_CERT_FILE fails every handshake pip makes; one that exists is kept."""
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    _venv_with_pip_log(tmp_path)
+    present = tmp_path / "present.pem"
+    present.write_text("", encoding="utf-8")
+    result = _bootstrap(
+        tmp_path,
+        SSL_CERT_FILE=str(tmp_path / "gone.pem"),
+        REQUESTS_CA_BUNDLE=str(present),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ignoring SSL_CERT_FILE" in result.stderr
+    assert "REQUESTS_CA_BUNDLE" not in result.stderr
+    assert "export SSL_CERT_FILE=/fake/cacert.pem" in result.stdout
+
+    # a CA directory is a trust store too, so it is kept
+    kept = _bootstrap(tmp_path, SSL_CERT_FILE=str(tmp_path))
+    assert kept.returncode == 0, kept.stderr
+    assert "ignoring" not in kept.stderr
+
+
+@needs_bash
+def test_the_workspace_is_found_by_its_installed_skills(tmp_path: Path) -> None:
+    """The root is marked by the pearl-connect skill the server installs, not the token file."""
+    (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
+    venv = _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    nested = tmp_path / "work" / "deeper"
+    nested.mkdir(parents=True)
+    result = _bootstrap(nested)
+    assert result.returncode == 0, result.stderr
+    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("home_marker", "project_marker"),
+    [
+        (".claude/skills/pearl-connect", ".mcp.json"),
+        (".mcp.json", ".claude/skills/pearl-connect"),
+    ],
+)
+def test_the_nearest_workspace_marker_wins(
+    tmp_path: Path, home_marker: str, project_marker: str
+) -> None:
+    """A home-level workspace never takes the venv from a nearer project.
+
+    Either marker counts, the nearest wins: the Python client's
+    `find_workspace` takes the same one, so the venv and the skills' state
+    files share a directory.
+    """
+    home, project = tmp_path, tmp_path / "project"
+    for root, marker in ((home, home_marker), (project, project_marker)):
+        (root / marker).parent.mkdir(parents=True, exist_ok=True)
+        if marker == ".mcp.json":
+            (root / marker).write_text("{}", encoding="utf-8")
+        else:
+            (root / marker).mkdir()
+    _venv_with_pip_log(home, sentinels=(".bootstrap-connect-stocktokens",))
+    venv = _venv_with_pip_log(project, sentinels=(".bootstrap-connect-stocktokens",))
+    nested = project / "src"
+    nested.mkdir()
+    result = _bootstrap(nested)
+    assert result.returncode == 0, result.stderr
+    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
+    assert signer_client.find_workspace(nested) == project.resolve()
+
+
+@needs_bash
+def test_the_session_config_variable_does_not_move_the_workspace(
+    tmp_path: Path,
+) -> None:
+    """OCB_MCP_CONFIG gives the URL and token; the venv stays in the workspace.
+
+    The config's directory may be a harness's own, temporary or read-only.
+    A stale one is ignored.
+    """
+    session = tmp_path / "session"
+    session.mkdir()
+    config = session / "broker.json"
+    config.write_text("{}", encoding="utf-8")
+    workspace_dir = tmp_path / "ws"
+    (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    venv = _venv_with_pip_log(
+        workspace_dir, sentinels=(".bootstrap-connect-stocktokens",)
+    )
+    result = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(config))
+    assert result.returncode == 0, result.stderr
+    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
+    assert not (session / ".venv").exists()
+
+    # one naming a missing file is refused: the scripts never fall back from
+    # the session's token to the workspace's root token
+    stale = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(tmp_path / "gone.json"))
+    assert stale.returncode != 0
+    assert "export PY=" not in stale.stdout
+    assert "which\\ is\\ not\\ there" in stale.stdout
+
+    # nor is a set-but-empty one taken for "unset"
+    blank = _bootstrap(workspace_dir, OCB_MCP_CONFIG="")
+    assert blank.returncode != 0
+    assert "export PY=" not in blank.stdout
+    assert "set\\ but\\ empty" in blank.stdout
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    lost = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
+    assert "could not be located" in lost.stderr
+
+
+@needs_bash
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a user that file modes apply to",
+)
+@pytest.mark.parametrize("which", ["session", "workspace", "workspace, venv moved"])
+def test_a_config_this_process_may_not_read_is_refused(
+    tmp_path: Path, which: str
+) -> None:
+    """A config it can see but not read stops the bootstrap, as it stops the client.
+
+    The session config is checked wherever it is; the workspace's own
+    .mcp.json when no session config stands in for it, even with the venv
+    moved by CONNECT_STOCKTOKENS_VENV.
+    """
+    venv = _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    config = tmp_path / ("broker.json" if which == "session" else ".mcp.json")
+    config.write_text("{}", encoding="utf-8")
+    (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    config.chmod(0)
+    try:
+        if which == "session":
+            result = _bootstrap(tmp_path, OCB_MCP_CONFIG=str(config))
+        else:
+            moved = str(venv) if which.endswith("moved") else ""
+            result = _bootstrap(tmp_path, CONNECT_STOCKTOKENS_VENV=moved)
+    finally:
+        config.chmod(0o600)
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout  # shell-quoted, for the eval
+
+
+def _denied_layout(tmp_path: Path) -> tuple[Path, Path]:
+    """Return (workspace, its config path) for a workspace inside a parent with a config.
+
+    The workspace is marked only by its .mcp.json. The parent's is readable,
+    so a search that passed the workspace's over would find it.
+    """
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers": {"pearl-connect": {"url": "http://127.0.0.1:9/mcp", '
+        '"headers": {"Authorization": "Bearer parent"}}}}',
+        encoding="utf-8",
+    )
+    _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    workspace_dir = tmp_path / "ws"
+    workspace_dir.mkdir()
+    _venv_with_pip_log(workspace_dir, sentinels=(".bootstrap-connect-stocktokens",))
+    return workspace_dir.resolve(), workspace_dir.resolve() / ".mcp.json"
+
+
+def _client_config_error(cwd: Path, *prefix: str, **env: str) -> str:
+    """Run the Python client's config search from `cwd`; return what it raised."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import signer_client\n"
+        "try:\n    signer_client.load_mcp_config_dir()\n"
+        "except Exception as exc:\n    print(type(exc).__name__, exc)\n"
+        "else:\n    print('found')\n"
+    )
+    result = subprocess.run(  # nosec B603 - fixed argv, test-controlled paths
+        [*prefix, sys.executable, "-c", code, str(Path(signer_client.__file__).parent)],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(cwd), **env},
+        check=False,
+    )
+    return result.stdout
+
+
+@needs_bash
+def test_a_listed_config_whose_stat_fails_is_refused_not_passed_over(
+    tmp_path: Path,
+) -> None:
+    """A name the directory lists is there, even when stat on it fails.
+
+    A dangling link stands in for the sandbox's denial here (both make stat
+    fail while `ls` shows the name): the bootstrap and the client both
+    refuse rather than take the parent's config and venv.
+    """
+    workspace_dir, config = _denied_layout(tmp_path)
+    config.symlink_to(tmp_path / "nowhere.json")
+    result = _bootstrap(workspace_dir)
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout
+    raised = _client_config_error(workspace_dir)
+    assert raised.startswith("FileNotFoundError")
+    assert "parent" not in raised
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("sandbox-exec") is None, reason="macOS sandbox")
+@pytest.mark.parametrize("which", ["workspace", "session"])
+def test_a_sandbox_denied_config_is_refused(tmp_path: Path, which: str) -> None:
+    """Under `(deny file-read* (literal ...))`, stat and read both fail with EPERM.
+
+    The bootstrap and the client both refuse, rather than pass the denied
+    config over for the parent's.
+    """
+    workspace_dir, config = _denied_layout(tmp_path)
+    config.write_text("{}", encoding="utf-8")
+    if which == "session":
+        config = config.rename(workspace_dir / "broker.json")
+        (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    env = {"OCB_MCP_CONFIG": str(config)} if which == "session" else {}
+    profile = f'(version 1)(allow default)(deny file-read* (literal "{config}"))'
+    sandbox = ("sandbox-exec", "-p", profile)
+    probe = subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
+        [*sandbox, "/bin/cat", str(config)], capture_output=True, check=False
+    )
+    assert probe.returncode != 0  # the sandbox really denies it
+    result = subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
+        [*sandbox, "bash", str(BOOTSTRAP)],
+        cwd=str(workspace_dir),
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(workspace_dir), **env},
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout
+    raised = _client_config_error(workspace_dir, *sandbox, **env)
+    assert raised.startswith("PermissionError")
+    assert "may not read it" in raised
+
+
+# A python stand-in: answers the version query with VERSION, runs `-c pass`
+# (and the venv probe, unless it has no ensurepip), and on `-m venv DIR` logs
+# its own name and builds a venv stub with a pip.
+_FAKE_PYTHON = """#!/bin/sh
+case "$1" in
+  -c) case "$2" in
+    *version_info*) echo {version} ;;
+    *ensurepip*) exit {no_ensurepip} ;;
+    *) exit 0 ;;
+  esac ;;
+  --version) echo "Python {dotted}" ;;
+  -m)
+    echo "$(basename "$0")" >> "{log}"
+    venv="$3"; [ "$3" = "--clear" ] && venv="$4"
+    mkdir -p "$venv/bin"
+    printf '#!/bin/sh\\ncase "$*" in *version_info*) echo {version} ;;\\n*) echo /fake/cacert.pem ;; esac\\n' > "$venv/bin/python"
+    printf '#!/bin/sh\\nexit 0\\n' > "$venv/bin/pip"
+    chmod +x "$venv/bin/python" "$venv/bin/pip" ;;
+esac
+"""
+
+
+def _fake_pythons(directory: Path, log: Path, **versions: int) -> None:
+    """Write a stand-in per name (python3_12=312 writes python3.12).
+
+    0 runs nothing; a negative version runs but has no ensurepip (Debian's
+    python3.X without python3.X-venv).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, version in versions.items():
+        path = directory / name.replace("_", ".")
+        if version:
+            dotted = f"{abs(version) // 100}.{abs(version) % 100}"
+            path.write_text(
+                _FAKE_PYTHON.format(
+                    version=abs(version),
+                    dotted=dotted,
+                    log=log,
+                    no_ensurepip=int(version < 0),
+                ),
+                encoding="utf-8",
+            )
+        else:
+            path.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        path.chmod(0o755)
+
+
+@needs_bash
+def test_a_fresh_venv_is_built_by_the_newest_versioned_python(tmp_path: Path) -> None:
+    """python3.13, .12 and .11 are tried before a bare python3, which is often older.
+
+    One that does not run is passed over, and so is one without ensurepip,
+    which would `venv --clear` a working venv and then fail; CONNECT_PYTHON,
+    when set, is used without probing.
+    """
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    log = tmp_path / "built-by.log"
+    bin_dir = tmp_path / "bin"
+    _fake_pythons(
+        bin_dir, log, python3_13=-313, python3_12=312, python3_11=311, python3=309
+    )
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+    result = _bootstrap(tmp_path, PATH=path)
+    assert result.returncode == 0, result.stderr
+    assert log.read_text(encoding="utf-8").split() == ["python3.12"]
+
+    chosen = tmp_path / "chosen"
+    _fake_pythons(chosen, log, mine=313)
+    shutil.rmtree(tmp_path / ".venv")
+    result = _bootstrap(tmp_path, PATH=path, CONNECT_PYTHON=str(chosen / "mine"))
+    assert result.returncode == 0, result.stderr
+    assert log.read_text(encoding="utf-8").split() == ["python3.12", "mine"]
+
+
+@needs_bash
+@pytest.mark.parametrize(("built_with", "rebuilt"), [(312, False), (310, True)])
+def test_a_healthy_shared_venv_is_never_rebuilt_for_a_newer_python(
+    tmp_path: Path, built_with: int, rebuilt: bool
+) -> None:
+    """Another skill's working venv is reused, not cleared for python3.13.
+
+    The venv is shared: `--clear` would remove the first skill's packages,
+    for good if pip then fails. Only a venv below CONNECT_MIN_PYTHON (3.11
+    here) is rebuilt, by the newest interpreter.
+    """
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    venv = _venv_with_pip_log(
+        tmp_path, sentinels=(".bootstrap-complete",), version=built_with
+    )
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    log = tmp_path / "built-by.log"
+    bin_dir = tmp_path / "bin"
+    _fake_pythons(bin_dir, log, python3_13=313, python3_12=312, python3=312)
+    result = _bootstrap(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stderr
+    if rebuilt:
+        assert log.read_text(encoding="utf-8").split() == ["python3.13"]
+    else:
+        assert not log.exists()  # no `venv --clear`, no new venv
+        assert "web3" in (venv / "pip.log").read_text(encoding="utf-8")
+        assert (venv / ".bootstrap-complete").is_file()  # the other skill's, kept
 
 
 @needs_bash
@@ -2551,8 +3178,13 @@ class _AnsweringW3:
         self.answers = answers
 
     def call(self, tx: dict) -> bytes:
-        """Look the selector up."""
-        return self.answers.get(bytes(tx["data"])[:4], b"")
+        """Look the selector up; a Multicall3 batch looks up each of its calls."""
+        data = bytes(tx["data"])
+        if data[:4] == evm.SEL_AGGREGATE3:
+            (batch,) = abi_decode(["(address,bool,bytes)[]"], data[4:])
+            answers = [(True, self.answers.get(sub[:4], b"")) for _, _, sub in batch]
+            return abi_encode(["(bool,bytes)[]"], [answers])
+        return self.answers.get(data[:4], b"")
 
 
 def _word(value: int) -> bytes:
@@ -2596,8 +3228,9 @@ def test_missing_factories_and_quoters_are_handled_per_version(
     bare: uniswap.Deployment = {"universal_router": PERMIT2, "permit2": PERMIT2}
     monkeypatch.setitem(uniswap.DEPLOYMENTS, 999, bare)
     assert (
-        uniswap._v3_candidates(None, 999, USDG, NVDA) == []
+        uniswap._v3_lookups(999, USDG, NVDA) == []
     )  # pylint: disable=protected-access
+    assert uniswap.discover(None, 999, USDG, NVDA) == []  # nothing to ask
     with pytest.raises(evm.SwapError, match="no quoter_v2"):
         uniswap._quote_v3(
             None, 999, V3_POOL, USDG, NVDA, 1
@@ -2693,7 +3326,7 @@ def test_a_refused_trade_reports_a_short_reason(
     del traded
     signer = _FakeSigner()
 
-    def refuse(tx: dict) -> str:
+    def refuse(tx: dict, request_id: t.Optional[str] = None) -> str:
         raise signer_client.SignerRequestError.answered(
             403, "rule 'intent': " + "; ".join(["problem"] * 200)
         )

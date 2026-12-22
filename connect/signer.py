@@ -41,7 +41,7 @@ from web3.types import TxParams
 from connect import intent as intent_module
 from connect import safe as safe_module
 from connect.activity import ActivityLog, TRANSACTION_KIND
-from connect.chain_pool import _ChainPool, _ChainState
+from connect.chain_pool import _ChainPool, _ChainState, sending
 from connect.config import AppConfig
 from connect.guard import Guard, GuardError, checked_exec, floor
 from connect.safe import OPERATION_CALL, Operation
@@ -225,6 +225,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         """W3."""
         return self._chains.get(chain).w3
 
+    @sending()  # a send's reads keep the send budget too (`chain_pool`)
     def send(  # pylint: disable=too-many-arguments
         self,
         chain: str,
@@ -410,6 +411,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             raise SignerError(COMPOSE_FAILED) from e
         return safe, calldata
 
+    @sending()
     def send_via_safe(  # pylint: disable=too-many-arguments
         self,
         chain: str,
@@ -640,6 +642,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         """Every intent-gate rule this call breaks, simulating it at head."""
         return self._evaluate(chain, call, raw_intent)[2]
 
+    @sending()  # the preview's fork calls and reads get the send's budget
     def simulate(
         self,
         chain: str,
@@ -651,8 +654,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
     ) -> dict:
         """Simulate the safe's call at head; report its asset diff and intent verdict.
 
-        The safe's, as the send that would follow it is: an EOA send is not
-        gated at all, so there is nothing of it to answer.
+        The safe's, as the send would be: an EOA send is not gated at all.
         """
         safe = self._sender(chain, via_safe=True)  # no safe / unknown chain refused
         call = _GateCall(sender=safe, to=target, value=value, data=data)
@@ -682,11 +684,11 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         intent: t.Any = None,
     ) -> str | None:
         """Say why the call would be refused, or None if it passes."""
-        reason, _ = self.check(
+        return self.check(
             chain, target, value=value, data=data, via_safe=via_safe, intent=intent
-        )
-        return reason
+        )[0]
 
+    @sending()
     def check(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         chain: str,

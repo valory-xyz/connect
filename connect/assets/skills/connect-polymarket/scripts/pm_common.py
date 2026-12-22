@@ -270,7 +270,7 @@ REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
 
 
 def _find_mcp_config(start: Path | None = None) -> tuple[str, str, Path]:
-    """Find .mcp.json (cwd upwards); return (base_url, token, workspace_root).
+    """Find the workspace's MCP config; return (base_url, token, workspace_root).
 
     Delegates the walk + parse to the sibling client's ``load_mcp_config_dir``
     so there is exactly one implementation; the third element is the workspace

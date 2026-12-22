@@ -84,6 +84,14 @@ REPORT_RETRY_SECONDS = (0.5, 1.0)
 REPORT_ATTEMPTS = len(REPORT_RETRY_SECONDS) + 1
 # hands a script a narrower token than .mcp.json's; see _signing_token
 TOKEN_ENV_VAR = "PEARL_CONNECT_TOKEN"  # nosec B105 - a variable name
+# names this session's own MCP config file, which a harness may keep apart
+# from the workspace's; read before the walk up from the cwd, for the URL and
+# token only (the workspace is still found by its markers)
+SESSION_CONFIG_ENV_VAR = "OCB_MCP_CONFIG"
+MCP_CONFIG_NAME = ".mcp.json"
+# where the server installs this skill on every boot: either marks the
+# workspace root, as a .mcp.json does, without reading the token it holds
+WORKSPACE_MARKERS = (".claude/skills/pearl-connect", ".agents/skills/pearl-connect")
 SEND_ATTEMPTS = 3
 
 # web3 middlewares that only earn their place when the sending process also
@@ -473,34 +481,112 @@ def _signing_token(token: str | None, workspace_token: str) -> str:
     return token.strip()
 
 
+def _present(path: Path) -> bool:
+    """Whether `path` is there, as far as this process can see.
+
+    A sandbox that denies a file denies its metadata too (stat fails with
+    EPERM) while its directory still lists it: that file is there. So is
+    any name its directory lists. Only a directory this process may not list
+    hides what is in it. The skills' bootstrap says the same.
+    """
+    try:
+        path.stat()
+    except OSError:
+        try:
+            return path.name in os.listdir(path.parent)
+        except OSError:
+            return False
+    return True
+
+
+def find_workspace(start: Path | None = None) -> Path:
+    """Return the agent workspace root, where skills keep their state.
+
+    The nearest directory holding the installed pearl-connect skill or a
+    .mcp.json, from `start` (default the cwd) upwards, then from this file's
+    own location (it is installed inside the workspace); else `start`. The
+    nearest wins, so a project's own root is never passed over for one
+    further up. The skills' bootstrap places the venv by the same rule.
+    """
+    here = (start or Path.cwd()).resolve()
+    for origin in (here, Path(__file__).resolve().parent):
+        for candidate in (origin, *origin.parents):
+            if any(
+                _present(candidate / marker)
+                for marker in (*WORKSPACE_MARKERS, MCP_CONFIG_NAME)
+            ):
+                return candidate
+    return here
+
+
+def _read_config(path: Path, source: str) -> str:
+    """Return the text of the config `source` names, or raise saying why not.
+
+    No caller looks anywhere else on failure: further up, another
+    workspace's config (its own Connect and root token) could be found.
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except PermissionError as exc:
+        raise PermissionError(
+            f"{source} ({path}) is there but this process may not read it, so "
+            "Connect's address and token are unknown — let this process read "
+            f"it, or name a config it may read in ${SESSION_CONFIG_ENV_VAR}"
+        ) from exc
+    except OSError as exc:
+        raise FileNotFoundError(
+            f"{source} ({path}) is not there ({type(exc).__name__}), so "
+            "Connect's address and token are unknown; nothing else is used "
+            "in its place"
+        ) from exc
+
+
 def load_mcp_config_dir(
     start: Path | None = None, token: str | None = None
 ) -> tuple[str, str, Path]:
-    """Find .mcp.json (cwd upwards); return (base_url, token, containing_dir).
+    """Find the MCP config; return (base_url, token, workspace_root).
+
+    Without a `start`, the file $OCB_MCP_CONFIG names, when set, is the
+    config (this session's own, wherever the cwd is); it must be there and
+    readable, since falling back would sign with the workspace's root token
+    in place of the session's narrower one. Otherwise the config is the
+    workspace's own .mcp.json, the workspace being `find_workspace(start)`:
+    never one above the workspace root, so a config this process may not
+    read (or see, in a sandbox) raises rather than letting a parent's win.
 
     The token is the one to sign with, resolved here and only here by
-    `_signing_token` from `token` and .mcp.json's, so every bundled script
-    honours a narrower token it was handed. The containing directory is the
-    agent workspace — sibling skills that keep their own state files there
-    use it to locate that root.
+    `_signing_token` from `token` and the config's, so every bundled script
+    honours a narrower token it was handed. The workspace root is returned
+    too — sibling skills keep their own state files there.
     """
-    directory = (start or Path.cwd()).resolve()
-    for candidate in (directory, *directory.parents):
-        path = candidate / ".mcp.json"
-        if path.exists():
-            entry = json.loads(path.read_text(encoding="utf-8"))["mcpServers"][
-                MCP_SERVER_NAME
-            ]
-            base_url = entry["url"].rstrip("/").removesuffix("/mcp")
-            workspace_token = entry["headers"]["Authorization"].removeprefix("Bearer ")
-            return base_url, _signing_token(token, workspace_token), candidate
-    raise FileNotFoundError(".mcp.json not found in cwd or parents")
+    workspace = find_workspace(start)
+    session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
+    if session is not None:
+        if not session.strip():  # as `_signing_token` refuses a blank token
+            raise ValueError(
+                f"${SESSION_CONFIG_ENV_VAR} is set but empty; refusing to fall "
+                "back to the workspace's config and its root token — name the "
+                "session's config, or unset it"
+            )
+        text = _read_config(Path(session).resolve(), f"${SESSION_CONFIG_ENV_VAR}")
+    else:
+        path = workspace / MCP_CONFIG_NAME
+        if not _present(path):
+            raise FileNotFoundError(
+                f".mcp.json not found in the workspace ({workspace}), the "
+                "nearest directory holding the installed skills or a .mcp.json"
+            )
+        text = _read_config(path, "the workspace's .mcp.json")
+    entry = json.loads(text)["mcpServers"][MCP_SERVER_NAME]
+    base_url = entry["url"].rstrip("/").removesuffix("/mcp")
+    workspace_token = entry["headers"]["Authorization"].removeprefix("Bearer ")
+    return base_url, _signing_token(token, workspace_token), workspace
 
 
 def load_mcp_config(
     start: Path | None = None, token: str | None = None
 ) -> tuple[str, str]:
-    """Find .mcp.json (cwd upwards) and return (server_base_url, token)."""
+    """Find the MCP config (see load_mcp_config_dir); return (server_base_url, token)."""
     base_url, token, _ = load_mcp_config_dir(start, token)
     return base_url, token
 

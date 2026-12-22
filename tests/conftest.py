@@ -1241,6 +1241,20 @@ def _no_handed_token() -> t.Iterator[None]:
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("PEARL_CONNECT_TOKEN", raising=False)
+        patch.delenv("OCB_MCP_CONFIG", raising=False)  # a session config too
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_send_log() -> t.Iterator[None]:
+    """Record no send unless a test asks, in every test file.
+
+    Outside a workspace the log falls back to the cwd, so the skills' tests
+    would leave stub hashes in the repo root, or append them to a real
+    workspace's log when run from inside one. Its own MonkeyPatch, as above.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(evm, "sent_log_path", lambda: None)
         yield
 
 

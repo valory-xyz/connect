@@ -2840,12 +2840,15 @@ def _fake_venv(root: Path, complete: bool = True, built_by: str = "python3") -> 
 
 
 def _run_bootstrap(cwd: Path, env_extra: dict | None = None):
+    # CONNECT_PYTHON is `python3` unless a test names one: otherwise a newer
+    # versioned Python on the runner would be chosen, and rebuild the stubs
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "CONNECT_PYTHON": "python3"}
     return subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
         ["bash", str(BOOTSTRAP)],
         cwd=str(cwd),
         capture_output=True,
         text=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(cwd), **(env_extra or {})},
+        env={**env, **(env_extra or {})},
         check=False,
     )
 
@@ -3021,8 +3024,17 @@ else:
 
 
 def _python3(directory: Path, version: str, log: Path) -> Path:
-    """Write the `python3` stand-in reporting `version` into `directory`."""
+    """Write the `python3` stand-in reporting `version` into `directory`.
+
+    The versioned names the bootstrap tries before a bare python3 are written
+    there too, as interpreters that run nothing: with `directory` first on
+    PATH they hide the machine's own, so the stand-in is the one chosen.
+    """
     directory.mkdir(exist_ok=True)
+    for versioned in ("python3.13", "python3.12", "python3.11"):
+        hidden = directory / versioned
+        hidden.write_text("#!/bin/sh\nexit 1\n")
+        hidden.chmod(0o755)
     python3 = directory / "python3"
     python3.write_text(
         _PYTHON3.format(executable=sys.executable, version=version, log=log)

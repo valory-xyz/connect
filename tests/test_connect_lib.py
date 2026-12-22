@@ -19,11 +19,13 @@
 
 """Unit tests for the shared skill modules."""
 
+import contextlib
 import http.client
 import io
 import json
 import math
 import sys
+import types
 import typing as t
 import urllib.error
 from email.message import Message
@@ -77,6 +79,9 @@ V2_POOL: uniswap.PoolV2 = {
     "address": to_checksum_address("0x" + "22" * 20),
     "quote_address": WETH,
 }
+# the real one, saved at import: conftest's autouse fixture stubs evm's in
+# every test
+_SENT_LOG_PATH = evm.sent_log_path
 
 
 class _CallW3:
@@ -128,10 +133,12 @@ class _Signer:
     def __init__(self, error: t.Optional[Exception] = None) -> None:
         """Fail every send with this error, when given."""
         self.sent: list[dict] = []
+        self.request_ids: list[t.Optional[str]] = []
         self._error = error
 
-    def send_transaction(self, tx: dict) -> str:
+    def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
         """Record and return a hash."""
+        self.request_ids.append(request_id)
         if self._error is not None:
             raise self._error
         self.sent.append(tx)
@@ -255,6 +262,196 @@ def test_send_calls_passes_value_and_confirms_each(
     assert evm.summary(landed) == [f"wrap ETH: 0x{1:064x}", f"approve: 0x{2:064x}"]
     assert all(sent.receipt["status"] == 1 for sent in landed)
     assert "wrap ETH: 0x" in capsys.readouterr().out
+
+
+def test_send_calls_records_each_send_before_its_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The request id is recorded before the send, the hash the moment it is known.
+
+    The receipt wait here never ends (it raises), yet the hash is already on
+    stdout and in the log: a run killed while waiting loses neither.
+    """
+    log = tmp_path / evm.SENT_LOG
+    monkeypatch.setattr(evm, "sent_log_path", lambda: log)
+    signer = _Signer()
+    seen_at_send: list[list[dict]] = []
+    send = signer.send_transaction
+
+    def send_and_look(tx: dict, request_id: t.Optional[str] = None) -> str:
+        """Read the log as it stands when the signer is asked."""
+        seen_at_send.append(
+            [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        )
+        return send(tx, request_id=request_id)
+
+    monkeypatch.setattr(signer, "send_transaction", send_and_look)
+    w3 = _ReceiptW3(error=TimeoutError("slow"))
+    with pytest.raises(evm.SendError, match="has not confirmed"):
+        evm.send_calls(w3, signer, [evm.weth_deposit_call(WETH, 3)])
+
+    (request_id,) = signer.request_ids
+    assert request_id
+    (before,) = seen_at_send
+    assert [(r["event"], r["request_id"], r["value"]) for r in before] == [
+        ("sending", request_id, "3")
+    ]
+    records = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    tx_hash = f"0x{1:064x}"
+    assert records[-1]["event"] == "sent"
+    assert (records[-1]["what"], records[-1]["tx_hash"]) == ("wrap ETH", tx_hash)
+    assert records[-1]["request_id"] == request_id
+    assert f"sent wrap ETH: {tx_hash} (request_id {request_id})" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("stderr_closed", [False, True])
+def test_a_closed_stdout_loses_no_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr_closed: bool
+) -> None:
+    """The hash is recorded before it is printed; a closed pipe stops nothing.
+
+    The reader of stdout has gone (the harness killed the command, or the
+    output went to `head`): printing raises BrokenPipeError, yet the send's
+    `sent` record holds its hash and the run goes on to confirm it. With
+    `2>&1 | head` stderr is the same closed pipe: the NOTE fails too, and
+    both calls of an approve-then-swap batch are still sent and confirmed.
+    """
+    log = tmp_path / evm.SENT_LOG
+    monkeypatch.setattr(evm, "sent_log_path", lambda: log)
+    events: list[str] = []
+    real_record = evm._record_send
+
+    def record(path: t.Optional[Path], **fields: t.Any) -> None:
+        """Note each record as it is written."""
+        events.append(f"record {fields['event']}")
+        real_record(path, **fields)
+
+    class _ClosedPipe(io.StringIO):
+        """A stdout whose reader has gone."""
+
+        def write(self, text: str) -> int:
+            """Fail as a closed pipe does."""
+            events.append("print")
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(evm, "_record_send", record)
+    stderr = _ClosedPipe() if stderr_closed else io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(sys, "stdout", _ClosedPipe())
+    signer = _Signer()
+    calls = [
+        evm.erc20_approval_call(WETH, SAFE, 3, "approve"),
+        evm.weth_deposit_call(WETH, 3),
+    ]
+    landed = evm.send_calls(_ReceiptW3(), signer, calls)
+    hashes = [f"0x{1:064x}", f"0x{2:064x}"]
+    assert [sent.tx_hash for sent in landed] == hashes
+    assert len(signer.sent) == 2
+    assert all(sent.receipt["status"] == 1 for sent in landed)
+    assert events[:3] == ["record sending", "record sent", "print"]
+    if not stderr_closed:
+        # said on stderr instead, the hash included
+        assert f"stdout is closed; not shown: sent approve: {hashes[0]}" in (
+            stderr.getvalue()
+        )
+    records = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [r["tx_hash"] for r in records if r["event"] == "sent"] == hashes
+
+
+class _GonePipe(io.StringIO):
+    """A stream whose reader has gone: every write fails as a closed pipe does."""
+
+    def write(self, text: str) -> int:
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_an_unwritable_log_and_closed_pipes_stop_no_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `2>&1 | head` and no writable log, every warning fails, yet both calls land."""
+    monkeypatch.setattr(evm, "sent_log_path", lambda: tmp_path / "gone" / "log")
+    monkeypatch.setattr(sys, "stdout", _GonePipe())
+    monkeypatch.setattr(sys, "stderr", _GonePipe())
+    signer = _Signer()
+    calls = [
+        evm.erc20_approval_call(WETH, SAFE, 3, "approve"),
+        evm.weth_deposit_call(WETH, 3),
+    ]
+    landed = evm.send_calls(_ReceiptW3(), signer, calls)
+    assert [sent.tx_hash for sent in landed] == [f"0x{1:064x}", f"0x{2:064x}"]
+    assert len(signer.sent) == 2
+    assert all(sent.receipt["status"] == 1 for sent in landed)
+    assert not (tmp_path / "gone").exists()
+
+
+def test_each_call_gets_its_own_request_id() -> None:
+    """Two calls of one run are two sends, never one replayed."""
+    signer = _Signer()
+    calls = [evm.weth_deposit_call(WETH, 1), evm.weth_deposit_call(WETH, 1)]
+    evm.send_calls(_ReceiptW3(), signer, calls)
+    assert len(set(signer.request_ids)) == 2
+
+
+def test_the_send_log_lives_in_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """At the workspace root its markers name, with no config read; failing that, a NOTE."""
+    (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
+    nested = tmp_path / "work"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    assert _SENT_LOG_PATH() == tmp_path.resolve() / evm.SENT_LOG  # no .mcp.json
+
+    def gone() -> t.NoReturn:
+        """Fail as a deleted cwd does."""
+        raise FileNotFoundError("cwd is gone")
+
+    monkeypatch.setattr(evm, "find_workspace", gone)
+    assert _SENT_LOG_PATH() is None
+    assert "not recorded" in capsys.readouterr().err
+
+
+def test_a_send_log_that_cannot_be_written_only_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The send goes ahead; recording it is never what stops a trade."""
+    monkeypatch.setattr(evm, "sent_log_path", lambda: tmp_path / "missing" / "log")
+    landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 1)])
+    assert len(landed) == 1
+    assert "could not record a send" in capsys.readouterr().err
+
+
+def test_a_send_record_json_cannot_hold_only_warns(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A field JSON cannot hold is warned about, never raised; good lines are one write each."""
+    writes: list[str] = []
+
+    class _Log:
+        """A log path whose handle records each write."""
+
+        @contextlib.contextmanager
+        def open(self, *args: t.Any, **kwargs: t.Any) -> t.Iterator[t.Any]:
+            """Open a handle that appends each write to `writes`."""
+            yield types.SimpleNamespace(write=writes.append)
+
+    log = t.cast(Path, _Log())
+    evm._record_send(log, step="sending", value=object())  # not JSON
+    evm._record_send(log, step="sending", value=10**18, what="x")
+    evm._record_send(log, step="sent", tx_hash="0xab")
+    assert "could not record a send" in capsys.readouterr().err
+    assert len(writes) == 2  # one write per record, each a whole line
+    assert all(line.endswith("\n") and line.count("\n") == 1 for line in writes)
+    assert [json.loads(line)["step"] for line in writes] == ["sending", "sent"]
 
 
 def test_send_calls_names_a_send_that_failed() -> None:
@@ -503,20 +700,48 @@ def test_apply_slippage_floors_the_amount(
     assert evm.apply_slippage(amount, slippage) == floor
 
 
-def test_print_dry_run_prints_one_line_per_call(
+def test_print_dry_run_prints_each_call_in_full_and_decoded(
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """Each call prints its target, value (zero when absent) and calldata head."""
-    data = "0x" + "ab" * 40
+    """Target, value (zero when absent), the whole calldata, its decoding and intent."""
+    approve = evm.erc20_approval_call(TOKEN, SAFE, 5, "approve")
+    unknown = "0x" + "ab" * 40
     evm.print_dry_run(
         [
-            {"to": TOKEN, "data": data, "what": "approve"},
-            {"to": WETH, "data": "0x", "what": "wrap ETH", "value": 7},
+            approve,
+            evm.weth_deposit_call(WETH, 7),
+            {"to": WETH, "data": unknown, "what": "other"},
+            {"to": WETH, "data": "0xzz", "what": "garbled"},
+            {"to": WETH, "data": "0x095ea7b3", "what": "short approve"},
         ]
     )
+    intent = json.dumps(approve["intent"], sort_keys=True)
+    deposit = json.dumps(evm.weth_deposit_call(WETH, 7)["intent"], sort_keys=True)
     assert capsys.readouterr().out.splitlines() == [
-        f"dry-run approve: to={TOKEN} value=0 data={data[:74]}...",
-        f"dry-run wrap ETH: to={WETH} value=7 data=0x...",
+        "dry-run approve:",
+        f"  to={TOKEN}",
+        "  value=0",
+        f"  data={approve['data']}",
+        f"  call=approve(spender={SAFE.lower()}, amount=5)",
+        f"  intent={intent}",
+        "dry-run wrap ETH:",
+        f"  to={WETH}",
+        "  value=7",
+        "  data=0xd0e30db0",
+        "  call=deposit()",
+        f"  intent={deposit}",
+        "dry-run other:",
+        f"  to={WETH}",
+        "  value=0",
+        f"  data={unknown}",
+        "dry-run garbled:",
+        f"  to={WETH}",
+        "  value=0",
+        "  data=0xzz",
+        "dry-run short approve:",
+        f"  to={WETH}",
+        "  value=0",
+        "  data=0x095ea7b3",
     ]
 
 

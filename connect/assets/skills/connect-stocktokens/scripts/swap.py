@@ -23,10 +23,12 @@ Usage:
     python swap.py quote --symbol NVDA --usdg 1000
     python swap.py buy   --symbol NVDA --usdg 1000 [--slippage 0.5] [--dry-run]
     python swap.py sell  --symbol NVDA --shares 4.7 [--slippage 0.5] [--dry-run]
-    ... [--separate-approvals] when the signer will not sign a permit digest
+    ... [--separate-approvals] to approve on-chain without asking for a permit
+    (a buy or sell whose permit the signer refuses falls back to this itself)
 """
 
 import argparse
+import contextlib
 import json
 import sys
 import typing as t
@@ -38,6 +40,7 @@ import _bootstrap  # noqa: F401  pylint: disable=unused-import  # isort: split
 
 import cli  # noqa: E402  pylint: disable=wrong-import-position
 import evm  # noqa: E402  pylint: disable=wrong-import-position
+import permit  # noqa: E402  pylint: disable=wrong-import-position
 import pools  # noqa: E402  pylint: disable=wrong-import-position
 import router  # noqa: E402  pylint: disable=wrong-import-position
 import stocktokens  # noqa: E402  pylint: disable=wrong-import-position
@@ -68,8 +71,10 @@ def _usdg_balance(w3: Web3, safe: str) -> t.Optional[int]:
     try:
         return evm.raw_balance_of(w3, USDG, safe)
     except (OSError, ValueError, Web3Exception, evm.SwapError) as exc:
-        # only the card's amount depends on it, never the trade
-        print(f"warning: could not read {safe}'s USDG ({exc})", file=sys.stderr)
+        # only the card's amount depends on it, never the trade; read after the
+        # send on a sell, so a closed stderr must not stop the card either
+        with contextlib.suppress(OSError):
+            print(f"warning: could not read {safe}'s USDG ({exc})", file=sys.stderr)
         return None
 
 
@@ -177,19 +182,32 @@ def plan_swap(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     gap = stocktokens.check_price_gap(quoted_out, reference, max_gap_bps)
     floor = evm.apply_slippage(quoted_out, slippage)
 
-    routed = router.router_swap(
-        w3,
-        signer,
-        account,
-        stocktokens.CHAIN_ID,
-        pool,
-        token_in,
-        token_out,
-        amount,
-        floor,
-        separate_approvals,
-        dry_run=dry_run,
-    )
+    def route(separate: bool) -> router.RouterSwap:
+        return router.router_swap(
+            w3,
+            signer,
+            account,
+            stocktokens.CHAIN_ID,
+            pool,
+            token_in,
+            token_out,
+            amount,
+            floor,
+            separate,
+            dry_run=dry_run,
+        )
+
+    try:
+        routed = route(separate_approvals)
+    except permit.PermitRefused as exc:
+        # refused while planning, before anything was sent: the same trade
+        # with its allowance as an on-chain approval needs no signature
+        print(
+            f"NOTE: the signer will not sign the permit ({exc.__cause__ or exc}); "
+            "approving in a separate transaction instead (one more call)",
+            file=sys.stderr,
+        )
+        routed = route(True)
     shares_out = quoted_out / 10**decimals_out
     whole_in = amount / 10**decimals_in
     plan: Plan = {

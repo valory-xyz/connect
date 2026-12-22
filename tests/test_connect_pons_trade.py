@@ -800,7 +800,7 @@ def test_cli_dry_run_prints_the_calls(
     """A dry run prints what would be sent and sends nothing."""
     assert cli("buy", "--token", TOKEN, "--spend", "0.01", "--dry-run") == 0
     out = capsys.readouterr().out
-    assert f"dry-run curve buy: to={CURVE} value={10**16}" in out
+    assert f"dry-run curve buy:\n  to={CURVE}\n  value={10**16}\n" in out
 
 
 def test_cli_dry_run_mentions_the_v1_unwrap(
