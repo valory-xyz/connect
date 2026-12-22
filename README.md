@@ -616,11 +616,15 @@ safe) has a chat mech: `OCB_CHAT_MECH_<CHAIN>` if set (e.g.
 address is a configuration error), else that chain's entry in
 `OCB_CHAT_MECHS` (`connect/settings.py`), which ships the deployed chat mech
 for each chain it lists (a chain missing from `CHAT_MECHS` has no
-confirmed chat mech). `__main__.resolve_ocb_mech` resolves it once at boot, and both
+confirmed chat mech), and that mech has a `CHAT_MECH_MAX_PAYMENT` entry for
+the chain. OCB's model calls go through [Chat completions](#chat-completions),
+which serves only capped chat mechs, so an override naming a mech with no
+entry leaves OCB unavailable rather than launching it on a model Connect does
+not serve; the endpoint never serves an uncapped mech. `__main__.resolve_ocb_mech` resolves it once at boot, and both
 this rule and the launch line read that value. When it finds none it logs
-why: no single chain carries a safe, or the instance chain has no confirmed
-mech and no override; an override for any other chain is logged as having no
-effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
+why: no single chain carries a safe, the instance chain has no confirmed
+mech and no override, or the mech has no cap entry; an override for any
+other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
 refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
 become unavailable (a settings file copied between machines) loads as the
 default, logged once.
@@ -719,7 +723,7 @@ Nothing is installed for an operator who never selects `ocb_cli`.
 **Launch.** A terminal opens, the same way as for `codex_cli`, running
 
 ```sh
-<recorded path> --dir <STORE_PATH> --model 'mech:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
+<recorded path> --dir <STORE_PATH> --model 'connect:chat@<the chat mech>' --model-budget <OCB_MODEL_BUDGET_USD> --trusted-skill-hash <sha256> ... [--session-id <session id> --log-dir <cwd>/ocb]
 ```
 
 by absolute path, without a PATH probe: uv's tool directory is not always on
@@ -739,9 +743,25 @@ created is logged, and OCB gets the command line without the flags. They are fla
 environment variables: on macOS the terminal opens through `open -a
 Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
-opens empty. Its model calls go through the `mech_request` MCP tool with that
-mech as `priority_mech`, so they are paid like any other mech request and pass
-the same guard. OCB's own guardrails apply unchanged. A failed install answers
+opens empty. Its model calls go to that mech through Connect's own
+[chat completions](#chat-completions) endpoint (`chat@<mech address>`), so
+they run the `mech_request` flow and are paid like any other mech request
+and pass the same guard. OCB reaches the endpoint at the URL, and with the
+token, of the workspace's MCP entry, which it reads itself, so the line
+carries neither; it reads the boot id from `GET /v1/models` at start-up.
+Lost responses are resent under the same idempotency key, and a Connect
+restart mid-call (a changed boot id) stops the turn with a notice.
+`--model-budget` counts in USD: a charge whose cost is unknown counts
+conservatively against it, and a paid failed delivery counts too. The launch
+passes no `--approval` (OCB's default, ask) and no cap flags, so OCB mints
+no session token. This needs OCB 0.1.4 or later, the first release whose
+`connect:` models run without extras (`ocb.OCB_CONNECT_MODEL_SINCE`; a test
+fails if the bundled `VERSION` is older). OCB runs one session per
+workspace, under a lock it holds while the session is open: a crash, a kill
+or a closed window releases it. An OCB terminal left open across a Connect
+restart keeps the lock, so launching OCB again from Pearl prints "another
+ocb-agent session is running" and exits (its `--agent-subdir` hint cannot be
+given from Pearl's launch). Close the old terminal first. OCB's own guardrails apply unchanged. A failed install answers
 `reason: install_failed`; a terminal that would not open answers
 `reason: launch_failed`. Neither falls back to another harness: OCB is chosen
 for its spending guardrails, and landing in a tool without them must not
@@ -1720,9 +1740,10 @@ the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 On a replay, `payment` repeats the original charge with `replayed: true`,
 as a replayed answer does, so a client summing its spend should skip
 replayed entries; `payment` is null when the mech reported no charge.
-The bundled OCB (0.1.2) counts a model call toward its `--model-budget`
-only from an answer it read, so until it reads this error it leaves such a
-charge out of its own count; Connect's session budget still keeps it.
+The bundled OCB (0.1.4) makes its model calls through
+[Chat completions](#chat-completions), not this tool, and counts a charged
+error there (`connect_charged`) toward its `--model-budget`; Connect's
+session budget keeps the charge either way.
 
 A chat prompt
 for the `chat` tool (a JSON list of messages) with a message whose `content` is

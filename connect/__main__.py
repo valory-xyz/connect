@@ -202,6 +202,8 @@ def resolve_ocb_mech(config: AppConfig) -> str | None:
     Called once at boot; the availability rule and the launch line both read
     its answer. When there is none, it logs why, since the operator otherwise
     sees only `model_unavailable`; an override that cannot apply is logged too.
+    A mech with no `CHAT_MECH_MAX_PAYMENT` entry on the chain is none: the
+    chat completions endpoint OCB calls serves only capped mechs.
     """
     logger = logging.getLogger("agent")
     chain = config.instance_chain
@@ -227,6 +229,16 @@ def resolve_ocb_mech(config: AppConfig) -> str | None:
             chain,
             chain.upper(),
         )
+    elif chat_mech(chain, mech) is None:
+        # /v1/chat/completions serves only capped chat mechs: launching OCB on
+        # this one would get model_not_found on every call
+        logger.warning(
+            "OCB is unavailable: chat mech %s on %s has no CHAT_MECH_MAX_PAYMENT "
+            "entry, so Connect's chat completions endpoint does not serve it",
+            mech,
+            chain,
+        )
+        return None
     return mech
 
 

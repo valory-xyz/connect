@@ -70,7 +70,9 @@ ACTIVITY_CHECKER_ENV = CUSTOM_ENV_VARS_PREFIX + "ACTIVITY_CHECKER_CONTRACT_ADDRE
 SERVICE_ID_ENV = CUSTOM_ENV_VARS_PREFIX + "SERVICE_ID"
 
 # A QA override, never set by Pearl: OCB_CHAT_MECH_GNOSIS=0x... gives OCB that
-# chat mech on that chain in place of the shipped one
+# chat mech on that chain in place of the shipped one, only when the mech has a
+# CHAT_MECH_MAX_PAYMENT entry for that chain: without one, the chat completions
+# endpoint does not serve it, so OCB is unavailable (model_unavailable, logged)
 OCB_CHAT_MECH_ENV_PREFIX = "OCB_CHAT_MECH_"
 
 LOG_LEVELS = ("critical", "error", "warning", "info", "debug")

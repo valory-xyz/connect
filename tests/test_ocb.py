@@ -559,7 +559,7 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         "--dir",
         "/home/op/.operate/svc a/data",
         "--model",
-        f"mech:chat@{MECH}",
+        f"connect:chat@{MECH}",
         "--model-budget",
         "1",
         "--session-id",
@@ -592,7 +592,7 @@ def test_ocb_runs_by_path_in_this_workspace_with_the_chat_mech() -> None:
         "--dir",
         "/d",
         "--model",
-        f"mech:chat@{MECH}",
+        f"connect:chat@{MECH}",
         "--model-budget",
         "1",
         "--trusted-skill-hash",
@@ -1479,7 +1479,7 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
         "--dir",
         str(store_path),
         "--model",
-        f"mech:chat@{MECH}",
+        f"connect:chat@{MECH}",
         "--model-budget",
         "1",
         *trusted,
@@ -1488,7 +1488,12 @@ def test_ocb_opens_a_terminal_running_the_installed_agent(
 
 
 # each bundled release and whether it takes the session flags; a VERSION bump adds its row
-BUNDLED_TAKES_SESSION_FLAGS = {"0.1.0": False, "0.1.2": False, "0.1.3": False}
+BUNDLED_TAKES_SESSION_FLAGS = {
+    "0.1.0": False,
+    "0.1.2": False,
+    "0.1.3": False,
+    "0.1.4": False,
+}
 
 
 def test_the_bundled_ocb_takes_the_session_flags_as_its_release_does(
@@ -1624,6 +1629,15 @@ def test_this_build_bundles_ocb() -> None:
     )
     assert default is not None
     assert version == default.group(1)
+
+
+def test_the_bundled_ocb_runs_the_launch_s_connect_model() -> None:
+    """An older bundle cannot run `connect:chat@<mech>` from a [facilitator] install."""
+    bundle = workspace.assets_dir() / ocb.OCB_ASSETS_SUBDIR
+    _, version = ocb._bundled_ocb(lambda: bundle)  # pylint: disable=W0212
+    release = tuple(int(part) for part in version.split("."))
+    assert release >= ocb.OCB_CONNECT_MODEL_SINCE
+    assert "connect:chat@" in ocb.ocb_command(Path("/o"), MECH, Path("/d"))
 
 
 @POSIX_ONLY
@@ -1887,7 +1901,7 @@ def test_a_log_folder_that_cannot_be_made_never_stops_the_launch(
             "--dir",
             str(store_path),
             "--model",
-            f"mech:chat@{MECH}",
+            f"connect:chat@{MECH}",
             "--model-budget",
             "1",
             *trusted,

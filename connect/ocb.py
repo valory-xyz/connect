@@ -61,6 +61,9 @@ _RECORD_KEY_INFO = b"pearl-connect ocb install record v1"
 OCB_EXECUTABLE = "ocb-agent"
 # under Connect's working directory, where Pearl's log export reads it
 OCB_LOG_SUBDIR = "ocb"
+# first OCB release running the launch's `connect:` model from a [facilitator]
+# install (README, "OCB"); the bundled VERSION must be at or past it
+OCB_CONNECT_MODEL_SINCE: tuple[int, ...] = (0, 1, 4)
 # first OCB release taking --session-id/--log-dir, None until one does (README, "OCB")
 OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
@@ -121,7 +124,10 @@ def ocb_command(
     """Return the shell-quoted line running OCB in store_path with `mech` as model.
 
     `--dir` names this instance's workspace: without it ocb-agent picks the
-    first Connect service it finds under ~/.operate. `trusted_skills` are the
+    first Connect service it finds under ~/.operate. `connect:chat@<mech>`
+    sends OCB's model calls to Connect's own `/v1/chat/completions`, at the
+    URL and with the token of the workspace's MCP entry, which OCB reads
+    itself; `--model-budget` is in USD. `trusted_skills` are the
     SHA-256 digests of the skill files this workspace ships, one
     `--trusted-skill-hash` each: OCB reads a skill file whose digest it was
     not given as data, never as instructions. `session` adds `--session-id`
@@ -132,7 +138,7 @@ def ocb_command(
         "--dir",
         str(store_path),
         "--model",
-        f"mech:chat@{mech}",
+        f"connect:chat@{mech}",
         "--model-budget",
         str(OCB_MODEL_BUDGET_USD),
     ]
