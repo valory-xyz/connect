@@ -19,6 +19,7 @@
 
 """Chain access and primitives: the signer's web3, calls, decimals, ERC-20."""
 
+import contextlib
 import json
 import math
 import secrets
@@ -617,7 +618,8 @@ def _say(text: str) -> None:
     except BrokenPipeError:
         # non-fatal by design: the hash is already in SENT_LOG, and stopping
         # here would leave a broadcast send unconfirmed and unreported
-        print(f"NOTE: stdout is closed; not shown: {text}", file=sys.stderr)
+        with contextlib.suppress(OSError):  # stderr may be the same closed pipe
+            print(f"NOTE: stdout is closed; not shown: {text}", file=sys.stderr)
 
 
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:

@@ -2518,6 +2518,27 @@ def test_a_sell_whose_usdg_cannot_be_read_shows_the_quote(
     assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
 
 
+def test_a_closed_stderr_still_reports_a_sell_whose_usdg_cannot_be_read(
+    traded: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning printed after the send can't stop the card when stderr has gone."""
+
+    class _ClosedPipe:
+        """A stderr whose reader has gone."""
+
+        def write(self, text: str) -> int:
+            """Fail as a closed pipe does."""
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            """Fail as a closed pipe does."""
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stderr", _ClosedPipe())
+    card = _sell_card(traded, monkeypatch, _BalanceW3([100 * 10**6, None]))
+    assert card["fields"][1] == {"label": "Amount", "value": "~1,249.50 USDG"}
+
+
 def test_a_confirmed_sell_reads_nothing_that_can_fail_it(
     traded: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -28,6 +28,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
 import sys
 import typing as t
@@ -70,8 +71,10 @@ def _usdg_balance(w3: Web3, safe: str) -> t.Optional[int]:
     try:
         return evm.raw_balance_of(w3, USDG, safe)
     except (OSError, ValueError, Web3Exception, evm.SwapError) as exc:
-        # only the card's amount depends on it, never the trade
-        print(f"warning: could not read {safe}'s USDG ({exc})", file=sys.stderr)
+        # only the card's amount depends on it, never the trade; read after the
+        # send on a sell, so a closed stderr must not stop the card either
+        with contextlib.suppress(OSError):
+            print(f"warning: could not read {safe}'s USDG ({exc})", file=sys.stderr)
         return None
 
 

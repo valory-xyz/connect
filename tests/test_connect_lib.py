@@ -310,14 +310,17 @@ def test_send_calls_records_each_send_before_its_receipt(
     )
 
 
+@pytest.mark.parametrize("stderr_closed", [False, True])
 def test_a_closed_stdout_loses_no_hash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr_closed: bool
 ) -> None:
     """The hash is recorded before it is printed; a closed pipe stops nothing.
 
     The reader of stdout has gone (the harness killed the command, or the
     output went to `head`): printing raises BrokenPipeError, yet the send's
-    `sent` record holds its hash and the run goes on to confirm it.
+    `sent` record holds its hash and the run goes on to confirm it. With
+    `2>&1 | head` stderr is the same closed pipe: the NOTE fails too, and
+    both calls of an approve-then-swap batch are still sent and confirmed.
     """
     log = tmp_path / evm.SENT_LOG
     monkeypatch.setattr(evm, "sent_log_path", lambda: log)
@@ -338,20 +341,29 @@ def test_a_closed_stdout_loses_no_hash(
             raise BrokenPipeError(32, "Broken pipe")
 
     monkeypatch.setattr(evm, "_record_send", record)
-    stderr = io.StringIO()
+    stderr = _ClosedPipe() if stderr_closed else io.StringIO()
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setattr(sys, "stdout", _ClosedPipe())
-    landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 3)])
-    assert [sent.tx_hash for sent in landed] == [f"0x{1:064x}"]
+    signer = _Signer()
+    calls = [
+        evm.erc20_approval_call(WETH, SAFE, 3, "approve"),
+        evm.weth_deposit_call(WETH, 3),
+    ]
+    landed = evm.send_calls(_ReceiptW3(), signer, calls)
+    hashes = [f"0x{1:064x}", f"0x{2:064x}"]
+    assert [sent.tx_hash for sent in landed] == hashes
+    assert len(signer.sent) == 2
+    assert all(sent.receipt["status"] == 1 for sent in landed)
     assert events[:3] == ["record sending", "record sent", "print"]
-    # said on stderr instead, the hash included
-    assert f"stdout is closed; not shown: sent wrap ETH: 0x{1:064x}" in (
-        stderr.getvalue()
-    )
+    if not stderr_closed:
+        # said on stderr instead, the hash included
+        assert f"stdout is closed; not shown: sent approve: {hashes[0]}" in (
+            stderr.getvalue()
+        )
     records = [
         json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
     ]
-    assert records[-1]["tx_hash"] == f"0x{1:064x}"
+    assert [r["tx_hash"] for r in records if r["event"] == "sent"] == hashes
 
 
 def test_each_call_gets_its_own_request_id() -> None:
