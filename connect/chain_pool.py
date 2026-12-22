@@ -32,9 +32,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 from aea_ledger_ethereum.rpc_rotation import RotatingHTTPProvider, parse_rpc_urls
+from requests import HTTPError
 from web3 import Web3
 from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 from web3.providers import JSONBaseProvider
+from web3.providers.rpc.utils import ExceptionRetryConfiguration
 from web3.types import RPCEndpoint, RPCResponse
 
 from connect.chains import Transport
@@ -60,6 +62,26 @@ SLOW_METHODS = frozenset(
         "eth_simulateV1",
         "debug_traceTransaction",
     }
+)
+
+# web3's own retry on each pooled provider, inside each rotation attempt: one
+# retry (2 tries), only for an HTTP error status (429, 5xx, a CDN's 52x), only
+# for web3's allowlist (its read methods and eth_sendRawTransaction). It is
+# the only retry a broadcast gets on such an answer (the rotation re-raises a
+# write's non-connection error) and the only one a 52x read gets (the
+# rotation does not classify 52x). Re-broadcasting the same signed bytes is
+# idempotent: the node answers the hash or "already known", never a second
+# spend. A timeout is not retried here (only by the rotation), so this does
+# not multiply the rotation's budget for a stalled node.
+#
+# Worst case for a read, all figures in this one place. The rotation makes
+# min(6, 2 * URLs) retries, waiting 1, 2, 4, 5, 5, 5 s between attempts:
+# - stalled on every URL (every try times out): 3 attempts of 10 s with one
+#   URL, about 33 s; 5 with two, about 62 s; 7 with three or more, about 92 s.
+# - every try an HTTP error just inside the timeout: twice that per attempt
+#   (2 tries of 10 s, 0.125 s apart), about 63, 113 and 163 s.
+POOLED_RETRY = ExceptionRetryConfiguration(
+    errors=(HTTPError,), retries=2, backoff_factor=0.125
 )
 
 # What the calling thread is doing: `method` (the call in flight) and
@@ -114,14 +136,10 @@ class _TimedRotatingProvider(RotatingHTTPProvider):
     def __init__(self, rpc_urls: list[str]) -> None:
         """Initialize, without a chain id (no chainlist endpoints added)."""
         super().__init__(rpc_urls, request_kwargs=t.cast(dict, _MethodTimeout()))
-        # The rotation retries a failed call itself (at most 6 times, 2 per
-        # URL, waiting 1-5 s between). web3's own retries inside each attempt
-        # (5 more, for reads) would multiply that: a stalled read could hold
-        # a call for minutes. With them off, a read stalled on every URL
-        # fails after 3 attempts with one URL (about 33 s), 5 with two (about
-        # 62 s) and 7 with three or more (about 92 s).
+        # web3's default (5 tries on any error, timeouts included) would
+        # multiply the rotation's retries: see POOLED_RETRY
         for pooled in self._providers:
-            pooled.exception_retry_configuration = t.cast(t.Any, None)
+            pooled.exception_retry_configuration = POOLED_RETRY
 
     def make_request(self, method: RPCEndpoint, params: t.Any) -> RPCResponse:
         """Make the call with the timeout its method gets."""

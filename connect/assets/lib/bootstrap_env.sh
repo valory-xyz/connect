@@ -22,9 +22,11 @@
 #
 #   bash bootstrap_env.sh <skill> <venv-override-var> <sentinel> <package>...
 #
-# CONNECT_PYTHON names the interpreter that builds the venv (default python3).
-# A wrapper that needs a minimum Python sets CONNECT_MIN_PYTHON (e.g. 3.11);
-# it is checked only when the venv must be built or installed into.
+# CONNECT_PYTHON names the interpreter that builds the venv; by default it is
+# the newest of python3.13/3.12/3.11 that can build a venv, else python3. A
+# wrapper that needs a minimum Python sets CONNECT_MIN_PYTHON (e.g. 3.11); it
+# is checked only when the venv must be built or installed into, and a
+# healthy venv that meets it is reused, never rebuilt for a newer Python.
 #
 # Everything human-readable goes to stderr; stdout carries only shell
 # assignments, so the eval above is safe and the script can still be run on
@@ -112,8 +114,11 @@ OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
 # gives the scripts Connect's URL and token only; the workspace, and so the
 # venv, is still found below. Set, it must be there and readable: the
 # scripts never fall back from it to the workspace's root token.
-SESSION_CONFIG="$(printenv OCB_MCP_CONFIG || true)"
-if [ -n "$SESSION_CONFIG" ]; then
+SESSION_CONFIG="${OCB_MCP_CONFIG-}"
+if [ "${OCB_MCP_CONFIG+x}" = x ]; then
+  if [ -z "$SESSION_CONFIG" ]; then  # as the client refuses it
+    refuse "OCB_MCP_CONFIG is set but empty; name the session's config, or unset it"
+  fi
   if ! present "$SESSION_CONFIG"; then
     refuse "OCB_MCP_CONFIG names $SESSION_CONFIG, which is not there; nothing else is used in its place"
   fi
@@ -176,10 +181,22 @@ if [ ! -f "$READY" ] || [ -n "$BROKEN" ]; then
   REBUILD="$BROKEN"
   CHECKED="$PYTHON"
   CHECKED_VERSION="$CHOSEN"
-  # rebuild only upward: the venv is shared, and a pip-less one holds no install
+  MIN="${CONNECT_MIN_PYTHON:-}"
+  MIN_VERSION=0
+  if [ -n "$MIN" ]; then
+    MIN_VERSION=$((${MIN%%.*} * 100 + ${MIN#*.}))
+  fi
+  # A healthy venv (runs, has pip) that meets the floor is reused as it is,
+  # whatever newer interpreter is about: the venv is shared, and `--clear`
+  # would remove the other skills' packages, for good if pip then fails.
+  # Otherwise rebuild only upward; a pip-less venv holds no install.
   if [ -z "$BROKEN" ] && [ -x "$PY" ]; then
     BUILT_WITH="$("$PY" -c "$VERSION_QUERY" 2>/dev/null || true)"
-    if [[ $BUILT_WITH =~ ^[0-9]+$ && $CHOSEN =~ ^[0-9]+$ ]] &&
+    if [ -x "$VENV/bin/pip" ] && [[ $BUILT_WITH =~ ^[0-9]+$ ]] &&
+      ((BUILT_WITH >= MIN_VERSION)); then
+      CHECKED="$PY"
+      CHECKED_VERSION="$BUILT_WITH"
+    elif [[ $BUILT_WITH =~ ^[0-9]+$ && $CHOSEN =~ ^[0-9]+$ ]] &&
       ((CHOSEN > BUILT_WITH)); then
       REBUILD=1
     elif [ -x "$VENV/bin/pip" ]; then
@@ -191,9 +208,8 @@ if [ ! -f "$READY" ] || [ -n "$BROKEN" ]; then
       REBUILD=1
     fi
   fi
-  MIN="${CONNECT_MIN_PYTHON:-}"
   if [ -n "$MIN" ] && ! { [[ $CHECKED_VERSION =~ ^[0-9]+$ ]] &&
-    ((CHECKED_VERSION >= ${MIN%%.*} * 100 + ${MIN#*.})); }; then
+    ((CHECKED_VERSION >= MIN_VERSION)); }; then
     FOUND="$("$CHECKED" --version 2>/dev/null || true)"
     MSG="$SKILL: needs Python $MIN+ to build its venv, but $CHECKED is ${FOUND:-not a runnable Python}"
     printf 'echo %q >&2; false\n' "$MSG"

@@ -79,17 +79,20 @@ to bypass the hour-long pool cache.
 **If the signer refuses to sign the permit**, `buy` and `sell` fall back on
 their own, in the same run and before anything is sent: the allowance goes
 on-chain as its own transaction and nothing needs signing. Three calls
-instead of two, and one NOTE line says so. A signer that is unreachable or
-fails is not a refusal: the trade stops, and nothing was sent. `--separate-approvals` asks for
+instead of two, and one NOTE line says so, with the signer's reason. Only the
+guard's refusal (400) or a token without the right (403) counts: an expired
+token (401), the auth rate limit (429) or a signer that is unreachable or
+fails stops the trade, and nothing was sent. `--separate-approvals` asks for
 that shape from the start. Do not try to work around a refusal any other way.
 
 **Re-running is not a no-op.** `buy` and `sell` send fresh transactions every
 time: a repeat places another trade. `pools.py` is safe to re-run — it only
 reads. Each send prints `sent <what>: <hash> (request_id <id>)` the moment
-the signer answers, before waiting for its receipt, and appends the same to
-`pearl-connect.sends.jsonl` at the workspace root (the request id before the
-send, the hash after). After an interrupted run, check those hashes before
-trading again.
+the signer answers, before waiting for its receipt. It also appends two JSON
+records to `pearl-connect.sends.jsonl` at the workspace root (outside a
+workspace, the current directory): a `sending` line with the request id
+before the send, and a `sent` line with the hash, written before the hash is
+printed. After an interrupted run, check those hashes before trading again.
 
 ## What the numbers mean
 
@@ -188,7 +191,8 @@ the **safe** the caller, so the tokens land in the safe.
   broadcast with "Transaction rejected by chain policy" — no hash, nonce
   untouched. Report it; there is nothing to retry.
 - The public RPC rate-limits aggressively. Pool discovery is cached for an
-  hour in `stocktokens.pools.json` at the workspace root, whatever the cwd;
+  hour in `stocktokens.pools.json` at the workspace root, whatever the cwd
+  (outside a workspace, the current directory);
   do not loop `--refresh`. Each ticker's pool lookups, and then its depth
   reads, go out as one Multicall3 call each; `census` prints each ticker on
   stderr as it is read.

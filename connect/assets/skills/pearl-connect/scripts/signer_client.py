@@ -561,7 +561,13 @@ def load_mcp_config_dir(
     """
     workspace = find_workspace(start)
     session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
-    if session:
+    if session is not None:
+        if not session.strip():  # as `_signing_token` refuses a blank token
+            raise ValueError(
+                f"${SESSION_CONFIG_ENV_VAR} is set but empty; refusing to fall "
+                "back to the workspace's config and its root token — name the "
+                "session's config, or unset it"
+            )
         text = _read_config(Path(session).resolve(), f"${SESSION_CONFIG_ENV_VAR}")
     else:
         path = workspace / MCP_CONFIG_NAME

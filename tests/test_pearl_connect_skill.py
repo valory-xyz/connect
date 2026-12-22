@@ -415,6 +415,12 @@ def test_the_session_config_variable_comes_before_the_walk(
         signer_client.load_mcp_config_dir()
     assert "127.0.0.1:2" not in str(raised.value)
 
+    # set but empty (a harness expanding a missing path to "") is no "unset"
+    for blank in ("", "  "):
+        monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, blank)
+        with pytest.raises(ValueError, match="set but empty"):
+            signer_client.load_mcp_config_dir()
+
 
 def _sandboxed(
     monkeypatch: pytest.MonkeyPatch, paths: set[Path], listable: bool = True

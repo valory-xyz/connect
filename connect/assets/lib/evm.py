@@ -71,8 +71,9 @@ DEFAULT_MAX_IMPACT_BPS = 500.0
 MAX_IMPACT_CEILING_BPS = 2000.0
 LOG_BACKOFF_CAP_S = 5.0
 MULTICALL3 = to_checksum_address("0xcA11bde05977b3631167028862bE2a173976CA11")
-# one JSON line per send, in the workspace: the request id before it is sent,
-# the hash once the signer answers (`send_calls`)
+# two JSON lines per send, in the workspace: a `sending` line with the request
+# id before it is sent, a `sent` line with the hash once the signer answers
+# (`send_calls`)
 SENT_LOG = "pearl-connect.sends.jsonl"
 
 
@@ -585,20 +586,36 @@ class SendError(SwapError):
 
 
 def sent_log_path() -> t.Optional[Path]:
-    """Return the workspace's SENT_LOG, or None (after a NOTE) when there is no workspace.
+    """Return the workspace's SENT_LOG, or None (after a NOTE) when the cwd is gone.
 
     The workspace is found by its markers alone (`find_workspace`), without
-    reading the MCP config or its token.
+    reading the MCP config or its token. Outside a workspace (no marker in
+    the cwd or above it) that is the cwd, so the log is written there; None
+    only when the cwd itself cannot be resolved.
     """
     try:
         return find_workspace() / SENT_LOG
     except OSError as exc:  # the cwd itself is gone
         print(
-            f"NOTE: no workspace found ({type(exc).__name__}), so sends are not "
-            f"recorded in {SENT_LOG}; their hashes are still printed",
+            f"NOTE: the current directory cannot be resolved "
+            f"({type(exc).__name__}), so sends are not recorded in {SENT_LOG} "
+            f"(outside a workspace it would be the current directory's); "
+            f"their hashes are still printed",
             file=sys.stderr,
         )
         return None
+
+
+def _say(text: str) -> None:
+    """Print a line now; a reader of stdout that has gone does not stop the send.
+
+    The hash is already in SENT_LOG by then, so a closed pipe (the harness
+    killed the command, or the output went to `head`) loses nothing.
+    """
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        pass
 
 
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
@@ -656,7 +673,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 landed,
                 outcome=outcome,
             ) from exc
-        print(f"sent {call['what']}: {tx_hash} (request_id {request_id})", flush=True)
+        # recorded first: whatever happens to stdout, the hash is kept
         _record_send(
             log,
             event="sent",
@@ -664,6 +681,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
             request_id=request_id,
             tx_hash=tx_hash,
         )
+        _say(f"sent {call['what']}: {tx_hash} (request_id {request_id})")
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
                 tx_hash, timeout=RECEIPT_TIMEOUT_S, poll_latency=RECEIPT_POLL_S
@@ -683,7 +701,7 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
                 landed,
                 outcome=REVERTED_ON_CHAIN,
             )
-        print(f"{call['what']}: {tx_hash}", flush=True)
+        _say(f"{call['what']}: {tx_hash}")
         landed.append(Sent(call["what"], tx_hash, receipt))
     return landed
 

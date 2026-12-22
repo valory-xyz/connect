@@ -196,12 +196,12 @@ def plan_swap(  # pylint: disable=too-many-arguments,too-many-positional-argumen
 
     try:
         routed = route(separate_approvals)
-    except permit.PermitRefused:
+    except permit.PermitRefused as exc:
         # refused while planning, before anything was sent: the same trade
         # with its allowance as an on-chain approval needs no signature
         print(
-            "NOTE: the signer will not sign the permit; approving in a separate "
-            "transaction instead (one more call)",
+            f"NOTE: the signer will not sign the permit ({exc.__cause__ or exc}); "
+            "approving in a separate transaction instead (one more call)",
             file=sys.stderr,
         )
         routed = route(True)

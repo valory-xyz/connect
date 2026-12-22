@@ -788,6 +788,7 @@ def test_plan_swap_falls_back_to_separate_approvals_when_the_permit_is_refused(
     noted = [line for line in capsys.readouterr().err.splitlines() if line]
     assert len(noted) == 1
     assert "separate transaction" in noted[0]
+    assert "rule 'sign-message'" in noted[0]  # the signer's reason, shown
 
 
 def test_plan_swap_does_not_fall_back_from_other_permit_failures(
@@ -912,7 +913,11 @@ _ANSWERED = signer_client.SignerRequestError.answered
     [
         (_ANSWERED(400, "guardrail: rule 'no-raw-digest'"), True),
         (_ANSWERED(403, "rule 'sign-message': not allowed"), True),
-        (_ANSWERED(401, "unauthorized"), True),
+        # an expired token or the auth rate limit is no "no": an on-chain
+        # approval would fail too, or be needless
+        (_ANSWERED(401, "rule 'token-expired': expired"), False),
+        (_ANSWERED(429, "too many failed authentication attempts"), False),
+        (_ANSWERED(404, "not found"), False),
         (_ANSWERED(500, "internal error"), False),
         (_ANSWERED(502, "bad gateway"), False),
         (signer_client.SignerRequestError("no status"), False),
@@ -925,11 +930,12 @@ _ANSWERED = signer_client.SignerRequestError.answered
 def test_signed_action_calls_only_the_signers_no_a_refusal(
     error: Exception, refused: bool
 ) -> None:
-    """Only a 4xx from the signer may fall back to approvals.
+    """Only the guard's 400 and a scoped token's 403 may fall back to approvals.
 
-    A refused digest names the flag that works instead. A signer that is down,
-    failing or answering nonsense is not a refusal, so it stops the trade
-    rather than quietly switching to on-chain approvals.
+    A refused digest names the flag that works instead. An expired token, the
+    auth rate limit, a signer that is down, failing or answering nonsense is
+    not a refusal, so it stops the trade rather than quietly switching to
+    on-chain approvals.
     """
     with pytest.raises(evm.SwapError) as raised:
         _signed(_SigningW3(), _FailingSigner(error))
@@ -2844,6 +2850,12 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     assert "export PY=" not in stale.stdout
     assert "which\\ is\\ not\\ there" in stale.stdout
 
+    # nor is a set-but-empty one taken for "unset"
+    blank = _bootstrap(workspace_dir, OCB_MCP_CONFIG="")
+    assert blank.returncode != 0
+    assert "export PY=" not in blank.stdout
+    assert "set\\ but\\ empty" in blank.stdout
+
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     lost = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
@@ -2871,11 +2883,11 @@ def test_a_config_this_process_may_not_read_is_refused(
     (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
     config.chmod(0)
     try:
-        result = _bootstrap(
-            tmp_path,
-            OCB_MCP_CONFIG=str(config) if which == "session" else "",
-            CONNECT_STOCKTOKENS_VENV=str(venv) if which.endswith("moved") else "",
-        )
+        if which == "session":
+            result = _bootstrap(tmp_path, OCB_MCP_CONFIG=str(config))
+        else:
+            moved = str(venv) if which.endswith("moved") else ""
+            result = _bootstrap(tmp_path, CONNECT_STOCKTOKENS_VENV=moved)
     finally:
         config.chmod(0o600)
     assert result.returncode != 0
@@ -3051,6 +3063,35 @@ def test_a_fresh_venv_is_built_by_the_newest_versioned_python(tmp_path: Path) ->
     result = _bootstrap(tmp_path, PATH=path, CONNECT_PYTHON=str(chosen / "mine"))
     assert result.returncode == 0, result.stderr
     assert log.read_text(encoding="utf-8").split() == ["python3.12", "mine"]
+
+
+@needs_bash
+@pytest.mark.parametrize(("built_with", "rebuilt"), [(312, False), (310, True)])
+def test_a_healthy_shared_venv_is_never_rebuilt_for_a_newer_python(
+    tmp_path: Path, built_with: int, rebuilt: bool
+) -> None:
+    """Another skill's working venv is reused, not cleared for python3.13.
+
+    The venv is shared: `--clear` would remove the first skill's packages,
+    for good if pip then fails. Only a venv below CONNECT_MIN_PYTHON (3.11
+    here) is rebuilt, by the newest interpreter.
+    """
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    venv = _venv_with_pip_log(
+        tmp_path, sentinels=(".bootstrap-complete",), version=built_with
+    )
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    log = tmp_path / "built-by.log"
+    bin_dir = tmp_path / "bin"
+    _fake_pythons(bin_dir, log, python3_13=313, python3_12=312, python3=312)
+    result = _bootstrap(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stderr
+    if rebuilt:
+        assert log.read_text(encoding="utf-8").split() == ["python3.13"]
+    else:
+        assert not log.exists()  # no `venv --clear`, no new venv
+        assert "web3" in (venv / "pip.log").read_text(encoding="utf-8")
+        assert (venv / ".bootstrap-complete").is_file()  # the other skill's, kept
 
 
 @needs_bash

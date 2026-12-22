@@ -37,6 +37,8 @@ from eth_abi import encode as abi_encode
 from eth_utils import to_checksum_address
 from web3.exceptions import Web3RPCError
 
+from tests.conftest import REAL_SENT_LOG_PATH
+
 LIB = Path(__file__).resolve().parent.parent / "connect" / "assets" / "lib"
 sys.path.insert(0, str(LIB))
 
@@ -79,13 +81,7 @@ V2_POOL: uniswap.PoolV2 = {
     "address": to_checksum_address("0x" + "22" * 20),
     "quote_address": WETH,
 }
-_SENT_LOG_PATH = evm.sent_log_path
-
-
-@pytest.fixture(autouse=True)
-def _no_send_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Record no send unless a test asks: the log would land in a real workspace."""
-    monkeypatch.setattr(evm, "sent_log_path", lambda: None)
+_SENT_LOG_PATH = REAL_SENT_LOG_PATH  # conftest stubs evm's in every test
 
 
 class _CallW3:
@@ -312,6 +308,44 @@ def test_send_calls_records_each_send_before_its_receipt(
     assert f"sent wrap ETH: {tx_hash} (request_id {request_id})" in (
         capsys.readouterr().out
     )
+
+
+def test_a_closed_stdout_loses_no_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hash is recorded before it is printed; a closed pipe stops nothing.
+
+    The reader of stdout has gone (the harness killed the command, or the
+    output went to `head`): printing raises BrokenPipeError, yet the send's
+    `sent` record holds its hash and the run goes on to confirm it.
+    """
+    log = tmp_path / evm.SENT_LOG
+    monkeypatch.setattr(evm, "sent_log_path", lambda: log)
+    events: list[str] = []
+    real_record = evm._record_send
+
+    def record(path: t.Optional[Path], **fields: t.Any) -> None:
+        """Note each record as it is written."""
+        events.append(f"record {fields['event']}")
+        real_record(path, **fields)
+
+    class _ClosedPipe(io.StringIO):
+        """A stdout whose reader has gone."""
+
+        def write(self, text: str) -> int:
+            """Fail as a closed pipe does."""
+            events.append("print")
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(evm, "_record_send", record)
+    monkeypatch.setattr(sys, "stdout", _ClosedPipe())
+    landed = evm.send_calls(_ReceiptW3(), _Signer(), [evm.weth_deposit_call(WETH, 3)])
+    assert [sent.tx_hash for sent in landed] == [f"0x{1:064x}"]
+    assert events[:3] == ["record sending", "record sent", "print"]
+    records = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert records[-1]["tx_hash"] == f"0x{1:064x}"
 
 
 def test_each_call_gets_its_own_request_id() -> None:
