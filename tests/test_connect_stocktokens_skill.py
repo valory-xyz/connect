@@ -2666,7 +2666,10 @@ def test_the_shared_venv_needs_python_3_11_here_too(tmp_path: Path) -> None:
     """pearl-connect's client needs 3.11, so this wrapper holds the floor polymarket does."""
     (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
     venv = _venv_with_pip_log(tmp_path, version=310)
-    result = _bootstrap(tmp_path)
+    # the machine's own Python, if newer, would rebuild the venv upward instead
+    old = tmp_path / "old"
+    _fake_pythons(old, tmp_path / "built-by.log", python3=310)
+    result = _bootstrap(tmp_path, CONNECT_PYTHON=str(old / "python3"))
     assert "export PY=" not in result.stdout
     assert "needs\\ Python\\ 3.11+" in result.stdout  # shell-quoted, for the eval
     assert not (venv / "pip.log").exists()
