@@ -616,11 +616,15 @@ safe) has a chat mech: `OCB_CHAT_MECH_<CHAIN>` if set (e.g.
 address is a configuration error), else that chain's entry in
 `OCB_CHAT_MECHS` (`connect/settings.py`), which ships the deployed chat mech
 for each chain it lists (a chain missing from `CHAT_MECHS` has no
-confirmed chat mech). `__main__.resolve_ocb_mech` resolves it once at boot, and both
+confirmed chat mech), and that mech has a `CHAT_MECH_MAX_PAYMENT` entry for
+the chain. OCB's model calls go through [Chat completions](#chat-completions),
+which serves only capped chat mechs, so an override naming a mech with no
+entry leaves OCB unavailable rather than launching it on a model Connect does
+not serve; the endpoint never serves an uncapped mech. `__main__.resolve_ocb_mech` resolves it once at boot, and both
 this rule and the launch line read that value. When it finds none it logs
-why: no single chain carries a safe, or the instance chain has no confirmed
-mech and no override; an override for any other chain is logged as having no
-effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
+why: no single chain carries a safe, the instance chain has no confirmed
+mech and no override, or the mech has no cap entry; an override for any
+other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
 refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
 become unavailable (a settings file copied between machines) loads as the
 default, logged once.

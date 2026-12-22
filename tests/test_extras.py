@@ -770,13 +770,15 @@ class TestMain:
     ) -> None:
         """The chain carrying the safe decides OCB's availability and its model.
 
-        The QA override reaches both exactly as a shipped mech does.
+        The QA override reaches both exactly as a shipped mech does, given a
+        cap entry, and the chat completions endpoint serves the mech launched.
         """
         mech = "0x" + "ab" * 20
         if source == "shipped":
             monkeypatch.setitem(settings_module.OCB_CHAT_MECHS, "gnosis", mech)
         else:
             monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", mech)
+        monkeypatch.setitem(main_module.CHAT_MECH_MAX_PAYMENT, ("gnosis", mech), 7)
         monkeypatch.setenv(
             "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
         )
@@ -810,6 +812,40 @@ class TestMain:
                 workspace_module.skill_hashes(),
             ),
         ]  # the bundled OCB takes no --session-id/--log-dir yet
+        # what GET /v1/models lists, and the model the launch line names
+        assert list(state.chat_models.models) == ["chat@gnosis"]
+        served_model = state.chat_models.resolve(f"chat@{mech}")
+        assert served_model is not None
+        assert (served_model.mech, served_model.max_payment) == (mech, 7)
+
+    def test_main_offers_no_ocb_on_an_override_without_a_cap(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        boot_env: Path,
+        served: list[StubServer],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """An uncapped override is not served by chat completions, so no OCB."""
+        mech = "0x" + "ab" * 20
+        monkeypatch.setattr(main_module.sys, "platform", "linux")
+        monkeypatch.setattr(main_module.workspace, "bubblewrap_found", lambda: True)
+        monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", mech)
+        monkeypatch.setenv(
+            "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
+        )
+        monkeypatch.setenv(SAFES_ENV, json.dumps({"gnosis": "0x" + "22" * 20}))
+        assert main_module.main(["--password", TEST_PASSWORD]) == 0
+        state = served[0].config.app.state
+        assert state.settings_store.harnesses()[-1] == {
+            "id": "ocb_cli",
+            "available": False,
+            "unavailable_reason": "model_unavailable",
+        }
+        assert state.chat_models.resolve(f"chat@{mech}") is None
+        assert (
+            f"OCB is unavailable: chat mech {mech} on gnosis has no "
+            "CHAT_MECH_MAX_PAYMENT entry"
+        ) in caplog.text
 
     def test_main_without_a_chat_mech_offers_no_ocb(
         self,
@@ -882,6 +918,8 @@ class TestMain:
             main_module.workspace, "_login_shell_finds", lambda command: False
         )
         monkeypatch.setenv("OCB_CHAT_MECH_GNOSIS", "0x" + "ab" * 20)
+        cap = ("gnosis", "0x" + "ab" * 20)
+        monkeypatch.setitem(main_module.CHAT_MECH_MAX_PAYMENT, cap, 7)
         monkeypatch.setenv(
             "CONNECTION_LEDGER_CONFIG_LEDGER_APIS_GNOSIS_ADDRESS", "http://127.0.0.1:9"
         )
