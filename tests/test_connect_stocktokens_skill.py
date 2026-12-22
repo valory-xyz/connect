@@ -999,20 +999,18 @@ def cache_file_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_the_pool_cache_sits_in_the_workspace_whatever_the_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Beside the MCP config the client finds; the cwd's only outside a workspace."""
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-    monkeypatch.setattr(
-        pools.evm, "load_mcp_config_dir", lambda: ("http://x", "token", tmp_path)
-    )
-    assert pools.cache_file() == tmp_path / pools.CACHE_NAME
+    """At the workspace root its markers name, with no config read; else the cwd's."""
+    (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    nested = tmp_path / "work" / "deeper"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    assert pools.cache_file() == tmp_path.resolve() / pools.CACHE_NAME  # no .mcp.json
 
-    def nowhere() -> t.NoReturn:
-        """Find no config, as outside a workspace."""
-        raise FileNotFoundError(".mcp.json not found in cwd or parents")
+    def gone() -> t.NoReturn:
+        """Fail as a deleted cwd does."""
+        raise FileNotFoundError("cwd is gone")
 
-    monkeypatch.setattr(pools.evm, "load_mcp_config_dir", nowhere)
+    monkeypatch.setattr(pools.evm, "find_workspace", gone)
     assert pools.cache_file() == Path(pools.CACHE_NAME)
 
 
@@ -2839,8 +2837,12 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
     assert not (session / ".venv").exists()
 
+    # one naming a missing file is refused: the scripts never fall back from
+    # the session's token to the workspace's root token
     stale = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(tmp_path / "gone.json"))
-    assert stale.returncode == 0, stale.stderr
+    assert stale.returncode != 0
+    assert "export PY=" not in stale.stdout
+    assert "which\\ is\\ not\\ there" in stale.stdout
 
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -2853,28 +2855,127 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     not hasattr(os, "geteuid") or os.geteuid() == 0,
     reason="needs a user that file modes apply to",
 )
-@pytest.mark.parametrize("which", ["session", "workspace"])
+@pytest.mark.parametrize("which", ["session", "workspace", "workspace, venv moved"])
 def test_a_config_this_process_may_not_read_is_refused(
     tmp_path: Path, which: str
 ) -> None:
     """A config it can see but not read stops the bootstrap, as it stops the client.
 
     The session config is checked wherever it is; the workspace's own
-    .mcp.json when no session config stands in for it.
+    .mcp.json when no session config stands in for it, even with the venv
+    moved by CONNECT_STOCKTOKENS_VENV.
     """
-    _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
-    config = tmp_path / (".mcp.json" if which == "workspace" else "broker.json")
+    venv = _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    config = tmp_path / ("broker.json" if which == "session" else ".mcp.json")
     config.write_text("{}", encoding="utf-8")
     (tmp_path / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
     config.chmod(0)
     try:
-        session = str(config) if which == "session" else ""
-        result = _bootstrap(tmp_path, OCB_MCP_CONFIG=session)
+        result = _bootstrap(
+            tmp_path,
+            OCB_MCP_CONFIG=str(config) if which == "session" else "",
+            CONNECT_STOCKTOKENS_VENV=str(venv) if which.endswith("moved") else "",
+        )
     finally:
         config.chmod(0o600)
     assert result.returncode != 0
     assert "export PY=" not in result.stdout
     assert "may\\ not\\ read\\ it" in result.stdout  # shell-quoted, for the eval
+
+
+def _denied_layout(tmp_path: Path) -> tuple[Path, Path]:
+    """Return (workspace, its config path) for a workspace inside a parent with a config.
+
+    The workspace is marked only by its .mcp.json. The parent's is readable,
+    so a search that passed the workspace's over would find it.
+    """
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers": {"pearl-connect": {"url": "http://127.0.0.1:9/mcp", '
+        '"headers": {"Authorization": "Bearer parent"}}}}',
+        encoding="utf-8",
+    )
+    _venv_with_pip_log(tmp_path, sentinels=(".bootstrap-connect-stocktokens",))
+    workspace_dir = tmp_path / "ws"
+    workspace_dir.mkdir()
+    _venv_with_pip_log(workspace_dir, sentinels=(".bootstrap-connect-stocktokens",))
+    return workspace_dir.resolve(), workspace_dir.resolve() / ".mcp.json"
+
+
+def _client_config_error(cwd: Path, *prefix: str, **env: str) -> str:
+    """Run the Python client's config search from `cwd`; return what it raised."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import signer_client\n"
+        "try:\n    signer_client.load_mcp_config_dir()\n"
+        "except Exception as exc:\n    print(type(exc).__name__, exc)\n"
+        "else:\n    print('found')\n"
+    )
+    result = subprocess.run(  # nosec B603 - fixed argv, test-controlled paths
+        [*prefix, sys.executable, "-c", code, str(Path(signer_client.__file__).parent)],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(cwd), **env},
+        check=False,
+    )
+    return result.stdout
+
+
+@needs_bash
+def test_a_listed_config_whose_stat_fails_is_refused_not_passed_over(
+    tmp_path: Path,
+) -> None:
+    """A name the directory lists is there, even when stat on it fails.
+
+    A dangling link stands in for the sandbox's denial here (both make stat
+    fail while `ls` shows the name): the bootstrap and the client both
+    refuse rather than take the parent's config and venv.
+    """
+    workspace_dir, config = _denied_layout(tmp_path)
+    config.symlink_to(tmp_path / "nowhere.json")
+    result = _bootstrap(workspace_dir)
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout
+    raised = _client_config_error(workspace_dir)
+    assert raised.startswith("FileNotFoundError")
+    assert "parent" not in raised
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("sandbox-exec") is None, reason="macOS sandbox")
+@pytest.mark.parametrize("which", ["workspace", "session"])
+def test_a_sandbox_denied_config_is_refused(tmp_path: Path, which: str) -> None:
+    """Under `(deny file-read* (literal ...))`, stat and read both fail with EPERM.
+
+    The bootstrap and the client both refuse, rather than pass the denied
+    config over for the parent's.
+    """
+    workspace_dir, config = _denied_layout(tmp_path)
+    config.write_text("{}", encoding="utf-8")
+    if which == "session":
+        config = config.rename(workspace_dir / "broker.json")
+        (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    env = {"OCB_MCP_CONFIG": str(config)} if which == "session" else {}
+    profile = f'(version 1)(allow default)(deny file-read* (literal "{config}"))'
+    sandbox = ("sandbox-exec", "-p", profile)
+    probe = subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
+        [*sandbox, "/bin/cat", str(config)], capture_output=True, check=False
+    )
+    assert probe.returncode != 0  # the sandbox really denies it
+    result = subprocess.run(  # nosec B603 B607 - fixed argv, test-controlled paths
+        [*sandbox, "bash", str(BOOTSTRAP)],
+        cwd=str(workspace_dir),
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(workspace_dir), **env},
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "export PY=" not in result.stdout
+    assert "may\\ not\\ read\\ it" in result.stdout
+    raised = _client_config_error(workspace_dir, *sandbox, **env)
+    assert raised.startswith("PermissionError")
+    assert "may not read it" in raised
 
 
 # A python stand-in: answers the version query with VERSION, runs `-c pass`

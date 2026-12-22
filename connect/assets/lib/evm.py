@@ -50,7 +50,7 @@ try:
         SignerRequestError,
         TradeTitle,
         connect,
-        load_mcp_config_dir,
+        find_workspace,
         send_outcome,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
@@ -585,10 +585,14 @@ class SendError(SwapError):
 
 
 def sent_log_path() -> t.Optional[Path]:
-    """Return the workspace's SENT_LOG, or None (after a NOTE) when there is no workspace."""
+    """Return the workspace's SENT_LOG, or None (after a NOTE) when there is no workspace.
+
+    The workspace is found by its markers alone (`find_workspace`), without
+    reading the MCP config or its token.
+    """
     try:
-        return load_mcp_config_dir()[2] / SENT_LOG
-    except (OSError, LookupError, ValueError) as exc:
+        return find_workspace() / SENT_LOG
+    except OSError as exc:  # the cwd itself is gone
         print(
             f"NOTE: no workspace found ({type(exc).__name__}), so sends are not "
             f"recorded in {SENT_LOG}; their hashes are still printed",
@@ -740,4 +744,5 @@ __all__ = [
     "REVERTED_BEFORE_SIGNING",
     "REVERTED_ON_CHAIN",
     "SignerRequestError",
+    "find_workspace",
 ]

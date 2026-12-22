@@ -34,6 +34,7 @@ import ast
 import http.client
 import io
 import json
+import os
 import sys
 import time
 import typing as t
@@ -389,8 +390,10 @@ def test_the_session_config_variable_comes_before_the_walk(
 
     It gives the URL and token only: the workspace is still the one the cwd
     is in, not the config's directory (a harness's, maybe temporary or
-    read-only). A stale one falls back to the walk, and an explicit `start`
-    is a walk from there, whatever the variable says.
+    read-only). An explicit `start` is a search from there, whatever the
+    variable says. One naming a missing file is an error: falling back to
+    the workspace's config would sign with its root token in place of the
+    session's narrower one.
     """
     session, workspace_dir = tmp_path / "session", tmp_path / "ws"
     session.mkdir()
@@ -408,34 +411,48 @@ def test_the_session_config_variable_comes_before_the_walk(
     assert base_url == "http://127.0.0.1:2"
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
-    base_url, _, root = signer_client.load_mcp_config_dir()
-    assert (base_url, root) == ("http://127.0.0.1:2", workspace_dir.resolve())
+    with pytest.raises(FileNotFoundError, match="OCB_MCP_CONFIG") as raised:
+        signer_client.load_mcp_config_dir()
+    assert "127.0.0.1:2" not in str(raised.value)
 
 
-def _closed_to_this_process(
-    monkeypatch: pytest.MonkeyPatch, paths: set[Path], searchable: bool
+def _sandboxed(
+    monkeypatch: pytest.MonkeyPatch, paths: set[Path], listable: bool = True
 ) -> None:
-    """Refuse reads of `paths` as a sandbox does; unless `searchable`, hide them too."""
-    real_read_text, real_stat = Path.read_text, Path.stat
+    """Deny `paths` as a sandbox's `(deny file-read* (literal ...))` does.
+
+    Reading and stat both fail with EPERM, metadata being a read too, while
+    the directory still lists the file. Unless `listable`, the directory
+    cannot be listed either (EACCES), as one this process may not search.
+    """
+    real_read_text, real_stat, real_listdir = Path.read_text, Path.stat, os.listdir
+    errno = 1 if listable else 13
 
     def read_text(self: Path, *args: t.Any, **kwargs: t.Any) -> str:
-        """Refuse to read a closed file."""
+        """Refuse to read a denied file."""
         if self in paths:
-            raise PermissionError(1, "Operation not permitted", str(self))
+            raise PermissionError(errno, "Operation not permitted", str(self))
         return real_read_text(self, *args, **kwargs)
 
     def stat(self: Path, *args: t.Any, **kwargs: t.Any) -> t.Any:
-        """Refuse to stat a file in a directory this process may not search."""
-        if self in paths and not searchable:
-            raise PermissionError(13, "Permission denied", str(self))
+        """Refuse to stat a denied file."""
+        if self in paths:
+            raise PermissionError(errno, "Operation not permitted", str(self))
         return real_stat(self, *args, **kwargs)
+
+    def listdir(path: t.Any = ".") -> list[str]:
+        """List a denied file's directory only if it is listable."""
+        if not listable and Path(path) in {p.parent for p in paths}:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_listdir(path)
 
     monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(os, "listdir", listdir)
 
 
 def test_a_config_this_process_may_not_read_is_an_error(tmp_path, monkeypatch) -> None:
-    """A nearer config it can see but not read stops the walk.
+    """A sandbox-denied config stops the search: its stat fails too, but it is listed.
 
     Going on would find a parent's config: another workspace's Connect and
     root token, with the send log and pool cache written there too.
@@ -445,38 +462,47 @@ def test_a_config_this_process_may_not_read_is_an_error(tmp_path, monkeypatch) -
     closed = tmp_path / "closed"
     closed.mkdir()
     _write_mcp_config(closed, "http://127.0.0.1:4/mcp/")
-    _closed_to_this_process(
-        monkeypatch, {(closed / ".mcp.json").resolve()}, searchable=True
-    )
+    _sandboxed(monkeypatch, {(closed / ".mcp.json").resolve()})
     with pytest.raises(PermissionError, match="may not read it") as raised:
         signer_client.load_mcp_config_dir(closed)
     assert "127.0.0.1:3" not in str(raised.value)
     assert isinstance(raised.value.__cause__, PermissionError)
+    assert signer_client.find_workspace(closed) == closed.resolve()
 
 
-def test_a_directory_this_process_may_not_search_is_passed_over(
+def test_a_workspace_without_its_own_config_never_takes_a_parents(
     tmp_path, monkeypatch
 ) -> None:
-    """What a closed directory holds is not there: the walk goes on past it."""
+    """The config is the workspace's own: none is read from above its root."""
+    monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
+    workspace_dir = tmp_path / "ws"
+    (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="not found in the workspace"):
+        signer_client.load_mcp_config_dir(workspace_dir)
+
+
+def test_a_directory_this_process_may_not_list_is_passed_over(
+    tmp_path, monkeypatch
+) -> None:
+    """What a directory it can neither list nor search holds is not there."""
     monkeypatch.delenv(signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
     _write_mcp_config(tmp_path, "http://127.0.0.1:3/mcp/")
     closed = tmp_path / "closed"
     closed.mkdir()
     _write_mcp_config(closed, "http://127.0.0.1:4/mcp/")
-    _closed_to_this_process(
-        monkeypatch, {(closed / ".mcp.json").resolve()}, searchable=False
-    )
+    _sandboxed(monkeypatch, {(closed / ".mcp.json").resolve()}, listable=False)
     base_url, _, root = signer_client.load_mcp_config_dir(closed)
     assert (base_url, root) == ("http://127.0.0.1:3", tmp_path.resolve())
 
 
-@pytest.mark.parametrize("searchable", [True, False])
-def test_a_session_config_this_process_may_not_read(
-    tmp_path, monkeypatch, searchable
+@pytest.mark.parametrize("listable", [True, False])
+def test_a_session_config_this_process_may_not_read_is_an_error(
+    tmp_path, monkeypatch, listable
 ) -> None:
-    """An unreadable session config is refused; one hidden from it is stale.
+    """A session config it may not read is refused, never swapped for the workspace's.
 
-    The skills' bootstrap draws the same line, so the two agree.
+    The skills' bootstrap refuses it too.
     """
     named = tmp_path / "session" / "broker.json"
     named.parent.mkdir()
@@ -484,13 +510,9 @@ def test_a_session_config_this_process_may_not_read(
     _write_mcp_config(tmp_path, "http://127.0.0.1:2/mcp/")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
-    _closed_to_this_process(monkeypatch, {named.resolve()}, searchable=searchable)
-    if searchable:
-        with pytest.raises(PermissionError, match="OCB_MCP_CONFIG"):
-            signer_client.load_mcp_config_dir()
-    else:
-        base_url, _, _ = signer_client.load_mcp_config_dir()
-        assert base_url == "http://127.0.0.1:2"
+    _sandboxed(monkeypatch, {named.resolve()}, listable=listable)
+    with pytest.raises(PermissionError, match="OCB_MCP_CONFIG"):
+        signer_client.load_mcp_config_dir()
 
 
 @pytest.mark.parametrize(

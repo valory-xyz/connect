@@ -58,15 +58,24 @@ for CERT_VAR in SSL_CERT_FILE REQUESTS_CA_BUNDLE; do
   fi
 done
 
+# Whether a file is there, as far as this process can see. A sandbox that
+# denies a file denies its metadata too, so `-e` is false while its directory
+# still lists it: that file is there. Only a directory this process may not
+# list hides what is in it. The Python client's `_present` says the same.
+present() {
+  [ -e "$1" ] && return 0
+  # grep reads all of ls's output (no -q), so pipefail sees no SIGPIPE
+  ls -A "$(dirname "$1")" 2>/dev/null | grep -xF "$(basename "$1")" >/dev/null
+}
+
 # Whether a directory is the workspace root: it holds the pearl-connect skill
 # (the server installs it there on every boot, so this needs no read of the
 # token-holding .mcp.json) or a .mcp.json. The Python client's
 # `find_workspace` takes the same nearest match, so the venv and the skills'
-# state land in one directory. What a directory this process may not search
-# holds is not there (`-e` cannot see it), so the walk goes on past it.
+# state land in one directory.
 is_workspace() {
   [ -d "$1/.claude/skills/pearl-connect" ] || [ -d "$1/.agents/skills/pearl-connect" ] ||
-    [ -e "$1/.mcp.json" ]
+    present "$1/.mcp.json"
 }
 
 # Walk up from a directory to the first workspace root.
@@ -83,32 +92,45 @@ find_up() {
   done
 }
 
-# A config this process can see but may not read is refused, as the Python
-# client refuses it: Connect's address and token would be unknown, and a
-# script must not go on to find another workspace's config further up.
+refuse() {
+  printf 'echo %q >&2; false\n' "$SKILL: $1"
+  exit 1
+}
+
+# A config the scripts would read but may not is refused here, before any
+# venv work, as the Python client refuses it: Connect's address and token
+# would be unknown, and nothing else may stand in for it. Readable means it
+# opens for reading (a sandbox can deny that while `-r` says yes).
 refuse_unreadable() {
-  if [ -e "$1" ] && [ ! -r "$1" ]; then
-    MSG="$SKILL: $1 is there but this process may not read it; let it read the file, or name a config it may read in OCB_MCP_CONFIG"
-    printf 'echo %q >&2; false\n' "$MSG"
-    exit 1
+  if ! { : <"$1"; } 2>/dev/null; then
+    refuse "$1 is there but this process may not read it; let it read the file, or name a config it may read in OCB_MCP_CONFIG"
   fi
 }
 
 OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
 # OCB_MCP_CONFIG names this session's own MCP config (a harness sets it). It
 # gives the scripts Connect's URL and token only; the workspace, and so the
-# venv, is still found below.
+# venv, is still found below. Set, it must be there and readable: the
+# scripts never fall back from it to the workspace's root token.
 SESSION_CONFIG="$(printenv OCB_MCP_CONFIG || true)"
 if [ -n "$SESSION_CONFIG" ]; then
+  if ! present "$SESSION_CONFIG"; then
+    refuse "OCB_MCP_CONFIG names $SESSION_CONFIG, which is not there; nothing else is used in its place"
+  fi
   refuse_unreadable "$SESSION_CONFIG"
+fi
+# cwd first, matching the Python client's search; then the script's own
+# location, so invoking it by absolute path from elsewhere still works.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE="$(find_up "$PWD" || find_up "$SCRIPT_DIR" || true)"
+# without a session config the scripts read the workspace's own .mcp.json,
+# wherever the venv is
+if [ -z "$SESSION_CONFIG" ] && [ -n "$WORKSPACE" ] && present "$WORKSPACE/.mcp.json"; then
+  refuse_unreadable "$WORKSPACE/.mcp.json"
 fi
 if [ -n "$OVERRIDDEN" ]; then
   VENV="$OVERRIDDEN"
 else
-  # cwd first, matching the Python client's search; then the script's own
-  # location, so invoking it by absolute path from elsewhere still works.
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  WORKSPACE="$(find_up "$PWD" || find_up "$SCRIPT_DIR" || true)"
   if [ -z "$WORKSPACE" ]; then
     echo "$SKILL: neither the current directory nor this script's own, nor" \
       "any of their parents, holds the installed skills (or .mcp.json), so" \
@@ -116,9 +138,6 @@ else
       "inside the workspace, or set $VENV_OVERRIDE to choose the" \
       "venv location yourself" >&2
     false  # not `exit 1`: an explicit exit does NOT fire the ERR trap
-  fi
-  if [ -z "$SESSION_CONFIG" ] || [ ! -e "$SESSION_CONFIG" ]; then
-    refuse_unreadable "$WORKSPACE/.mcp.json"
   fi
   VENV="$WORKSPACE/.venv"
 fi

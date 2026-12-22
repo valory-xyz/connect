@@ -484,13 +484,18 @@ def _signing_token(token: str | None, workspace_token: str) -> str:
 def _present(path: Path) -> bool:
     """Whether `path` is there, as far as this process can see.
 
-    A directory it may not search hides what is in it, so a file there is
-    not there; a file it can see but may not read is.
+    A sandbox that denies a file denies its metadata too (stat fails with
+    EPERM) while its directory still lists it: that file is there. So is
+    any name its directory lists. Only a directory this process may not list
+    hides what is in it. The skills' bootstrap says the same.
     """
     try:
         path.stat()
     except OSError:
-        return False
+        try:
+            return path.name in os.listdir(path.parent)
+        except OSError:
+            return False
     return True
 
 
@@ -514,25 +519,25 @@ def find_workspace(start: Path | None = None) -> Path:
     return here
 
 
-def _read_config(path: Path) -> str | None:
-    """Return the config's text, or None if it is not there.
+def _read_config(path: Path, source: str) -> str:
+    """Return the text of the config `source` names, or raise saying why not.
 
-    A config this process can see but may not read is an error, not a
-    reason to look further up, where another workspace's config (with its
-    own Connect and token) could be found.
+    No caller looks anywhere else on failure: further up, another
+    workspace's config (its own Connect and root token) could be found.
     """
     try:
         return path.read_text(encoding="utf-8")
-    except (FileNotFoundError, NotADirectoryError):
-        return None
     except PermissionError as exc:
-        if not _present(path):
-            return None  # in a directory this process may not search
         raise PermissionError(
-            f"{path} is there but this process may not read it, so Connect's "
-            "address and token are unknown; not looking further up, where "
-            "another workspace's config could be — let this process read it, "
-            f"or name a config it may read in ${SESSION_CONFIG_ENV_VAR}"
+            f"{source} ({path}) is there but this process may not read it, so "
+            "Connect's address and token are unknown — let this process read "
+            f"it, or name a config it may read in ${SESSION_CONFIG_ENV_VAR}"
+        ) from exc
+    except OSError as exc:
+        raise FileNotFoundError(
+            f"{source} ({path}) is not there ({type(exc).__name__}), so "
+            "Connect's address and token are unknown; nothing else is used "
+            "in its place"
         ) from exc
 
 
@@ -541,42 +546,41 @@ def load_mcp_config_dir(
 ) -> tuple[str, str, Path]:
     """Find the MCP config; return (base_url, token, workspace_root).
 
-    Without a `start`, the file $OCB_MCP_CONFIG names comes first (this
-    session's own config, wherever the cwd is); otherwise, or when that file
-    is not there, the first .mcp.json from `start` (default the cwd) upwards.
-    A directory this process may not search is passed over; a config it can
-    see but may not read raises PermissionError.
+    Without a `start`, the file $OCB_MCP_CONFIG names, when set, is the
+    config (this session's own, wherever the cwd is); it must be there and
+    readable, since falling back would sign with the workspace's root token
+    in place of the session's narrower one. Otherwise the config is the
+    workspace's own .mcp.json, the workspace being `find_workspace(start)`:
+    never one above the workspace root, so a config this process may not
+    read (or see, in a sandbox) raises rather than letting a parent's win.
 
     The token is the one to sign with, resolved here and only here by
     `_signing_token` from `token` and the config's, so every bundled script
-    honours a narrower token it was handed. The workspace root is
-    `find_workspace(start)`, wherever the config came from — sibling skills
-    keep their own state files there.
+    honours a narrower token it was handed. The workspace root is returned
+    too — sibling skills keep their own state files there.
     """
-
-    def parsed(text: str) -> tuple[str, str, Path]:
-        entry = json.loads(text)["mcpServers"][MCP_SERVER_NAME]
-        base_url = entry["url"].rstrip("/").removesuffix("/mcp")
-        workspace_token = entry["headers"]["Authorization"].removeprefix("Bearer ")
-        return base_url, _signing_token(token, workspace_token), find_workspace(start)
-
+    workspace = find_workspace(start)
     session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
     if session:
-        text = _read_config(Path(session).resolve())
-        if text is not None:
-            return parsed(text)
-    directory = (start or Path.cwd()).resolve()
-    for candidate in (directory, *directory.parents):
-        text = _read_config(candidate / MCP_CONFIG_NAME)
-        if text is not None:
-            return parsed(text)
-    raise FileNotFoundError(".mcp.json not found in cwd or parents")
+        text = _read_config(Path(session).resolve(), f"${SESSION_CONFIG_ENV_VAR}")
+    else:
+        path = workspace / MCP_CONFIG_NAME
+        if not _present(path):
+            raise FileNotFoundError(
+                f".mcp.json not found in the workspace ({workspace}), the "
+                "nearest directory holding the installed skills or a .mcp.json"
+            )
+        text = _read_config(path, "the workspace's .mcp.json")
+    entry = json.loads(text)["mcpServers"][MCP_SERVER_NAME]
+    base_url = entry["url"].rstrip("/").removesuffix("/mcp")
+    workspace_token = entry["headers"]["Authorization"].removeprefix("Bearer ")
+    return base_url, _signing_token(token, workspace_token), workspace
 
 
 def load_mcp_config(
     start: Path | None = None, token: str | None = None
 ) -> tuple[str, str]:
-    """Find .mcp.json (cwd upwards) and return (server_base_url, token)."""
+    """Find the MCP config (see load_mcp_config_dir); return (server_base_url, token)."""
     base_url, token, _ = load_mcp_config_dir(start, token)
     return base_url, token
 

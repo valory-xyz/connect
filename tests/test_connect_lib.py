@@ -325,17 +325,18 @@ def test_each_call_gets_its_own_request_id() -> None:
 def test_the_send_log_lives_in_the_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """It sits beside the MCP config the client found; without one, a NOTE and no log."""
-    monkeypatch.setattr(
-        evm, "load_mcp_config_dir", lambda: ("http://x", "token", tmp_path)
-    )
-    assert _SENT_LOG_PATH() == tmp_path / evm.SENT_LOG
+    """At the workspace root its markers name, with no config read; failing that, a NOTE."""
+    (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
+    nested = tmp_path / "work"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    assert _SENT_LOG_PATH() == tmp_path.resolve() / evm.SENT_LOG  # no .mcp.json
 
-    def nowhere() -> t.NoReturn:
-        """Find no config, as outside a workspace."""
-        raise FileNotFoundError(".mcp.json not found in cwd or parents")
+    def gone() -> t.NoReturn:
+        """Fail as a deleted cwd does."""
+        raise FileNotFoundError("cwd is gone")
 
-    monkeypatch.setattr(evm, "load_mcp_config_dir", nowhere)
+    monkeypatch.setattr(evm, "find_workspace", gone)
     assert _SENT_LOG_PATH() is None
     assert "not recorded" in capsys.readouterr().err
 
