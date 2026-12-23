@@ -524,11 +524,6 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         with call_log.phase("price_lookup"):
             priced = self._priced_mech(service, chain, priority_mech)
         priority_mech, service_id = priced.mech, priced.service_id
-        # at the on-chain price, before `offchain_priced` sets the signed cap:
-        # `send_request` derives the cap from it again, bounded by `max_cost`
-        mech_info = MechInfo(
-            priority_mech, service_id, PaymentType(priced.payment_type), priced.rate
-        )
         if max_payment is None:
             max_payment = DEFAULT_MAX_PAYMENT.get(PaymentType(priced.payment_type))
             if max_payment is None:
@@ -541,6 +536,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 )
         extra_attributes: dict | None
         read = None
+        mech_info: MechInfo | None = None  # on-chain, send_request reads it
         if not legacy_on_chain:
             # mech-client discovers the endpoint mid-flow and fails there with
             # a message about metadata, which reads as a transient gateway
@@ -555,6 +551,11 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                     f"mech {priority_mech} (service {service_id}) cannot serve "
                     f"off-chain requests: {blocker}"
                 )
+            # at the on-chain price, before `offchain_priced` sets the signed
+            # cap: `send_request` derives the cap from it, bounded by `max_cost`
+            mech_info = MechInfo(
+                priority_mech, service_id, PaymentType(priced.payment_type), priced.rate
+            )
             try:
                 with call_log.phase("price_lookup"):
                     priced = offchain_priced(service, priced, tool, read.document)

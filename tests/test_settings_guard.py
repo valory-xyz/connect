@@ -3528,10 +3528,12 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         legacy_on_chain: bool,
     ) -> None:
-        """The price, metadata and terms reads go to send_request, which takes them as read.
+        """The reads go to send_request, which takes them as read: off-chain all three.
 
         They pass the pinned mech-client's own checks of passed reads, so it
-        reads none of them again.
+        reads none of them again. On-chain only the terms report is passed:
+        send_request reads the price itself, so a price that moved since is
+        refused before anything is sent, as before.
         """
         patched_mech.info = native_mech_info(ON_CHAIN_RATE)
         patched_mech.metadata = priced_manifest(
@@ -3546,16 +3548,17 @@ class TestMech:
             top_up_budget=None,
         )
         (call,) = patched_mech.calls
-        # the on-chain price, not the signed cap, which max_cost carries
-        assert call["mech_info"] == MechInfo(
-            OTHER, 42, PaymentType.NATIVE, ON_CHAIN_RATE
-        )
         assert call["max_cost"] == ON_CHAIN_RATE * (1 if legacy_on_chain else 2)
         assert call["poll_schedule"] == FAST_POLL_SCHEDULE
         if legacy_on_chain:  # nothing reads the document on-chain
+            assert call["mech_info"] is None
             assert call["tools_metadata"] is None
             assert patched_mech.terms_calls == [(OTHER, None)]
         else:
+            # the on-chain price, not the signed cap, which max_cost carries
+            assert call["mech_info"] == MechInfo(
+                OTHER, 42, PaymentType.NATIVE, ON_CHAIN_RATE
+            )
             assert call["tools_metadata"] == metadata_read(patched_mech.metadata)
             assert call["tools_metadata"].service_id == 42
             assert patched_mech.report_calls == [(OTHER, patched_mech.metadata)]
@@ -5002,8 +5005,14 @@ class TestMech:
     def test_watch_picks_the_flow_the_request_was_sent_through(
         self, monkeypatch: pytest.MonkeyPatch, offchain: bool
     ) -> None:
-        """Off-chain polls the mech's endpoint; on-chain scans from its block."""
+        """Off-chain polls the endpoint the request recorded; on-chain scans from its block.
+
+        The metadata is never read again for a watch.
+        """
         seen: dict = {}
+
+        def read_again(service_id: int) -> str:
+            raise AssertionError("the metadata was read again")
 
         class _Watcher:
             def __init__(
@@ -5022,13 +5031,20 @@ class TestMech:
         monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
         monkeypatch.setattr(mech_types_module, "OnchainDeliveryWatcher", _Watcher)
         service = SimpleNamespace(
-            tool_manager=SimpleNamespace(
-                get_offchain_url=lambda service_id: "https://mech.example/offchain"
-            ),
+            tool_manager=SimpleNamespace(get_offchain_url=read_again),
             ledger_api=object(),
             marketplace_contract=lambda: "contract",
         )
-        pending = PendingDelivery("testchain", OTHER, 42, offchain, 99, None, None)
+        pending = PendingDelivery(
+            "testchain",
+            OTHER,
+            42,
+            offchain,
+            99,
+            None,
+            None,
+            offchain_url="https://mech.example/offchain" if offchain else None,
+        )
         out = asyncio.run(MechService._watch(service, pending, "ab", 5.0))
         assert out == {"ab": "delivered"}
         assert seen["request_ids"] == ["ab"]
@@ -5040,39 +5056,6 @@ class TestMech:
         else:
             assert seen["args"] == ("contract", service.ledger_api, 5.0)
             assert seen["from_block"] == 99
-
-    def test_watch_polls_the_endpoint_the_request_s_read_named(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A recorded endpoint is polled as it stands: the metadata is not read again."""
-        seen: dict = {}
-
-        class _Watcher:
-            def __init__(self, *args: object, **_: object) -> None:
-                seen["args"] = args
-
-            async def watch(self, request_ids: list, **_: object) -> dict:
-                return {}
-
-        def read_again(service_id: int) -> str:
-            raise AssertionError("the metadata was read again")
-
-        monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
-        service = SimpleNamespace(
-            tool_manager=SimpleNamespace(get_offchain_url=read_again)
-        )
-        pending = PendingDelivery(
-            "testchain",
-            OTHER,
-            42,
-            True,
-            None,
-            None,
-            None,
-            offchain_url="https://mech.example/recorded",
-        )
-        asyncio.run(MechService._watch(service, pending, "ab", 5.0))
-        assert seen["args"] == ("https://mech.example/recorded", 5.0)
 
     def test_delivered_request_survives_an_unwritable_audit_log(
         self,

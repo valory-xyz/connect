@@ -384,9 +384,11 @@ class RequestPlan(t.NamedTuple):
     armed: Armed  # the guard grants this request armed, revoked if nothing is sent
     top_up_budget: TopUpBudget | None  # the session budget a top-up draws on
     prefunded: Prefunded  # what its prepaid deposit put in, off its cap
-    # the reads `_prepare` made, handed to `send_request` so it skips them:
-    # the mech's contract fields at its on-chain price (`priced.rate` is the
-    # signed cap off-chain), and, off-chain only, its metadata read
+    # off-chain only, the reads `_prepare` made, handed to `send_request` so
+    # it skips them: the mech's contract fields at its on-chain price
+    # (`priced.rate` is the signed cap) and its metadata read. On-chain
+    # `send_request` reads the price itself, so a price that moved since is
+    # refused before anything is sent rather than reverting on chain.
     mech_info: MechInfo | None = None
     tools_metadata: MetadataRead | None = None
 
@@ -424,8 +426,8 @@ class PendingDelivery(t.NamedTuple):
     # the ids its call ran under, for the record a later mech_result logs
     session_id: call_log.SessionId | None = None
     call_id: str | None = None
-    # the off-chain endpoint the request's own metadata read named, so the
-    # watch need not read the metadata again; None reads it
+    # off-chain, the endpoint the request's own metadata read named, which
+    # the watch polls (an off-chain plan always has one); None on-chain
     offchain_url: str | None = None
 
 
@@ -747,18 +749,18 @@ async def watch_delivery(
 ) -> dict:
     """Run the watcher for the flow this request was sent through, timed.
 
-    The endpoint is the one the request's own metadata read named, when the
-    request recorded it; only a request without one reads the metadata again.
+    Off-chain it polls the endpoint the request's own metadata read named,
+    which every off-chain request records (`RequestPlan.offchain_url`), so
+    the metadata is never read again.
     """
     on_phase = call_log.on_phase()
     if pending.offchain:
-        url = pending.offchain_url
-        if url is None:
-            with call_log.phase("delivery_setup"):
-                url = service.tool_manager.get_offchain_url(pending.service_id)
         call_log.watch_started()
         watcher = OffchainDeliveryWatcher(
-            url, timeout, on_phase=on_phase, poll_schedule=FAST_POLL_SCHEDULE
+            t.cast(str, pending.offchain_url),
+            timeout,
+            on_phase=on_phase,
+            poll_schedule=FAST_POLL_SCHEDULE,
         )
         return await watcher.watch([key])
     contract = service.marketplace_contract()

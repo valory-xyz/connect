@@ -1685,9 +1685,11 @@ rate the request accepted, and that rate for an id with none reported yet.
 bounded the same way. Each report is its own check, resolver, indexer and
 proof fetch alike, so two reports in one flow can disagree after a DNS blip
 or an indexer hiccup; `mech_request`'s is the one that governs the request it
-sent, and it is handed to mech-client's `send_request` with the mech's price
-and metadata reads, so the terms notice mech-client logs for the request comes
-from the same identification and none of those reads is made twice. The
+sent, and it is handed to mech-client's `send_request`, so the terms notice
+mech-client logs for the request comes from the same identification. Off-chain
+the mech's price and metadata reads are handed over too, so neither is made
+twice; on-chain `send_request` reads the price itself, so a price that rose
+since is still refused before anything is sent. The
 report's own `mech` and `chain_id` (what mech-client checks a passed report
 against) are left out of both answers, which name the chain as `chain` and the
 mech as `mech` or `priority_mech`. mech-client's warnings, including a check that could not complete, are
@@ -1840,17 +1842,15 @@ finds a pending request, logs one line however it ends:
   `balance_read` (the prefund and in-flight reads), `nonce_wait` (the nonce
   lock, with the `mapNonces` read), `request_id` and `send` (from
   mech-client's `on_phase` events: signed, then the POST returned, a 402's
-  deposit and retry included), `delivery_setup` (a watch's metadata
-  re-read, only for a request that recorded no endpoint: a request's watch
-  polls the endpoint its own metadata read named), `to_last_empty_poll` and `to_answer_poll` (from the POST's
+  deposit and retry included), `to_last_empty_poll` and `to_answer_poll` (from the POST's
   return), `result_fetch`. The delivery landed between the last empty poll
   and the answering one, which bounds the polling share. Only polls up
   to the first answering one count: a result file that 404s past one watch
   leaves both where they were, and its wait is in `result_fetch`. A resend in one
   call adds to the same phases. A `mech_result` record has only the
-  watch's phases, its polls counted from the start of its own watch.
-  The phases are not additive: `delivery_setup` runs inside the answer
-  wait, so it overlaps `to_last_empty_poll` and `to_answer_poll`.
+  watch's phases, its polls counted from the start of its own watch. No
+  phase reads the metadata for a watch: an off-chain watch polls the
+  endpoint the request's own metadata read named.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
   the delivery when they are numbers, else it is `null`.
 - `tool` is `null` on a `mech_result` record: the pending request does not
