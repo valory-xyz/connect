@@ -3933,9 +3933,10 @@ class TestMech:
     ) -> None:
         """`payment` never exceeds what was signed, on the request or mech_result.
 
-        The clamp is logged: a charge above the signed rate is the mech
-        misreporting it.
+        The clamp is logged once per request: a charge above the signed rate
+        is the mech misreporting it.
         """
+        mech_budget._over_rate.cache_clear()  # pylint: disable=protected-access
         rate = patched_mech.info[2]
         over = DeliveryResult(
             "ab", {"answer": "42"}, None, actual_delivery_rate=rate * 5
@@ -3956,11 +3957,13 @@ class TestMech:
         async def _over(*_: object) -> dict:
             return {"ab": over}
 
-        mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
-        monkeypatch.setattr(MechService, "_watch", staticmethod(_over))
-        assert mech_service.result("ab")["payment"] == rate
+        with caplog.at_level("WARNING", logger="agent"):
+            mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+            monkeypatch.setattr(MechService, "_watch", staticmethod(_over))
+            assert mech_service.result("ab")["payment"] == rate
+        assert caplog.text.count("reported a charge of") == 1
 
     def test_a_run_that_fails_after_the_ack_is_reported_as_failed(
         self,

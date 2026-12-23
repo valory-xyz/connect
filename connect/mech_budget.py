@@ -19,6 +19,7 @@
 
 """What a mech request may pay by default, and the token report beside it."""
 
+import functools
 import logging
 import typing as t
 
@@ -166,21 +167,23 @@ def settle_payment(payload: dict, rate: int) -> None:
 
 
 def charge_of(charges: t.Mapping[str, str], key: str, rate: int) -> int:
-    """Return what request `key` is charged: its reported charge, at most `rate`.
-
-    The signed rate bounds what the mech can settle, so a report above it is
-    counted at the rate, and logged: the mech misreports its charge.
-    """
+    """Return what request `key` is charged: its reported charge, at most `rate`."""
     reported = int(charges.get(key, rate))
     if reported > rate:
-        logger.warning(
-            "the mech reported a charge of %s for request %s, above the %s it "
-            "was signed at; counted at the signed rate",
-            reported,
-            key,
-            rate,
-        )
+        _over_rate(key, reported, rate)
     return min(reported, rate)
+
+
+@functools.lru_cache(maxsize=1024)
+def _over_rate(key: str, reported: int, rate: int) -> None:
+    """Log a charge reported above its signed rate, once per request."""
+    logger.warning(
+        "the mech reported a charge of %s for request %s, above the %s it "
+        "was signed at; counted at the signed rate",
+        reported,
+        key,
+        rate,
+    )
 
 
 def result_charge(report: dict, outcomes: dict, key: str, rate: int | None) -> None:

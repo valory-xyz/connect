@@ -749,11 +749,7 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
             self._queue.explicit_dropped(self._chain, key)
 
     def __call__(self, send: t.Callable[..., dict]) -> dict:
-        """Send, the mech's HTTP answer as the allocator's rule.
-
-        An id stops counting in flight when the mech admitted nothing: on its
-        refusal, and on any failure before the POST (signing included).
-        """
+        """Send, the mech's HTTP answer as the allocator's rule."""
         try:
             return send(nonce_mode=NONCE_MODE_EXPLICIT, on_request_id=self.hook)
         except (OffchainRequestRejected, OffchainTopUpFailed) as e:

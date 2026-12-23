@@ -1712,7 +1712,7 @@ under another name: in the answer, `payment` is what the request was charged,
 as an integer in base units of its payment asset: the mech's reported charge
 for each request id it took (`reported_charges`), never above the per-request
 rate the request accepted (a charge reported above it is counted at the rate
-and logged as a warning), and that rate for an id with none reported yet.
+and logged as a warning, once per request), and that rate for an id with none reported yet.
 `signed_cap` is that rate for every id, the most the request can cost;
 `mech_result` sets `payment` only once the mech has reported that id's charge,
 bounded the same way. Each report is its own check, resolver, indexer and
