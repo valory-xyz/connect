@@ -1312,6 +1312,9 @@ draw on the same token spent between its read and the prefund's draw is
 read again when the draw is refused: below what the 402 asks (or not said,
 as by a bare draw), the request is refused the same way, unsent (saying so
 if a token's approve already went out); with room left, the 402 pays it.
+Where the 402 would ask nothing of this call (an explicit request on a
+balance that covers it), a refused prefund refuses nothing: the request is
+sent.
 It is a
 `MechNotSentFinal` caused by
 `TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP tool
