@@ -1507,7 +1507,9 @@ request, and the mech settles it on its own, in any order, so no request waits
 on another's slot. An explicit request takes no slot in the queue below, so a
 slot it still holds does not block it; the prepaid deposit counts it in flight
 from its signing until the marketplace records it settled or its deadline
-passes, so one deposit covers several calls.
+passes, so one deposit covers several calls. One the mech refused, or whose
+send failed before it was posted (its signing refused, say), stops counting
+at once: the mech admitted nothing.
 
 Explicit nonces need the mech to run v0.37 or later with them enabled. A mech
 before v0.37 refuses every explicit request (HTTP 401, its request id does not
@@ -1515,8 +1517,10 @@ match). One with them turned off answers HTTP 503 with the reason
 "explicit-nonce requests are not enabled on this mech", and mech-client then
 resends the request sequentially inside the same call, outside the queue below;
 Connect refuses that resend before it is signed (`mech-explicit-nonces-off`,
-nothing bought). Any other 503 is refused like any other answer. For either
-kind of mech, set the mode to `sequential`.
+nothing bought; the agent is told only that, and the log names the setting to
+change). A 402 top-up the first POST made stays in the prepaid balance and is
+audited as `mech_deposit`. Any other 503 is refused like any other answer.
+For either kind of mech, set the mode to `sequential`.
 
 In sequential mode, off-chain marketplace nonces come from mech-client's `NonceAllocator`, one per
 process, through its `send_with_nonce`, so concurrent requests from one safe
@@ -1683,7 +1687,8 @@ one that reads the manifest. `payment_info` is the report's `payment` label
 under another name: in the answer, `payment` is what the request was charged,
 as an integer in base units of its payment asset: the mech's reported charge
 for each request id it took (`reported_charges`), never above the per-request
-rate the request accepted, and that rate for an id with none reported yet.
+rate the request accepted (a charge reported above it is counted at the rate
+and logged as a warning), and that rate for an id with none reported yet.
 `signed_cap` is that rate for every id, the most the request can cost;
 `mech_result` sets `payment` only once the mech has reported that id's charge,
 bounded the same way. Each report is its own check, resolver, indexer and

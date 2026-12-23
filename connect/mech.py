@@ -645,8 +645,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 reason=str(e),
             )
             raise refusal(e, note) from e
-        except (MechNotSent, MechRefused) as e:  # nothing was paid
+        except (MechNotSent, MechRefused) as e:  # nothing was paid to the mech
             refused = isinstance(e, MechRefused)
+            self._allowances.record_deposit(plan.chain, request_id, e.deposited)
             self._activity.record(
                 "mech_request_rejected" if refused else "mech_request_not_sent",
                 chain=plan.chain,

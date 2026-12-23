@@ -3924,18 +3924,28 @@ class TestMech:
         mech_service: MechService,
         patched_mech: FakeMarketplaceService,
         monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """`payment` never exceeds what was signed, on the request or mech_result."""
+        """`payment` never exceeds what was signed, on the request or mech_result.
+
+        The clamp is logged: a charge above the signed rate is the mech
+        misreporting it.
+        """
         rate = patched_mech.info[2]
         over = DeliveryResult(
             "ab", {"answer": "42"}, None, actual_delivery_rate=rate * 5
         )
         patched_mech.result["deliveries"] = {"ab": over}
-        result = mech_service.request(
-            "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
-        )
+        with caplog.at_level("WARNING", logger="agent"):
+            result = mech_service.request(
+                "q", "t", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
         assert result["payment"] == rate
         assert result["reported_charges"] == {"ab": str(rate * 5)}  # as reported
+        assert (
+            f"reported a charge of {rate * 5} for request ab, above the {rate}"
+            in caplog.text
+        )
         patched_mech.result["deliveries"] = {}  # pending: mech_result reads it
 
         async def _over(*_: object) -> dict:
@@ -8712,7 +8722,7 @@ class TestMech:
         assert not guard._deposit_allowances  # pylint: disable=protected-access
 
     def test_mech_client_s_sequential_resend_is_refused_unsent(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A mech with explicit nonces off: the resend's id is never signed.
 
@@ -8752,11 +8762,81 @@ class TestMech:
                 )
             )
 
-        with pytest.raises(MechNotSent, match="mech-explicit-nonces-off"):
-            explicit(send)
+        with caplog.at_level("WARNING", logger="agent"):
+            with pytest.raises(MechNotSent, match="mech-explicit-nonces-off") as e:
+                explicit(send)
         assert len(posted) == 1  # the resend was never signed
         (signed,) = armed
         assert queue.dropped == queue.signed == [signed.hex()]
+        # the agent is told what happened; the operator's fix is in the log
+        assert str(e.value).endswith("so nothing was bought")
+        assert "MECH_NONCE_MODE=sequential" in caplog.text
+        assert e.value.deposited == 0
+
+    def test_a_402_top_up_before_the_resend_refusal_is_carried(self) -> None:
+        """What the first POST's 402 top-up deposited rides on the refusal.
+
+        A prepaid deposit the hook carried before the send was audited as
+        `mech_prefund` already, so only the top-up is carried.
+        """
+        queue = SimpleNamespace(signed=[], dropped=[])
+        queue.explicit_signed = lambda chain, key: queue.signed.append(key)
+        queue.explicit_dropped = lambda chain, key: queue.dropped.append(key)
+        explicit = ExplicitSend(lambda request_id, nonce: None, [], queue, "testchain")
+        explicit.hook.record_deposit(7)  # the prepaid deposit, handed to the hook
+
+        def send(**extra: t.Any) -> dict:
+            hook = extra["on_request_id"]
+            hook.mark_received()
+            hook(b"\x01" * 32, 5)
+            hook.mark_posting()
+            hook.record_deposit(3)  # the mech's 402, topped up
+            hook(b"\x02" * 32, 5)  # mech-client's sequential resend
+            return {}
+
+        with pytest.raises(MechNotSentFinal) as refused:
+            explicit(send)
+        assert refused.value.deposited == 3
+        assert queue.dropped == queue.signed
+
+    def test_a_refusal_carrying_a_deposit_audits_it(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+    ) -> None:
+        """A not-sent request that topped up the prepaid balance records the deposit."""
+        refused = MechNotSentFinal("rule 'mech-explicit-nonces-off': refused")
+        refused.deposited = 3
+        patched_mech.raises_after_signing = refused
+        with pytest.raises(MechNotSentFinal):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                top_up_budget=None,
+                request_id="r1",
+            )
+        (deposit,) = [
+            e for e in audit_entries(store_path) if e["kind"] == "mech_deposit"
+        ]
+        assert (deposit["amount"], deposit["request_id"]) == ("3", "r1")
+        assert "mech_request_not_sent" in audit_kinds(store_path)
+
+    def test_an_explicit_id_whose_signing_failed_is_not_in_flight(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+    ) -> None:
+        """Counted from its signing, exactly: a send that failed before the POST frees it."""
+        app_config.mech_nonce_mode = MECH_NONCE_MODE_EXPLICIT
+        patched_mech.raises_before_signing = SignerError("the guard refused it")
+        with pytest.raises(MechNotSent):
+            self._explicit_ask(mech_service)
+        queue, contract = mech_service.queue, patched_mech.contract
+        assert queue.in_flight("testchain", SAFE, 0, contract) == 0
 
     def test_a_second_explicit_request_prepays_for_the_first(  # pylint: disable=too-many-arguments
         self,

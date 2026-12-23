@@ -53,6 +53,7 @@ from mech_client.services.marketplace_service import (
 
 from connect import call_log
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
+from connect.config import MECH_NONCE_MODE_ENV, MECH_NONCE_MODE_SEQUENTIAL
 from connect.signer_errors import (
     SendUnknown,
     SignerError,
@@ -127,6 +128,10 @@ InFlight = t.Callable[[], int]
 
 class MechError(Exception):
     """A mech request failure with an agent-facing message."""
+
+    # a 402 top-up made before the failure, into the safe's own prepaid
+    # balance: no payment to the mech, but audited (`record_deposit`)
+    deposited = 0
 
 
 class MechNotSent(MechError):
@@ -713,15 +718,28 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
         self._arm, self._sent, self._queue, self._chain = arm, sent, queue, chain
         self._signed: list[str] = []
         self.hook = PreSignHook(self._on_request_id)
+        # what the hook carried before this send's first POST: a prepaid
+        # deposit, audited as `mech_prefund` already
+        self._carried = 0
 
     def _on_request_id(self, request_id: bytes, nonce: int) -> None:
         if self._signed:  # a second id is mech-client's sequential resend
             self._drop()
-            raise MechNotSentFinal(
-                f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
-                "nonces, so nothing was bought; send it sequential nonces "
-                '(README, "One payer per safe: nonces")'
+            logger.warning(
+                "the mech on %s does not take explicit nonces; set %s=%s for "
+                'it (README, "One payer per safe: nonces")',
+                self._chain,
+                MECH_NONCE_MODE_ENV,
+                MECH_NONCE_MODE_SEQUENTIAL,
             )
+            refused = MechNotSentFinal(
+                f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
+                "nonces, so nothing was bought"
+            )
+            # a 402 top-up the first POST made is in the prepaid balance
+            refused.deposited = self.hook.deposited - self._carried
+            raise refused
+        self._carried = self.hook.deposited
         self._arm(request_id, nonce)
         self._sent.append((nonce, self.hook))
         self._signed.append(bytes(request_id).hex())
@@ -732,7 +750,11 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
             self._queue.explicit_dropped(self._chain, key)
 
     def __call__(self, send: t.Callable[..., dict]) -> dict:
-        """Send, the mech's HTTP answer as the allocator's rule."""
+        """Send, the mech's HTTP answer as the allocator's rule.
+
+        An id stops counting in flight when the mech admitted nothing: on its
+        refusal, and on any failure before the POST (signing included).
+        """
         try:
             return send(nonce_mode=NONCE_MODE_EXPLICIT, on_request_id=self.hook)
         except (OffchainRequestRejected, OffchainTopUpFailed) as e:
@@ -740,6 +762,10 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
             if rule != RULE_ANSWER_UNKNOWN:  # the mech admitted nothing
                 self._drop()
             raise NonceRefused(rule, str(e)) from e
+        except Exception:
+            if not self.hook.posting:  # nothing reached the mech
+                self._drop()
+            raise
 
 
 def answer_lost(error: Exception, held: str, what: str, note: str) -> MechAnswerUnknown:
