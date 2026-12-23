@@ -2992,8 +2992,14 @@ def _wire_real_report(
     return calls
 
 
-def _admit_every_transaction(_chain: str, _to: str, _data: str) -> None:
-    """Admit every transaction: the MechSigner check of its own tests."""
+def _admit_every_transaction(
+    _chain: str, _to: str, _data: str
+) -> t.Callable[[str], None] | None:
+    """Admit every transaction: the MechSigner check of its own tests.
+
+    It keeps no sent hash (only a top-up's check does), so it returns None.
+    """
+    return None
 
 
 def shifted_mech_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
@@ -3021,6 +3027,17 @@ def test_the_blocked_kind_is_the_word_the_audit_log_keeps() -> None:
 
 class TestMech:
     """MechSigner adapter and MechService orchestration."""
+
+    def test_mech_signer_tells_a_check_s_callback_the_sent_hash(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """What the check returns is told the hash once the transaction is sent."""
+        told: list[str] = []
+        mech_signer = MechSigner(
+            test_signer, "testchain", lambda chain, to, data: told.append
+        )
+        tx_hash = mech_signer.send_transaction({"to": OTHER, "data": "0x"})
+        assert told == [tx_hash]
 
     def test_mech_signer_maps_transaction_fields(
         self, test_signer: Signer, fake_w3: FakeW3

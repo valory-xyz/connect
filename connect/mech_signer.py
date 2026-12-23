@@ -48,7 +48,7 @@ class MechSigner:
         """Initialize."""
         self._signer = signer
         self._chain = chain
-        self._check = check
+        self._check: SendCheck = check
 
     @property
     def address(self) -> str:
@@ -61,7 +61,11 @@ class MechSigner:
         if isinstance(data, (bytes, bytearray)):
             data = "0x" + bytes(data).hex()
         value = int(unsigned_tx.get("value") or 0)
-        sent = self._check(self._chain, unsigned_tx["to"], data)
+        # a top-up's check returns what keeps its hash (for a receipt that
+        # times out); every other check returns None
+        on_sent: t.Callable[[str], None] | None = self._check(
+            self._chain, unsigned_tx["to"], data
+        )
         tx_hash = self._signer.send(
             chain=self._chain,
             to=unsigned_tx["to"],
@@ -72,8 +76,8 @@ class MechSigner:
             # while restricted, by its single-use allowances
             intent=SERVER_BUILT,
         )
-        if sent is not None:
-            sent(tx_hash)
+        if on_sent is not None:
+            on_sent(tx_hash)
         return tx_hash
 
     def sign_message(self, message: bytes) -> bytes:
