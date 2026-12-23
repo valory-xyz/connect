@@ -300,9 +300,11 @@ class _Watcher:
     """A watcher whose second poll answers, reporting as mech-client does."""
 
     delivered: dict = {"answer": "late"}
+    endpoint: t.Any = None
 
     def __init__(self, *args: t.Any, on_phase: t.Any = None, **_: t.Any) -> None:
-        """Keep the callback; the flow's own arguments are not needed."""
+        """Keep the callback and the first argument (the off-chain endpoint)."""
+        _Watcher.endpoint = args[0]
         self.on_phase = on_phase
 
     async def watch(self, request_ids: list, **_kwargs: t.Any) -> dict:
@@ -331,8 +333,11 @@ def test_mech_result_record_keeps_ids(
     ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
     patched_mech.tool_manager.get_offchain_url = _no_second_metadata_read
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
+    monkeypatch.setattr(_Watcher, "endpoint", None)
     report = mech_service.result("ab")
     assert report["delivered"] is True
+    # the watch polls the URL the request recorded, not a fresh metadata read
+    assert _Watcher.endpoint == patched_mech.metadata["url"]
     first, collected = mech_call_records(log_lines)
     assert first["outcome"] == "timed_out"
     assert {
@@ -346,7 +351,7 @@ def test_mech_result_record_keeps_ids(
         "request_ids": ["ab"],
         "mech": OTHER,
     }
-    # no delivery_setup: the watch polls the endpoint the request's read named
+    # no metadata read before the watch: it polls the URL the request recorded
     assert list(collected["phases_ms"]) == [
         "to_last_empty_poll",
         "to_answer_poll",
