@@ -364,7 +364,7 @@ class ChatBudget:
 
     def top_up_budget(self) -> SessionBudget:
         """Return the window's top-up budget as a mech request draws on it."""
-        return SessionBudget(self.top_up, self.top_up_headroom)
+        return SessionBudget(self.top_up, self.top_up_headroom, draws_prices=False)
 
 
 class ChatAgent:

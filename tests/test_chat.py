@@ -282,9 +282,11 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["tool"] == CHAT_TOOL
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
     assert request["max_payment"] == CAP
-    # the chat's own window budget, which says what it has left
+    # the chat's own window budget, which says what it has left and is
+    # drawn by top-ups only, so a deposit may take all of it
     budget = request["top_up_budget"]
     assert isinstance(budget, SessionBudget)
+    assert not budget.draws_prices
     limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
     assert budget.headroom() == limit
     assert budget(limit + 1) is not None

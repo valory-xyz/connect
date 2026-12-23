@@ -577,12 +577,7 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
             self._draw_mech(_key(token), amount, "top-up deposits", draw=True)
 
     def mech_headroom(self, token: str) -> int | None:
-        """Return what `token` may still draw on its mech session caps.
-
-        The least any cap binding it has left; None where none binds it. A
-        token since expired or pruned is None too: its draw refuses it in its
-        own words.
-        """
+        """Return the least any mech session cap on `token` has left; None if none binds."""
         if not self._scoped:
             return None
         with self._lock:
@@ -791,12 +786,7 @@ def request_token(request: t.Any) -> str | None:
 
 
 def mech_top_up_budget(grants: GrantStore, token: str | None) -> SessionBudget | None:
-    """Return the session budget a mech request's top-up draws on, for `token`.
-
-    None for a call with no token: it never passed the auth layer, which
-    authorizes every real call. It says what it has left, so a prepaid
-    deposit is sized to it rather than refused whole.
-    """
+    """Return the session budget a mech request's top-up draws on; None with no token."""
     if token is None:
         return None
 

@@ -98,10 +98,13 @@ class SessionBudget:
         self,
         draw: TopUpBudget,
         headroom: t.Callable[[], int | None],
+        *,
+        draws_prices: bool = True,
     ) -> None:
-        """Wrap a budget's draw and the reader of what it has left (None: no bound)."""
+        """Wrap a budget's draw, its headroom reader, and whether call prices draw on it too."""
         self._draw = draw
         self._headroom = headroom
+        self.draws_prices = draws_prices
 
     def __call__(self, amount: int) -> str | None:
         """Draw `amount`: the refusal, or None once drawn."""
@@ -113,11 +116,7 @@ class SessionBudget:
 
 
 def budget_headroom(budget: TopUpBudget | None) -> int | None:
-    """Return what `budget` can still draw; None where it does not say.
-
-    A `SessionBudget` says. A bare draw does not, and is held only by what
-    it refuses when a deposit is drawn on it.
-    """
+    """Return what `budget` can still draw; None where it does not say."""
     return budget.headroom() if isinstance(budget, SessionBudget) else None
 
 
