@@ -1307,20 +1307,18 @@ the reference's: a balance short of that with `auto_deposit` off
 and a safe that cannot cover it (`texts.MECH_DEPOSIT_FAILED`, naming the
 payment asset). The third is Connect's own: a session budget that cannot
 draw it (reason `top-up-budget-spent`), since the same budget would refuse
-that top-up after the request was posted. A budget whose headroom another
+that top-up after the request was posted. It is a `MechNotSentFinal` caused
+by `TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP
+tool answers it as not sent, chat completions as `token-mech-session-cap`
+(403), the Pearl chat as its daily limit. A budget whose headroom another
 draw on the same token spent between its read and the prefund's draw is
 read again when the draw is refused: below what the 402 asks (or not said,
 as by a bare draw), the request is refused the same way, unsent (saying so
 if a token's approve already went out); with room left, the 402 pays it.
 Where the 402 would ask nothing of this call (an explicit request on a
 balance that covers it), a refused prefund refuses nothing: the request is
-sent.
-It is a
-`MechNotSentFinal` caused by
-`TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP tool
-answers it as not sent, chat completions as `token-mech-session-cap` (403),
-the Pearl chat as its daily limit. All three are audited as
-`mech_request_blocked` with nothing sent and nothing deposited.
+sent. All three refusals are audited as `mech_request_blocked` with nothing
+sent and nothing deposited.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
 402 path: a balance that cannot be read, a safe or session budget that can
@@ -1639,8 +1637,7 @@ On both paths the lock is held only `ACK_WAIT_SECONDS` (1 s) of the delivery
 wait: the rest runs after it is released, up to the request's `timeout`, so
 other requests from the safe are not held behind a delivery. Every delivery
 watch, the send's, the rest of the wait and a `mech_result`'s, polls on
-mech-client's `FAST_POLL_SCHEDULE` (0.5, 1, 2, then every 3 s), so an answer
-already there is seen at the first poll, half a second in, rather than at 3 s. A read that fails
+mech-client's `FAST_POLL_SCHEDULE`. A read that fails
 during that wait keeps the request pending, with its cause in
 `watch_errors`, and never loses the report of a request already paid for; a
 delivery collected there reports its url in `delivery_urls`, as one collected

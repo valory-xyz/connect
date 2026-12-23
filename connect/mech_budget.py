@@ -139,9 +139,7 @@ def payment_report(payment_type: PaymentType, chain: str) -> dict[str, t.Any]:
     }
 
 
-# what a mech-client report names its mech and chain by, for `send_request`
-# to check a passed report against; Connect's answers already name them
-# (`chain`, `mech` or `priority_mech`), so they stay out of the answer
+# the mech report's own ids, which `send_request` checks a passed report by
 REPORT_IDENTITY_KEYS = ("mech", "chain_id")
 
 

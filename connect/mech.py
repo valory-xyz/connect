@@ -550,8 +550,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                     f"mech {priority_mech} (service {service_id}) cannot serve "
                     f"off-chain requests: {blocker}"
                 )
-            # at the on-chain price, before `offchain_priced` sets the signed
-            # cap: `send_request` derives the cap from it, bounded by `max_cost`
+            # passed only so `send_request` skips its own read; the signed cap
+            # is `max_cost` as is, and this on-chain rate has no effect on it
             mech_info = MechInfo(
                 priority_mech, service_id, PaymentType(priced.payment_type), priced.rate
             )

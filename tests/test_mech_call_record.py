@@ -337,6 +337,7 @@ def test_mech_result_record_keeps_ids(
     report = mech_service.result("ab")
     assert report["delivered"] is True
     # the watch polls the URL the request recorded, not a fresh metadata read
+    assert patched_mech.metadata is not None
     assert _Watcher.endpoint == patched_mech.metadata["url"]
     first, collected = mech_call_records(log_lines)
     assert first["outcome"] == "timed_out"
@@ -351,7 +352,6 @@ def test_mech_result_record_keeps_ids(
         "request_ids": ["ab"],
         "mech": OTHER,
     }
-    # no metadata read before the watch: it polls the URL the request recorded
     assert list(collected["phases_ms"]) == [
         "to_last_empty_poll",
         "to_answer_poll",

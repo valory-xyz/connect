@@ -420,11 +420,7 @@ class RequestPlan(t.NamedTuple):
     armed: Armed  # the guard grants this request armed, revoked if nothing is sent
     top_up_budget: TopUpBudget | None  # the session budget a top-up draws on
     prefunded: Prefunded  # what its prepaid deposit put in, off its cap
-    # off-chain only, the reads `_prepare` made, handed to `send_request` so
-    # it skips them: the mech's contract fields at its on-chain price
-    # (`priced.rate` is the signed cap) and its metadata read. On-chain
-    # `send_request` reads the price itself, so a price that moved since is
-    # refused before anything is sent rather than reverting on chain.
+    # off-chain only: the reads `_prepare` made, so `send_request` skips them
     mech_info: MechInfo | None = None
     tools_metadata: MetadataRead | None = None
 
@@ -663,10 +659,9 @@ def refusal(error: NonceRefused, note: str) -> MechError:
     """Return mech-client's refusal as the caller's error, naming its rule.
 
     `mech-request-rejected` and `mech-nonce-taken` answer a request that was
-    posted, so they are MechRefused, its nonce held, but for a 402 top-up
-    refused before any deposit, whose nonce mech-client frees (its text then
-    says nothing of a held nonce); every other rule left the nonce free
-    (MechNotSent). `note` is the queue's stall note.
+    posted, so they are MechRefused with its nonce held, except a 402 top-up
+    refused before any deposit, whose nonce mech-client frees; every other
+    rule left the nonce free (MechNotSent). `note` is the queue's stall note.
     """
     posted = error.rule in (RULE_REQUEST_REJECTED, RULE_NONCE_TAKEN)
     # a nonce gap was posted too, and answered 503 throughout: not sent, and
@@ -802,9 +797,7 @@ async def watch_delivery(
 ) -> dict:
     """Run the watcher for the flow this request was sent through, timed.
 
-    Off-chain it polls the endpoint the request's own metadata read named,
-    which every off-chain request records (`RequestPlan.offchain_url`), so
-    the metadata is never read again.
+    Off-chain, polls `pending.offchain_url`.
     """
     on_phase = call_log.on_phase()
     if pending.offchain:

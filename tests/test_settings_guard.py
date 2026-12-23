@@ -2613,12 +2613,7 @@ async def _failed_later(*_: object) -> dict:
 
 
 class UnreachableWatcher:
-    """The off-chain delivery watcher the fakes stand behind: it reaches no mech.
-
-    A request's own metadata read names the endpoint its watch polls, so a
-    resumed watch would otherwise poll the fake document's url; a test that
-    wants a delivery patches its own watcher over this one.
-    """
+    """The off-chain delivery watcher the fakes stand behind: it reaches no mech."""
 
     def __init__(self, *_: t.Any, **__: t.Any) -> None:
         """Take the watcher's arguments; nothing is polled."""
@@ -3578,13 +3573,7 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         legacy_on_chain: bool,
     ) -> None:
-        """The reads go to send_request, which takes them as read: off-chain all three.
-
-        They pass the pinned mech-client's own checks of passed reads, so it
-        reads none of them again. On-chain only the terms report is passed:
-        send_request reads the price itself, so a price that moved since is
-        refused before anything is sent, as before.
-        """
+        """send_request gets the reads: off-chain all three, on-chain the terms."""
         patched_mech.info = native_mech_info(ON_CHAIN_RATE)
         patched_mech.metadata = priced_manifest(
             {"asset": "native", "amount": str(ON_CHAIN_RATE)}

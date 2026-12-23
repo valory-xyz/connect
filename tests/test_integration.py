@@ -1012,7 +1012,7 @@ def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-
     )
     with _serving_mech_endpoint(endpoint) as url:
         # the metadata document is the only stub: its `url` names the mech
-        # endpoint, and reachability pre-flight + send both read it
+        # endpoint, and the request reads it once and hands the read on
         monkeypatch.setattr(
             service.tool_manager,
             "read_tools_metadata",
