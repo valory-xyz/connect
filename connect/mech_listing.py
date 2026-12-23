@@ -23,14 +23,22 @@ Every live mech on the chain with its tool list and its on-chain price, which
 costs one contract read and one metadata fetch per mech. Those are kept for
 `MECH_DETAIL_TTL_SECONDS` rather than for the life of the process: mech
 pricing is live, so a price cached until restart can go stale and a request
-would then be refused against a figure the listing never showed.
+would then be refused against a figure the listing never showed. The mechs
+are read at once, at most `MECH_DETAIL_WORKERS` at a time, and a listing
+waits `MECH_DETAIL_WAIT_SECONDS` for them: one mech whose metadata host
+stalls costs one short wait, not its whole read timeout, and a failed read
+is kept for `MECH_DETAIL_FAILURE_TTL_SECONDS` so it is not paid again on
+every listing.
 
 Split out of `mech.py`, which is at pylint's line limit.
 """
 
+import contextvars
 import logging
+import threading
 import time
 import typing as t
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
 
 from mech_client import offchain_blocker
@@ -47,6 +55,15 @@ MAX_MECH_PAGE_SIZE = 100
 
 # how long a mech's tools and price are reused before being read again
 MECH_DETAIL_TTL_SECONDS = 120.0
+# how long a mech whose read failed stays unlisted before it is read again:
+# short, so one unreachable for a moment comes back soon, but long enough
+# that a broken metadata host is not waited on by every listing
+MECH_DETAIL_FAILURE_TTL_SECONDS = 60.0
+# the most mechs read at once
+MECH_DETAIL_WORKERS = 8
+# how long a listing waits for the mechs still being read; one not read by
+# then is left off it, and listed by the next once its read lands
+MECH_DETAIL_WAIT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -63,21 +80,31 @@ DetailReader = t.Callable[[str], MechDetail]
 
 
 class DetailCache:
-    """Each mech's tools and price, kept for `ttl` seconds.
+    """Each mech's tools and price, kept for `ttl` seconds; a failed read for `failure_ttl`.
 
-    A read that fails is not cached: a mech unreachable for a moment must not
-    stay unlisted for the whole window. `now` is the clock, which tests give.
+    A failed read is kept for less: a mech unreachable for a moment must not
+    stay unlisted for the whole window, nor be waited on by every listing.
+    Reads run on daemon threads, at most `workers` at once, so one still
+    running never holds the process at exit; a mech already being read is
+    not read twice. `now` is the clock, which tests give.
     """
 
     def __init__(
         self,
         ttl: float = MECH_DETAIL_TTL_SECONDS,
         now: t.Callable[[], float] = time.monotonic,
+        *,
+        failure_ttl: float = MECH_DETAIL_FAILURE_TTL_SECONDS,
+        workers: int = MECH_DETAIL_WORKERS,
     ) -> None:
         """Initialize."""
         self._ttl = ttl
+        self._failure_ttl = failure_ttl
         self._now = now
-        self._held: dict[tuple[str, str], tuple[float, MechDetail]] = {}
+        self._slots = threading.BoundedSemaphore(workers)
+        self._lock = threading.Lock()  # guards the two tables below
+        self._held: dict[tuple[str, str], tuple[float, MechDetail | None]] = {}
+        self._pending: dict[tuple[str, str], Future[MechDetail | None]] = {}
 
     def read(self, chain: str, address: str, reader: DetailReader) -> MechDetail | None:
         """Return the mech's detail, read through `reader` when it has expired.
@@ -86,19 +113,57 @@ class DetailCache:
         listing: a price an agent cannot see is one it cannot pay, and a
         `mech_request` to that mech would be refused for the same reason.
         """
+        return self.start(chain, address, reader).result()
+
+    def start(
+        self, chain: str, address: str, reader: DetailReader
+    ) -> "Future[MechDetail | None]":
+        """Return the mech's detail as a future: held, being read, or read now."""
         key = (chain, address.lower())
-        held = self._held.get(key)
-        if held is not None and held[0] > self._now():
-            return held[1]
-        try:
-            detail = reader(address)
-        except Exception:  # pylint: disable=broad-exception-caught
-            # the cause may name the RPC URL and its key
-            logger.warning("%s on %s has no readable price or tools", address, chain)
-            logger.debug("mech detail read on %s failed", chain, exc_info=True)
-            return None
-        self._held[key] = (self._now() + self._ttl, detail)
-        return detail
+        with self._lock:
+            held = self._held.get(key)
+            if held is not None and held[0] > self._now():
+                done: Future[MechDetail | None] = Future()
+                done.set_result(held[1])
+                return done
+            pending = self._pending.get(key)
+            if pending is not None:
+                return pending
+            future: Future[MechDetail | None] = Future()
+            self._pending[key] = future
+        # in the caller's context, so its log lines keep the call's ids
+        threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(self._read, key, address, reader, future),
+            name="mech-detail",
+            daemon=True,
+        ).start()
+        return future
+
+    def _read(
+        self,
+        key: tuple[str, str],
+        address: str,
+        reader: DetailReader,
+        future: "Future[MechDetail | None]",
+    ) -> None:
+        """Read one mech's detail, keep it (or its failure), then answer `future`."""
+        chain = key[0]
+        detail: MechDetail | None = None
+        ttl = self._failure_ttl
+        with self._slots:
+            try:
+                detail, ttl = reader(address), self._ttl
+            except Exception:  # pylint: disable=broad-exception-caught
+                # the cause may name the RPC URL and its key
+                logger.warning(
+                    "%s on %s has no readable price or tools", address, chain
+                )
+                logger.debug("mech detail read on %s failed", chain, exc_info=True)
+        with self._lock:
+            self._held[key] = (self._now() + ttl, detail)
+            self._pending.pop(key, None)
+        future.set_result(detail)
 
 
 # what the listing says a per-mech report adds, which only Connect answers
@@ -109,7 +174,11 @@ LISTING_NOTE = (
 
 
 def listing(
-    chain: str, addresses: t.Sequence[str], reader: DetailReader, cache: DetailCache
+    chain: str,
+    addresses: t.Sequence[str],
+    reader: DetailReader,
+    cache: DetailCache,
+    wait_seconds: float = MECH_DETAIL_WAIT_SECONDS,
 ) -> dict:
     """Return the mech listing: every mech whose tools and price could be read.
 
@@ -119,11 +188,23 @@ def listing(
     readable price) and `note` are Connect's own, which
     `extra_response_fields` off holds back (`connect/answers.py`); `reader`
     is asked only for a mech there is, so a listing of none opens no
-    connection.
+    connection. The mechs are read at once, and a mech not read within
+    `wait_seconds` is left off this listing; its read goes on, and the
+    cache keeps what it finds for the next.
     """
+    futures = [cache.start(chain, address, reader) for address in addresses]
+    finished, _ = wait(futures, timeout=wait_seconds)
     mechs = []
-    for address in addresses:
-        detail = cache.read(chain, address, reader)
+    for address, future in zip(addresses, futures):
+        if future not in finished:
+            logger.warning(
+                "%s on %s: price and tools not read within %ss; left off this listing",
+                address,
+                chain,
+                wait_seconds,
+            )
+            continue
+        detail = future.result()
         if detail is None:
             continue
         mechs.append(

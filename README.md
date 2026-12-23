@@ -2007,9 +2007,16 @@ the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
 nothing, and the entry expires rather than lasting the process, since mech
 pricing is live and a price cached until restart would be one a request is
-then refused against. A failed read is not cached, and a mech neither could
-be read for is left off the listing and logged — a price an agent cannot see
-is one it cannot pay. The reads go through a service built for reading only
+then refused against. A failed read is kept for
+`MECH_DETAIL_FAILURE_TTL_SECONDS` (60), so a mech whose metadata host is
+broken is not waited on by every listing, and a mech neither could be read
+for is left off the listing and logged — a price an agent cannot see is one
+it cannot pay. The mechs are read at once, at most `MECH_DETAIL_WORKERS` (8)
+at a time on daemon threads, and a mech already being read is not read
+again; a listing waits `MECH_DETAIL_WAIT_SECONDS` (5) for them, so a mech
+whose read is slower than that is left off that listing, logged, and listed
+by the next once its read lands in the cache. The order is the indexer's
+either way. The reads go through a service built for reading only
 (`MechService._read_service`: no safe, mech-client's client mode), so
 discovery still needs no safe, which only paying does. A caller may still
 pass `limit`/`offset` to slice it; no MCP tool does, and the answer carries

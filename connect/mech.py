@@ -254,9 +254,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
 
         Every entry costs one contract read for the price and one metadata
         fetch for the tools, which `mech_listing.DetailCache` holds for its
-        TTL, so a second listing inside the window reads nothing. A mech
-        neither could be read for is left off and logged: a price an agent
-        cannot see is one it cannot pay.
+        TTL; the mechs are read at once, with a short wait. A mech neither
+        could be read for, or still being read, is left off and logged.
         """
         addresses = live_mechs(chain, limit=limit, offset=offset)
         return listing(chain, addresses, partial(self._detail, chain), self._details)

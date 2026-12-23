@@ -19,12 +19,15 @@
 
 """The mech listing's short-lived cache of each mech's tools and price."""
 
+import threading
+import time
 import typing as t
 
 import pytest
 
 from connect.mech_listing import (
     DetailCache,
+    MECH_DETAIL_FAILURE_TTL_SECONDS,
     MECH_DETAIL_TTL_SECONDS,
     MechDetail,
     listing,
@@ -90,16 +93,85 @@ def test_an_expired_entry_is_read_again() -> None:
     assert reader.asked == [MECH, MECH]
 
 
-def test_a_read_that_failed_is_not_cached() -> None:
-    """A mech unreachable for a moment must not stay unlisted for the window."""
+def test_a_read_that_failed_is_kept_only_for_the_shorter_window() -> None:
+    """A failed read is not paid again by every listing, nor kept for the whole window.
+
+    A broken metadata host costs one read per failure window; a mech
+    unreachable for a moment comes back once that shorter window ends.
+    """
     clock = Clock()
     reader = Reader(refuse=MECH)
     cache = DetailCache(now=clock)
 
     assert cache.read(CHAIN, MECH, reader) is None
+    clock.at += MECH_DETAIL_FAILURE_TTL_SECONDS - 1
     assert cache.read(CHAIN, MECH, reader) is None
-
+    assert reader.asked == [MECH]
+    clock.at += 2
+    assert cache.read(CHAIN, MECH, reader) is None
     assert reader.asked == [MECH, MECH]
+    assert MECH_DETAIL_FAILURE_TTL_SECONDS < MECH_DETAIL_TTL_SECONDS
+
+
+class Gate:
+    """A reader whose reads wait until the test opens the gate."""
+
+    def __init__(self) -> None:
+        """Initialize, closed."""
+        self.opened = threading.Event()
+        self.lock = threading.Lock()
+        self.running = 0
+        self.most = 0  # the most reads seen running at once
+        self.asked: list[str] = []
+
+    def __call__(self, address: str) -> MechDetail:
+        """Read one mech once the gate opens, counting reads at once."""
+        with self.lock:
+            self.asked.append(address)
+            self.running += 1
+            self.most = max(self.most, self.running)
+        self.opened.wait(timeout=10)
+        with self.lock:
+            self.running -= 1
+        return DETAIL
+
+
+def test_mechs_are_read_at_once_within_the_worker_bound() -> None:
+    """A listing reads its mechs concurrently, never more than the bound at a time."""
+    gate = Gate()
+    cache = DetailCache(now=Clock(), workers=2)
+    mechs = ["0x" + f"{index:02x}" * 20 for index in range(4)]
+    futures = [cache.start(CHAIN, mech, gate) for mech in mechs]
+    deadline = time.monotonic() + 5
+    while gate.running < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert gate.running == 2  # two at once, the rest waiting for a slot
+    gate.opened.set()
+    assert [future.result(timeout=5) for future in futures] == [DETAIL] * 4
+    assert gate.most == 2
+    assert sorted(gate.asked) == sorted(mechs)
+
+
+def test_a_mech_still_being_read_is_left_off_and_listed_next_time(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One slow mech costs one short wait, and its read lands for the next listing.
+
+    A second listing while it is still being read joins that read rather
+    than starting another.
+    """
+    gate = Gate()
+    cache = DetailCache(now=Clock())
+    with caplog.at_level("WARNING", logger="agent"):
+        first = listing(CHAIN, [MECH], gate, cache, wait_seconds=0.05)
+        again = listing(CHAIN, [MECH], gate, cache, wait_seconds=0.05)
+    assert first["mechs"] == again["mechs"] == []
+    assert first["total"] == 1
+    assert f"{MECH} on {CHAIN}: price and tools not read within" in caplog.text
+    gate.opened.set()
+    answer = listing(CHAIN, [MECH], gate, cache, wait_seconds=5)
+    assert [m["address"] for m in answer["mechs"]] == [MECH]
+    assert gate.asked == [MECH]  # read once, however many listings asked
 
 
 def test_the_cache_is_per_chain_and_address() -> None:
