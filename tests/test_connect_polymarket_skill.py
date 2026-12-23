@@ -4353,6 +4353,17 @@ def test_the_sdk_s_refusal_codes_are_all_classified() -> None:
 
 
 @pytest.mark.parametrize(
+    ("message", "code"), [("no funds", "no funds"), ("", "refused")]
+)
+def test_a_refused_order_exits_non_zero_whatever_the_clob_said(message, code) -> None:
+    """An empty refusal message still exits non-zero: SystemExit("") would exit 0."""
+    trade = _script("trade")
+    exit_ = trade._refused(RejectedOrder.model_construct(code="x", message=message))
+    assert isinstance(exit_, trade.NotPlaced)
+    assert exit_.code == code
+
+
+@pytest.mark.parametrize(
     ("command", "reply", "told_of", "kept"),
     [
         (_BUY, _UNMATCHED, _UNCERTAIN, True),
