@@ -2036,15 +2036,22 @@ the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
 nothing, and the entry expires rather than lasting the process, since mech
 pricing is live and a price cached until restart would be one a request is
-then refused against. A failed read is kept for
-`MECH_DETAIL_FAILURE_TTL_SECONDS` (60), so a mech whose metadata host is
-broken is not waited on by every listing, and a mech neither could be read
-for is left off the listing and logged — a price an agent cannot see is one
-it cannot pay. The mechs are read at once, at most `MECH_DETAIL_WORKERS` (8)
-at a time on daemon threads, and a mech already being read is not read
-again; a listing waits `MECH_DETAIL_WAIT_SECONDS` (5) for them, so a mech
-whose read is slower than that is left off that listing, logged, and listed
-by the next once its read lands in the cache. The order is the indexer's
+then refused against. A failed read — the price read over RPC, or the
+metadata that could not be fetched or parsed — is kept for
+`MECH_DETAIL_FAILURE_TTL_SECONDS` (60): short, so a mech unreachable for a
+moment comes back soon, but long enough that a broken one is not waited on
+by every listing. A mech that could not be read is left off the listing and
+logged as unreadable (and, while its failure is kept, as skipped) — a price
+an agent cannot see is one it cannot pay. The mechs are read at once, at
+most `MECH_DETAIL_WORKERS` (8) at a time on daemon threads, so one still
+running never holds the process at exit, and a mech already being read is
+not read again. A listing waits on each read for `MECH_DETAIL_WAIT_SECONDS`
+(5) from when that read starts, so a mech queued behind slow ones is not
+dropped for the queue's time, and in all for at most that wait per round of
+the queue. A mech whose own read is slower is logged as still loading, left
+off that listing, named in its `loading` field (Connect's own, held back
+with `extra_response_fields` off), and listed by the next once its read
+lands in the cache. The order is the indexer's
 either way. The reads go through a service built for reading only
 (`MechService._read_service`: no safe, mech-client's client mode), so
 discovery still needs no safe, which only paying does. A caller may still

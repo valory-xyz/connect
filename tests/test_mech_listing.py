@@ -22,21 +22,33 @@
 import threading
 import time
 import typing as t
+from types import SimpleNamespace
 
 import pytest
+from mech_client import MetadataRead
 
 from connect.mech_listing import (
     DetailCache,
+    DetailReader,
     MECH_DETAIL_FAILURE_TTL_SECONDS,
     MECH_DETAIL_TTL_SECONDS,
     MechDetail,
+    detail_of,
     listing,
 )
+from connect.mech_types import MechError
 
 CHAIN = "gnosis"
 MECH = "0x" + "b1" * 20
 OTHER = "0x" + "b2" * 20
 DETAIL = MechDetail(tools=["prediction-online"], max_delivery_rate=10**16)
+
+
+def read(
+    cache: DetailCache, chain: str, address: str, reader: DetailReader
+) -> MechDetail | None:
+    """Return the mech's detail through the cache, once its read has landed."""
+    return cache.start(chain, address, reader).result(timeout=5)
 
 
 class Clock:
@@ -73,9 +85,9 @@ def test_a_mech_read_once_is_not_read_again_inside_the_window() -> None:
     reader = Reader()
     cache = DetailCache(now=clock)
 
-    assert cache.read(CHAIN, MECH, reader) == DETAIL
+    assert read(cache, CHAIN, MECH, reader) == DETAIL
     clock.at += MECH_DETAIL_TTL_SECONDS - 1
-    assert cache.read(CHAIN, MECH, reader) == DETAIL
+    assert read(cache, CHAIN, MECH, reader) == DETAIL
 
     assert reader.asked == [MECH]
 
@@ -86,9 +98,9 @@ def test_an_expired_entry_is_read_again() -> None:
     reader = Reader()
     cache = DetailCache(now=clock)
 
-    cache.read(CHAIN, MECH, reader)
+    read(cache, CHAIN, MECH, reader)
     clock.at += MECH_DETAIL_TTL_SECONDS + 1
-    cache.read(CHAIN, MECH, reader)
+    read(cache, CHAIN, MECH, reader)
 
     assert reader.asked == [MECH, MECH]
 
@@ -103,12 +115,12 @@ def test_a_read_that_failed_is_kept_only_for_the_shorter_window() -> None:
     reader = Reader(refuse=MECH)
     cache = DetailCache(now=clock)
 
-    assert cache.read(CHAIN, MECH, reader) is None
+    assert read(cache, CHAIN, MECH, reader) is None
     clock.at += MECH_DETAIL_FAILURE_TTL_SECONDS - 1
-    assert cache.read(CHAIN, MECH, reader) is None
+    assert read(cache, CHAIN, MECH, reader) is None
     assert reader.asked == [MECH]
     clock.at += 2
-    assert cache.read(CHAIN, MECH, reader) is None
+    assert read(cache, CHAIN, MECH, reader) is None
     assert reader.asked == [MECH, MECH]
     assert MECH_DETAIL_FAILURE_TTL_SECONDS < MECH_DETAIL_TTL_SECONDS
 
@@ -167,7 +179,9 @@ def test_a_mech_still_being_read_is_left_off_and_listed_next_time(
         again = listing(CHAIN, [MECH], gate, cache, wait_seconds=0.05)
     assert first["mechs"] == again["mechs"] == []
     assert first["total"] == 1
-    assert f"{MECH} on {CHAIN}: price and tools not read within" in caplog.text
+    assert first["loading"] == again["loading"] == [MECH]  # Connect's own field
+    assert f"{MECH} on {CHAIN}: still loading" in caplog.text
+    assert "has no readable price" not in caplog.text  # loading is not unreadable
     gate.opened.set()
     answer = listing(CHAIN, [MECH], gate, cache, wait_seconds=5)
     assert [m["address"] for m in answer["mechs"]] == [MECH]
@@ -179,10 +193,10 @@ def test_the_cache_is_per_chain_and_address() -> None:
     reader = Reader()
     cache = DetailCache(now=Clock())
 
-    cache.read(CHAIN, MECH, reader)
-    cache.read(CHAIN, OTHER, reader)
-    cache.read("polygon", MECH, reader)
-    cache.read(CHAIN, MECH.upper().replace("0X", "0x"), reader)  # the same mech
+    read(cache, CHAIN, MECH, reader)
+    read(cache, CHAIN, OTHER, reader)
+    read(cache, "polygon", MECH, reader)
+    read(cache, CHAIN, MECH.upper().replace("0X", "0x"), reader)  # the same mech
 
     assert reader.asked == [MECH, OTHER, MECH]
 
@@ -220,8 +234,8 @@ def test_the_default_clock_moves_forward() -> None:
     reader = Reader()
     cache: t.Any = DetailCache(ttl=0.0)
 
-    cache.read(CHAIN, MECH, reader)
-    cache.read(CHAIN, MECH, reader)
+    read(cache, CHAIN, MECH, reader)
+    read(cache, CHAIN, MECH, reader)
 
     assert reader.asked == [MECH, MECH]  # a zero TTL expires at once
 
@@ -243,4 +257,76 @@ def test_a_listing_of_no_mech_asks_the_reader_for_nothing() -> None:
 
     assert answer["mechs"] == []
     assert answer["total"] == 0
+    assert answer["loading"] == []
     assert reader.asked == []
+
+
+def test_a_cached_failure_left_off_a_listing_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A mech skipped for a failure still in its window is named, with its chain."""
+    cache = DetailCache(now=Clock())
+    reader = Reader(refuse=MECH)
+    listing(CHAIN, [MECH], reader, cache)
+    with caplog.at_level("INFO", logger="agent"):
+        answer = listing(CHAIN, [MECH], reader, cache)
+    assert answer["mechs"] == []
+    assert answer["loading"] == []
+    assert f"{MECH} on {CHAIN}: its last read failed" in caplog.text
+    assert reader.asked == [MECH]
+
+
+def test_a_queued_mech_is_waited_on_from_when_its_read_starts() -> None:
+    """The wait counts from each read's start, so a healthy mech in the queue is listed.
+
+    One worker, five mechs each read in well under the wait: together they
+    take longer than one wait, and none is dropped for having queued.
+    """
+
+    def slow(address: str) -> MechDetail:
+        time.sleep(0.15)
+        return DETAIL
+
+    mechs = ["0x" + f"{index:02x}" * 20 for index in range(5)]
+    answer = listing(CHAIN, mechs, slow, DetailCache(workers=1), wait_seconds=0.5)
+    assert [m["address"] for m in answer["mechs"]] == mechs
+    assert answer["loading"] == []
+
+
+def test_a_read_ended_by_a_base_exception_is_not_waited_on_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that dies outright still answers, and is kept as a failure."""
+
+    class Stop(BaseException):
+        """Ends a read past `except Exception`."""
+
+    def dies(address: str) -> MechDetail:
+        raise Stop()
+
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    cache = DetailCache(now=Clock())
+    assert read(cache, CHAIN, MECH, dies) is None
+    answer = listing(CHAIN, [MECH], Reader(), cache, wait_seconds=5)
+    assert answer["mechs"] == []  # its failure, held
+    assert answer["loading"] == []
+    assert cache.started(CHAIN, MECH) is None
+
+
+def test_unreadable_metadata_is_a_failed_read_not_an_empty_tool_list() -> None:
+    """A mech whose metadata could not be read raises, so the cache keeps a failure."""
+
+    def service(read_: MetadataRead) -> t.Any:
+        return SimpleNamespace(
+            mech_info=lambda address: SimpleNamespace(
+                service_id=42, max_delivery_rate=10**16
+            ),
+            tool_manager=SimpleNamespace(read_tools_metadata=lambda sid: read_),
+        )
+
+    with pytest.raises(MechError, match="tool metadata unreadable: TimeoutError"):
+        detail_of(service(MetadataRead.failed("TimeoutError")), MECH)
+    read_ok = MetadataRead.ok({"tools": ["prediction-online"]})
+    assert detail_of(service(read_ok), MECH) == MechDetail(
+        tools=["prediction-online"], max_delivery_rate=10**16
+    )

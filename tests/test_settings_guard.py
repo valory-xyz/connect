@@ -7379,8 +7379,8 @@ class TestMech:
         """Every entry is the address, its tools and its price (B26).
 
         This is what `MechService` answers: the reference's entries, with
-        Connect's own `chain`, `total` and `note` beside them, which
-        `extra_response_fields` holds back (`tests/test_bench_surface.py`).
+        Connect's own `chain`, `total`, `loading` and `note` beside them,
+        which `extra_response_fields` holds back (`tests/test_bench_surface.py`).
         """
         monkeypatch.setattr(
             listing_module,
@@ -7407,6 +7407,7 @@ class TestMech:
                 }
             ],
             "total": 1,
+            "loading": [],
             "note": listing_module.LISTING_NOTE,
         }
         # the reference's integer amounts: a JSON number, never a string

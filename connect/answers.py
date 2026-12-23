@@ -21,7 +21,8 @@
 
 `extra_response_fields` (S5, connect/switches.py) is Connect's own fields on
 an answer: the per-chain verdict and marketplace flags in `wallet_info`, the
-mech listing's `note`, a mech report's notes, and everything a mech request
+mech listing's `note`, `total` and `loading`, a mech report's notes, and
+everything a mech request
 reports beyond the five keys the reference answers — `expires`, the queue
 report, `delivery_urls`, `watch_errors`, `failed_runs`, `reported_charges`,
 `replayed`, `chat_error`. On in Pearl, where a session reads them: a failed

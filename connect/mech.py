@@ -253,9 +253,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """Return the live marketplace mechs with their tools and price (B26).
 
         Every entry costs one contract read for the price and one metadata
-        fetch for the tools, which `mech_listing.DetailCache` holds for its
-        TTL; the mechs are read at once, with a short wait. A mech neither
-        could be read for, or still being read, is left off and logged.
+        fetch for the tools; `mech_listing` says how they are read, cached
+        and waited on. A mech that could not be read, or is still being
+        read, is left off and logged.
         """
         addresses = live_mechs(chain, limit=limit, offset=offset)
         return listing(chain, addresses, partial(self._detail, chain), self._details)
