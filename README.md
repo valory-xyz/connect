@@ -1274,8 +1274,12 @@ several calls and a call the balance already covers costs no transaction at
 all. A request's `max_payment` bounds what the mech is paid, not what the
 safe moves into its own prepaid balance. The deposit is clamped to what the
 safe can pay — its balance of the payment asset, less the floor the operator
-configured for the safe in that asset — and is made only when it covers what
-the call is short. It passes the same guard check, cap, token session budget
+configured for the safe in that asset — and to what the calling token's mech
+session budget (or the Pearl chat's top-up budget) has left, and is made only
+when it covers what the call is short. Sized to the budget, a session cap
+below the reference's amount still prepays several calls, where a deposit of
+the whole amount would be refused and every call would pay its own 402
+top-up. It passes the same guard check, cap, token session budget
 and audit trail as a 402 top-up, and is recorded as `mech_prefund`. The cap
 bounds the request, not each deposit: what the prepaid deposit put in is
 counted against the one the send may still make, across mech-client's own
@@ -1285,17 +1289,25 @@ price, whichever is more — and restricted mode arms its one-shot grant for
 the rest. A mech priced above `max_payment` is refused while the request is
 planned, before any of this.
 
-Two things are refused there rather than left to the mech, as the reference
-refuses them: a prepaid balance short of one call with `auto_deposit` off
-(`texts.MECH_NO_PREPAID`), since nothing may be deposited to clear the 402
-that would follow; and a safe that cannot cover a deposit worth making while
-the balance does not cover the call (`texts.MECH_DEPOSIT_FAILED`, naming the
-payment asset). Both are audited as `mech_request_blocked` with nothing sent
-and nothing deposited.
+Three things are refused there rather than left to the mech. Two are
+refused as the reference refuses them: a prepaid balance short of one call
+with `auto_deposit` off (`texts.MECH_NO_PREPAID`), since nothing may be
+deposited to clear the 402 that would follow; and a safe that cannot cover a
+deposit worth making while the balance does not cover the call
+(`texts.MECH_DEPOSIT_FAILED`, naming the payment asset). The third is
+Connect's own: a session budget that cannot draw that deposit while the
+balance does not cover the call (reason `top-up-budget-spent`), since the
+same budget would refuse the 402 top-up after the request was posted and its
+marketplace nonce taken. It is a `MechNotSentFinal` caused by
+`TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP tool
+answers it as not sent, chat completions as `token-mech-session-cap` (403),
+the Pearl chat as its daily limit. All three are audited as
+`mech_request_blocked` with nothing sent and nothing deposited.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
-402 path: a balance that cannot be read, a safe that can only partly cover a
-call the balance still covers, a refusal by the guard, the budget or
+402 path: a balance that cannot be read, a safe or session budget that can
+only partly cover a call the balance still covers, a refusal by the guard,
+the budget (one that does not say what it has left) or
 mech-client's own balance check, and a deposit whose receipt left the prepaid
 balance where it was — which gives back what it drew on the session budget,
 since it moved nothing.

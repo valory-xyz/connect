@@ -51,6 +51,7 @@ from connect import intent as intent_module
 from connect.activity import ActivityLog
 from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
+from connect.mech_types import SessionBudget
 from connect.send_cache import MAX_CACHED_RESULTS
 from connect.server.strict import StrictBody
 from connect.texts import PAYLOAD_REQUIRED, PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
@@ -575,6 +576,30 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             self._draw_mech(_key(token), amount, "top-up deposits", draw=True)
 
+    def mech_headroom(self, token: str) -> int | None:
+        """Return what `token` may still draw on its mech session caps.
+
+        The least any cap binding it has left; None where none binds it. A
+        token since expired or pruned is None too: its draw refuses it in its
+        own words.
+        """
+        if not self._scoped:
+            return None
+        with self._lock:
+            try:
+                capped = self._mech_caps(_key(token))
+            except GrantRefused:
+                return None
+            if not capped:
+                return None
+            return max(
+                0,
+                min(
+                    per_session - self._mech_spent.get(holder, 0)
+                    for holder, per_session in capped
+                ),
+            )
+
     def refund_mech(self, token: str | None, amount: int | None) -> None:
         """Give `amount` of a mech draw back to every session cap it was drawn on.
 
@@ -765,13 +790,12 @@ def request_token(request: t.Any) -> str | None:
     return getattr(getattr(request, "state", None), AUTH_TOKEN, None)
 
 
-def mech_top_up_budget(
-    grants: GrantStore, token: str | None
-) -> t.Callable[[int], str | None] | None:
+def mech_top_up_budget(grants: GrantStore, token: str | None) -> SessionBudget | None:
     """Return the session budget a mech request's top-up draws on, for `token`.
 
     None for a call with no token: it never passed the auth layer, which
-    authorizes every real call.
+    authorizes every real call. It says what it has left, so a prepaid
+    deposit is sized to it rather than refused whole.
     """
     if token is None:
         return None
@@ -783,7 +807,7 @@ def mech_top_up_budget(
             return e.message
         return None
 
-    return draw
+    return SessionBudget(draw, partial(grants.mech_headroom, token))
 
 
 def settle_mech_draw(

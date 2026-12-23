@@ -88,6 +88,38 @@ Armed = list[t.Callable[[], None]]
 # draws a top-up's amount on the calling token's mech session budget: the
 # refusal, naming its rule, or None once drawn
 TopUpBudget = t.Callable[[int], str | None]
+
+
+class SessionBudget:
+    """A top-up budget that also says how much it has left to draw."""
+
+    def __init__(
+        self,
+        draw: TopUpBudget,
+        headroom: t.Callable[[], int | None],
+    ) -> None:
+        """Wrap a budget's draw and the reader of what it has left (None: no bound)."""
+        self._draw = draw
+        self._headroom = headroom
+
+    def __call__(self, amount: int) -> str | None:
+        """Draw `amount`: the refusal, or None once drawn."""
+        return self._draw(amount)
+
+    def headroom(self) -> int | None:
+        """Return what the budget can still draw; None where it has no bound."""
+        return self._headroom()
+
+
+def budget_headroom(budget: TopUpBudget | None) -> int | None:
+    """Return what `budget` can still draw; None where it does not say.
+
+    A `SessionBudget` says. A bare draw does not, and is held only by what
+    it refuses when a deposit is drawn on it.
+    """
+    return budget.headroom() if isinstance(budget, SessionBudget) else None
+
+
 # counts the safe's requests in flight, which the prepaid balance still owes
 # (MechQueue.in_flight); read only when a prepaid deposit is being decided
 InFlight = t.Callable[[], int]

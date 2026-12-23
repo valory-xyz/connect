@@ -45,9 +45,11 @@ from connect.mech_types import (
     InFlight,
     MechDepositUnknown,
     MechNotSent,
+    MechNotSentFinal,
     PricedMech,
     RequestPlan,
     TopUpBudget,
+    budget_headroom,
     record_blocked,
     top_up_failure,
 )
@@ -176,6 +178,12 @@ def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
     if tracker is None:
         return None, False
     return tracker.lower(), kind.is_token()
+
+
+def _affordable(plan: RequestPlan, spendable: int) -> int:
+    """Return the most a prepaid deposit may be: what the safe can spend and the budget draw."""
+    headroom = budget_headroom(plan.top_up_budget)
+    return spendable if headroom is None else min(spendable, headroom)
 
 
 def read_map_nonces(contract: t.Any, safe: str) -> int:
@@ -409,9 +417,10 @@ class MechAllowances:
         lock for.
 
         :raises MechNotSent: `auto_deposit` is off and the prepaid balance
-            does not cover the call (B16's no-prepaid text), or the safe
-            cannot cover the deposit (B16's top-up text); audited either way,
-            with nothing deposited.
+            does not cover the call (B16's no-prepaid text), the safe cannot
+            cover the deposit (B16's top-up text), or the session budget
+            cannot draw it (`MechNotSentFinal`, from `TopUpBudgetSpent`);
+            audited either way, with nothing deposited.
         :raises MechDepositUnknown: a deposit that may have landed; audited.
         """
         if not plan.offchain:
@@ -443,8 +452,9 @@ class MechAllowances:
         None where there is nothing to do, or nothing that can be done: no
         tracker for the payment type, a payment type with no deposit of its
         own, a prepaid balance that already covers this call and every request
-        in flight or cannot be read, and a safe that cannot cover what this
-        call is short of the mech's own bar.
+        in flight or cannot be read, and a safe or session budget that cannot
+        cover what this call is short of the mech's own bar. The deposit is
+        sized to what the safe can spend and the session budget can draw.
         """
         chain, priced, kind = (
             plan.chain,
@@ -466,7 +476,10 @@ class MechAllowances:
                 "could not read what the safe can prepay on %s: %s", chain, cause_of(e)
             )
             return None
-        amount = min(prepaid_deposit(priced), spendable)
+        # sized to what the session budget can still draw too: a deposit
+        # above it is refused whole when it is drawn, and the mech's 402 then
+        # asks for one call at a time
+        amount = min(prepaid_deposit(priced), _affordable(plan, spendable))
         # worth its gas: one call's price, or the whole shortfall if that is
         # less — a deposit the mech's own bar still refuses buys nothing
         least = min(priced.rate, needed - balance)
@@ -485,21 +498,45 @@ class MechAllowances:
     ) -> None:
         """Refuse a request nothing can pay for (B27); return where one still can."""
         priced = plan.priced
+        headroom = budget_headroom(plan.top_up_budget)
         if balance < priced.rate:
             if not plan.auto_deposit:  # nothing may be deposited to clear the 402
                 self._refuse(plan, "no-prepaid-balance", MECH_NO_PREPAID)
-            self._refuse(
-                plan,
-                "deposit-unaffordable",
-                MECH_DEPOSIT_FAILED(deposit_asset(priced.payment_type)),
-            )
+            if spendable < least:
+                self._refuse(
+                    plan,
+                    "deposit-unaffordable",
+                    MECH_DEPOSIT_FAILED(deposit_asset(priced.payment_type)),
+                )
+            # only the session budget is short: the 402 top-up would be
+            # refused by it too, with the request posted and its nonce held
+            self._refuse_over_budget(plan, t.cast(int, headroom), least)
         logger.info(
-            "not prepaying the mech balance on %s: the safe can spend %s of "
-            "the %s it would take",
+            "not prepaying the mech balance on %s: the safe can spend %s and "
+            "the session budget %s of the %s it would take",
             plan.chain,
             spendable,
+            "any" if headroom is None else headroom,
             least,
         )
+
+    def _refuse_over_budget(
+        self, plan: RequestPlan, headroom: int, least: int
+    ) -> t.NoReturn:
+        """Refuse a request whose top-up the session budget cannot draw, unsent.
+
+        Raised as the budget's own refusal (`TopUpBudgetSpent`) under a
+        final not-sent error, so a caller reads it as the budget's, as it
+        would a refused 402 top-up, with nothing paid, signed or reserved.
+        """
+        detail = (
+            f"the session's mech budget has {headroom} left, below the {least} "
+            "this call's top-up needs; nothing was sent"
+        )
+        record_blocked(
+            self._activity, plan.chain, plan.tool, "top-up-budget-spent", detail
+        )
+        raise MechNotSentFinal(detail) from TopUpBudgetSpent(detail)
 
     @staticmethod
     def _prepays(plan: RequestPlan) -> bool:

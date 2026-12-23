@@ -47,6 +47,7 @@ from connect.mech_types import (
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
+    SessionBudget,
 )
 from connect.pearl_actions import (
     Launch,
@@ -355,6 +356,16 @@ class ChatBudget:
             self._drawn.append((now, amount))
             return None
 
+    def top_up_headroom(self) -> int:
+        """Return what the window's top-up budget can still draw."""
+        with self._lock:
+            self._prune(self._clock())
+            return max(0, self._top_ups - sum(drawn for _, drawn in self._drawn))
+
+    def top_up_budget(self) -> SessionBudget:
+        """Return the window's top-up budget as a mech request draws on it."""
+        return SessionBudget(self.top_up, self.top_up_headroom)
+
 
 class ChatAgent:
     """One instance's chat state: whether a reply is pending, and a held proposal."""
@@ -469,7 +480,7 @@ def ask(state: ChatState, text: str) -> Reply:
             max_payment=mech.max_payment,
             timeout=left,
             min_wait=MIN_MECH_SECONDS,
-            top_up_budget=budget.top_up,
+            top_up_budget=budget.top_up_budget(),
         )
     except MechTopUpShortfall as e:
         logger.warning(

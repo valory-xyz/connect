@@ -122,12 +122,15 @@ from connect.mech_types import (
     MechDeliveryFailed,
     MechDepositUnknown,
     MechNoTimeLeft,
+    MechNotSentFinal,
     MechSpendUncertain,
     MechTopUpShortfall,
     Prefunded,
     PricedMech,
     RequestPlan,
+    SessionBudget,
     UNSAID,
+    budget_headroom,
     time_left,
 )
 from connect.safe import (
@@ -2530,6 +2533,27 @@ def request_plan(priced: PricedMech, **overrides: t.Any) -> RequestPlan:
         "prefunded": Prefunded(),
     }
     return RequestPlan(**{**fields, **overrides})
+
+
+class _CappedBudget:
+    """A token's mech session budget, as `GrantStore` holds one: a cap drawn down."""
+
+    def __init__(self, left: int) -> None:
+        """Start with `left` to draw."""
+        self.left = left
+        self.drawn: list[int] = []
+
+    def draw(self, amount: int) -> str | None:
+        """Draw `amount`, or refuse it past what is left."""
+        if amount > self.left:
+            return f"rule 'token-mech-session-cap': {self.left} left"
+        self.left -= amount
+        self.drawn.append(amount)
+        return None
+
+    def session(self) -> SessionBudget:
+        """Return it as a request's top-up budget, saying what it has left."""
+        return SessionBudget(self.draw, lambda: self.left)
 
 
 # a mech's on-chain price, and the tool a manifest prices
@@ -6128,6 +6152,101 @@ class TestMech:
         ]
         assert refused["reason"] == refusal
         assert "mech_prefund" not in audit_kinds(store_path)
+
+    def test_a_bare_draw_says_nothing_of_its_headroom(self) -> None:
+        """Only a `SessionBudget` says what it has left; a bare draw is held by its refusals."""
+        assert budget_headroom(None) is None
+        assert budget_headroom(lambda amount: None) is None
+        assert budget_headroom(SessionBudget(lambda amount: None, lambda: 7)) == 7
+
+    def test_a_prepaid_deposit_is_sized_to_the_session_budget(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A session budget below the prepaid amount gets a deposit of what it has left.
+
+        A deposit of the whole prepaid amount would be refused when drawn,
+        nothing would be prepaid, and every call would then pay its own
+        402 top-up, one transaction each. Sized to the budget, one deposit
+        carries several calls.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        budget = _CappedBudget(3 * ON_CHAIN_RATE)  # below NATIVE_PREPAID
+        mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=budget.session(),
+        )
+        assert patched_mech.prepaid.deposits == [(3 * ON_CHAIN_RATE, "native")]
+        assert budget.drawn == [3 * ON_CHAIN_RATE]
+        assert len(patched_mech.calls) == 1
+        kinds = audit_kinds(store_path)
+        assert "mech_prefund" in kinds
+        assert "mech_deposit_refused" not in kinds
+
+    def test_a_budget_short_of_one_call_s_top_up_is_refused_unsent(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A budget that cannot pay the top-up one call needs refuses before the POST.
+
+        Sent anyway, the mech would answer 402, the same budget would refuse
+        that top-up, and the request's marketplace nonce would stay held.
+        Refused here, nothing is paid, signed or reserved, and the refusal
+        is the budget's own, as a refused top-up is.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 0
+        fake_w3.eth.balance = 10**18
+        budget = _CappedBudget(ON_CHAIN_RATE - 1)
+        with pytest.raises(MechNotSentFinal, match="nothing was sent") as refused:
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=budget.session(),
+            )
+        assert any(
+            isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
+        )
+        assert budget.drawn == []
+        assert patched_mech.prepaid.deposits == []
+        assert not fake_w3.eth.sent
+        assert not patched_mech.calls
+        (blocked,) = [
+            e
+            for e in audit_entries(store_path)
+            if e["kind"] == MECH_REQUEST_BLOCKED_KIND
+        ]
+        assert blocked["reason"] == "top-up-budget-spent"
+        assert "mech_deposit_allowance" not in audit_kinds(store_path)
+        # a balance that covers this call needs no top-up: sent, nothing prepaid
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=budget.session(),
+        )
+        assert patched_mech.prepaid.deposits == []
+        assert len(patched_mech.calls) == 1
 
     def test_a_prepaid_deposit_the_rpc_never_answered_is_reported(
         self,
