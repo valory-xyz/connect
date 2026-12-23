@@ -71,7 +71,6 @@ Phase = t.Literal[
     "nonce_wait",
     "request_id",
     "send",
-    "delivery_setup",
     "to_last_empty_poll",
     "to_answer_poll",
     "result_fetch",

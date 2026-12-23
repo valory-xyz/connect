@@ -42,6 +42,8 @@ from functools import partial
 
 from eth_typing import URI
 from mech_client import (
+    FAST_POLL_SCHEDULE,
+    MechInfo,
     MechPriceExceeded,
     NonceRefused,
     PreSignHook,
@@ -533,6 +535,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 )
         extra_attributes: dict | None
         read = None
+        mech_info: MechInfo | None = None  # on-chain, send_request reads it
         if not legacy_on_chain:
             # mech-client discovers the endpoint mid-flow and fails there with
             # a message about metadata, which reads as a transient gateway
@@ -547,6 +550,11 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                     f"mech {priority_mech} (service {service_id}) cannot serve "
                     f"off-chain requests: {blocker}"
                 )
+            # passed only so `send_request` skips its own read; the signed cap
+            # is `max_cost` as is, and this on-chain rate has no effect on it
+            mech_info = MechInfo(
+                priority_mech, service_id, PaymentType(priced.payment_type), priced.rate
+            )
             try:
                 with call_log.phase("price_lookup"):
                     priced = offchain_priced(service, priced, tool, read.document)
@@ -590,6 +598,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             armed=[],
             top_up_budget=top_up_budget,
             prefunded=Prefunded(),
+            mech_info=mech_info,
+            tools_metadata=read,
         )
 
     def _dispatch(  # pylint: disable=too-many-locals,too-many-statements
@@ -610,14 +620,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         try:
             result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
-            self._with_pending(
-                {"request_ids": e.pending_request_ids},
-                chain=plan.chain,
-                mech=plan.priced.mech,
-                service_id=plan.priced.service_id,
-                offchain=not plan.legacy_on_chain,
-                salt=None,  # the allocator holds that slot as unknown
-                rate=plan.priced.rate,
+            self._with_pending(  # the allocator holds that slot as unknown: no salt
+                {"request_ids": e.pending_request_ids}, plan, salt=None
             )
             self._allowances.record_deposit(plan.chain, request_id, e.deposited)
             self._activity.record(
@@ -684,15 +688,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             request_ids=list(result.get("request_ids") or []),
         )
         salt = (plan.extra_attributes or {}).get("nonce")
-        payload = self._with_pending(
-            dict(result),
-            chain=plan.chain,
-            mech=plan.priced.mech,
-            service_id=plan.priced.service_id,
-            offchain=not plan.legacy_on_chain,
-            salt=salt,
-            rate=plan.priced.rate,
-        )
+        payload = self._with_pending(dict(result), plan, salt=salt)
         payload.update(charged(plan.terms, plan.priced.rate, result))
         if plan.offchain:
             payload["expires"] = None
@@ -772,6 +768,11 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                         max_price=plan.max_payment,
                         max_cost=plan.priced.rate,
                         on_phase=call_log.on_phase(),
+                        # what _prepare read already, so it is not read again
+                        mech_info=plan.mech_info,
+                        tools_metadata=plan.tools_metadata,
+                        terms_report=plan.terms,
+                        poll_schedule=FAST_POLL_SCHEDULE,
                         **extra,
                     )
                 )
@@ -868,17 +869,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             note = self.queue.note(plan.chain)
             raise not_bought(e, what, posted=posted, note=note) from e
 
-    # too-many-arguments: keyword-only; what identifies a pending request
-    def _with_pending(  # pylint: disable=too-many-locals,too-many-arguments
-        self,
-        result: dict,
-        *,
-        chain: str,
-        mech: str,
-        service_id: int,
-        offchain: bool,
-        salt: str | None,
-        rate: int,
+    def _with_pending(  # pylint: disable=too-many-locals
+        self, result: dict, plan: RequestPlan, *, salt: str | None
     ) -> dict:
         """Record every request id the mech has not answered, and report them.
 
@@ -886,6 +878,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         may still answer. Remembering where to look is what lets mech_result
         pick it up instead of the answer being stranded.
         """
+        chain, mech = plan.chain, plan.priced.mech
         deliveries = result.get("deliveries") or {}
         delivered = {rid: d.data for rid, d in deliveries.items() if d.data is not None}
         urls = {rid: d.url for rid, d in deliveries.items() if d.url is not None}
@@ -899,14 +892,15 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 self._pending[key] = PendingDelivery(
                     chain=chain,
                     mech=mech,
-                    service_id=service_id,
-                    offchain=offchain,
+                    service_id=plan.priced.service_id,
+                    offchain=plan.offchain,
                     from_block=block,
                     nonce=held.get(key),
                     salt=salt,
-                    rate=rate,
+                    rate=plan.priced.rate,
                     session_id=call_log.SESSION_ID.get(),
                     call_id=call_log.CALL_ID.get(),
+                    offchain_url=plan.offchain_url,
                 )
         payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)

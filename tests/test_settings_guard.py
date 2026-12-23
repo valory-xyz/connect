@@ -46,6 +46,7 @@ from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
+    FAST_POLL_SCHEDULE,
     FAULT_CLIENT,
     FAULT_MECH,
     MechInfo,
@@ -91,6 +92,7 @@ from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
 from connect import mech_budget
 from connect import mech_listing as listing_module
+from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import texts
@@ -2515,11 +2517,11 @@ class FakeMarketplaceContract:
 NATIVE_PAYMENT_TYPE = "ba699a34be8fe0e7725e93dcbce1701b0211a8ca61330aaeb8a05bf2ec7abed1"
 
 
-def metadata_read(document: t.Any) -> MetadataRead:
+def metadata_read(document: t.Any, service_id: int | None = None) -> MetadataRead:
     """Answer ToolManager.read_tools_metadata: the document, or an unreadable one."""
     if isinstance(document, dict):
-        return MetadataRead.ok(document)
-    return MetadataRead.failed("TimeoutError")
+        return MetadataRead.ok(document, service_id)
+    return MetadataRead.failed("TimeoutError", service_id)
 
 
 def request_plan(priced: PricedMech, **overrides: t.Any) -> RequestPlan:
@@ -2610,6 +2612,17 @@ async def _failed_later(*_: object) -> dict:
     }
 
 
+class UnreachableWatcher:
+    """The off-chain delivery watcher the fakes stand behind: it reaches no mech."""
+
+    def __init__(self, *_: t.Any, **__: t.Any) -> None:
+        """Take the watcher's arguments; nothing is polled."""
+
+    async def watch(self, *_: t.Any, **__: t.Any) -> dict:
+        """Fail as an endpoint that cannot be reached does."""
+        raise ConnectionError("no mech endpoint is reachable in this test")
+
+
 def native_mech_info(rate: int) -> tuple:
     """Canned (payment_type, service_id, rate) for a native-payment mech."""
     return (PaymentType(NATIVE_PAYMENT_TYPE), 42, rate)
@@ -2665,7 +2678,9 @@ class FakeMarketplaceService:
         self.report_fallback: str | None = None
         self.report_calls: list[tuple] = []
         self.tool_manager = SimpleNamespace(
-            read_tools_metadata=lambda service_id: metadata_read(self.metadata),
+            read_tools_metadata=lambda service_id: metadata_read(
+                self.metadata, service_id
+            ),
             terms_report=self._terms_report,
             mech_report_or_terms=self._mech_report_or_terms,
         )
@@ -2685,17 +2700,22 @@ class FakeMarketplaceService:
             ledger_config=SimpleNamespace(chain_id=31337)
         )
 
+    def _reported(self, mech_address: str) -> dict:
+        """Return the canned terms, under the mech and chain id they are for."""
+        chain_id = self.mech_config.ledger_config.chain_id
+        return {"mech": mech_address, "chain_id": chain_id, **self.terms}
+
     def _terms_report(self, mech_address: str, metadata: t.Any) -> dict:
         """Record the call and return the canned terms report."""
         self.terms_calls.append((mech_address, metadata))
-        return dict(self.terms)
+        return self._reported(mech_address)
 
     def _mech_report_or_terms(self, mech_address: str, metadata: t.Any) -> dict:
         """Record the call; return the canned report, or the terms and a note."""
         self.report_calls.append((mech_address, metadata))
         if self.report_fallback is not None:
-            return {**self.terms, "report_note": self.report_fallback}
-        return {**self.terms, **self.report}
+            return {**self._reported(mech_address), "report_note": self.report_fallback}
+        return {**self._reported(mech_address), **self.report}
 
     def mech_info(self, mech: str) -> MechInfo:
         """Return the canned (payment_type, service_id, max_delivery_rate)."""
@@ -2995,10 +3015,7 @@ def _wire_real_report(
 def _admit_every_transaction(
     _chain: str, _to: str, _data: str
 ) -> t.Callable[[str], None] | None:
-    """Admit every transaction: the MechSigner check of its own tests.
-
-    It keeps no sent hash (only a top-up's check does), so it returns None.
-    """
+    """Admit every transaction and keep no sent hash: MechSigner's own tests."""
     return None
 
 
@@ -3179,6 +3196,9 @@ class TestMech:
 
         monkeypatch.setattr(mech_module, "MarketplaceService", _construct)
         monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
+        monkeypatch.setattr(
+            mech_types_module, "OffchainDeliveryWatcher", UnreachableWatcher
+        )
         return fake
 
     def test_the_service_names_its_chain_as_mech_client_does(
@@ -3545,6 +3565,74 @@ class TestMech:
             top_up_budget=None,
         )
         assert patched_mech.calls[0]["max_cost"] == ON_CHAIN_RATE
+
+    @pytest.mark.parametrize("legacy_on_chain", [False, True])
+    def test_a_request_hands_send_request_what_it_read(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        legacy_on_chain: bool,
+    ) -> None:
+        """send_request gets the reads: off-chain all three, on-chain the terms."""
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(ON_CHAIN_RATE)}
+        )
+        mech_service.request(
+            "q",
+            PRICED_TOOL,
+            chain="testchain",
+            legacy_on_chain=legacy_on_chain,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        (call,) = patched_mech.calls
+        assert call["max_cost"] == ON_CHAIN_RATE * (1 if legacy_on_chain else 2)
+        assert call["poll_schedule"] == FAST_POLL_SCHEDULE
+        if legacy_on_chain:  # nothing reads the document on-chain
+            assert call["mech_info"] is None
+            assert call["tools_metadata"] is None
+            assert patched_mech.terms_calls == [(OTHER, None)]
+        else:
+            # the on-chain price, not the signed cap, which max_cost carries
+            assert call["mech_info"] == MechInfo(
+                OTHER, 42, PaymentType.NATIVE, ON_CHAIN_RATE
+            )
+            assert call["tools_metadata"] == metadata_read(patched_mech.metadata)
+            assert call["tools_metadata"].service_id == 42
+            assert patched_mech.report_calls == [(OTHER, patched_mech.metadata)]
+        chain_id = patched_mech.mech_config.ledger_config.chain_id
+        # pylint: disable=protected-access
+        outcome = marketplace_module._check_prior_reads(
+            OTHER,
+            call["mech_info"],
+            call["tools_metadata"],
+            call["terms_report"],
+            capped=True,
+            chain_id=chain_id,
+        )
+        assert outcome is identification.Identification.NOT_VALORY
+        marketplace_module._check_read_matches(
+            call["tools_metadata"], 42, call["terms_report"], patched_mech.metadata
+        )
+
+    def test_the_mech_report_s_own_ids_stay_out_of_the_answer(
+        self, mech_service: MechService, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """The report's own mech and chain id stay out of Connect's answers."""
+        result = mech_service.request(
+            "q",
+            "prediction-online",
+            chain="testchain",
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert "chain_id" not in result
+        assert (result["chain"], result["mech"]) == ("testchain", OTHER)
+        report = mech_service.tools(chain="testchain", priority_mech=OTHER)
+        assert "chain_id" not in report
+        assert "mech" not in report
+        assert report["priority_mech"] == OTHER
 
     def test_a_derived_cap_far_above_the_on_chain_price_is_not_sent(
         self,
@@ -3955,11 +4043,7 @@ class TestMech:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """`payment` never exceeds what was signed, on the request or mech_result.
-
-        The clamp is logged once per request: a charge above the signed rate
-        is the mech misreporting it.
-        """
+        """`payment` never exceeds what was signed; the clamp is logged once."""
         mech_budget._over_rate.cache_clear()  # pylint: disable=protected-access
         rate = patched_mech.info[2]
         over = DeliveryResult(
@@ -4969,13 +5053,19 @@ class TestMech:
     def test_watch_picks_the_flow_the_request_was_sent_through(
         self, monkeypatch: pytest.MonkeyPatch, offchain: bool
     ) -> None:
-        """Off-chain polls the mech's endpoint; on-chain scans from its block."""
+        """Off-chain polls the recorded endpoint; on-chain scans from its block."""
         seen: dict = {}
 
+        def read_again(service_id: int) -> str:
+            raise AssertionError("the metadata was read again")
+
         class _Watcher:
-            def __init__(self, *args: object, on_phase: object = None) -> None:
+            def __init__(
+                self, *args: object, on_phase: object = None, poll_schedule: object
+            ) -> None:
                 seen["args"] = args
                 seen["on_phase"] = on_phase
+                seen["poll_schedule"] = poll_schedule
 
             async def watch(self, request_ids: list, **kwargs: object) -> dict:
                 seen["request_ids"] = request_ids
@@ -4986,17 +5076,25 @@ class TestMech:
         monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
         monkeypatch.setattr(mech_types_module, "OnchainDeliveryWatcher", _Watcher)
         service = SimpleNamespace(
-            tool_manager=SimpleNamespace(
-                get_offchain_url=lambda service_id: "https://mech.example/offchain"
-            ),
+            tool_manager=SimpleNamespace(get_offchain_url=read_again),
             ledger_api=object(),
             marketplace_contract=lambda: "contract",
         )
-        pending = PendingDelivery("testchain", OTHER, 42, offchain, 99, None, None)
+        pending = PendingDelivery(
+            "testchain",
+            OTHER,
+            42,
+            offchain,
+            99,
+            None,
+            None,
+            offchain_url="https://mech.example/offchain" if offchain else None,
+        )
         out = asyncio.run(MechService._watch(service, pending, "ab", 5.0))
         assert out == {"ab": "delivered"}
         assert seen["request_ids"] == ["ab"]
         assert seen["on_phase"] is None  # no call being timed here
+        assert seen["poll_schedule"] == FAST_POLL_SCHEDULE
         if offchain:
             assert seen["args"] == ("https://mech.example/offchain", 5.0)
             assert "from_block" not in seen
@@ -6113,12 +6211,7 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A timed-out receipt wait names the sent deposit, not a lost mech answer.
-
-        mech-client does not wrap a receipt TimeoutError from its 402 top-up;
-        the deposit was sent and may land, so it is audited with the hash the
-        signer saw, and the request's nonce stays held.
-        """
+        """A timed-out receipt wait names the sent deposit, not a lost answer."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = ON_CHAIN_RATE  # nothing to prepay
         fake_w3.eth.balance = 10**18
@@ -6239,13 +6332,7 @@ class TestMech:
         between: int,
         sent: bool,
     ) -> None:
-        """Other draws on the token land between the headroom read and the prefund's draw.
-
-        The prefund's deposit is then refused. With room left for what the
-        402 asks, the request goes out and the 402 top-up pays it; without,
-        it is refused unsent, since that top-up would be refused too, after
-        the POST and with the nonce held.
-        """
+        """A prefund draw refused by a later draw leaves room to the 402, or refuses."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         patched_mech.top_up = ON_CHAIN_RATE  # the 402's one call
@@ -6311,11 +6398,7 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A draw that says nothing of its room and refuses is taken at its word.
-
-        Its 402 top-up would be drawn on the same budget, so the request is
-        refused unsent rather than posted with a nonce that refusal would hold.
-        """
+        """A draw that says nothing of its room and refuses is taken at its word."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
@@ -6335,6 +6418,43 @@ class TestMech:
         assert not fake_w3.eth.sent
         assert not patched_mech.calls
         assert MECH_REQUEST_BLOCKED_KIND in audit_kinds(store_path)
+
+    def test_a_refused_prefund_the_402_would_not_need_refuses_nothing(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+        test_signer: Signer,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A bare draw refusing a prefund this call does not need refuses nothing."""
+        app_config.mech_nonce_mode = MECH_NONCE_MODE_EXPLICIT
+        self._native_tracker(monkeypatch)
+        allowances = mech_service._allowances  # pylint: disable=protected-access
+        # covers this call (an explicit request owes the 402 nothing), not the
+        # one in flight, so a prefund is still tried
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        fake_w3.eth.balance = 10**18
+        patched_mech.signer = MechSigner(
+            test_signer, "testchain", allowances.check_top_up
+        )
+        patched_mech.safe_address = SAFE
+        drawn: list[int] = []
+
+        def refuse(amount: int) -> str:
+            drawn.append(amount)
+            return "rule 'token-mech-session-cap': nothing left this session"
+
+        plan = request_plan(
+            PricedMech(OTHER, 42, ON_CHAIN_RATE, NATIVE_PAYMENT_TYPE),
+            max_payment=4 * 10**16,
+            service=patched_mech,
+            top_up_budget=refuse,
+        )
+        allowances.prefund(plan, SAFE, lambda: 1)  # not refused: the send goes on
+        assert drawn  # the prefund's draw was asked for, and refused
+        assert patched_mech.prepaid.deposits == []
 
     def test_a_refusal_with_room_left_does_not_say_below(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
@@ -6371,13 +6491,7 @@ class TestMech:
         owed: int,
         short_by: int,
     ) -> None:
-        """A budget is refused below what the mech's 402 would ask, and served at it.
-
-        Half a call is prepaid and one request is in flight. An explicit
-        request is admitted on a balance that covers it, so the mech asks for
-        the other half. In sequential mode a mech nets the unsettled
-        request's cap out first, so it asks for the whole gap to two calls.
-        """
+        """A budget is refused below what the mech's 402 asks, and served at it."""
         app_config.mech_nonce_mode = t.cast(t.Any, mode)
         self._native_tracker(monkeypatch)
         allowances = mech_service._allowances  # pylint: disable=protected-access
@@ -6403,7 +6517,7 @@ class TestMech:
             assert patched_mech.prepaid.deposits == [(owed, "native")]
 
     def test_a_bare_draw_says_nothing_of_its_headroom(self) -> None:
-        """Only a `SessionBudget` says what it has left; a bare draw is held by its refusals."""
+        """Only a `SessionBudget` says what it has left; a bare draw says nothing."""
         assert budget_headroom(None) is None
         assert budget_headroom(lambda amount: None) is None
         assert budget_headroom(SessionBudget(lambda amount: None, lambda: 7)) == 7
@@ -6419,14 +6533,7 @@ class TestMech:
         draws_prices: bool,
         calls: int,
     ) -> None:
-        """A session budget below the prepaid amount gets a deposit it can still pay into.
-
-        A deposit of the whole prepaid amount would be refused when drawn,
-        and every call would pay its own 402 top-up. A token's cap also
-        draws each call's price, so the deposit is for the calls whose prices
-        it leaves room for: half the headroom, rounded to whole calls. A
-        budget drawn by top-ups only (the chat's) may give all of it.
-        """
+        """A session budget below the prepaid amount gets a deposit it can pay."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
@@ -6456,13 +6563,7 @@ class TestMech:
         calls: int,
         served: int,
     ) -> None:
-        """A token's cap pays each call's price and its deposits, so it serves half.
-
-        Each request draws its price on the cap and then the deposit it
-        needs. A deposit sized to the whole headroom would leave no room for
-        the prices of the calls it prepays; sized to half, every call it
-        prepays is served and nothing is left in the prepaid balance.
-        """
+        """A token's cap pays each call's price and deposits, so it deposits half."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
@@ -6508,13 +6609,7 @@ class TestMech:
         fake_w3: FakeW3,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A budget that cannot pay the top-up one call needs refuses before the POST.
-
-        Sent anyway, the mech would answer 402, the same budget would refuse
-        that top-up, and the request's marketplace nonce would stay held.
-        Refused here, nothing is paid, signed or reserved, and the refusal
-        is the budget's own, as a refused top-up is.
-        """
+        """A budget that cannot pay one call's top-up refuses before the POST."""
         self._native_tracker(monkeypatch)
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 10**18
@@ -7227,13 +7322,7 @@ class TestMech:
         safe_holds: int,
         refusal: str,
     ) -> None:
-        """In sequential mode the safe and auto_deposit checks use the gap, as the budget's does.
-
-        Half a call is prepaid with one request in flight (or a whole call,
-        auto_deposit off): the request's own shortfall could be met, but the
-        mech nets the unsettled cap out first and its 402 asks for the gap,
-        which nothing can pay after the POST. It is refused before it.
-        """
+        """In sequential mode the safe and auto_deposit checks use the gap too."""
         self._native_tracker(monkeypatch)
         nonces = mech_service._nonces  # pylint: disable=protected-access
         with nonces.reserve(
@@ -8784,12 +8873,7 @@ class TestMech:
     def test_a_deposit_receipt_wait_gives_up_at_its_cap(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """mech-client's deposit waits at most the cap for each receipt (approve, deposit).
-
-        Its `DepositService` takes no receipt timeout, so Connect binds the
-        waiter it calls; two waits then fit well inside a request's default
-        timeout.
-        """
+        """mech-client's deposit waits at most the cap for each receipt."""
         now = [0.0]
 
         def sleep(seconds: float) -> None:
@@ -8836,7 +8920,7 @@ class TestMech:
         assert 2 * now[0] < DEFAULT_DELIVERY_TIMEOUT
 
     def test_a_receipt_waiter_that_is_gone_fails_at_import(self) -> None:
-        """A mech-client without the waiter Connect binds is refused loudly, not run uncapped."""
+        """A mech-client without the waiter Connect binds fails at import."""
         module = types.ModuleType("deposit_service")
         with pytest.raises(ImportError, match="wait_for_receipt is gone"):
             allowances_module.bind_receipt_timeout(module)
@@ -9240,11 +9324,7 @@ class TestMech:
         assert e.value.deposited == 0
 
     def test_a_402_top_up_before_the_resend_refusal_is_carried(self) -> None:
-        """What the first POST's 402 top-up deposited rides on the refusal.
-
-        A prepaid deposit the hook carried before the send was audited as
-        `mech_prefund` already, so only the top-up is carried.
-        """
+        """Only the first POST's 402 top-up rides on the refusal, not the prefund."""
         queue = SimpleNamespace(signed=[], dropped=[])
         queue.explicit_signed = lambda chain, key: queue.signed.append(key)
         queue.explicit_dropped = lambda chain, key: queue.dropped.append(key)
@@ -9296,7 +9376,7 @@ class TestMech:
         patched_mech: FakeMarketplaceService,
         app_config: AppConfig,
     ) -> None:
-        """Counted from its signing, exactly: a send that failed before the POST frees it."""
+        """Counted from its signing; a send that failed before the POST frees it."""
         app_config.mech_nonce_mode = MECH_NONCE_MODE_EXPLICIT
         patched_mech.raises_before_signing = SignerError("the guard refused it")
         with pytest.raises(MechNotSent):
@@ -9810,6 +9890,39 @@ class TestMech:
         nonces = mech_service._nonces  # pylint: disable=protected-access
         with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
             assert slot.nonce == 6  # held until it settles
+
+    def test_a_top_up_refused_before_any_deposit_frees_the_nonce(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+    ) -> None:
+        """mech-client frees the nonce of a top-up refused before it sent anything.
+
+        Connect frees nothing itself: the refusal is reported as before, and
+        the next request takes the same nonce, once.
+        """
+        patched_mech.raises = OffchainTopUpFailed(
+            "the wallet holds less than the deposit",
+            request_id="0x01",
+            nonce=5,
+            unsent=[],
+            deposit_sent=False,
+        )
+        with pytest.raises(MechRefused, match="auto top-up for nonce 5 failed") as e:
+            mech_service.request(
+                "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        assert "stays held" not in str(e.value)
+        (refusal,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert refusal["rule"] == "mech-request-rejected"
+        assert not [e for e in audit_entries(store_path) if e["kind"] == "mech_deposit"]
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
+            assert slot.nonce == 5  # free again
+            slot.answered("accepted", mech=OTHER, salt="s", posted=True)
+        with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
+            assert slot.nonce == 6  # freed once, not twice
 
     @pytest.mark.parametrize(
         ("status", "reason"),
@@ -11953,3 +12066,26 @@ def test_the_prepaid_balance_trackers_are_mech_client_s_deposit_trackers() -> No
         olas: str(mech_payment_token(PaymentType.OLAS_TOKEN, "gnosis")).lower(),
     }
     assert prepaid_balance_trackers("testchain") == {}
+
+
+@pytest.mark.parametrize(
+    ("data", "url"),
+    [
+        ({"status": "rejected"}, None),
+        ({"requestId": "1", "status": "rejected", "response": {}}, None),
+        ({"status": "rejected"}, "https://gateway.example/ab"),  # a result file
+        ({"status": "failed"}, None),
+        ({"status": ["rejected"]}, None),
+        ({}, None),
+        ('{"status": "rejected"}', None),  # not decoded: no dict
+        (None, None),
+    ],
+)
+def test_the_queue_frees_the_deliveries_mech_client_calls_rejected(
+    data: t.Any, url: str | None
+) -> None:
+    """The queue's rule is mech-client's own `is_rejected`, case for case."""
+    # pylint: disable=protected-access
+    freed = mech_queue_module._rejected_nonces([(7, data, url)])
+    rejected = mech_nonces_module.is_rejected(DeliveryResult("ab", data, url))
+    assert freed == ([7] if rejected else [])

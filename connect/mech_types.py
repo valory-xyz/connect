@@ -28,6 +28,9 @@ import typing as t
 
 from mech_client import (
     DeliveryResult,
+    FAST_POLL_SCHEDULE,
+    MechInfo,
+    MetadataRead,
     NonceRefused,
     OffchainRequestRejected,
     OffchainTopUpFailed,
@@ -45,6 +48,7 @@ from mech_client.domain.delivery import (
     OffchainDeliveryWatcher,
     OnchainDeliveryWatcher,
 )
+from mech_client.domain.tools.manager import usable_offchain_url
 from mech_client.nonces import REJECTION_RULES
 from mech_client.services.marketplace_service import (
     MarketplaceService,
@@ -416,11 +420,21 @@ class RequestPlan(t.NamedTuple):
     armed: Armed  # the guard grants this request armed, revoked if nothing is sent
     top_up_budget: TopUpBudget | None  # the session budget a top-up draws on
     prefunded: Prefunded  # what its prepaid deposit put in, off its cap
+    # off-chain only: the reads `_prepare` made, so `send_request` skips them
+    mech_info: MechInfo | None = None
+    tools_metadata: MetadataRead | None = None
 
     @property
     def legacy_on_chain(self) -> bool:
         """Whether the request goes on-chain: read off `offchain`, never apart."""
         return not self.offchain
+
+    @property
+    def offchain_url(self) -> str | None:
+        """Return the off-chain endpoint the metadata read names, for the delivery watch."""
+        if self.tools_metadata is None:
+            return None
+        return usable_offchain_url(self.tools_metadata.document)
 
 
 class PendingDelivery(t.NamedTuple):
@@ -444,6 +458,9 @@ class PendingDelivery(t.NamedTuple):
     # the ids its call ran under, for the record a later mech_result logs
     session_id: call_log.SessionId | None = None
     call_id: str | None = None
+    # off-chain, the endpoint the request's own metadata read named, which
+    # the watch polls (an off-chain plan always has one); None on-chain
+    offchain_url: str | None = None
 
 
 def published_tools(document: t.Any) -> list[str]:
@@ -642,8 +659,9 @@ def refusal(error: NonceRefused, note: str) -> MechError:
     """Return mech-client's refusal as the caller's error, naming its rule.
 
     `mech-request-rejected` and `mech-nonce-taken` answer a request that was
-    posted, so they are MechRefused, its nonce held; every other rule left
-    the nonce free (MechNotSent). `note` is the queue's stall note.
+    posted, so they are MechRefused with its nonce held, except a 402 top-up
+    refused before any deposit, whose nonce mech-client frees; every other
+    rule left the nonce free (MechNotSent). `note` is the queue's stall note.
     """
     posted = error.rule in (RULE_REQUEST_REJECTED, RULE_NONCE_TAKEN)
     # a nonce gap was posted too, and answered 503 throughout: not sent, and
@@ -777,17 +795,27 @@ def answer_lost(error: Exception, held: str, what: str, note: str) -> MechAnswer
 async def watch_delivery(
     service: MarketplaceService, pending: PendingDelivery, key: str, timeout: float
 ) -> dict:
-    """Run the watcher for the flow this request was sent through, timed."""
+    """Run the watcher for the flow this request was sent through, timed.
+
+    Off-chain, polls `pending.offchain_url`.
+    """
     on_phase = call_log.on_phase()
     if pending.offchain:
-        with call_log.phase("delivery_setup"):
-            url = service.tool_manager.get_offchain_url(pending.service_id)
         call_log.watch_started()
-        watcher = OffchainDeliveryWatcher(url, timeout, on_phase=on_phase)
+        watcher = OffchainDeliveryWatcher(
+            t.cast(str, pending.offchain_url),
+            timeout,
+            on_phase=on_phase,
+            poll_schedule=FAST_POLL_SCHEDULE,
+        )
         return await watcher.watch([key])
     contract = service.marketplace_contract()
     call_log.watch_started()
     onchain = OnchainDeliveryWatcher(
-        contract, service.ledger_api, timeout, on_phase=on_phase
+        contract,
+        service.ledger_api,
+        timeout,
+        on_phase=on_phase,
+        poll_schedule=FAST_POLL_SCHEDULE,
     )
     return await onchain.watch([key], from_block=pending.from_block)

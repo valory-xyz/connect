@@ -27,8 +27,7 @@ import logging
 import time
 import typing as t
 
-from mech_client import NonceAllocator
-from mech_client.nonces import DELIVERY_REJECTED
+from mech_client import NonceAllocator, is_rejected_envelope
 from mech_client.services.marketplace_service import EXPLICIT_NONCE_DEADLINE_SECONDS
 
 from connect.config import AppConfig, MECH_NONCE_MODE_EXPLICIT
@@ -231,11 +230,4 @@ def _settled(contract: t.Any, request_id: str) -> bool:
 
 def _rejected_nonces(slots: t.Sequence[DeliveredSlot]) -> list[int]:
     """Return the nonces whose delivery carried the mech's own rejection."""
-    # copies mech_client.nonces._is_rejected (private)
-    return [
-        nonce
-        for nonce, data, url in slots
-        if url is None
-        and isinstance(data, dict)
-        and data.get("status") == DELIVERY_REJECTED
-    ]
+    return [nonce for nonce, data, url in slots if is_rejected_envelope(data, url)]

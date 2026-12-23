@@ -652,6 +652,10 @@ def test_a_send_that_may_have_landed_gets_no_card(
                 ("failed-with-response", inline(result_object("Yes"), status="failed")),
                 ("failed-with-result", {"status": "failed", "result": "Yes"}),
                 (
+                    "rejected-as-json",
+                    json.dumps(inline(result_object("Yes"), status="rejected")),
+                ),
+                (
                     "failed-as-json",
                     json.dumps(inline(result_object("Yes"), status="failed")),
                 ),

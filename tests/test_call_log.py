@@ -220,8 +220,7 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
                 on_phase("poll_empty", 2.7)
                 clock.now = 2.8  # the short wait under the lock: not counted
             clock.now = 2.85
-        with call_log.phase("delivery_setup"):
-            clock.now = 3.0
+        clock.now = 3.0  # between the lock and the watch: in no phase
         timer.watch_started()  # a POST already started the wait
         on_phase("poll_empty", 5.7)
         on_phase("poll_answered", 8.7)
@@ -249,7 +248,6 @@ def test_mech_call_record_answered(clock: Clock, log_lines: io.StringIO) -> None
             "nonce_wait": 250,
             "request_id": 100,
             "send": 1000,
-            "delivery_setup": 150,
             "to_last_empty_poll": 4000,
             "to_answer_poll": 7000,
             "result_fetch": 300,

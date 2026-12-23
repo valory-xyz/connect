@@ -83,10 +83,7 @@ DEPOSIT_TOKEN_ASSETS = {
     PaymentType.USDC_TOKEN: "usdc",
 }
 
-# Each receipt a deposit waits for (a token's approve, then its deposit),
-# so a deposit stays well inside a request's default timeout. mech-client's
-# `DepositService` takes no receipt timeout, so its module's waiter is bound
-# (https://github.com/valory-xyz/mech-client/issues/299 asks for a parameter).
+# each receipt a deposit waits for, bound into mech-client's waiter (README)
 MECH_DEPOSIT_RECEIPT_TIMEOUT_SECONDS = 60.0
 
 
@@ -478,7 +475,8 @@ class MechAllowances:
         lock for.
 
         :raises MechNotSent: `auto_deposit` is off and the prepaid balance
-            does not cover the call (B16's no-prepaid text), the safe cannot
+            does not cover what the mech's 402 would ask of this call (B16's
+            no-prepaid text), the safe cannot
             cover the deposit (B16's top-up text), or the session budget
             cannot draw what the mech would ask of this call
             (`MechNotSentFinal`, from `TopUpBudgetSpent`); audited either way,
@@ -667,7 +665,11 @@ class MechAllowances:
             )
             self._return_drawn(chain, drawn)
             headroom = budget_headroom(plan.top_up_budget)
-            if _budget_refused(e) and (headroom is None or headroom < short.owed):
+            if (
+                short.owed
+                and _budget_refused(e)
+                and (headroom is None or headroom < short.owed)
+            ):
                 # another draw on the budget landed since its headroom was
                 # read (or a bare draw says nothing of its room), and the 402
                 # top-up would be refused too; with room left for it, the

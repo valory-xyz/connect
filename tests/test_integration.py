@@ -61,6 +61,7 @@ from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechError, MechService
 from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
+from connect.mech_types import SessionBudget
 from connect.server.app import create_app
 from connect.settings import (
     MODE_RESTRICTED,
@@ -1011,13 +1012,12 @@ def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-
     )
     with _serving_mech_endpoint(endpoint) as url:
         # the metadata document is the only stub: its `url` names the mech
-        # endpoint, and reachability pre-flight + send both read it
+        # endpoint, and the request reads it once and hands the read on
         monkeypatch.setattr(
             service.tool_manager,
             "read_tools_metadata",
-            lambda sid: MetadataRead.ok({"tools": [tool], "url": url}),
+            lambda sid: MetadataRead.ok({"tools": [tool], "url": url}, sid),
         )
-        monkeypatch.setattr(service.tool_manager, "get_offchain_url", lambda sid: url)
         prepaid_cap = _MAX_AUTO_DEPOSIT_RATIO * int(rate)
 
         def no_room_for_the_cap(amount: int) -> str | None:
@@ -1038,7 +1038,7 @@ def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-
                 top_up_budget=budget,
             )
 
-        first = ask(no_room_for_the_cap)
+        first = ask(SessionBudget(no_room_for_the_cap, lambda: 10**18))
         # the prepaid deposit was refused before it was signed, so the mech
         # asked for the shortfall and mech-client deposited exactly that
         assert endpoint.saw_402 is True

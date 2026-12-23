@@ -139,9 +139,18 @@ def payment_report(payment_type: PaymentType, chain: str) -> dict[str, t.Any]:
     }
 
 
+# the mech report's own ids, which `send_request` checks a passed report by
+REPORT_IDENTITY_KEYS = ("mech", "chain_id")
+
+
 def payment_labelled(report: dict) -> dict:
-    """Return mech-client's mech report with its `payment` label as `payment_info`."""
-    fields = dict(report)
+    """Return mech-client's mech report with its `payment` label as `payment_info`.
+
+    Its `mech` and `chain_id` are left out (`REPORT_IDENTITY_KEYS`): the
+    answer it is merged into keeps the shape it had, with Connect's own
+    `chain` name and the mech address the answer already gives.
+    """
+    fields = {k: v for k, v in report.items() if k not in REPORT_IDENTITY_KEYS}
     if "payment" in fields:
         fields["payment_info"] = fields.pop("payment")
     return fields
