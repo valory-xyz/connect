@@ -293,6 +293,20 @@ def test_a_queued_mech_is_waited_on_from_when_its_read_starts() -> None:
     assert answer["loading"] == []
 
 
+def test_a_listing_waits_no_longer_than_its_total_cap() -> None:
+    """A long queue is cut at the total wait; the rest is named as loading."""
+    gate = Gate()
+    mechs = ["0x" + f"{index:02x}" * 20 for index in range(3)]
+    started = time.monotonic()
+    answer = listing(
+        CHAIN, mechs, gate, DetailCache(workers=1), wait_seconds=5, total_seconds=0.1
+    )
+    assert time.monotonic() - started < 2
+    assert answer["mechs"] == []
+    assert answer["loading"] == mechs
+    gate.opened.set()
+
+
 def test_a_read_ended_by_a_base_exception_is_not_waited_on_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

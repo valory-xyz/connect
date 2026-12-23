@@ -2058,10 +2058,13 @@ running never holds the process at exit, and a mech already being read is
 not read again. A listing waits on each read for `MECH_DETAIL_WAIT_SECONDS`
 (5) from when that read starts, so a mech queued behind slow ones is not
 dropped for the queue's time, and in all for at most that wait per round of
-the queue. A mech whose own read is slower is logged as still loading, left
-off that listing, named in its `loading` field (Connect's own, held back
-with `extra_response_fields` off), and listed by the next once its read
-lands in the cache. The order is the indexer's
+the queue and never more than `MECH_LISTING_WAIT_SECONDS` (15), so a cold
+cache of 100 mechs costs 15 s, not 65. A mech whose own read is slower, or
+still queued when that runs out, is logged as still loading, left off that
+listing, named in its `loading` field (Connect's own, held back with
+`extra_response_fields` off; the listing's `note` says it may appear on the
+next call: the tool's description is the reference's, word for word), and
+listed by the next once its read lands in the cache. The order is the indexer's
 either way. The reads go through a service built for reading only
 (`MechService._read_service`: no safe, mech-client's client mode), so
 discovery still needs no safe, which only paying does. A caller may still

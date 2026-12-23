@@ -54,6 +54,8 @@ MECH_DETAIL_FAILURE_TTL_SECONDS = 60.0
 MECH_DETAIL_WORKERS = 8
 # how long a listing waits on one mech's read, counted from when it starts
 MECH_DETAIL_WAIT_SECONDS = 5.0
+# the most a listing waits in all, however long the queue
+MECH_LISTING_WAIT_SECONDS = 15.0
 # how often a listing looks again at the reads it waits on
 _WAIT_STEP_SECONDS = 0.05
 
@@ -170,7 +172,8 @@ class DetailCache:
 # what the listing says a per-mech report adds, which only Connect answers
 LISTING_NOTE = (
     "call mech_tools with priority_mech=<address> for a mech's payment asset, "
-    "whose terms apply and whether it can be reached off-chain"
+    "whose terms apply and whether it can be reached off-chain; a mech in "
+    "`loading` was still being read and may be listed on the next call"
 )
 
 
@@ -180,6 +183,8 @@ def listing(
     reader: DetailReader,
     cache: DetailCache,
     wait_seconds: float = MECH_DETAIL_WAIT_SECONDS,
+    *,
+    total_seconds: float = MECH_LISTING_WAIT_SECONDS,
 ) -> dict:
     """Return the mech listing: every mech whose tools and price could be read.
 
@@ -190,10 +195,13 @@ def listing(
     `extra_response_fields` off holds back (`connect/answers.py`); `reader`
     is asked only for a mech there is, so a listing of none opens no
     connection. Each read is waited on for `wait_seconds` from when it
-    starts; one still loading is left off, and its read goes on for the next.
+    starts, the listing for at most `total_seconds`; one still loading is
+    left off, and its read goes on for the next.
     """
     futures = [cache.start(chain, address, reader) for address in addresses]
-    loading = _wait_for(chain, addresses, futures, cache, wait_seconds)
+    loading = _wait_for(
+        chain, addresses, futures, cache, wait_seconds, total_seconds=total_seconds
+    )
     mechs = []
     for address, future in zip(addresses, futures):
         if address in loading:
@@ -228,14 +236,16 @@ def _wait_for(
     futures: "list[Future[MechDetail | None]]",
     cache: DetailCache,
     wait_seconds: float,
+    *,
+    total_seconds: float,
 ) -> set[str]:
     """Wait on each read for `wait_seconds` from its start; return those still loading.
 
     A read queued behind the worker bound waits its turn, within as many
-    waits as the queue has rounds.
+    waits as the queue has rounds and at most `total_seconds` in all.
     """
     rounds = -(-len(addresses) // cache.workers)
-    deadline = time.monotonic() + wait_seconds * max(rounds, 1)
+    deadline = time.monotonic() + min(wait_seconds * rounds, total_seconds)
     pending = dict(zip(futures, addresses))
     while True:
         pending = {f: address for f, address in pending.items() if not f.done()}
