@@ -50,7 +50,11 @@ from tests.conftest import (
     audit_entries,
     mech_call_records,
 )
-from tests.test_settings_guard import FakeMarketplaceService, OTHER
+from tests.test_settings_guard import (
+    FakeMarketplaceService,
+    OTHER,
+    UnreachableWatcher,
+)
 
 
 class TimedMarketplace(FakeMarketplaceService):
@@ -100,6 +104,9 @@ def patched_mech_fixture(
 
     monkeypatch.setattr(mech_module, "MarketplaceService", _construct)
     monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
+    monkeypatch.setattr(
+        mech_types_module, "OffchainDeliveryWatcher", UnreachableWatcher
+    )
     return fake
 
 
@@ -294,7 +301,7 @@ class _Watcher:
 
     delivered: dict = {"answer": "late"}
 
-    def __init__(self, *args: t.Any, on_phase: t.Any = None) -> None:
+    def __init__(self, *args: t.Any, on_phase: t.Any = None, **_: t.Any) -> None:
         """Keep the callback; the flow's own arguments are not needed."""
         self.on_phase = on_phase
 
@@ -308,6 +315,11 @@ class _Watcher:
 WATCH_PHASES = ["to_last_empty_poll", "to_answer_poll", "result_fetch"]
 
 
+def _no_second_metadata_read(service_id: int) -> str:
+    """Fail a watch that reads the metadata again: the request's read named the url."""
+    raise AssertionError(f"the metadata of service {service_id} was read again")
+
+
 def test_mech_result_record_keeps_ids(
     mech_service: MechService,
     patched_mech: TimedMarketplace,
@@ -317,7 +329,7 @@ def test_mech_result_record_keeps_ids(
     """A later mech_result logs its own record under the request's ids, next attempt."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
     ask(mech_service, request_id=CALL_ID, session_id=SESSION_ID)
-    patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
+    patched_mech.tool_manager.get_offchain_url = _no_second_metadata_read
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
     report = mech_service.result("ab")
     assert report["delivered"] is True
@@ -334,8 +346,8 @@ def test_mech_result_record_keeps_ids(
         "request_ids": ["ab"],
         "mech": OTHER,
     }
+    # no delivery_setup: the watch polls the endpoint the request's read named
     assert list(collected["phases_ms"]) == [
-        "delivery_setup",
         "to_last_empty_poll",
         "to_answer_poll",
         "result_fetch",
@@ -558,7 +570,7 @@ def test_a_delivery_the_resumed_watch_collects_is_in_the_request_s_record(
 ) -> None:
     """The usual live path: the send's short wait ends, the resumed watch answers."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
-    patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
+    patched_mech.tool_manager.get_offchain_url = _no_second_metadata_read
     monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
     out = ask(mech_service, request_id=CALL_ID)
     assert out["delivery_results"] == {"ab": {"answer": "late"}}
@@ -571,7 +583,6 @@ def test_a_delivery_the_resumed_watch_collects_is_in_the_request_s_record(
         "nonce_wait",
         "request_id",
         "send",
-        "delivery_setup",
         *WATCH_PHASES,
     ]
 
@@ -604,7 +615,7 @@ def test_a_mech_result_record_carries_the_mech_s_times(
     """Inference times a late delivery carries reach the mech_result record."""
     patched_mech.result = {"request_ids": ["ab"], "deliveries": {}}
     ask(mech_service)
-    patched_mech.tool_manager.get_offchain_url = lambda service_id: "https://m.example"
+    patched_mech.tool_manager.get_offchain_url = _no_second_metadata_read
     monkeypatch.setattr(
         _Watcher,
         "delivered",

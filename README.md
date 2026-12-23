@@ -1526,7 +1526,12 @@ holds the nonce like a 5xx, since it may be the same answer reworded; any
 other 4xx, a 402 after the top-up retry included, is
 refused as `mech-request-rejected`, as is mech-client's auto top-up failing
 on the safe's side (`OffchainTopUpFailed`). A request that was posted keeps
-its nonce held until `mapNonces` passes it, whatever the mech answered. When
+its nonce held until `mapNonces` passes it, whatever the mech answered, with
+one exception that is mech-client's: a top-up refused before any approval or
+deposit was sent (`OffchainTopUpFailed.deposit_sent` false, for instance a
+safe holding less than the shortfall) frees the nonce, since the request was
+never posted again and the mech admitted nothing there; Connect frees nothing
+itself, and the refusal reads the same without "the nonce stays held". When
 that top-up landed and the mech
 still answered 402, the amount it deposited into the balance tracker is
 audited as `mech_deposit`; any other 5xx or a transport error after the request
@@ -1579,7 +1584,10 @@ the error and the `mech_request_failed` entry as `pending_request_ids` and
 registered for `mech_result`, since the mech may still deliver it.
 On both paths the lock is held only `ACK_WAIT_SECONDS` (1 s) of the delivery
 wait: the rest runs after it is released, up to the request's `timeout`, so
-other requests from the safe are not held behind a delivery. A read that fails
+other requests from the safe are not held behind a delivery. Every delivery
+watch, the send's, the rest of the wait and a `mech_result`'s, polls on
+mech-client's `FAST_POLL_SCHEDULE` (0.5, 1, 2, then every 3 s), so an answer
+already there is seen at the first poll, half a second in, rather than at 3 s. A read that fails
 during that wait keeps the request pending, with its cause in
 `watch_errors`, and never loses the report of a request already paid for; a
 delivery collected there reports its url in `delivery_urls`, as one collected
@@ -1677,7 +1685,12 @@ rate the request accepted, and that rate for an id with none reported yet.
 bounded the same way. Each report is its own check, resolver, indexer and
 proof fetch alike, so two reports in one flow can disagree after a DNS blip
 or an indexer hiccup; `mech_request`'s is the one that governs the request it
-sent. mech-client's warnings, including a check that could not complete, are
+sent, and it is handed to mech-client's `send_request` with the mech's price
+and metadata reads, so the terms notice mech-client logs for the request comes
+from the same identification and none of those reads is made twice. The
+report's own `mech` and `chain_id` (what mech-client checks a passed report
+against) are left out of both answers, which name the chain as `chain` and the
+mech as `mech` or `priority_mech`. mech-client's warnings, including a check that could not complete, are
 routed into `log.txt`. Every check and label comes from mech-client, so the
 rules live in one place; this server recomputes none of the domain check, the
 id resolution or the labels.
@@ -1827,8 +1840,9 @@ finds a pending request, logs one line however it ends:
   `balance_read` (the prefund and in-flight reads), `nonce_wait` (the nonce
   lock, with the `mapNonces` read), `request_id` and `send` (from
   mech-client's `on_phase` events: signed, then the POST returned, a 402's
-  deposit and retry included), `delivery_setup` (each watch's metadata
-  re-read), `to_last_empty_poll` and `to_answer_poll` (from the POST's
+  deposit and retry included), `delivery_setup` (a watch's metadata
+  re-read, only for a request that recorded no endpoint: a request's watch
+  polls the endpoint its own metadata read named), `to_last_empty_poll` and `to_answer_poll` (from the POST's
   return), `result_fetch`. The delivery landed between the last empty poll
   and the answering one, which bounds the polling share. Only polls up
   to the first answering one count: a result file that 404s past one watch

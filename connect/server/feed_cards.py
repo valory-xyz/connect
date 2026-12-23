@@ -27,8 +27,8 @@ import typing as t
 from concurrent.futures import Executor, Future
 from decimal import Decimal
 
+from mech_client import is_rejected_envelope
 from mech_client.domain.delivery.offchain_watcher import FAILED_STATUS
-from mech_client.nonces import DELIVERY_REJECTED
 
 from connect import wallet
 from connect.chains import chain_info, explorer_tx_url
@@ -64,8 +64,6 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
-# a tuple, not a set: an envelope's status may be any JSON value, a list included
-UNANSWERED_STATUSES = (FAILED_STATUS, DELIVERY_REJECTED)
 ANY_AGENT = "Any"  # an off-chain request whose mech no one named
 NATIVE_FALLBACK_SYMBOL = "native"  # a chain whose native symbol is not known
 TO_LABEL = "To"
@@ -418,20 +416,24 @@ def _answer(report: t.Mapping[str, t.Any]) -> str:
         if request_id in failed:
             continue
         # a result file's own status is its tool's, not the mech's
-        text = _result_text(delivered, inline=request_id not in urls)
+        text = _result_text(delivered, url=urls.get(request_id))
         if text:
             return _cut(text)
     return NO_ANSWER
 
 
-def _result_text(delivered: t.Any, *, inline: bool) -> str | None:
-    """Return a delivery's answer text, from `result` or the inline envelope's `response.result`."""
+def _result_text(delivered: t.Any, *, url: str | None) -> str | None:
+    """Return a delivery's answer text, from `result` or the inline envelope's `response.result`.
+
+    `url` is the result file the delivery was read from, None for an inline one.
+    """
     envelope = _json_object(delivered)
     if envelope is None:
         # anything but a JSON object, or no JSON at all, is the answer's text
         envelope = {"result": delivered}
-    # the rejected half copies mech_client.nonces._is_rejected (private)
-    if inline and envelope.get("status") in UNANSWERED_STATUSES:
+    if is_rejected_envelope(envelope, url):
+        return None
+    if url is None and envelope.get("status") == FAILED_STATUS:
         return None
     response = _json_object(envelope.get("response")) or {}
     return _text(envelope.get("result")) or _text(response.get("result"))

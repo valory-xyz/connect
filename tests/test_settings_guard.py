@@ -45,6 +45,7 @@ from fastapi.testclient import TestClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
+    FAST_POLL_SCHEDULE,
     FAULT_CLIENT,
     FAULT_MECH,
     MechInfo,
@@ -86,6 +87,7 @@ from connect import mech as mech_module
 from connect import mech_allowances as allowances_module
 from connect import mech_budget
 from connect import mech_listing as listing_module
+from connect import mech_queue as mech_queue_module
 from connect import mech_types as mech_types_module
 from connect import settings as settings_module
 from connect import texts
@@ -2506,11 +2508,11 @@ class FakeMarketplaceContract:
 NATIVE_PAYMENT_TYPE = "ba699a34be8fe0e7725e93dcbce1701b0211a8ca61330aaeb8a05bf2ec7abed1"
 
 
-def metadata_read(document: t.Any) -> MetadataRead:
+def metadata_read(document: t.Any, service_id: int | None = None) -> MetadataRead:
     """Answer ToolManager.read_tools_metadata: the document, or an unreadable one."""
     if isinstance(document, dict):
-        return MetadataRead.ok(document)
-    return MetadataRead.failed("TimeoutError")
+        return MetadataRead.ok(document, service_id)
+    return MetadataRead.failed("TimeoutError", service_id)
 
 
 def request_plan(priced: PricedMech, **overrides: t.Any) -> RequestPlan:
@@ -2580,6 +2582,22 @@ async def _failed_later(*_: object) -> dict:
     }
 
 
+class UnreachableWatcher:
+    """The off-chain delivery watcher the fakes stand behind: it reaches no mech.
+
+    A request's own metadata read names the endpoint its watch polls, so a
+    resumed watch would otherwise poll the fake document's url; a test that
+    wants a delivery patches its own watcher over this one.
+    """
+
+    def __init__(self, *_: t.Any, **__: t.Any) -> None:
+        """Take the watcher's arguments; nothing is polled."""
+
+    async def watch(self, *_: t.Any, **__: t.Any) -> dict:
+        """Fail as an endpoint that cannot be reached does."""
+        raise ConnectionError("no mech endpoint is reachable in this test")
+
+
 def native_mech_info(rate: int) -> tuple:
     """Canned (payment_type, service_id, rate) for a native-payment mech."""
     return (PaymentType(NATIVE_PAYMENT_TYPE), 42, rate)
@@ -2634,7 +2652,9 @@ class FakeMarketplaceService:
         self.report_fallback: str | None = None
         self.report_calls: list[tuple] = []
         self.tool_manager = SimpleNamespace(
-            read_tools_metadata=lambda service_id: metadata_read(self.metadata),
+            read_tools_metadata=lambda service_id: metadata_read(
+                self.metadata, service_id
+            ),
             terms_report=self._terms_report,
             mech_report_or_terms=self._mech_report_or_terms,
         )
@@ -2654,17 +2674,22 @@ class FakeMarketplaceService:
             ledger_config=SimpleNamespace(chain_id=31337)
         )
 
+    def _reported(self, mech_address: str) -> dict:
+        """Return the canned terms, under the mech and chain id they are for."""
+        chain_id = self.mech_config.ledger_config.chain_id
+        return {"mech": mech_address, "chain_id": chain_id, **self.terms}
+
     def _terms_report(self, mech_address: str, metadata: t.Any) -> dict:
         """Record the call and return the canned terms report."""
         self.terms_calls.append((mech_address, metadata))
-        return dict(self.terms)
+        return self._reported(mech_address)
 
     def _mech_report_or_terms(self, mech_address: str, metadata: t.Any) -> dict:
         """Record the call; return the canned report, or the terms and a note."""
         self.report_calls.append((mech_address, metadata))
         if self.report_fallback is not None:
-            return {**self.terms, "report_note": self.report_fallback}
-        return {**self.terms, **self.report}
+            return {**self._reported(mech_address), "report_note": self.report_fallback}
+        return {**self._reported(mech_address), **self.report}
 
     def mech_info(self, mech: str) -> MechInfo:
         """Return the canned (payment_type, service_id, max_delivery_rate)."""
@@ -3126,6 +3151,9 @@ class TestMech:
 
         monkeypatch.setattr(mech_module, "MarketplaceService", _construct)
         monkeypatch.setattr(allowances_module, "DepositService", fake.prepaid.built)
+        monkeypatch.setattr(
+            mech_types_module, "OffchainDeliveryWatcher", UnreachableWatcher
+        )
         return fake
 
     def test_the_service_names_its_chain_as_mech_client_does(
@@ -3492,6 +3520,77 @@ class TestMech:
             top_up_budget=None,
         )
         assert patched_mech.calls[0]["max_cost"] == ON_CHAIN_RATE
+
+    @pytest.mark.parametrize("legacy_on_chain", [False, True])
+    def test_a_request_hands_send_request_what_it_read(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        legacy_on_chain: bool,
+    ) -> None:
+        """The price, metadata and terms reads go to send_request, which takes them as read.
+
+        They pass the pinned mech-client's own checks of passed reads, so it
+        reads none of them again.
+        """
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(ON_CHAIN_RATE)}
+        )
+        mech_service.request(
+            "q",
+            PRICED_TOOL,
+            chain="testchain",
+            legacy_on_chain=legacy_on_chain,
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        (call,) = patched_mech.calls
+        # the on-chain price, not the signed cap, which max_cost carries
+        assert call["mech_info"] == MechInfo(
+            OTHER, 42, PaymentType.NATIVE, ON_CHAIN_RATE
+        )
+        assert call["max_cost"] == ON_CHAIN_RATE * (1 if legacy_on_chain else 2)
+        assert call["poll_schedule"] == FAST_POLL_SCHEDULE
+        if legacy_on_chain:  # nothing reads the document on-chain
+            assert call["tools_metadata"] is None
+            assert patched_mech.terms_calls == [(OTHER, None)]
+        else:
+            assert call["tools_metadata"] == metadata_read(patched_mech.metadata)
+            assert call["tools_metadata"].service_id == 42
+            assert patched_mech.report_calls == [(OTHER, patched_mech.metadata)]
+        chain_id = patched_mech.mech_config.ledger_config.chain_id
+        # pylint: disable=protected-access
+        outcome = marketplace_module._check_prior_reads(
+            OTHER,
+            call["mech_info"],
+            call["tools_metadata"],
+            call["terms_report"],
+            capped=True,
+            chain_id=chain_id,
+        )
+        assert outcome is identification.Identification.NOT_VALORY
+        marketplace_module._check_read_matches(
+            call["tools_metadata"], 42, call["terms_report"], patched_mech.metadata
+        )
+
+    def test_the_mech_report_s_own_ids_stay_out_of_the_answer(
+        self, mech_service: MechService, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """mech-client's report names its mech and chain id; Connect's answers keep their shape."""
+        result = mech_service.request(
+            "q",
+            "prediction-online",
+            chain="testchain",
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        assert "chain_id" not in result
+        assert (result["chain"], result["mech"]) == ("testchain", OTHER)
+        report = mech_service.tools(chain="testchain", priority_mech=OTHER)
+        assert "chain_id" not in report
+        assert "mech" not in report
+        assert report["priority_mech"] == OTHER
 
     def test_a_derived_cap_far_above_the_on_chain_price_is_not_sent(
         self,
@@ -4907,9 +5006,12 @@ class TestMech:
         seen: dict = {}
 
         class _Watcher:
-            def __init__(self, *args: object, on_phase: object = None) -> None:
+            def __init__(
+                self, *args: object, on_phase: object = None, poll_schedule: object
+            ) -> None:
                 seen["args"] = args
                 seen["on_phase"] = on_phase
+                seen["poll_schedule"] = poll_schedule
 
             async def watch(self, request_ids: list, **kwargs: object) -> dict:
                 seen["request_ids"] = request_ids
@@ -4931,12 +5033,46 @@ class TestMech:
         assert out == {"ab": "delivered"}
         assert seen["request_ids"] == ["ab"]
         assert seen["on_phase"] is None  # no call being timed here
+        assert seen["poll_schedule"] == FAST_POLL_SCHEDULE
         if offchain:
             assert seen["args"] == ("https://mech.example/offchain", 5.0)
             assert "from_block" not in seen
         else:
             assert seen["args"] == ("contract", service.ledger_api, 5.0)
             assert seen["from_block"] == 99
+
+    def test_watch_polls_the_endpoint_the_request_s_read_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A recorded endpoint is polled as it stands: the metadata is not read again."""
+        seen: dict = {}
+
+        class _Watcher:
+            def __init__(self, *args: object, **_: object) -> None:
+                seen["args"] = args
+
+            async def watch(self, request_ids: list, **_: object) -> dict:
+                return {}
+
+        def read_again(service_id: int) -> str:
+            raise AssertionError("the metadata was read again")
+
+        monkeypatch.setattr(mech_types_module, "OffchainDeliveryWatcher", _Watcher)
+        service = SimpleNamespace(
+            tool_manager=SimpleNamespace(get_offchain_url=read_again)
+        )
+        pending = PendingDelivery(
+            "testchain",
+            OTHER,
+            42,
+            True,
+            None,
+            None,
+            None,
+            offchain_url="https://mech.example/recorded",
+        )
+        asyncio.run(MechService._watch(service, pending, "ab", 5.0))
+        assert seen["args"] == ("https://mech.example/recorded", 5.0)
 
     def test_delivered_request_survives_an_unwritable_audit_log(
         self,
@@ -9141,6 +9277,39 @@ class TestMech:
         with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
             assert slot.nonce == 6  # held until it settles
 
+    def test_a_top_up_refused_before_any_deposit_frees_the_nonce(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        store_path: Path,
+    ) -> None:
+        """mech-client frees the nonce of a top-up refused before it sent anything.
+
+        Connect frees nothing itself: the refusal is reported as before, and
+        the next request takes the same nonce, once.
+        """
+        patched_mech.raises = OffchainTopUpFailed(
+            "the wallet holds less than the deposit",
+            request_id="0x01",
+            nonce=5,
+            unsent=[],
+            deposit_sent=False,
+        )
+        with pytest.raises(MechRefused, match="auto top-up for nonce 5 failed") as e:
+            mech_service.request(
+                "q", "tool", chain="testchain", priority_mech=OTHER, top_up_budget=None
+            )
+        assert "stays held" not in str(e.value)
+        (refusal,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
+        assert refusal["rule"] == "mech-request-rejected"
+        assert not [e for e in audit_entries(store_path) if e["kind"] == "mech_deposit"]
+        nonces = mech_service._nonces  # pylint: disable=protected-access
+        with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
+            assert slot.nonce == 5  # free again
+            slot.answered("accepted", mech=OTHER, salt="s", posted=True)
+        with nonces.reserve("testchain", SAFE, OTHER, lambda: 5, timeout=1) as slot:
+            assert slot.nonce == 6  # freed once, not twice
+
     @pytest.mark.parametrize(
         ("status", "reason"),
         [(502, "Bad Gateway"), (401, "nonce already used")],  # a reworded 401 too
@@ -11283,3 +11452,26 @@ def test_the_prepaid_balance_trackers_are_mech_client_s_deposit_trackers() -> No
         olas: str(mech_payment_token(PaymentType.OLAS_TOKEN, "gnosis")).lower(),
     }
     assert prepaid_balance_trackers("testchain") == {}
+
+
+@pytest.mark.parametrize(
+    ("data", "url"),
+    [
+        ({"status": "rejected"}, None),
+        ({"requestId": "1", "status": "rejected", "response": {}}, None),
+        ({"status": "rejected"}, "https://gateway.example/ab"),  # a result file
+        ({"status": "failed"}, None),
+        ({"status": ["rejected"]}, None),
+        ({}, None),
+        ('{"status": "rejected"}', None),  # not decoded: no dict
+        (None, None),
+    ],
+)
+def test_the_queue_frees_the_deliveries_mech_client_calls_rejected(
+    data: t.Any, url: str | None
+) -> None:
+    """The queue's rule is mech-client's own `is_rejected`, case for case."""
+    # pylint: disable=protected-access
+    freed = mech_queue_module._rejected_nonces([(7, data, url)])
+    rejected = mech_nonces_module.is_rejected(DeliveryResult("ab", data, url))
+    assert freed == ([7] if rejected else [])
