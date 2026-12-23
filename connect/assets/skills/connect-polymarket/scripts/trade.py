@@ -232,7 +232,11 @@ def _reported(
     fields_of: t.Callable[[t.Any], list[pm.FeedField]],
     op: t.Callable,
 ) -> None:
-    """Place one market order and report a fill or a sure failure as its card; nothing else."""
+    """Place one market order and report a fill or a sure failure as its card; nothing else.
+
+    A refusal the CLOB names exits non-zero once its card is reported, as a
+    refused buy does: a fund-moving command fails loudly.
+    """
     with cs.action("polymarket-trade") as action:
         try:
             response = _run_client(cs, op, retry_auth=False)
@@ -243,6 +247,7 @@ def _reported(
             action.report(title, fields_of(response))
         elif not getattr(response, "ok", True):
             action.report(title, fields_of(None), REFUSED)
+            raise NotPlaced(response.message)
         # live or delayed: accepted, not filled, and may still be killed: no card
 
 
@@ -398,7 +403,9 @@ def cmd_limit(  # pylint: disable=too-many-arguments
             return _post_buy_with_recovery_hint(client, cs, token_id, order)
         return _post(client, order, token_id)
 
-    _run_client(cs, op, retry_auth=False)
+    response = _run_client(cs, op, retry_auth=False)
+    if not getattr(response, "ok", True):  # a refused sell exits as a refused buy
+        raise NotPlaced(response.message)
 
 
 def cmd_order(cs: pm.ConnectSigner, order_id: str) -> None:
