@@ -113,6 +113,11 @@ class NotPlaced(SystemExit):
     """An exit that proves the order was not placed; any other exit may have placed it."""
 
 
+def _refused(response: t.Any) -> NotPlaced:
+    """Return the exit for an order the CLOB refused: non-zero, whatever it said."""
+    return NotPlaced(response.message or "refused")
+
+
 def _run_client(cs: pm.ConnectSigner, op, retry_auth: bool = True) -> t.Any:
     """Build a DW-funded CLOB client, run op(client, dw), print and return the result.
 
@@ -214,7 +219,7 @@ def _post_buy_with_recovery_hint(client, cs, token_id: str, order):
         raise
     if not response.ok:
         pm.reject_dw_buy_intent(cs, token_id_int)
-        raise NotPlaced(response.message)
+        raise _refused(response)
     try:
         pm.confirm_dw_buy_intent(cs, token_id_int)
     except Exception as e:  # noqa: BLE001 - post succeeded; retain pending marker
@@ -243,6 +248,7 @@ def _reported(
             action.report(title, fields_of(response))
         elif not getattr(response, "ok", True):
             action.report(title, fields_of(None), REFUSED)
+            raise _refused(response)
         # live or delayed: accepted, not filled, and may still be killed: no card
 
 
@@ -398,7 +404,9 @@ def cmd_limit(  # pylint: disable=too-many-arguments
             return _post_buy_with_recovery_hint(client, cs, token_id, order)
         return _post(client, order, token_id)
 
-    _run_client(cs, op, retry_auth=False)
+    response = _run_client(cs, op, retry_auth=False)
+    if not getattr(response, "ok", True):  # a refused sell exits as a refused buy
+        raise _refused(response)
 
 
 def cmd_order(cs: pm.ConnectSigner, order_id: str) -> None:

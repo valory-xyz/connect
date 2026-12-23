@@ -57,6 +57,7 @@ from mech_client.services.marketplace_service import (
 
 from connect import call_log
 from connect.activity import ActivityLog, MECH_REQUEST_BLOCKED_KIND
+from connect.config import MECH_NONCE_MODE_ENV, MECH_NONCE_MODE_SEQUENTIAL
 from connect.signer_errors import (
     SendUnknown,
     SignerError,
@@ -92,6 +93,37 @@ Armed = list[t.Callable[[], None]]
 # draws a top-up's amount on the calling token's mech session budget: the
 # refusal, naming its rule, or None once drawn
 TopUpBudget = t.Callable[[int], str | None]
+
+
+class SessionBudget:
+    """A top-up budget that also says how much it has left to draw."""
+
+    def __init__(
+        self,
+        draw: TopUpBudget,
+        headroom: t.Callable[[], int | None],
+        *,
+        draws_prices: bool = True,
+    ) -> None:
+        """Wrap a budget's draw, its headroom reader, and whether call prices draw on it too."""
+        self._draw = draw
+        self._headroom = headroom
+        self.draws_prices = draws_prices
+
+    def __call__(self, amount: int) -> str | None:
+        """Draw `amount`: the refusal, or None once drawn."""
+        return self._draw(amount)
+
+    def headroom(self) -> int | None:
+        """Return what the budget can still draw; None where it has no bound."""
+        return self._headroom()
+
+
+def budget_headroom(budget: TopUpBudget | None) -> int | None:
+    """Return what `budget` can still draw; None where it does not say."""
+    return budget.headroom() if isinstance(budget, SessionBudget) else None
+
+
 # counts the safe's requests in flight, which the prepaid balance still owes
 # (MechQueue.in_flight); read only when a prepaid deposit is being decided
 InFlight = t.Callable[[], int]
@@ -99,6 +131,10 @@ InFlight = t.Callable[[], int]
 
 class MechError(Exception):
     """A mech request failure with an agent-facing message."""
+
+    # a 402 top-up made before the failure, into the safe's own prepaid
+    # balance: no payment to the mech, but audited (`record_deposit`)
+    deposited = 0
 
 
 class MechNotSent(MechError):
@@ -704,15 +740,28 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
         self._arm, self._sent, self._queue, self._chain = arm, sent, queue, chain
         self._signed: list[str] = []
         self.hook = PreSignHook(self._on_request_id)
+        # what the hook carried before this send's first POST: a prepaid
+        # deposit, audited as `mech_prefund` already
+        self._carried = 0
 
     def _on_request_id(self, request_id: bytes, nonce: int) -> None:
         if self._signed:  # a second id is mech-client's sequential resend
             self._drop()
-            raise MechNotSentFinal(
-                f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
-                "nonces, so nothing was bought; send it sequential nonces "
-                '(README, "One payer per safe: nonces")'
+            logger.warning(
+                "the mech on %s does not take explicit nonces; set %s=%s for "
+                'it (README, "One payer per safe: nonces")',
+                self._chain,
+                MECH_NONCE_MODE_ENV,
+                MECH_NONCE_MODE_SEQUENTIAL,
             )
+            refused = MechNotSentFinal(
+                f"rule '{RULE_EXPLICIT_RESEND}': the mech does not take explicit "
+                "nonces, so nothing was bought"
+            )
+            # a 402 top-up the first POST made is in the prepaid balance
+            refused.deposited = self.hook.deposited - self._carried
+            raise refused
+        self._carried = self.hook.deposited
         self._arm(request_id, nonce)
         self._sent.append((nonce, self.hook))
         self._signed.append(bytes(request_id).hex())
@@ -731,6 +780,10 @@ class ExplicitSend:  # pylint: disable=too-few-public-methods
             if rule != RULE_ANSWER_UNKNOWN:  # the mech admitted nothing
                 self._drop()
             raise NonceRefused(rule, str(e)) from e
+        except Exception:
+            if not self.hook.posting:  # nothing reached the mech
+                self._drop()
+            raise
 
 
 def answer_lost(error: Exception, held: str, what: str, note: str) -> MechAnswerUnknown:

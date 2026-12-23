@@ -19,6 +19,8 @@
 
 """What a mech request may pay by default, and the token report beside it."""
 
+import functools
+import logging
 import typing as t
 
 from mech_client import payment_token
@@ -32,6 +34,8 @@ from mech_client.services.marketplace_service import (
 
 from connect.chains import mech_client_chain
 from connect.mech_types import MechError, MechNotSent, PricedMech, merge_outcomes, said
+
+logger = logging.getLogger("agent")
 
 # The agent's per-request spending budget, not a guardrail: the caller picks
 # max_payment per call and the server does not clamp it — the guardrail only
@@ -175,7 +179,22 @@ def settle_payment(payload: dict, rate: int) -> None:
 
 def charge_of(charges: t.Mapping[str, str], key: str, rate: int) -> int:
     """Return what request `key` is charged: its reported charge, at most `rate`."""
-    return min(int(charges.get(key, rate)), rate)
+    reported = int(charges.get(key, rate))
+    if reported > rate:
+        _over_rate(key, reported, rate)
+    return min(reported, rate)
+
+
+@functools.lru_cache(maxsize=1024)
+def _over_rate(key: str, reported: int, rate: int) -> None:
+    """Log a charge reported above its signed rate, once per request."""
+    logger.warning(
+        "the mech reported a charge of %s for request %s, above the %s it "
+        "was signed at; counted at the signed rate",
+        reported,
+        key,
+        rate,
+    )
 
 
 def result_charge(report: dict, outcomes: dict, key: str, rate: int | None) -> None:

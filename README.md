@@ -1274,8 +1274,16 @@ several calls and a call the balance already covers costs no transaction at
 all. A request's `max_payment` bounds what the mech is paid, not what the
 safe moves into its own prepaid balance. The deposit is clamped to what the
 safe can pay — its balance of the payment asset, less the floor the operator
-configured for the safe in that asset — and is made only when it covers what
-the call is short. It passes the same guard check, cap, token session budget
+configured for the safe in that asset — and to what the calling token's mech
+session budget (or the Pearl chat's top-up budget) can give it, and is made
+only when it covers what the call is short. A token's session cap also pays
+each call's price, so a deposit there is for the calls whose prices it
+leaves room for: `(headroom + price) // (2 * price)` calls, never less than
+this call needs. A cap of 10 calls thus serves 5, each prepaid, and leaves
+nothing in the prepaid balance; a deposit of the whole headroom would leave
+no room for the prices of the calls it prepaid. The Pearl chat's budget pays
+top-ups only, so a deposit there may take all of it. It passes the same
+guard check, cap, token session budget
 and audit trail as a 402 top-up, and is recorded as `mech_prefund`. The cap
 bounds the request, not each deposit: what the prepaid deposit put in is
 counted against the one the send may still make, across mech-client's own
@@ -1285,23 +1293,61 @@ price, whichever is more — and restricted mode arms its one-shot grant for
 the rest. A mech priced above `max_payment` is refused while the request is
 planned, before any of this.
 
-Two things are refused there rather than left to the mech, as the reference
-refuses them: a prepaid balance short of one call with `auto_deposit` off
-(`texts.MECH_NO_PREPAID`), since nothing may be deposited to clear the 402
-that would follow; and a safe that cannot cover a deposit worth making while
-the balance does not cover the call (`texts.MECH_DEPOSIT_FAILED`, naming the
-payment asset). Both are audited as `mech_request_blocked` with nothing sent
-and nothing deposited.
+All three refusals there are held to what the mech's 402 would ask of
+this call, and that depends on the nonce mode. An explicit-nonce request is
+admitted on a balance that covers it, so the 402 asks for what the balance
+is short of this one call. In sequential mode a mech (v0.37 and later) nets
+the caps of its unsettled requests out of the balance first, so it asks for
+the whole gap to the bar of every request in flight plus this one; the
+in-flight count errs high (an unreadable record stays counted), so this
+may refuse a call an older mech would serve, which is the cheaper mistake:
+a top-up that fails after the POST leaves the nonce held. Two refusals are
+the reference's: a balance short of that with `auto_deposit` off
+(`texts.MECH_NO_PREPAID`), since nothing may be deposited to clear the 402;
+and a safe that cannot cover it (`texts.MECH_DEPOSIT_FAILED`, naming the
+payment asset). The third is Connect's own: a session budget that cannot
+draw it (reason `top-up-budget-spent`), since the same budget would refuse
+that top-up after the request was posted. A budget whose headroom another
+draw on the same token spent between its read and the prefund's draw is
+read again when the draw is refused: below what the 402 asks (or not said,
+as by a bare draw), the request is refused the same way, unsent (saying so
+if a token's approve already went out); with room left, the 402 pays it.
+It is a
+`MechNotSentFinal` caused by
+`TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP tool
+answers it as not sent, chat completions as `token-mech-session-cap` (403),
+the Pearl chat as its daily limit. All three are audited as
+`mech_request_blocked` with nothing sent and nothing deposited.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
-402 path: a balance that cannot be read, a safe that can only partly cover a
-call the balance still covers, a refusal by the guard, the budget or
+402 path: a balance that cannot be read, a safe or session budget that can
+only partly cover the in-flight bar while the 402 asks for nothing (the
+balance covers this call, explicit mode only: in sequential mode the 402
+asks for the gap, and that is refused above), a refusal by the guard,
+the budget (likewise, or with room left for what the 402 asks) or
 mech-client's own balance check, and a deposit whose receipt left the prepaid
 balance where it was — which gives back what it drew on the session budget,
 since it moved nothing.
 Only a deposit that reached the chain and whose outcome is unknown stops the
 request, reported with its hash and audited as `mech_deposit_unconfirmed`;
 no nonce was taken for it, so the caller keeps its own request id.
+
+The deposit's time counts against the request's `timeout`. mech-client's
+`DepositService` waits for each receipt (a token's approve, then its
+deposit) and takes no timeout of its own, so Connect binds that waiter to
+`mech_allowances.MECH_DEPOSIT_RECEIPT_TIMEOUT_SECONDS` (60) a receipt: two
+waits fit well inside the default 300 s. The binding fails at import if
+mech-client's module no longer has the waiter, and valory-xyz/mech-client#299
+asks for a parameter that would replace it. A deposit receipt not seen by
+then is a deposit whose outcome is unknown, as above; an approve's moved
+nothing. On the 402 top-up mech-client does not wrap that `TimeoutError`, so
+Connect matches it to the hash of the top-up the signer sent
+(`MechSigner`'s check returns what keeps it) and raises `MechDepositUnknown`,
+audited as `mech_deposit_unconfirmed`; the posted request's nonce stays
+held. A timeout that does not name that hash is left as it was.
+A request left with less than `min_wait` once the deposit is made is
+refused as `MechNoTimeLeft`, and the refusal names the deposit, which stays
+in the prepaid balance for the next call.
 
 The flow also needs a mech whose operator published an
 endpoint in its on-chain metadata — few have, so `mech_tools` reports
@@ -1495,7 +1541,9 @@ request, and the mech settles it on its own, in any order, so no request waits
 on another's slot. An explicit request takes no slot in the queue below, so a
 slot it still holds does not block it; the prepaid deposit counts it in flight
 from its signing until the marketplace records it settled or its deadline
-passes, so one deposit covers several calls.
+passes, so one deposit covers several calls. One the mech refused, or whose
+send failed before it was posted (its signing refused, say), stops counting
+at once: the mech admitted nothing.
 
 Explicit nonces need the mech to run v0.37 or later with them enabled. A mech
 before v0.37 refuses every explicit request (HTTP 401, its request id does not
@@ -1503,8 +1551,10 @@ match). One with them turned off answers HTTP 503 with the reason
 "explicit-nonce requests are not enabled on this mech", and mech-client then
 resends the request sequentially inside the same call, outside the queue below;
 Connect refuses that resend before it is signed (`mech-explicit-nonces-off`,
-nothing bought). Any other 503 is refused like any other answer. For either
-kind of mech, set the mode to `sequential`.
+nothing bought; the agent is told only that, and the log names the setting to
+change). A 402 top-up the first POST made stays in the prepaid balance and is
+audited as `mech_deposit`. Any other 503 is refused like any other answer.
+For either kind of mech, set the mode to `sequential`.
 
 In sequential mode, off-chain marketplace nonces come from mech-client's `NonceAllocator`, one per
 process, through its `send_with_nonce`, so concurrent requests from one safe
@@ -1679,7 +1729,8 @@ one that reads the manifest. `payment_info` is the report's `payment` label
 under another name: in the answer, `payment` is what the request was charged,
 as an integer in base units of its payment asset: the mech's reported charge
 for each request id it took (`reported_charges`), never above the per-request
-rate the request accepted, and that rate for an id with none reported yet.
+rate the request accepted (a charge reported above it is counted at the rate
+and logged as a warning, once per request), and that rate for an id with none reported yet.
 `signed_cap` is that rate for every id, the most the request can cost;
 `mech_result` sets `payment` only once the mech has reported that id's charge,
 bounded the same way. Each report is its own check, resolver, indexer and
@@ -2009,9 +2060,26 @@ the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
 nothing, and the entry expires rather than lasting the process, since mech
 pricing is live and a price cached until restart would be one a request is
-then refused against. A failed read is not cached, and a mech neither could
-be read for is left off the listing and logged — a price an agent cannot see
-is one it cannot pay. The reads go through a service built for reading only
+then refused against. A failed read — the price read over RPC, or the
+metadata that could not be fetched or parsed — is kept for
+`MECH_DETAIL_FAILURE_TTL_SECONDS` (60): short, so a mech unreachable for a
+moment comes back soon, but long enough that a broken one is not waited on
+by every listing. A mech that could not be read is left off the listing and
+logged as unreadable (and, while its failure is kept, as skipped) — a price
+an agent cannot see is one it cannot pay. The mechs are read at once, at
+most `MECH_DETAIL_WORKERS` (8) at a time on daemon threads, so one still
+running never holds the process at exit, and a mech already being read is
+not read again. A listing waits on each read for `MECH_DETAIL_WAIT_SECONDS`
+(5) from when that read starts, so a mech queued behind slow ones is not
+dropped for the queue's time, and in all for at most that wait per round of
+the queue and never more than `MECH_LISTING_WAIT_SECONDS` (15), so a cold
+cache of 100 mechs costs 15 s, not 65. A mech whose own read is slower, or
+still queued when that runs out, is logged as still loading, left off that
+listing, named in its `loading` field (Connect's own, held back with
+`extra_response_fields` off; the listing's `note` says it may appear on the
+next call: the tool's description is the reference's, word for word), and
+listed by the next once its read lands in the cache. The order is the indexer's
+either way. The reads go through a service built for reading only
 (`MechService._read_service`: no safe, mech-client's client mode), so
 discovery still needs no safe, which only paying does. A caller may still
 pass `limit`/`offset` to slice it; no MCP tool does, and the answer carries

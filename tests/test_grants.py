@@ -130,6 +130,39 @@ def test_with_scoped_tokens_off_no_grant_rule_can_be_reached() -> None:
     assert isinstance(on.intent_for(None, None), intent_module.Capped)
 
 
+def test_mech_headroom_is_the_least_any_session_cap_has_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a token may still draw is the tightest of its lineage's mech caps.
+
+    The top-up budget a mech request carries says it, so a prepaid deposit
+    is sized to it; a token no cap binds, a store with scoped tokens off and
+    a pruned token say nothing, and the draw stays their bound.
+    """
+    store = grant_store(WORKSPACE)
+    assert store.mech_headroom(WORKSPACE) is None  # no cap binds the root
+    parent = store.mint(WORKSPACE, grant(max_mech_payment_per_session=100))
+    child = store.mint(parent, grant(max_mech_payment_per_session=60))
+    assert store.mech_headroom(child) == 60
+    store.draw_mech_top_up(parent, 70)
+    assert store.mech_headroom(child) == 30  # the parent's 30 binds the child
+    budget = auth_module.mech_top_up_budget(store, child)
+    assert budget is not None
+    assert budget.headroom() == 30
+    assert budget(31) is not None
+    assert budget(30) is None
+    assert store.mech_headroom(child) == 0
+    assert auth_module.mech_top_up_budget(store, None) is None
+    assert grant_store(WORKSPACE, scoped=False).mech_headroom(WORKSPACE) is None
+    soon = store.mint(
+        WORKSPACE,
+        grant(max_mech_payment_per_session=5, expires_at=int(time.time()) + 60),
+    )
+    advance_token_clock(monkeypatch, 120)
+    store.mint(WORKSPACE, grant(scopes=["read"]))  # prunes it
+    assert store.mech_headroom(soon) is None
+
+
 def test_the_workspace_token_can_do_what_a_session_always_could() -> None:
     """Check read + mech + tx with no caps: the workspace token loses nothing."""
     store = grant_store(WORKSPACE)

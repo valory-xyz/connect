@@ -26,7 +26,9 @@ import threading
 import typing as t
 
 from mech_client import balance_tracker, payment_token
+from mech_client.infrastructure.blockchain.receipt_waiter import wait_for_receipt
 from mech_client.infrastructure.config import PaymentType
+from mech_client.services import deposit_service as mech_deposit_service
 from mech_client.services.deposit_service import DepositService
 from mech_client.services.marketplace_service import (
     MarketplaceService,
@@ -37,7 +39,7 @@ from web3 import Web3
 
 from connect.activity import ActivityLog
 from connect.chains import mech_client_chain
-from connect.config import AppConfig, NATIVE_ASSET
+from connect.config import AppConfig, MECH_NONCE_MODE_SEQUENTIAL, NATIVE_ASSET
 from connect.guard import Guard
 from connect.mech_budget import DEFAULT_MAX_PAYMENT
 from connect.mech_types import (
@@ -45,9 +47,12 @@ from connect.mech_types import (
     InFlight,
     MechDepositUnknown,
     MechNotSent,
+    MechNotSentFinal,
     PricedMech,
     RequestPlan,
+    SessionBudget,
     TopUpBudget,
+    budget_headroom,
     record_blocked,
     top_up_failure,
 )
@@ -58,7 +63,12 @@ from connect.safe import (
     safe_message_hash,
 )
 from connect.settings import MODE_RESTRICTED
-from connect.signer_errors import SignerError, TopUpBudgetSpent, cause_of
+from connect.signer_errors import (
+    SignerError,
+    TopUpBudgetSpent,
+    cause_chain,
+    cause_of,
+)
 from connect.texts import MECH_DEPOSIT_FAILED, MECH_NO_PREPAID
 from connect.wallet import asset_balance
 
@@ -72,6 +82,27 @@ DEPOSIT_TOKEN_ASSETS = {
     PaymentType.OLAS_TOKEN: "olas",
     PaymentType.USDC_TOKEN: "usdc",
 }
+
+# Each receipt a deposit waits for (a token's approve, then its deposit),
+# so a deposit stays well inside a request's default timeout. mech-client's
+# `DepositService` takes no receipt timeout, so its module's waiter is bound
+# (https://github.com/valory-xyz/mech-client/issues/299 asks for a parameter).
+MECH_DEPOSIT_RECEIPT_TIMEOUT_SECONDS = 60.0
+
+
+def bind_receipt_timeout(module: t.Any) -> None:
+    """Bind `module`'s receipt waiter to the cap; raise if it has none to bind."""
+    if not callable(getattr(module, "wait_for_receipt", None)):
+        raise ImportError(
+            f"{module.__name__}.wait_for_receipt is gone: the deposit receipt "
+            "cap cannot be bound; update connect.mech_allowances"
+        )
+    module.wait_for_receipt = functools.partial(
+        wait_for_receipt, timeout=MECH_DEPOSIT_RECEIPT_TIMEOUT_SECONDS
+    )
+
+
+bind_receipt_timeout(mech_deposit_service)
 
 
 class _Sends:
@@ -146,6 +177,7 @@ class _Short(t.NamedTuple):
     sends: _Sends
     balance: int
     amount: int
+    owed: int = 0  # what the mech's 402 would ask of this call without it
 
 
 class _TopUp(t.NamedTuple):
@@ -156,6 +188,7 @@ class _TopUp(t.NamedTuple):
     budget: TopUpBudget | None  # None: a caller with no token, nothing to draw on
     deposited: int = 0  # what this send has put in already, prepaid or on a 402
     drawn: int = 0  # what its deposits have drawn on the session budget
+    sent: str | None = None  # the hash of the last top-up it sent
 
 
 def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
@@ -176,6 +209,27 @@ def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
     if tracker is None:
         return None, False
     return tracker.lower(), kind.is_token()
+
+
+def _budgeted(plan: RequestPlan, need: int) -> int | None:
+    """Return the most the session budget lets a prepaid deposit be; None: no bound.
+
+    Where the budget also draws each call's price, a deposit for n calls
+    leaves room for the n - 1 prices drawn after it; never below `need`.
+    """
+    budget, rate = plan.top_up_budget, plan.priced.rate
+    headroom = budget_headroom(budget)
+    if headroom is None:
+        return None
+    if isinstance(budget, SessionBudget) and budget.draws_prices:
+        calls = (headroom + rate) // (2 * rate)
+        return min(headroom, max(calls * rate, need))
+    return headroom
+
+
+def _budget_refused(error: BaseException) -> bool:
+    """Say whether the session budget refused the deposit that raised `error`."""
+    return any(isinstance(link, TopUpBudgetSpent) for link in cause_chain(error))
 
 
 def read_map_nonces(contract: t.Any, safe: str) -> int:
@@ -295,7 +349,7 @@ class MechAllowances:
                     self._arm_deposit(plan, armed, hook.deposited)
                 yield
             except Exception as e:
-                failure = top_up_failure(e)
+                failure = self._receipt_lost(plan.chain, e) or top_up_failure(e)
                 if isinstance(failure, MechDepositUnknown):
                     self._activity.record(
                         "mech_deposit_unconfirmed",
@@ -311,6 +365,21 @@ class MechAllowances:
                 raise failure from failure.__cause__
             finally:
                 self.revoke(armed)
+
+    def _receipt_lost(self, chain: str, error: Exception) -> MechDepositUnknown | None:
+        """Name the sent top-up whose receipt wait timed out; None if none did.
+
+        mech-client wraps only a ValueError from its 402 top-up, so a receipt
+        `TimeoutError` would otherwise read as the mech's answer being lost.
+        Only a timeout naming that hash counts (`wait_for_receipt` names the
+        transaction it waited on): a request's own timeout is not a deposit's.
+        """
+        sent = getattr(self._top_ups.get(chain), "sent", None)
+        timed_out = any(
+            isinstance(link, TimeoutError) and sent is not None and sent in str(link)
+            for link in cause_chain(error)
+        )
+        return MechDepositUnknown(t.cast(str, sent)) if timed_out else None
 
     def _hold_slot(self, plan: RequestPlan) -> None:
         """Count this request until the allocator shows the slot it will take.
@@ -409,8 +478,10 @@ class MechAllowances:
         lock for.
 
         :raises MechNotSent: `auto_deposit` is off and the prepaid balance
-            does not cover the call (B16's no-prepaid text), or the safe
-            cannot cover the deposit (B16's top-up text); audited either way,
+            does not cover the call (B16's no-prepaid text), the safe cannot
+            cover the deposit (B16's top-up text), or the session budget
+            cannot draw what the mech would ask of this call
+            (`MechNotSentFinal`, from `TopUpBudgetSpent`); audited either way,
             with nothing deposited.
         :raises MechDepositUnknown: a deposit that may have landed; audited.
         """
@@ -435,16 +506,14 @@ class MechAllowances:
         record_blocked(self._activity, plan.chain, plan.tool, reason, detail)
         raise MechNotSent(detail)
 
-    def _shortfall(
+    def _shortfall(  # pylint: disable=too-many-locals
         self, plan: RequestPlan, safe: str, in_flight: InFlight
     ) -> "_Short | None":
         """Decide what to prepay, from chain reads alone; None to prepay nothing.
 
-        None where there is nothing to do, or nothing that can be done: no
-        tracker for the payment type, a payment type with no deposit of its
-        own, a prepaid balance that already covers this call and every request
-        in flight or cannot be read, and a safe that cannot cover what this
-        call is short of the mech's own bar.
+        None where nothing is needed or possible: no tracker or deposit for the
+        payment type, a balance that covers the bar or cannot be read, or a
+        shortfall left to the mech. A request nothing can pay for raises.
         """
         chain, priced, kind = (
             plan.chain,
@@ -466,40 +535,82 @@ class MechAllowances:
                 "could not read what the safe can prepay on %s: %s", chain, cause_of(e)
             )
             return None
-        amount = min(prepaid_deposit(priced), spendable)
-        # worth its gas: one call's price, or the whole shortfall if that is
-        # less — a deposit the mech's own bar still refuses buys nothing
-        least = min(priced.rate, needed - balance)
-        if not plan.auto_deposit or amount < least:
-            # the mech admits a call its prepaid balance covers and answers
-            # 402 below that, so a balance short of this one call is what
-            # cannot be paid for; the in-flight bar only decides what to
-            # prepay. B27 refuses that here rather than paying for a request
-            # the mech will not serve
-            self._refuse_unpayable(plan, balance, spendable, least)
-            return None
-        return _Short(deposits, sends, balance, amount)
+        owed = self._owed(plan, balance, needed)
+        # worth its gas: what the 402 would ask, else one call's price or the
+        # whole shortfall if less — a deposit the mech's bar still refuses
+        # buys nothing
+        least = owed or min(priced.rate, needed - balance)
+        amount = min(max(prepaid_deposit(priced), least), spendable)
+        budgeted = _budgeted(plan, least)
+        if budgeted is not None:
+            amount = min(amount, budgeted)
+        if plan.auto_deposit and amount >= least:
+            return _Short(deposits, sends, balance, amount, owed)
+        self._refuse_unpayable(plan, spendable, least, owed)
+        return None
+
+    def _owed(self, plan: RequestPlan, balance: int, needed: int) -> int:
+        """Return what the mech's 402 would ask of this call; 0 if it admits it.
+
+        An explicit-nonce request is admitted on a balance that covers it. In
+        sequential mode a mech (v0.37+) nets the caps of its unsettled
+        requests out of the balance first, so it asks for the whole gap.
+        """
+        if self._config.mech_nonce_mode == MECH_NONCE_MODE_SEQUENTIAL:
+            return needed - balance
+        return max(0, plan.priced.rate - balance)
 
     def _refuse_unpayable(
-        self, plan: RequestPlan, balance: int, spendable: int, least: int
+        self, plan: RequestPlan, spendable: int, least: int, owed: int
     ) -> None:
         """Refuse a request nothing can pay for (B27); return where one still can."""
-        priced = plan.priced
-        if balance < priced.rate:
+        headroom = budget_headroom(plan.top_up_budget)
+        if owed:
             if not plan.auto_deposit:  # nothing may be deposited to clear the 402
                 self._refuse(plan, "no-prepaid-balance", MECH_NO_PREPAID)
-            self._refuse(
-                plan,
-                "deposit-unaffordable",
-                MECH_DEPOSIT_FAILED(deposit_asset(priced.payment_type)),
-            )
+            if spendable < owed:
+                self._refuse(
+                    plan,
+                    "deposit-unaffordable",
+                    MECH_DEPOSIT_FAILED(deposit_asset(plan.priced.payment_type)),
+                )
+            # only the budget is short: it would refuse the 402 top-up too
+            self._refuse_over_budget(plan, headroom, owed)
         logger.info(
-            "not prepaying the mech balance on %s: the safe can spend %s of "
-            "the %s it would take",
+            "not prepaying the mech balance on %s: the safe can spend %s and "
+            "the session budget %s of the %s it would take",
             plan.chain,
             spendable,
+            "any" if headroom is None else headroom,
             least,
         )
+
+    def _refuse_over_budget(
+        self,
+        plan: RequestPlan,
+        headroom: int | None,
+        least: int,
+        approved: bool = False,
+    ) -> t.NoReturn:
+        """Refuse, unsent, a request whose top-up the session budget cannot draw."""
+        left = (
+            f"has {headroom} left, below"
+            if headroom is not None and headroom < least
+            else "refused"
+        )
+        sent = (
+            "the request was not sent (only the token's approve was)"
+            if approved
+            else "nothing was sent"
+        )
+        detail = (
+            f"the session's mech budget {left} the {least} this call's top-up "
+            f"needs; {sent}"
+        )
+        record_blocked(
+            self._activity, plan.chain, plan.tool, "top-up-budget-spent", detail
+        )
+        raise MechNotSentFinal(detail) from TopUpBudgetSpent(detail)
 
     @staticmethod
     def _prepays(plan: RequestPlan) -> bool:
@@ -534,6 +645,7 @@ class MechAllowances:
 
         :raises MechDepositUnknown: the deposit reached the chain and what
             became of it is unknown; audited as `mech_deposit_unconfirmed`.
+        :raises MechNotSentFinal: the budget refused a deposit this call needs.
         """
         chain, priced = plan.chain, plan.priced
         kind = PaymentType(priced.payment_type)
@@ -554,6 +666,14 @@ class MechAllowances:
                 amount=short.amount,
             )
             self._return_drawn(chain, drawn)
+            headroom = budget_headroom(plan.top_up_budget)
+            if _budget_refused(e) and (headroom is None or headroom < short.owed):
+                # another draw on the budget landed since its headroom was
+                # read (or a bare draw says nothing of its room), and the 402
+                # top-up would be refused too; with room left for it, the
+                # 402 path is left to pay it
+                approved = bool(short.sends.hashes)  # a token's approve went out
+                self._refuse_over_budget(plan, headroom, short.owed, approved)
             return 0
         if not rose:
             logger.warning(
@@ -682,7 +802,9 @@ class MechAllowances:
         """Forget the top-up armed on `chain`: its send has ended."""
         self._top_ups.pop(chain, None)
 
-    def check_top_up(self, chain: str, to: str, data: str) -> None:
+    def check_top_up(  # pylint: disable=too-many-return-statements
+        self, chain: str, to: str, data: str
+    ) -> t.Callable[[str], None] | None:
         """Hold a top-up to its cap and draw it on its budget, before it is signed.
 
         `MechSigner` calls this on every transaction the mech flow sends; one
@@ -693,18 +815,21 @@ class MechAllowances:
         prepaid deposit already put in is counted, so a 402 top-up after it
         may deposit only the rest.
 
+        Returns, for a top-up, what keeps its hash once it is sent: a receipt
+        wait that times out then names that deposit (`auto_deposit_armed`).
+
         :raises SignerError: past the cap or the budget, naming which.
         """
         top_up = self._top_ups.get(chain)
         safe = str(self._config.chain(chain).safe_address).lower()
         if top_up is None or to.lower() != safe or not is_exec_transaction(data):
-            return
+            return None
         try:
             call = SafeExec.decode(data)
         except ValueError:  # the guard refuses what it cannot decode
-            return
+            return None
         if call.to.lower() != top_up.tracker:
-            return
+            return None
         amount = call.value + (decode_deposit(call.data) or 0)
         remaining = top_up.cap - top_up.deposited
         refusal, refused = None, SignerError
@@ -729,6 +854,13 @@ class MechAllowances:
         # what the budget is down by, so a deposit that moves nothing can
         # give it back (`_return_drawn`)
         self._top_ups[chain] = top_up._replace(drawn=top_up.drawn + amount)
+        return functools.partial(self._top_up_sent, chain)
+
+    def _top_up_sent(self, chain: str, tx_hash: str) -> None:
+        """Keep the hash of a top-up just sent, while its send is armed."""
+        top_up = self._top_ups.get(chain)
+        if top_up is not None:
+            self._top_ups[chain] = top_up._replace(sent=tx_hash)
 
     def record_deposit(self, chain: str, request_id: str | None, amount: int) -> None:
         """Audit what a top-up deposited before the mech refused or lost it."""

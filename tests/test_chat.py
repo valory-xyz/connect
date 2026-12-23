@@ -73,6 +73,7 @@ from connect.mech_types import (
     MechNotSent,
     MechRefused,
     MechTopUpShortfall,
+    SessionBudget,
     check_chat_prompt,
     not_bought,
     top_up_failure,
@@ -281,11 +282,16 @@ def test_a_question_is_answered_and_both_lines_reach_the_feed(
     assert request["tool"] == CHAT_TOOL
     assert (request["chain"], request["priority_mech"]) == ("testchain", MECH)
     assert request["max_payment"] == CAP
-    agent = client.app.state.chat  # type: ignore[attr-defined]
-    assert request["top_up_budget"] == agent.budget.top_up
+    # the chat's own window budget, which says what it has left and is
+    # drawn by top-ups only, so a deposit may take all of it
+    budget = request["top_up_budget"]
+    assert isinstance(budget, SessionBudget)
+    assert not budget.draws_prices
     limit = chat_module.CHAT_MESSAGES_PER_WINDOW * CAP
-    assert agent.budget.top_up(limit + 1) is not None
-    assert agent.budget.top_up(200 * CAP) is None
+    assert budget.headroom() == limit
+    assert budget(limit + 1) is not None
+    assert budget(200 * CAP) is None
+    assert budget.headroom() == limit - 200 * CAP
     context = json.loads(request["prompt"])[0]["content"]
     assert '"minutes_per_run": 15' in context
     assert '"coding_tool": "Claude Code CLI"' in context
@@ -1108,9 +1114,12 @@ def test_the_budget_rolls_and_bounds_top_ups() -> None:
     assert not budget.admit()
     assert budget.top_up(15) is None
     assert budget.top_up(6) is not None
+    assert budget.top_up_headroom() == 5
     assert budget.top_up(5) is None  # exactly to the cap is admitted
+    assert budget.top_up_headroom() == 0
     assert budget.top_up(1) is not None
     now[0] = 100.0
+    assert budget.top_up_headroom() == 20
     assert budget.admit()
     assert budget.top_up(20) is None
 

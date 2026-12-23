@@ -779,8 +779,13 @@ def test_a_spent_top_up_budget_is_not_charged(
 ) -> None:
     """A top-up the token's budget refused sent nothing; worded as grant refusals are."""
     rule = "rule 'token-mech-session-cap': "
-    for spent in ("spent", f"{rule}spent"):  # prefixed once, whether or not it was
-        failure = MechError("top-up refused")
+    # prefixed once, whether or not it was; and refused before the POST, when
+    # the budget could not pay one call's top-up, it reads the same
+    for spent, failure in (
+        ("spent", MechError("top-up refused")),
+        (f"{rule}spent", MechError("top-up refused")),
+        ("spent", MechNotSentFinal("nothing was sent")),
+    ):
         failure.__cause__ = TopUpBudgetSpent(spent)
         fake.answer = failure
         response = post(client)

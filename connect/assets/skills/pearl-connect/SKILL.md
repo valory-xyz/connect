@@ -201,7 +201,8 @@ payment via the service safe, request, and delivery watching. Start with
 `priority_mech` for the rest — whose terms apply, the payment asset, and
 whether it can be reached off-chain, the only flow `mech_request` uses.
 A mech whose price or tool list could not be read is not listed at all, so
-the list is what you can actually pay.
+the list is what you can actually pay. A mech still being read is left off
+that call and named in `loading`; call `mech_tools()` again for it.
 
 - **One safe, one payer.** Do not use the mech facilitator's `/mech/chat`
   route and `mech_request` from the same safe at once: both sign marketplace
