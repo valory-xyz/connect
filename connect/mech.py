@@ -253,10 +253,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         """Return the live marketplace mechs with their tools and price (B26).
 
         Every entry costs one contract read for the price and one metadata
-        fetch for the tools, which `mech_listing.DetailCache` holds for its
-        TTL, so a second listing inside the window reads nothing. A mech
-        neither could be read for is left off and logged: a price an agent
-        cannot see is one it cannot pay.
+        fetch for the tools; `mech_listing` says how they are read, cached
+        and waited on. A mech that could not be read, or is still being
+        read, is left off and logged.
         """
         addresses = live_mechs(chain, limit=limit, offset=offset)
         return listing(chain, addresses, partial(self._detail, chain), self._details)
@@ -646,8 +645,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                 reason=str(e),
             )
             raise refusal(e, note) from e
-        except (MechNotSent, MechRefused) as e:  # nothing was paid
+        except (MechNotSent, MechRefused) as e:  # nothing was paid to the mech
             refused = isinstance(e, MechRefused)
+            self._allowances.record_deposit(plan.chain, request_id, e.deposited)
             self._activity.record(
                 "mech_request_rejected" if refused else "mech_request_not_sent",
                 chain=plan.chain,

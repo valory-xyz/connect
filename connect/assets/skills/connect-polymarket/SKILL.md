@@ -63,6 +63,10 @@ actually did before repeating it:
   run. Every fund-moving command fails loudly (non-zero exit) if its
   transaction does not confirm on-chain, so a failure is visible — inspect
   the reported tx before re-running, or you may double-spend / double-order.
+  An order the CLOB refuses (`not_enough_balance`, `fok_not_filled`,
+  `fak_not_filled` and the other refusal codes) also exits non-zero, a buy,
+  a sell or a limit order alike, after printing the CLOB's reply: nothing was
+  placed, so fix what the refusal names before placing it again.
   A `placement uncertain` failure from `trade.py` means the order may be live:
   do not re-run it until the on-chain check it names, run after a minute or so
   (a fill reaches the chain after the match), shows what happened, and for a

@@ -4353,6 +4353,17 @@ def test_the_sdk_s_refusal_codes_are_all_classified() -> None:
 
 
 @pytest.mark.parametrize(
+    ("message", "code"), [("no funds", "no funds"), ("", "refused")]
+)
+def test_a_refused_order_exits_non_zero_whatever_the_clob_said(message, code) -> None:
+    """An empty refusal message still exits non-zero: SystemExit("") would exit 0."""
+    trade = _script("trade")
+    exit_ = trade._refused(RejectedOrder.model_construct(code="x", message=message))
+    assert isinstance(exit_, trade.NotPlaced)
+    assert exit_.code == code
+
+
+@pytest.mark.parametrize(
     ("command", "reply", "told_of", "kept"),
     [
         (_BUY, _UNMATCHED, _UNCERTAIN, True),
@@ -4365,14 +4376,17 @@ def test_the_sdk_s_refusal_codes_are_all_classified() -> None:
         (_SELL, _UNREADABLE, _UNCERTAIN, None),
         (_BUY, _REFUSED, _NO_FUNDS, False),
         (_LIMIT_BUY, _REFUSED, _NO_FUNDS, False),
+        # a refused sell exits as a refused buy does, its REFUSED card kept
+        (_SELL, _REFUSED, _NO_FUNDS, None),
+        (_LIMIT_SELL, _REFUSED, _NO_FUNDS, None),
         (_BUY, httpx.ReadTimeout("read timed out"), _UNCERTAIN, True),
         (_BUY, (500, {"error": "internal"}), _UNCERTAIN, True),
         (_BUY, (408, {"error": "request timeout"}), ("request timeout",), True),
         (_BUY, _NEW_CODE, _UNCERTAIN, True),
     ],
     ids="unmatched unmatched-limit unmatched-sell unmatched-limit-sell odd-status "
-    "unreadable unreadable-sell refused refused-limit timed-out 500 408 "
-    "new-code".split(),
+    "unreadable unreadable-sell refused refused-limit refused-sell "
+    "refused-limit-sell timed-out 500 408 new-code".split(),
 )
 def test_only_a_refusal_code_proves_an_order_was_not_placed(
     clob, monkeypatch, capsys, command, reply, told_of, kept
@@ -5264,7 +5278,8 @@ def test_a_failed_order_is_a_failed_card_but_an_uncertain_one_is_none(
     reasons = {"buy": trade.NOT_PLACED, "sell": trade.REFUSED}
     _dw_holds(clob, monkeypatch, 100.0)
     clob.placed = reply
-    _run(clob, capsys, command)
+    code, _ = _run(clob, capsys, command)
+    assert code not in (None, 0)  # a refusal and an uncertain one both fail loudly
     if carded:
         (card,) = clob.reports
         assert card["failed"] is True
