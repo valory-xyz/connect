@@ -1293,25 +1293,26 @@ price, whichever is more — and restricted mode arms its one-shot grant for
 the rest. A mech priced above `max_payment` is refused while the request is
 planned, before any of this.
 
-Three things are refused there rather than left to the mech. Two are
-refused as the reference refuses them: a prepaid balance short of one call
-with `auto_deposit` off (`texts.MECH_NO_PREPAID`), since nothing may be
-deposited to clear the 402 that would follow; and a safe that cannot cover
-what the balance is short of this call (`texts.MECH_DEPOSIT_FAILED`, naming
-the payment asset). The third is Connect's own: a session budget that cannot
-draw what the mech's 402 would ask (reason `top-up-budget-spent`), since the
-same budget would refuse that top-up after the request was posted and its
-marketplace nonce taken. What the 402 would ask depends on the nonce mode.
-An explicit-nonce request is admitted on a balance that covers it, so it is
-what the balance is short of this one call. In sequential mode a mech
-(v0.37 and later) nets the caps of its unsettled requests out of the balance
-first, so it is the whole gap to the bar of every request in flight plus
-this one. Only the budget is held to that gap: the in-flight count errs high
-(an unreadable record stays counted), and the safe's and `auto_deposit`'s
-refusals stay on this call's own shortfall, as the reference's do. A budget
-that says it has room but refuses the draw anyway (another draw on the same
-token landed in between, or a bare draw that says nothing of its room) is
-refused the same way, unsent, when the balance is short. It is a
+All three refusals there are held to what the mech's 402 would ask of
+this call, and that depends on the nonce mode. An explicit-nonce request is
+admitted on a balance that covers it, so the 402 asks for what the balance
+is short of this one call. In sequential mode a mech (v0.37 and later) nets
+the caps of its unsettled requests out of the balance first, so it asks for
+the whole gap to the bar of every request in flight plus this one; the
+in-flight count errs high (an unreadable record stays counted), so this
+may refuse a call an older mech would serve, which is the cheaper mistake:
+a top-up that fails after the POST leaves the nonce held. Two refusals are
+the reference's: a balance short of that with `auto_deposit` off
+(`texts.MECH_NO_PREPAID`), since nothing may be deposited to clear the 402;
+and a safe that cannot cover it (`texts.MECH_DEPOSIT_FAILED`, naming the
+payment asset). The third is Connect's own: a session budget that cannot
+draw it (reason `top-up-budget-spent`), since the same budget would refuse
+that top-up after the request was posted. A budget whose headroom another
+draw on the same token spent between its read and the prefund's draw is
+read again when the draw is refused: below what the 402 asks (or not said,
+as by a bare draw), the request is refused the same way, unsent (saying so
+if a token's approve already went out); with room left, the 402 pays it.
+It is a
 `MechNotSentFinal` caused by
 `TopUpBudgetSpent`, so callers read it as the budget's refusal: the MCP tool
 answers it as not sent, chat completions as `token-mech-session-cap` (403),
@@ -1320,8 +1321,10 @@ the Pearl chat as its daily limit. All three are audited as
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
 402 path: a balance that cannot be read, a safe or session budget that can
-only partly cover a call the balance still covers, a refusal by the guard,
-the budget (while the balance still covers this call) or
+only partly cover the in-flight bar while the 402 asks for nothing (the
+balance covers this call, explicit mode only: in sequential mode the 402
+asks for the gap, and that is refused above), a refusal by the guard,
+the budget (likewise, or with room left for what the 402 asks) or
 mech-client's own balance check, and a deposit whose receipt left the prepaid
 balance where it was — which gives back what it drew on the session budget,
 since it moved nothing.
@@ -1333,8 +1336,15 @@ The deposit's time counts against the request's `timeout`. mech-client's
 `DepositService` waits for each receipt (a token's approve, then its
 deposit) and takes no timeout of its own, so Connect binds that waiter to
 `mech_allowances.MECH_DEPOSIT_RECEIPT_TIMEOUT_SECONDS` (60) a receipt: two
-waits fit well inside the default 300 s. A deposit receipt not seen by then
-is a deposit whose outcome is unknown, as above; an approve's moved nothing.
+waits fit well inside the default 300 s. The binding fails at import if
+mech-client's module no longer has the waiter, and valory-xyz/mech-client#299
+asks for a parameter that would replace it. A deposit receipt not seen by
+then is a deposit whose outcome is unknown, as above; an approve's moved
+nothing. On the 402 top-up mech-client does not wrap that `TimeoutError`, so
+Connect matches it to the hash of the top-up the signer sent
+(`MechSigner`'s check returns what keeps it) and raises `MechDepositUnknown`,
+audited as `mech_deposit_unconfirmed`; the posted request's nonce stays
+held. A timeout that does not name that hash is left as it was.
 A request left with less than `min_wait` once the deposit is made is
 refused as `MechNoTimeLeft`, and the refusal names the deposit, which stays
 in the prepaid balance for the next call.

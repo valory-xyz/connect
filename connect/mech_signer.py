@@ -28,9 +28,9 @@ import typing as t
 from connect.safe import safe_message_hash
 from connect.signer import SERVER_BUILT, Signer
 
-# checks one transaction (chain, to, data) before it is signed; raises to
-# refuse it
-SendCheck = t.Callable[[str, str, str], None]
+# checks one transaction (chain, to, data) before it is signed, raising to
+# refuse it; what it returns, if anything, is told the hash once it is sent
+SendCheck = t.Callable[[str, str, str], t.Callable[[str], None] | None]
 
 
 class MechSigner:
@@ -61,8 +61,8 @@ class MechSigner:
         if isinstance(data, (bytes, bytearray)):
             data = "0x" + bytes(data).hex()
         value = int(unsigned_tx.get("value") or 0)
-        self._check(self._chain, unsigned_tx["to"], data)
-        return self._signer.send(
+        sent = self._check(self._chain, unsigned_tx["to"], data)
+        tx_hash = self._signer.send(
             chain=self._chain,
             to=unsigned_tx["to"],
             value=value,
@@ -72,6 +72,9 @@ class MechSigner:
             # while restricted, by its single-use allowances
             intent=SERVER_BUILT,
         )
+        if sent is not None:
+            sent(tx_hash)
+        return tx_hash
 
     def sign_message(self, message: bytes) -> bytes:
         """Sign a raw digest via the choke point (guardrail-checked)."""
