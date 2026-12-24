@@ -1750,7 +1750,15 @@ sent, and it is handed to mech-client's `send_request`, so the terms notice
 mech-client logs for the request comes from the same identification. Off-chain
 the mech's price and metadata reads are handed over too, so neither is made
 twice; on-chain `send_request` reads the price itself, so a price that rose
-since is still refused before anything is sent. The
+since is still refused before anything is sent. A request's three reads
+before payment (the priced mech, its metadata, and its report) are kept per
+(chain, mech) for `mech_reads.MECH_READ_TTL_SECONDS` (300 s, at most
+`MAX_MECH_READS` mechs, the oldest dropped first), so a run of calls to one
+mech reads them once; a failed read, or metadata that cannot serve off-chain,
+is not kept, and the mech's entry is dropped at once when a request is
+refused over its price (by Connect's `max_payment` check or mech-client's
+cap), when the mech refuses a posted request, and when the mech asks for a
+402 top-up. Within that time a request's report is the kept one. The
 report's own `mech` and `chain_id` (what mech-client checks a passed report
 against) are left out of both answers, which name the chain as `chain` and the
 mech as `mech` or `priority_mech`. mech-client's warnings, including a check that could not complete, are

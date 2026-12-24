@@ -197,8 +197,11 @@ class _TopUp(t.NamedTuple):
     deposited: int = 0  # what this send has put in already, prepaid or on a 402
     drawn: int = 0  # what its deposits have drawn on the session budget
     sent: str | None = None  # the hash of the last top-up it sent
-    service: t.Any = None  # the request's MarketplaceService, for the floor read
+    # the request's MarketplaceService, for the floor read; None while the
+    # prefund deposits, so a top-up seen with it is one the mech asked for
+    service: t.Any = None
     payment_type: str = ""  # the mech's payment type, naming the asset moved
+    mech: str = ""  # the mech paid
 
 
 def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
@@ -253,11 +256,18 @@ def read_map_nonces(contract: t.Any, safe: str) -> int:
 class MechAllowances:
     """Registers the single-use grants an off-chain mech request needs."""
 
-    def __init__(self, config: AppConfig, guard: Guard, activity: ActivityLog) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        config: AppConfig,
+        guard: Guard,
+        activity: ActivityLog,
+        on_top_up: t.Callable[[str, str], None] = lambda chain, mech: None,
+    ) -> None:
+        """Initialize; `on_top_up(chain, mech)` hears of each 402 top-up asked for."""
         self._config = config
         self._guard = guard
         self._activity = activity
+        self._on_top_up = on_top_up
         # chain -> the deposits the send under its queue's lock may make
         self._top_ups: dict[str, _TopUp] = {}
         self._lock = threading.Lock()  # guards the two tables below
@@ -458,6 +468,7 @@ class MechAllowances:
             deposited,
             service=None if prepaying else plan.service,
             payment_type=priced.payment_type,
+            mech=priced.mech,
         )
         armed.append(functools.partial(self._disarm_top_up, chain))
         remaining = max(amount_cap - deposited, 0)
@@ -905,6 +916,8 @@ class MechAllowances:
         if call.to.lower() != top_up.tracker:
             return None
         amount = call.value + (decode_deposit(call.data) or 0)
+        if top_up.service is not None:  # the mech asked for it over HTTP 402
+            self._on_top_up(chain, top_up.mech)
         remaining = top_up.cap - top_up.deposited
         refusal, refused = None, SignerError
         if amount > remaining:
