@@ -831,7 +831,8 @@ class MechAllowances:
                 cause_of(e),
             )
             return (
-                f"the top-up of {amount} was not sent: the safe's balance could "
+                f"{MECH_DEPOSIT_FAILED(deposit_asset(top_up.payment_type))}: the "
+                f"top-up of {amount} was not sent, as the safe's balance could "
                 "not be read to keep the floor the operator set for it; try again"
             )
         if amount <= spendable:

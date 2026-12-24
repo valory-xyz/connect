@@ -5900,6 +5900,14 @@ class TestMech:
         }
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 2 * 10**16  # the safe holds less than the cap
+        reads: list[str] = []
+        read = allowances_module.asset_balance
+
+        def counted(*args: t.Any) -> tuple[int, int]:
+            reads.append(args[1])
+            return read(*args)
+
+        monkeypatch.setattr(allowances_module, "asset_balance", counted)
         mech_service.request(
             "q",
             "tool",
@@ -5911,6 +5919,8 @@ class TestMech:
         # the balance less the operator's floor, not the 4 * 10**16 cap
         assert patched_mech.prepaid.deposits == [(15 * 10**15, "native")]
         assert len(patched_mech.calls) == 1
+        # the prefund's own deposit is not held to the floor a second time
+        assert reads == [NATIVE_ASSET]
 
     def test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset(self) -> None:
         """B27's amount, asserted as exact integers against what the tool reports.
@@ -6372,6 +6382,8 @@ class TestMech:
         ]
         assert refused["amount"] == str(ON_CHAIN_RATE)
         assert words in refused["reason"]
+        # both say it in the reference's words first
+        assert refused["reason"].startswith(texts.MECH_DEPOSIT_FAILED("native") + ": ")
 
     def test_a_402_top_up_above_the_safe_s_floor_is_sent(  # pylint: disable=too-many-arguments
         self,
