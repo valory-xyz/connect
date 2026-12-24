@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Pearl BYOA agent server: a localhost FastAPI binary (`127.0.0.1:8716`) that the Pearl middleware runs so a Claude Code or Codex session can act as an Olas Pearl agent — signing and broadcasting on-chain actions as the service safe — without ever touching key material. The session names actions (via MCP tools or HTTP endpoints); this server signs and broadcasts them through a single guarded choke point.
 
+Owns guarded signing, what a session may spend, and the tools and endpoints the agent uses. How to deal with a mech (requests, nonces, deposits, prices, reading answers) belongs in `mech-client`: add it there and release it, then use it here.
+
 Note: `connect/assets/CLAUDE.md` is a **shipped asset** — the context brief written into the agent's workspace (STORE_PATH) at runtime, as `CLAUDE.md` and `AGENTS.md`. It is not instructions for this repo.
 
 ## Keep docs in sync
