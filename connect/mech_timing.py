@@ -29,6 +29,7 @@ from connect import call_log
 from connect.idempotency import MAX_CACHED_REQUESTS
 from connect.mech_allowances import TopUpBudget
 from connect.mech_types import (
+    CHAT_TOOL,
     DEFAULT_DELIVERY_TIMEOUT,
     DEFAULT_RESULT_TIMEOUT,
     MIN_DELIVERY_WAIT,
@@ -41,6 +42,7 @@ from connect.mech_types import (
     delivery_failure,
     request_key,
 )
+from connect.server.completion_reading import delivered
 from connect.signer_errors import cause_chain
 from connect.texts import GUARDRAIL_PREFIX, MECH_NO_PENDING
 
@@ -71,12 +73,25 @@ def _failed(timer: call_log.CallTimer, error: BaseException) -> None:
     timer.finish(outcome)
 
 
+def _unusable(timer: call_log.CallTimer, payload: dict) -> bool:
+    """Whether a delivered `chat` answer holds no completion text.
+
+    The completions endpoint answers that delivery 424 `mech-answer-unusable`
+    and the Pearl chat as a failed message, so its record says `failed` too,
+    read with the same `delivered`. Other tools' results carry no text the
+    server reads.
+    """
+    return timer.tool == CHAT_TOOL and delivered(payload) is None
+
+
 def _answered(timer: call_log.CallTimer, payload: dict) -> None:
     """Log the record of a call that answered `payload`."""
     if payload.get("replayed"):
         outcome: call_log.Outcome = "replayed"
     elif payload.get("pending_request_ids"):
         outcome = "timed_out"
+    elif _unusable(timer, payload):
+        outcome = "failed"  # its failed_phase: the last phase reached
     else:
         outcome = "answered"
     timer.request_ids = list(payload.get("request_ids") or timer.request_ids)

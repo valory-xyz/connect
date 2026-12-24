@@ -914,3 +914,31 @@ def test_a_failed_run_mech_result_collects_is_the_same_error(
     assert (raised.value.chain, raised.value.mech) == ("testchain", OTHER)
     collected = mech_call_records(log_lines)[-1]
     assert collected["outcome"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("tool", "payload", "outcome"),
+    [
+        # a chat delivery with no completion text: what completions answers 424
+        ("chat", {"delivery_results": {"ab": {"result": ""}}}, "failed"),
+        ("chat", {"completion": "  ", "delivery_results": {}}, "failed"),
+        ("chat", {"completion": "hello"}, "answered"),
+        # other tools' results carry no text the server reads
+        ("prediction-online", {"delivery_results": {"ab": {"result": ""}}}, "answered"),
+    ],
+)
+def test_a_chat_answer_with_no_text_is_a_failed_call(
+    log_lines: io.StringIO, tool: str, payload: dict, outcome: str
+) -> None:
+    """The record says `failed` where the completions endpoint says unusable."""
+    timer = call_log.CallTimer(
+        session_id=None,
+        call_id=None,
+        attempt=1,
+        chain="testchain",
+        tool=tool,
+        offchain=True,
+    )
+    mech_timing._answered(timer, payload)  # pylint: disable=protected-access
+    (record,) = mech_call_records(log_lines)
+    assert record["outcome"] == outcome

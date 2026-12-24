@@ -1893,7 +1893,9 @@ finds a pending request, logs one line however it ends:
 - `attempt` counts the calls this run has seen under the call id, in memory
   like the ledger and the pending ids; a call with no id is attempt 1.
 - `outcome`: `answered`; `timed_out` (ids still pending when the wait
-  ended); `failed` (an error once the request was planned); `not_sent`
+  ended); `failed` (an error once the request was planned, or a `chat`
+  delivery holding no completion text, which chat completions answers 424
+  `mech-answer-unusable`; its `failed_phase` is the last phase reached); `not_sent`
   (nothing was paid); `refused` (a guardrail or chat-content refusal, a mech
   that refused the request, or a call id another call holds); `replayed`
   (answered from the ledger). `failed_phase` names the phase the call
