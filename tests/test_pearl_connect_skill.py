@@ -388,10 +388,11 @@ def test_the_session_config_variable_comes_before_the_walk(
 ) -> None:
     """$OCB_MCP_CONFIG names this session's config, found from any cwd.
 
-    It gives the URL and token only: the workspace is still the one the cwd
-    is in, not the config's directory (a harness's, maybe temporary or
-    read-only). An explicit `start` is a search from there, whatever the
-    variable says. One naming a missing file is an error: falling back to
+    It gives the URL and token, and its directory is the workspace (the
+    agent's writable directory under OCB, whose sandbox may mount the
+    skills' root read-only), whatever the cwd. An explicit `start` is a
+    search from there, whatever the variable says. One naming a missing
+    file is an error: falling back to
     the workspace's config would sign with its root token in place of the
     session's narrower one.
     """
@@ -406,9 +407,11 @@ def test_the_session_config_variable_comes_before_the_walk(
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
     base_url, _, root = signer_client.load_mcp_config_dir()
-    assert (base_url, root) == ("http://127.0.0.1:1", workspace_dir.resolve())
-    base_url, _, _ = signer_client.load_mcp_config_dir(workspace_dir)
-    assert base_url == "http://127.0.0.1:2"
+    assert (base_url, root) == ("http://127.0.0.1:1", session.resolve())
+    assert signer_client.find_workspace() == session.resolve()
+    base_url, _, root = signer_client.load_mcp_config_dir(workspace_dir)
+    assert (base_url, root) == ("http://127.0.0.1:2", workspace_dir.resolve())
+    assert signer_client.find_workspace(workspace_dir) == workspace_dir.resolve()
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
     with pytest.raises(FileNotFoundError, match="OCB_MCP_CONFIG") as raised:
@@ -420,6 +423,8 @@ def test_the_session_config_variable_comes_before_the_walk(
         monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, blank)
         with pytest.raises(ValueError, match="set but empty"):
             signer_client.load_mcp_config_dir()
+        # the send log and pool cache, which read no config, keep the walk
+        assert signer_client.find_workspace() == workspace_dir.resolve()
 
 
 def _sandboxed(

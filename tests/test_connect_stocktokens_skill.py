@@ -2842,13 +2842,15 @@ def test_the_nearest_workspace_marker_wins(
 
 
 @needs_bash
-def test_the_session_config_variable_does_not_move_the_workspace(
+def test_the_session_config_variable_moves_the_workspace_to_its_folder(
     tmp_path: Path,
 ) -> None:
-    """OCB_MCP_CONFIG gives the URL and token; the venv stays in the workspace.
+    """OCB_MCP_CONFIG gives the URL and token, and its folder holds the venv.
 
-    The config's directory may be a harness's own, temporary or read-only.
-    A stale one is ignored.
+    Under OCB the config is in the agent's writable directory, while the
+    marked root (the skills' folder, or the one above it) may be mounted
+    read-only by OCB's sandbox. The Python client's `find_workspace` takes
+    the same folder. A stale or blank one is refused.
     """
     session = tmp_path / "session"
     session.mkdir()
@@ -2856,13 +2858,17 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     config.write_text("{}", encoding="utf-8")
     workspace_dir = tmp_path / "ws"
     (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
-    venv = _venv_with_pip_log(
-        workspace_dir, sentinels=(".bootstrap-connect-stocktokens",)
-    )
+    _venv_with_pip_log(workspace_dir, sentinels=(".bootstrap-connect-stocktokens",))
+    venv = _venv_with_pip_log(session, sentinels=(".bootstrap-connect-stocktokens",))
     result = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(config))
     assert result.returncode == 0, result.stderr
-    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
-    assert not (session / ".venv").exists()
+    assert f"export PY={venv.resolve() / 'bin' / 'python'}" in result.stdout
+    # and from anywhere: the cwd plays no part while the variable is set
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    found = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
+    assert found.returncode == 0, found.stderr
+    assert f"export PY={venv.resolve() / 'bin' / 'python'}" in found.stdout
 
     # one naming a missing file is refused: the scripts never fall back from
     # the session's token to the workspace's root token
@@ -2876,11 +2882,6 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     assert blank.returncode != 0
     assert "export PY=" not in blank.stdout
     assert "set\\ but\\ empty" in blank.stdout
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    lost = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
-    assert "could not be located" in lost.stderr
 
 
 @needs_bash
