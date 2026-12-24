@@ -125,29 +125,18 @@ class _Sends:
         return tx_hash
 
 
-# How many calls one prepaid deposit carries. A deposit costs a transaction
-# (two for a token: the approve and the deposit), so one per call would
-# double a request's on-chain cost and wait; but the balance tracker has no
-# requester withdraw, so whatever a deposit leaves unspent stays there for
-# good. Five calls covers the short run of calls an agent's task or a chat
-# exchange makes in a row while stranding at most five prices.
-PREPAID_CALLS = 5
-
-
 def prepaid_deposit(priced: PricedMech) -> int:
-    """Return what one prepaid deposit puts in.
+    """Return what one prepaid deposit puts in, as the reference does (B27).
 
-    `PREPAID_CALLS` calls at the mech's price, never more than a tenth of a
-    whole unit of the payment asset (`mech_budget.DEFAULT_MAX_PAYMENT`, which
-    is that same tenth) and never less than one call. The tracker keeps what
-    a deposit leaves (it has no requester withdraw), so the deposit is sized
-    to the calls likely to follow, not to a fixed share of the safe.
+    One call's price, or a tenth of a whole unit of the payment asset when
+    that is more — `mech_budget.DEFAULT_MAX_PAYMENT`, which is that same
+    tenth. A deposit worth its gas carries several calls, and what it leaves
+    is the safe's own prepaid balance either way, not a payment to a mech.
     `_prepare` has already refused a payment type with no default, so the
     fallback is only there to keep this total.
     """
     kind = PaymentType(priced.payment_type)
-    calls = PREPAID_CALLS * priced.rate
-    return max(priced.rate, min(calls, DEFAULT_MAX_PAYMENT.get(kind, calls)))
+    return max(priced.rate, DEFAULT_MAX_PAYMENT.get(kind, priced.rate))
 
 
 def deposit_asset(payment_type: str) -> str:

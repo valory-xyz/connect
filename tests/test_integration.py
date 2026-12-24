@@ -60,8 +60,8 @@ from connect.config import (
 from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechError, MechService
-from connect.mech_allowances import deposit_tracker, prepaid_deposit
-from connect.mech_types import PricedMech, SessionBudget
+from connect.mech_allowances import _MAX_AUTO_DEPOSIT_RATIO, deposit_tracker
+from connect.mech_types import SessionBudget
 from connect.server.app import create_app
 from connect.settings import (
     MODE_RESTRICTED,
@@ -1018,11 +1018,7 @@ def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-
             "read_tools_metadata",
             lambda sid: MetadataRead.ok({"tools": [tool], "url": url}, sid),
         )
-        prepaid_cap = prepaid_deposit(
-            PricedMech(
-                mech_address, int(service_id), int(rate), PaymentType.NATIVE.value
-            )
-        )
+        prepaid_cap = _MAX_AUTO_DEPOSIT_RATIO * int(rate)
 
         def no_room_for_the_cap(amount: int) -> str | None:
             """Carry a one-call shortfall, but not the capped prepaid deposit."""
