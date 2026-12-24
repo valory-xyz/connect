@@ -1266,12 +1266,14 @@ Before each off-chain request, and before it takes a marketplace nonce, the
 flow reads the safe's prepaid balance on that tracker. A mech admits a
 request while that balance covers it and settles what it has delivered
 afterwards, so the bar is not one call but one for every request this safe
-has in flight, plus this one. Below that it deposits the reference's amount —
-one call's price, or a tenth of a whole unit of the payment asset when that
-is more, which is also the default `max_payment` — instead of waiting for the
-mech to name a one-call shortfall over HTTP 402, so one deposit carries
-several calls and a call the balance already covers costs no transaction at
-all. A request's `max_payment` bounds what the mech is paid, not what the
+has in flight, plus this one. Below that it deposits a few calls' price —
+`mech_allowances.PREPAID_CALLS` (5) calls, never more than a tenth of a whole
+unit of the payment asset (the default `max_payment`) unless one call costs
+more — instead of waiting for the mech to name a one-call shortfall over
+HTTP 402, so one deposit carries several calls and a call the balance
+already covers costs no transaction at all. It is kept to a few calls
+because the balance tracker has no requester withdraw: what a deposit leaves
+unspent stays there. A request's `max_payment` bounds what the mech is paid, not what the
 safe moves into its own prepaid balance. The deposit is clamped to what the
 safe can pay — its balance of the payment asset, less the floor the operator
 configured for the safe in that asset — and to what the calling token's mech
@@ -1319,6 +1321,14 @@ Where the 402 would ask nothing of this call (an explicit request on a
 balance that covers it), a refused prefund refuses nothing: the request is
 sent. All three refusals are audited as `mech_request_blocked` with nothing
 sent and nothing deposited.
+
+mech-client's 402 path deposits exactly the shortfall the mech names and
+knows nothing of the operator's floor, so `check_top_up` holds that top-up
+to it too: where a floor is configured for the payment asset, a top-up
+larger than what the safe holds above it, or one whose balance cannot be
+read, is refused before it is signed (audited as `mech_deposit_refused`,
+answered as the mech's refusal with nothing deposited, and the nonce freed
+as for any top-up refused before a deposit). Without a floor nothing is read.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
 402 path: a balance that cannot be read, a safe or session budget that can
