@@ -24,7 +24,6 @@ runs, from the sibling olas-operate-middleware checkout's .env file.
 """
 
 import contextlib
-import datetime
 import json
 import os
 import secrets
@@ -32,6 +31,7 @@ import sys
 import threading
 import time
 import typing as t
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -113,10 +113,10 @@ pytestmark = [
     ),
 ]
 
-# Expires by itself, so these tests fail again if the subgraph is still down.
+MECH_LISTING_SKIP_ENDS = date(2026, 12, 28)
 needs_gnosis_mech_listing = pytest.mark.skipif(
-    datetime.datetime.now(datetime.timezone.utc).date() < datetime.date(2026, 12, 28),
-    reason="the marketplace-gnosis subgraph is down; skipped until 2026-12-28",
+    datetime.now(timezone.utc).date() < MECH_LISTING_SKIP_ENDS,
+    reason=f"marketplace-gnosis subgraph is down; skipped until {MECH_LISTING_SKIP_ENDS}",
 )
 
 
