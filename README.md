@@ -1881,7 +1881,11 @@ line the launch logs, the launch check's probes included. A call's id is the cal
 `session_id`, which an OCB handed `--session-id` sends back (none yet, see
 [OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
-tool listing stays the reference's ([Bench parity](#bench-parity)). Both ids
+tool listing stays the reference's ([Bench parity](#bench-parity)). A
+`mech_request` that names none, and every `POST /v1/chat/completions`, is
+logged under the id of the session last launched when its token is the
+workspace token, the one a launched session is given (by token family:
+a token minted from it is a family of its own and gets none). Both ids
 are set inside `MechService.request`, so the Overview chat's calls are
 covered too (with neither id), and a filter on both of `setup_logging`'s
 handlers ends every line logged during a call or a launch, mech-client's

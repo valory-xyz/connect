@@ -437,6 +437,11 @@ class GrantStore:  # pylint: disable=too-many-instance-attributes
                 return True
         return any(grant.require_payload_id for _, grant in lineage)
 
+    @property
+    def workspace_family(self) -> str:
+        """Return the workspace token's family key (`family`)."""
+        return self._root
+
     def family(self, token: str | None) -> str | None:
         """Return the key of `token`'s family: the token minted from the root.
 

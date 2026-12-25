@@ -933,6 +933,8 @@ def _start(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         request_id=ask.request_id,
         top_up_budget=mech_top_up_budget(state.grants, ask.token),
         replay_only=replay,
+        # the pool's thread has no log context: the launch's id, by token
+        session_id=state.mcp.sessions.of(ask.token),
     )
     replays = state.mcp.replays
     if replays is not None and ask.key is not None:

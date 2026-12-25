@@ -68,7 +68,7 @@ from connect.signer import Signer
 from connect.signer_errors import SignerError, TopUpBudgetSpent
 from connect.tokens import WELL_KNOWN_TOKENS, usd_stablecoin_decimals
 
-from tests.conftest import TOKEN_EXPIRES_AT, audit_entries
+from tests.conftest import SESSION_ID, TOKEN_EXPIRES_AT, audit_entries
 
 TOKEN = "completions-token"  # nosec B105
 MECH = "0x" + "ab" * 20
@@ -187,6 +187,20 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
     assert call["request_id"] == f"completion:{answer['id'].removeprefix('chatcmpl-')}"
     assert call["top_up_budget"] is not None
     assert call["replay_only"] is False
+    assert call["session_id"] is None  # nothing launched
+
+
+def test_a_completion_logs_under_the_launched_session(
+    client: TestClient, served: t.Any, fake: FakeMech
+) -> None:
+    """The workspace token's calls carry the launch's id; a minted token's do not."""
+    served.state.sessions.launched(SESSION_ID)
+    assert post(client).status_code == 200
+    minted = mint(
+        served, scopes=("mech",), max_mech_payment=CAP, max_mech_payment_per_session=CAP
+    )
+    assert post(client, Authorization=f"Bearer {minted}").status_code == 200
+    assert [call["session_id"] for call in fake.calls] == [SESSION_ID, None]
 
 
 def test_token_counts_are_left_out_unless_the_mech_reported_both(

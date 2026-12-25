@@ -424,6 +424,8 @@ def create_app(  # pylint: disable=too-many-arguments,too-many-locals
     # the one MCP server this app serves: `/mcp` mounts it and an in-process
     # caller runs it, so a listing is counted once however it was asked for
     app.state.mcp = mcp
+    # the launch's session id, which a launched session's mech calls log under
+    app.state.sessions = mcp.sessions
     app.state.signer = signer
     app.state.config = config
     app.state.activity = activity
