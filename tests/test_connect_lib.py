@@ -165,6 +165,40 @@ def test_native_decimals_need_no_call() -> None:
     assert not w3.calls
 
 
+def test_token_decimals_are_read_once_per_client() -> None:
+    """A token's decimals never change: the client keeps what it read.
+
+    Another client reads again, and a client that takes no attribute reads
+    every time rather than failing.
+    """
+    w3 = _CallW3(answer=(6).to_bytes(32, "big"))
+    for spelling in (WETH, WETH.upper().replace("0X", "0x")):
+        assert evm.token_decimals(w3, spelling) == 6  # type: ignore[arg-type]
+    assert len(w3.calls) == 1
+    other = _CallW3(answer=(18).to_bytes(32, "big"))
+    assert evm.token_decimals(other, WETH) == 18  # type: ignore[arg-type]
+
+    class _Fixed:  # pylint: disable=too-few-public-methods
+        """A client with no room for another attribute."""
+
+        __slots__ = ("eth", "calls")
+
+        def __init__(self) -> None:
+            """Answer 8."""
+            self.eth = self
+            self.calls: list[dict] = []
+
+        def call(self, tx: dict) -> bytes:
+            """Record the call and answer."""
+            self.calls.append(tx)
+            return (8).to_bytes(32, "big")
+
+    fixed = _Fixed()
+    for _ in range(2):
+        assert evm.token_decimals(fixed, WETH) == 8  # type: ignore[arg-type]
+    assert len(fixed.calls) == 2
+
+
 def test_native_balance_is_the_account_balance() -> None:
     """At address(0) balanceOf would answer nothing; eth_getBalance is the read."""
     w3 = _CallW3(balance=3 * 10**17)

@@ -1749,6 +1749,27 @@ def test_chain_info_defaults_to_the_client_s_own_chain() -> None:
     assert cs.chain_info()["rpc"] == "https://rpc.example"
 
 
+def test_a_flow_reads_the_wallet_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The EOA, the safe and the RPC come from one read of every chain.
+
+    The base client asks for one chain per `chain_info`; this client keeps
+    its one cached read instead, so a flow sends a single request.
+    """
+    payload = _wallet_payload(safe=SAFE_ADDR, rpc="https://rpc.example")
+    urls: list[str] = []
+
+    def wallet(self, chain=None):  # noqa: ARG001
+        urls.append(chain)
+        return payload
+
+    monkeypatch.setattr(pm.signer_client.SignerClient, "_wallet", wallet)
+    cs = _cs_with_info(None)
+    assert cs.agent_eoa == ADDR_A
+    assert cs.safe_address == SAFE_ADDR
+    assert cs.chain_info()["rpc"] == "https://rpc.example"
+    assert urls == [None]
+
+
 def test_unconfigured_chain_on_an_empty_deployment_says_none() -> None:
     """A server reporting no chains at all still gives a usable message."""
     cs = _cs_with_info({"agent_eoa": ADDR_A, "chains": {}})

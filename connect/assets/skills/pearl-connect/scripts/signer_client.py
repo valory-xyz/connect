@@ -52,6 +52,7 @@ import sys
 import time
 import typing as t
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -405,8 +406,17 @@ class SignerClient:
 
     def wallet_info(self) -> dict:
         """Wallet info."""
+        return self._wallet()
+
+    def _wallet(self, chain: str | None = None) -> dict:
+        """GET /wallet; with `chain`, only that chain is read and answered.
+
+        A server that predates the query answers every chain, which
+        `chain_info` reads the same way.
+        """
+        query = "" if chain is None else "?" + urllib.parse.urlencode({"chain": chain})
         request = urllib.request.Request(
-            url=f"{self.base_url}/wallet",
+            url=f"{self.base_url}/wallet{query}",
             headers={"Authorization": f"Bearer {self._token}"},
         )
         try:
@@ -423,7 +433,10 @@ class SignerClient:
         an unrecognised payload is not reported as missing operator config.
         """
         chain = chain or self.chain
-        chains = self.wallet_info().get("chains")
+        # that chain alone: the server reads no other chain's balances
+        chains = self._wallet(chain).get("chains")
+        if chains == {}:  # not configured: name the chains that are
+            chains = self.wallet_info().get("chains")
         if not isinstance(chains, dict):
             raise SignerRequestError(
                 "the signer's /wallet response carries no 'chains' map; this "

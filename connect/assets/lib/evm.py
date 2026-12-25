@@ -461,10 +461,23 @@ def token_decimals(w3: Web3, token: str) -> int:
     """
     if is_native(token):
         return NATIVE_DECIMALS
+    # a token's decimals never change, so one read per client and token: a
+    # quote reads both sides' several times. Kept on the client itself, so
+    # the cache lives exactly as long as the chain connection it was read on
+    known: dict[str, int] = getattr(w3, DECIMALS_ATTR, None) or {}
+    if token.lower() in known:
+        return known[token.lower()]
     decimals = call_int(w3, token, SEL_DECIMALS)
     if not 0 < decimals <= 36:
         raise SwapError(f"{token} reports implausible decimals: {decimals}")
+    known[token.lower()] = decimals
+    with contextlib.suppress(AttributeError):  # a client that takes no attribute
+        setattr(w3, DECIMALS_ATTR, known)
     return decimals
+
+
+# the attribute a client keeps the decimals it has read under
+DECIMALS_ATTR = "_connect_token_decimals"
 
 
 def token_identity(w3: Web3, token: str) -> tuple[str, str, int]:

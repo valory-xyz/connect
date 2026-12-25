@@ -194,5 +194,6 @@ the **safe** the caller, so the tokens land in the safe.
   hour in `stocktokens.pools.json` at the workspace root, whatever the cwd
   (outside a workspace, the current directory);
   do not loop `--refresh`. Each ticker's pool lookups, and then its depth
-  reads, go out as one Multicall3 call each; `census` prints each ticker on
+  reads, go out as one Multicall3 call each, and so do a quote's candidate
+  pool quotes; `census` prints each ticker on
   stderr as it is read.

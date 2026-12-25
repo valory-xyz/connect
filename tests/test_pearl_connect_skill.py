@@ -39,6 +39,7 @@ import sys
 import time
 import typing as t
 import urllib.error
+import urllib.parse
 from email.message import Message
 from pathlib import Path
 
@@ -301,6 +302,41 @@ def test_a_bundled_script_signs_with_the_handed_token(monkeypatch, tmp_path) -> 
     signer = pm_common.ConnectSigner.from_workspace(tmp_path)
     signer.send_transaction({"to": ADDR_A, "data": "0x"})
     assert sent == ["Bearer child"]
+
+
+def test_chain_info_asks_for_its_one_chain(monkeypatch) -> None:
+    """`connect()` needs one chain's RPC and safe, so only that chain is read.
+
+    A chain the server does not answer is named against every configured
+    chain, read then.
+    """
+    entry = {"rpc": "http://rpc.example", "safe": ADDR_A}
+    asked: list[str] = []
+
+    class _Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout):  # noqa: ARG001
+        asked.append(request.full_url)
+        chain = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        wanted = chain.get("chain", ["testchain"])[0]
+        chains = {"testchain": entry} if wanted == "testchain" else {}
+        return _Answer(json.dumps({"chains": chains}).encode())
+
+    monkeypatch.setattr(signer_client.urllib.request, "urlopen", urlopen)
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "testchain")
+    assert client.chain_info() == entry
+    assert asked == ["http://127.0.0.1:8716/wallet?chain=testchain"]
+    with pytest.raises(signer_client.SignerRequestError, match="configured: testchain"):
+        client.chain_info("nowhere")
+    assert asked[1:] == [
+        "http://127.0.0.1:8716/wallet?chain=nowhere",
+        "http://127.0.0.1:8716/wallet",
+    ]
 
 
 def test_mint_token_mints_a_narrower_token_the_server_honours(

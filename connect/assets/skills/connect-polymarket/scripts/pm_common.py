@@ -306,8 +306,17 @@ class ConnectSigner(signer_client.SignerClient):
 
     def wallet_info(self) -> dict:  # type: ignore[override]
         """Agent addresses, per-chain safes/RPCs and native balances (cached)."""
+        return self._wallet()
+
+    def _wallet(self, chain: str | None = None) -> dict:
+        """Read every chain once and answer `chain_info` from that read too.
+
+        A flow reads the agent EOA and the Polygon entry, so one cached read
+        of every chain costs one request where a per-chain one would add more.
+        """
+        del chain  # the cached answer holds every chain
         if self._info is None:
-            self._info = super().wallet_info()
+            self._info = super()._wallet()
         return self._info
 
     @property

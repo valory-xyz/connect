@@ -955,8 +955,8 @@ def test_best_route_takes_the_highest_quote(monkeypatch: pytest.MonkeyPatch) -> 
     ]
     monkeypatch.setattr(
         uniswap,
-        "quote_pool",
-        lambda _w3, _c, pool, *a: 5 if pool["fee"] == 3000 else 1,
+        "quote_pools",
+        lambda _w3, _c, pools, *a: [5 if pool["fee"] == 3000 else 1 for pool in pools],
     )
     chosen, out = uniswap.best_route(None, CHAIN_ID, USDG, NVDA, 10, pools_in)
     assert (chosen["fee"], out) == (3000, 5)
@@ -966,7 +966,7 @@ def test_best_route_raises_when_nothing_can_fill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An empty market is an error, not a silent zero."""
-    monkeypatch.setattr(uniswap, "quote_pool", lambda *a, **k: 0)
+    monkeypatch.setattr(uniswap, "quote_pools", lambda *a, **k: [0])
     with pytest.raises(evm.SwapError, match="candidates returned zero"):
         uniswap.best_route(None, CHAIN_ID, USDG, NVDA, 10, [V3_POOL])
 
@@ -992,6 +992,53 @@ def test_quote_pool_scores_a_revert_zero_but_lets_transport_errors_through(
     monkeypatch.setattr(uniswap, "_quote_v3", _timing_out)
     with pytest.raises(TimeoutError):
         uniswap.quote_pool(None, CHAIN_ID, V3_POOL, USDG, NVDA, 10)
+
+
+def test_every_candidate_is_quoted_in_one_multicall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One round trip for all candidates; a revert scores zero, as one by one.
+
+    A v2 pair's output is computed from its reserves and token0, both in the
+    batch; an empty answer raises, as a single quote's does.
+    """
+    v2: uniswap.PoolV2 = {"version": "v2", "address": PERMIT2}  # type: ignore[typeddict-item]
+    pools = t.cast(list[uniswap.Pool], [V3_POOL, V4_POOL, v2, V3_POOL])
+    reserves = (1000).to_bytes(32, "big") + (2000).to_bytes(32, "big")
+    usdg_first = bytes(12) + bytes.fromhex(USDG[2:])
+    batches: list[list] = []
+    answers: list[tuple[bool, bytes]] = [
+        (True, (7).to_bytes(32, "big")),
+        (True, (9).to_bytes(32, "big")),
+        (True, reserves),
+        (True, usdg_first),
+        (False, b""),  # the second v3 quote reverts
+    ]
+
+    def multicall(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        batches.append(calls)
+        return answers
+
+    monkeypatch.setattr(uniswap, "multicall", multicall)
+    outs = uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
+    expected_v2 = uniswap._v2_out(  # pylint: disable=protected-access
+        v2, reserves, usdg_first, USDG, NVDA, 10
+    )
+    assert outs == [7, 9, expected_v2, 0]
+    assert len(batches) == 1
+    assert len(batches[0]) == 5
+    assert batches[0][2:4] == [
+        (PERMIT2, uniswap.SEL_GET_RESERVES),
+        (PERMIT2, uniswap.SEL_TOKEN0),
+    ]
+    # a reverted half of a v2 pair cannot fill
+    answers[3] = (False, b"")
+    assert uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)[2] == 0
+    # nothing said is not a zero
+    answers[0] = (True, b"")
+    with pytest.raises(evm.SwapError, match="returned 0 bytes"):
+        uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
+    assert uniswap.quote_pools(None, CHAIN_ID, [], USDG, NVDA, 10) == []
 
 
 @pytest.fixture(name="cache_file")
@@ -1255,7 +1302,7 @@ def test_discover_output_composes_with_best_route(
         return found
 
     monkeypatch.setattr(uniswap, "multicall", answers)
-    monkeypatch.setattr(uniswap, "quote_pool", lambda *a: 42)
+    monkeypatch.setattr(uniswap, "quote_pools", lambda *a: [42])
     found = uniswap.discover(None, 4663, NVDA, USDG.lower())
     assert [(p["version"], p.get("address")) for p in found] == [
         ("v3", LIVE_NVDA_USDG_V3_500)

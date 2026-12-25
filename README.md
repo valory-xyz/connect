@@ -2134,7 +2134,10 @@ while `extra_response_fields` is on, which is how a Pearl session knows
 which chain it can act on at all. `GET /wallet` and `/funds-status` keep
 Connect's own answer throughout, with those four in every position and a
 `balances.error` object for a chain they could not read: the bundled skills
-read that route, and the bench compares the MCP surface.
+read that route, and the bench compares the MCP surface. `GET /wallet`
+reads the chains at once, as `wallet_info` does, and `GET /wallet?chain=<name>`
+answers that chain alone, reading no other (the skills' `connect()` asks for
+its one chain; a chain not configured answers an empty `chains`).
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
