@@ -589,10 +589,11 @@ class SendError(SwapError):
 def sent_log_path() -> t.Optional[Path]:
     """Return the workspace's SENT_LOG, or None (after a NOTE) when the cwd is gone.
 
-    The workspace is found by its markers alone (`find_workspace`), without
-    reading the MCP config or its token. Outside a workspace (no marker in
-    the cwd or above it) that is the cwd, so the log is written there; None
-    only when the cwd itself cannot be resolved.
+    The workspace is `find_workspace`'s: the folder of $OCB_MCP_CONFIG when
+    that is set, else the nearest marked folder, found without reading the
+    MCP config or its token. Outside a workspace (no marker in the cwd or
+    above it) that is the cwd, so the log is written there; None only when
+    the cwd itself cannot be resolved.
     """
     try:
         return find_workspace() / SENT_LOG

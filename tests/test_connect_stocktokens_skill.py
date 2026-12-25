@@ -2870,6 +2870,21 @@ def test_the_session_config_variable_moves_the_workspace_to_its_folder(
     assert found.returncode == 0, found.stderr
     assert f"export PY={venv.resolve() / 'bin' / 'python'}" in found.stdout
 
+    # a config named through a link is in the link's folder, for the
+    # bootstrap and the Python client alike, not its target's
+    linked_dir = tmp_path / "linked"
+    linked_venv = _venv_with_pip_log(
+        linked_dir, sentinels=(".bootstrap-connect-stocktokens",)
+    )
+    link = linked_dir / "broker.json"
+    link.symlink_to(config)
+    linked = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(link))
+    assert linked.returncode == 0, linked.stderr
+    assert f"export PY={linked_venv.resolve() / 'bin' / 'python'}" in linked.stdout
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OCB_MCP_CONFIG", str(link))
+        assert signer_client.find_workspace() == linked_dir.resolve()
+
     # one naming a missing file is refused: the scripts never fall back from
     # the session's token to the workspace's root token
     stale = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(tmp_path / "gone.json"))

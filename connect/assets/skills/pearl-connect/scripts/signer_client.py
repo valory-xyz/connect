@@ -515,7 +515,9 @@ def find_workspace(start: Path | None = None) -> Path:
     """
     session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
     if session is not None and session.strip():
-        return Path(session).resolve().parent
+        # the folder the name is in, not a link target's (as the bootstrap's
+        # dirname reads it), so the venv and the state files share one folder
+        return Path(session).absolute().parent.resolve()
     here = (start or Path.cwd()).resolve()
     for origin in (here, Path(__file__).resolve().parent):
         for candidate in (origin, *origin.parents):

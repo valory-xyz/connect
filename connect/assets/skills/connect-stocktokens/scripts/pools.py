@@ -51,8 +51,9 @@ CACHE_MAX_AGE_S = 3600.0
 def cache_file() -> Path:
     """Where the pool cache lives: the workspace root, whatever the cwd.
 
-    The workspace is found by its markers alone (`evm.find_workspace`, the
-    cwd outside one), without reading the MCP config or its token.
+    The workspace is `evm.find_workspace`'s (the folder of $OCB_MCP_CONFIG
+    when that is set, else the nearest marked folder, the cwd outside one),
+    found without reading the MCP config or its token.
     """
     try:
         return evm.find_workspace() / CACHE_NAME
