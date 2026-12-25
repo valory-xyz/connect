@@ -350,15 +350,43 @@ def discover(w3: Web3, chain_id: int, token: str, quote: str) -> list[Pool]:
         SwapError: when a read reverts or answers less than a word; "the
             contract said no pool" and "the node said nothing" differ.
     """
-    lookups = [
-        *_v2_lookups(chain_id, token, quote),
-        *_v3_lookups(chain_id, token, quote),
-        *_v4_lookups(chain_id, token, quote),
+    return discover_many(w3, chain_id, [token], quote)[0]
+
+
+def discover_many(
+    w3: Web3, chain_id: int, tokens: t.Sequence[str], quote: str
+) -> list[list[Pool]]:
+    """`discover` for several tokens, every lookup in one Multicall3 batch.
+
+    Raises:
+        SwapError: as `discover` does, for any token's lookup.
+    """
+    per_token = [
+        [
+            *_v2_lookups(chain_id, token, quote),
+            *_v3_lookups(chain_id, token, quote),
+            *_v4_lookups(chain_id, token, quote),
+        ]
+        for token in tokens
     ]
-    if not lookups:
-        return []
+    calls = [(lookup.target, lookup.data) for lookups in per_token for lookup in lookups]
+    answers = list(multicall(w3, calls)) if calls else []
+    found = []
+    for lookups in per_token:
+        found.append(_found(lookups, answers[: len(lookups)], quote))
+        del answers[: len(lookups)]
+    return found
+
+
+def _found(
+    lookups: list[_Lookup], answers: t.Sequence[tuple[bool, bytes]], quote: str
+) -> list[Pool]:
+    """Read the pools one token's lookups name.
+
+    Raises:
+        SwapError: when a read reverts or answers less than a word.
+    """
     pairs: list[Pool] = []
-    answers = multicall(w3, [(lookup.target, lookup.data) for lookup in lookups])
     for lookup, (ok, raw) in zip(lookups, answers):
         if not ok or len(raw) < 32:
             said = "reverted" if not ok else f"returned {len(raw)} bytes"

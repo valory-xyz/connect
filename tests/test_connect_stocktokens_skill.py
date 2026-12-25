@@ -2161,14 +2161,89 @@ def test_census_shows_each_ticker_as_it_is_read_then_ranks_them(
     depth = {USDG: 5.0, NVDA: 50.0}
     monkeypatch.setattr(
         pools,
-        "cached_discover",
-        lambda _w3, token, _q, _r: [{**V3_POOL, "quote_depth": depth[token]}],
+        "cached_discover_many",
+        lambda _w3, tokens, _q, _r: (
+            (token, [{**V3_POOL, "quote_depth": depth[token]}]) for token in tokens
+        ),
     )
     args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
     assert pools._cmd_census(args) == 0  # pylint: disable=protected-access
     out, err = capsys.readouterr()
     assert err.splitlines() == ["census 1/2: TSLA 5 USDG", "census 2/2: NVDA 50 USDG"]
     assert [line.split()[0] for line in out.splitlines()] == ["NVDA", "TSLA"]
+
+
+def test_a_census_reads_tickers_in_batches_and_writes_the_cache_once(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch of tickers is one lookup multicall and one depth multicall.
+
+    The block number is read once and the cache written once; a second walk
+    within the hour reads nothing, and `--refresh` reads again.
+    """
+    tokens = ["0x" + digit * 40 for digit in "123"]
+    quote = stocktokens.QUOTE_ASSETS["USDG"]
+    batches: list[str] = []
+    writes: list[Path] = []
+    blocks: list[int] = []
+
+    def lookups(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        batches.append(f"lookups:{len(calls)}")
+        answers = []
+        for _target, data in calls:
+            word = 0
+            if data[:4] == uniswap.SEL_GET_POOL:
+                token, _, fee = abi_decode(["address", "address", "uint24"], data[4:])
+                if fee == 500:
+                    word = int(uniswap.pool_address(CHAIN_ID, token, quote, 500), 16)
+            answers.append((True, word.to_bytes(32, "big")))
+        return answers
+
+    def depths(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        batches.append(f"depths:{len(calls)}")
+        return [(True, (10**6).to_bytes(32, "big"))] * len(calls)
+
+    class _W3:  # pylint: disable=too-few-public-methods
+        """Counts its block number reads."""
+
+        class eth:  # pylint: disable=invalid-name,too-few-public-methods
+            """Eth namespace."""
+
+            @property
+            def block_number(self) -> int:
+                """Count the read."""
+                blocks.append(1)
+                return 7
+
+        eth = eth()  # type: ignore[assignment]
+
+    write = pools.state.write_json_atomic
+    monkeypatch.setattr(uniswap, "multicall", lookups)
+    monkeypatch.setattr(pools.evm, "multicall", depths)
+    monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
+    monkeypatch.setattr(
+        pools.state, "write_json_atomic", lambda p, d: (writes.append(p), write(p, d))
+    )
+    monkeypatch.setattr(pools, "CENSUS_BATCH", 2)
+    walked = list(pools.cached_discover_many(_W3(), tokens, "USDG"))
+    lookup_calls = 1 + len(uniswap.V3_FEES) + len(uniswap.V4_TIERS)
+    assert batches == [
+        f"lookups:{2 * lookup_calls}",
+        "depths:2",
+        f"lookups:{lookup_calls}",
+        "depths:1",
+    ]
+    assert [token for token, _ in walked] == tokens
+    assert all(found[0]["quote_depth"] == 1.0 for _, found in walked)
+    assert (writes, len(blocks)) == ([cache_file], 1)
+    batches.clear()
+    again = list(pools.cached_discover_many(_W3(), tokens, "USDG"))
+    assert again == walked
+    assert batches == []
+    assert writes == [cache_file]
+    list(pools.cached_discover_many(_W3(), tokens, "USDG", refresh=True))
+    assert len(batches) == 4
+    assert pools.discover_many(None, [], "USDG") == []
 
 
 def test_discovery_drops_the_zero_address_and_keeps_v4() -> None:
