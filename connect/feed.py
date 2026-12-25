@@ -610,6 +610,6 @@ def tx_key(tx_hash: str) -> str:
     return f"tx:{tx_hash.lower()}"
 
 
-def mech_key(request_id: str, *, answered: bool) -> str:
-    """Return a mech request card's key; an unanswered one leaves room for its answer's."""
-    return f"mech:{request_id}" + ("" if answered else ":unanswered")
+def mech_key(request_id: str, *, settled: bool) -> str:
+    """Return a mech request card's key; an unsettled one leaves room for its outcome's."""
+    return f"mech:{request_id}" + ("" if settled else ":unanswered")
