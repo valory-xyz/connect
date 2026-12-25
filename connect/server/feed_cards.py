@@ -78,6 +78,14 @@ PAID_LABEL = "Paid"
 AGENT_LABEL = "Agent"
 # an answer or a reason is cut to this: always within the field limit
 MAX_CARD_TEXT_CHARS = FIELD_VALUE_CHARS - 20
+# the shape of each report field a card reads
+REPORT_SHAPE: dict[str, type | tuple[type, ...]] = {
+    "request_ids": (list, tuple),
+    "payment": int,
+    "failed_runs": dict,
+    "delivery_results": dict,
+    "delivery_urls": dict,
+}
 # a token's own symbol() is any string its contract returns
 MAX_CARD_SYMBOL_CHARS = 16
 
@@ -369,6 +377,7 @@ class FeedCards:
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request; a replay carding its late outcome once."""
+        report = _well_formed(report)
         ids = report.get("request_ids") or []
         outcome = _outcome(report)
         key = mech_key(ids[0], settled=outcome.settled) if ids else None
@@ -380,7 +389,7 @@ class FeedCards:
             if outcome.settled and key is not None:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
-        paid = 0 if outcome.rejected else int(report.get("payment") or 0)
+        paid = 0 if outcome.rejected else report.get("payment") or 0
         fields.append({"label": PAID_LABEL, "value": self._paid(chain, report, paid)})
         self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
@@ -411,6 +420,22 @@ def _agent(mech: str | None) -> FeedEventField:
     return {"label": AGENT_LABEL, "value": short_hex(mech) if mech else ANY_AGENT}
 
 
+def _well_formed(report: t.Mapping[str, t.Any]) -> dict[str, t.Any]:
+    """Return `report` without its malformed fields: a paid request is carded whatever it holds."""
+    malformed = [
+        field
+        for field, shape in REPORT_SHAPE.items()
+        if report.get(field) is not None and not isinstance(report[field], shape)
+    ]
+    if malformed:
+        logger.warning(
+            "mech report for %s carded without its malformed %s",
+            report.get("request_ids"),
+            ", ".join(malformed),
+        )
+    return {key: value for key, value in report.items() if key not in malformed}
+
+
 class CardOutcome(t.NamedTuple):
     """What a mech request came to, as its card shows it."""
 
@@ -421,7 +446,7 @@ class CardOutcome(t.NamedTuple):
 
 def _outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
     """Return what the card says of a report: the answer, the failure or "No answer"."""
-    failed = _json_object(report.get("failed_runs")) or {}
+    failed = report.get("failed_runs") or {}
     # first: a failed run's report may carry partial text, which is no answer
     if delivery_failure(report, None, None) is not None:
         return _failed_run(failed)
@@ -450,12 +475,9 @@ def _failed(run: dict) -> CardOutcome:
 
 def _envelope_outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
     """Return the failure or rejection an inline envelope reports, else "No answer"."""
-    urls = _json_object(report.get("delivery_urls")) or {}
     rejected = False
-    results = _json_object(report.get("delivery_results")) or {}
-    for request_id, delivered in results.items():
+    for _, delivered, url in _deliveries(report):
         envelope = _json_object(delivered) or {}
-        url = urls.get(request_id)
         if _is_failed_envelope(envelope, url):
             return _failed(envelope)
         rejected = rejected or is_rejected_envelope(envelope, url)
@@ -469,15 +491,22 @@ def _answer(report: t.Mapping[str, t.Any], failed: t.Container[str]) -> str | No
     completion = _text(report.get("completion"))
     if completion:
         return completion
-    urls = _json_object(report.get("delivery_urls")) or {}
-    results = _json_object(report.get("delivery_results")) or {}
-    for request_id, delivered in results.items():
+    for request_id, delivered, url in _deliveries(report):
         if request_id in failed:
             continue
-        text = _result_text(delivered, url=urls.get(request_id))
+        text = _result_text(delivered, url=url)
         if text:
             return text
     return None
+
+
+def _deliveries(
+    report: t.Mapping[str, t.Any],
+) -> t.Iterator[tuple[str, t.Any, str | None]]:
+    """Yield each delivery's request id, content and result file url (None: inline)."""
+    urls = report.get("delivery_urls") or {}
+    for request_id, delivered in (report.get("delivery_results") or {}).items():
+        yield request_id, delivered, urls.get(request_id)
 
 
 def _result_text(delivered: t.Any, *, url: str | None) -> str | None:

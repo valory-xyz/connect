@@ -805,35 +805,6 @@ def test_a_send_that_may_have_landed_gets_no_card(
             id="failed-run-beside-pending",
         ),
         pytest.param(
-            {"request_ids": ["1"], "failed_runs": 3},
-            "No answer",
-            "0 base units",
-            id="failed-runs-malformed",
-        ),
-        pytest.param(
-            {"request_ids": ["1"], "delivery_results": ["x"], "payment": 5},
-            "No answer",
-            "5 base units",
-            id="delivery-results-malformed",
-        ),
-        *(
-            pytest.param(
-                {
-                    "request_ids": ["1"],
-                    "delivery_results": {"1": delivered},
-                    "delivery_urls": ["u"],
-                    "payment": 5,
-                },
-                answer,
-                "5 base units",
-                id=f"delivery-urls-malformed-{name}",
-            )
-            for name, delivered, answer in [
-                ("answer", "Yes", "Yes"),
-                ("failed", {"status": "failed", "error": "boom"}, "Failed: boom"),
-            ]
-        ),
-        pytest.param(
             {"delivery_results": {"1": {"requestId": "1", "status": "completed"}}},
             "No answer",
             "0 base units",
@@ -866,6 +837,45 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
         {"label": PAID_LABEL, "value": paid},
     ]
     assert report.get("payment") == payment  # the session's budget reads it after
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "answer", "paid"),
+    [
+        ("request_ids", 7, "Yes", "5 base units"),
+        ("request_ids", {"7": 1}, "Yes", "5 base units"),
+        ("payment", "abc", "Yes", "0 base units"),
+        ("failed_runs", 3, "Yes", "5 base units"),
+        ("delivery_results", ["x"], "Failed: boom", "5 base units"),
+        ("delivery_urls", ["u"], "Yes", "5 base units"),
+    ],
+)
+def test_a_malformed_report_is_still_carded(  # pylint: disable=too-many-arguments
+    cards: FeedCards,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    value: t.Any,
+    answer: str,
+    paid: str,
+) -> None:
+    """The request may be paid: the session gets its report, the log the bad field."""
+    report = {
+        "request_ids": ["7"],
+        "payment": 5,
+        "failed_runs": {"8": {"error": "boom"}},
+        "delivery_results": {"7": "Yes"},
+        field: value,
+    }
+    assert (
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=lambda: report
+        )
+        is report
+    )
+    (card,) = feed_on_disk(store_path)
+    assert [f["value"] for f in card["fields"]] == ["Any", answer, paid]
+    assert f"without its malformed {field}" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1084,7 +1094,6 @@ def track(cards: FeedCards, report: dict) -> None:
         )
 
 
-# each settles request "7": the report's part, and the Answer its card shows
 SETTLED_OUTCOMES = [
     pytest.param(
         {"delivery_results": {"7": inline(result_object("Yes"))}}, "Yes", id="envelope"
