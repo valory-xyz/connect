@@ -529,6 +529,7 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0.00 USDG",
         ),
         ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
+        ({"payment": 5, "payment_info": None}, "No answer", "5 base units"),
         # the mech's completion is the answer over any delivery
         ({"completion": "A", "delivery_results": {"1": "B"}}, "A", "0 base units"),
         # a delivery with no text gives way to a later one that has it
@@ -850,11 +851,16 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
         ({"failed_runs": 3}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
         ({"delivery_results": ["x"]}, ["0xabab...abab", "No answer", "0.000005 USDG"]),
         ({"delivery_urls": ["u"]}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
-        # an unreadable charge is not shown as the 0 of a rejected request
         ({"payment": "abc"}, ["0xabab...abab", "Yes"]),
         ({"payment": True}, ["0xabab...abab", "Yes"]),
         ({"payment": float("inf")}, ["0xabab...abab", "Yes"]),
         ({"payment": [5]}, ["0xabab...abab", "Yes"]),
+        ({"payment": 5.7}, ["0xabab...abab", "Yes"]),
+        ({"payment": -5}, ["0xabab...abab", "Yes"]),
+        (
+            {"delivery_results": ["x"], "delivery_urls": ["u"]},
+            ["0xabab...abab", "No answer", "0.000005 USDG"],
+        ),
     ],
     ids=str,
 )
@@ -891,7 +897,7 @@ def test_a_malformed_report_is_still_carded(
     (card,) = feed_on_disk(store_path)
     assert [f["value"] for f in card["fields"]] == values
     (message,) = [m for m in caplog.messages if "malformed" in m]
-    assert message.endswith(f"without its malformed {next(iter(bad))}")
+    assert message.endswith(f"without its malformed {', '.join(bad)}")
 
 
 @pytest.mark.parametrize("payment", [5, "5", 5.0])
@@ -1262,10 +1268,11 @@ def test_a_delivery_the_mech_failed_is_carded_as_paid_with_its_reason(
     """The error still reaches the session; the card says why and what was charged."""
     report = {
         "request_ids": ["9"],
-        "payment": 5,
+        "payment": 2 * 10**16,
+        "payment_info": {"type": "native"},
         "failed_runs": {"9": {"error": "boom", "fault": "mech"}},
     }
-    failure = delivery_failure(report, "testchain", RECIPIENT)
+    failure = delivery_failure(report, "gnosis", RECIPIENT)
 
     def request() -> dict:
         raise t.cast(MechDeliveryFailed, failure)
@@ -1278,7 +1285,7 @@ def test_a_delivery_the_mech_failed_is_carded_as_paid_with_its_reason(
     assert [f["value"] for f in card["fields"]] == [
         "0xabab...abab",
         "Failed: boom",
-        "5 base units",
+        "0.02 xDAI",
     ]
 
 

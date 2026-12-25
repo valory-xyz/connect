@@ -41,7 +41,7 @@ from connect.feed import (
     mech_key,
     tx_key,
 )
-from connect.intent import NATIVE
+from connect.intent import NATIVE, parse_amount
 from connect.mech_budget import payment_asset
 from connect.mech_types import (
     CHAT_TOOL,
@@ -396,7 +396,7 @@ class FeedCards:
             return
         # a charge that cannot be read is unknown, not the 0 of a rejected request
         if outcome.rejected or "payment" not in malformed:
-            paid = 0 if outcome.rejected else report.get("payment") or 0
+            paid = 0 if outcome.rejected else report["payment"]
             fields.append(
                 {"label": PAID_LABEL, "value": self._paid(chain, report, paid)}
             )
@@ -428,17 +428,16 @@ def _agent(mech: str | None) -> FeedEventField:
 def _well_formed(
     report: t.Mapping[str, t.Any],
 ) -> tuple[dict[str, t.Any], list[str]]:
-    """Return `report` without its malformed fields, and their names.
-
-    A paid request is carded whatever its report holds.
-    """
+    """Return `report` less its malformed fields, and their names: a paid request is carded."""
     malformed = [
         field
         for field, shape in REPORT_SHAPE.items()
         if report.get(field) is not None and not isinstance(report[field], shape)
     ]
-    payment = _whole(report.get("payment"))
-    if payment is None and report.get("payment") is not None:
+    payment = 0
+    try:
+        payment = parse_amount(report.get("payment"))
+    except (TypeError, ValueError):
         malformed.append("payment")
     if malformed:
         logger.warning(
@@ -453,16 +452,6 @@ def _well_formed(
             kept.get("delivery_results") or {}, UNREAD_URL
         )
     return kept, malformed
-
-
-def _whole(value: t.Any) -> int | None:
-    """Return `value` as an integer, None when it is not a number."""
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
 
 
 class CardOutcome(t.NamedTuple):
