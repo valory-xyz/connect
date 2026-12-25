@@ -43,6 +43,7 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
+from gql.transport.exceptions import TransportQueryError, TransportServerError
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
@@ -8016,6 +8017,35 @@ class TestMech:
         with pytest.raises(MechError, match="cause is in Connect's log"):
             mech_service.tools(chain="testchain")
         assert "could not list mechs for 'testchain'" in caplog.text
+
+    @pytest.mark.parametrize(
+        "upstream",
+        [
+            TransportQueryError("{'message': 'indexing_error'}"),
+            TransportServerError("502 Bad Gateway", 502),
+        ],
+    )
+    def test_an_indexer_failure_is_named_as_upstream(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        upstream: Exception,
+    ) -> None:
+        """The indexer's own error says a retry now will not help; the cause is logged."""
+
+        def query(chain: str) -> list:
+            raise upstream
+
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", query)
+        with pytest.raises(MechError) as caught:
+            mech_service.tools(chain="testchain")
+        assert str(caught.value) == (
+            f"could not list mechs for 'testchain': {listing_module.INDEXER_FAILED}"
+        )
+        assert "retrying now will not help" in str(caught.value)
+        assert type(upstream).__name__ in caplog.text
 
     def test_tools_for_one_mech(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService

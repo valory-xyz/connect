@@ -34,14 +34,23 @@ import typing as t
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass
 
+from gql.transport.exceptions import TransportQueryError, TransportServerError
 from mech_client import offchain_blocker
 from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 
 from connect.chains import mech_client_chain
 from connect.mech_budget import payment_labelled, payment_report
 from connect.mech_types import MechError, published_tools, said
+from connect.signer_errors import logged_cause
 
 logger = logging.getLogger("agent")
+
+# the marketplace's indexer answered the listing query with an error of its
+# own (a GraphQL error such as an indexing error, or a 5xx)
+INDEXER_FAILED = (
+    "the marketplace's indexer failed upstream; retrying now will not help, "
+    "try again later"
+)
 
 # the most mechs a caller may ask one page for
 MAX_MECH_PAGE_SIZE = 100
@@ -277,6 +286,12 @@ def live_mechs(chain: str, *, limit: int | None, offset: int) -> list[str]:
             else mechs[offset : offset + max(1, min(limit, MAX_MECH_PAGE_SIZE))]
         )
         return [str(m["address"]) for m in page]
+    except (TransportQueryError, TransportServerError) as e:
+        # the indexer answered, with an error of its own (an indexing error,
+        # a 5xx): not the caller's to fix, nor a retry's
+        what = f"could not list mechs for '{chain}'"
+        logger.warning("%s: %s", what, logged_cause(e))
+        raise MechError(f"{what}: {INDEXER_FAILED}") from e
     except Exception as e:
         what = f"could not list mechs for '{chain}'"
         raise MechError(f"{what}: {said(e, what)}") from e

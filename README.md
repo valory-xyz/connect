@@ -2081,6 +2081,9 @@ reads the latest block, `mech_tools` answers every live mech,
 
 `mech_tools` with no `priority_mech` answers `{"mechs": [...]}`, one entry
 per live mech on the chain: `{address, tools, max_delivery_rate}`, the address as the indexer gave it, most active first.
+When the indexer itself answers with an error (an indexing error, a 5xx),
+the refusal says so: `could not list mechs for '<chain>': the marketplace's
+indexer failed upstream; retrying now will not help, try again later`.
 Each entry costs one contract read for the price and one metadata fetch for
 the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
