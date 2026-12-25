@@ -78,14 +78,17 @@ PAID_LABEL = "Paid"
 AGENT_LABEL = "Agent"
 # an answer or a reason is cut to this: always within the field limit
 MAX_CARD_TEXT_CHARS = FIELD_VALUE_CHARS - 20
-# the shape of each report field a card reads
 REPORT_SHAPE: dict[str, type | tuple[type, ...]] = {
+    "chain": str,
+    "mech": str,
     "request_ids": (list, tuple),
-    "payment": int,
+    "payment_info": dict,
     "failed_runs": dict,
     "delivery_results": dict,
     "delivery_urls": dict,
 }
+# a delivery whose url cannot be read may be a result file: never taken as inline
+UNREAD_URL = "unread"
 # a token's own symbol() is any string its contract returns
 MAX_CARD_SYMBOL_CHARS = 16
 
@@ -364,20 +367,22 @@ class FeedCards:
             raise
         except MechDeliveryFailed as e:
             if carded:
-                self._offchain_request(e.chain or chain, e.mech or mech, e.payload)
+                self._offchain_request(
+                    chain, mech, {**e.payload, "chain": e.chain, "mech": e.mech}
+                )
             raise
         if carded:
-            # the mech the server picked and paid, when the session named none
-            self._offchain_request(
-                report.get("chain") or chain, report.get("mech") or mech, report
-            )
+            self._offchain_request(chain, mech, report)
         return report
 
     def _offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request; a replay carding its late outcome once."""
-        report = _well_formed(report)
+        report, malformed = _well_formed(report)
+        chain = report.get("chain") or chain
+        # the mech the server picked and paid, when the session named none
+        mech = report.get("mech") or mech
         ids = report.get("request_ids") or []
         outcome = _outcome(report)
         key = mech_key(ids[0], settled=outcome.settled) if ids else None
@@ -389,20 +394,20 @@ class FeedCards:
             if outcome.settled and key is not None:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
-        paid = 0 if outcome.rejected else report.get("payment") or 0
-        fields.append({"label": PAID_LABEL, "value": self._paid(chain, report, paid)})
+        # a charge that cannot be read is unknown, not the 0 of a rejected request
+        if outcome.rejected or "payment" not in malformed:
+            paid = 0 if outcome.rejected else report.get("payment") or 0
+            fields.append(
+                {"label": PAID_LABEL, "value": self._paid(chain, report, paid)}
+            )
         self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
     def _paid(
         self, chain: str | None, report: t.Mapping[str, t.Any], amount: int
     ) -> str:
         """Return `amount` in the request's payment asset."""
-        info = report.get("payment_info")
-        asset = (
-            payment_asset(info.get("type"), chain)
-            if isinstance(info, dict) and chain
-            else None
-        )
+        info = report.get("payment_info") or {}
+        asset = payment_asset(info.get("type"), chain) if chain else None
         if asset is None or chain is None:
             return f"{amount} base units"
         if asset == NATIVE:
@@ -420,20 +425,44 @@ def _agent(mech: str | None) -> FeedEventField:
     return {"label": AGENT_LABEL, "value": short_hex(mech) if mech else ANY_AGENT}
 
 
-def _well_formed(report: t.Mapping[str, t.Any]) -> dict[str, t.Any]:
-    """Return `report` without its malformed fields: a paid request is carded whatever it holds."""
+def _well_formed(
+    report: t.Mapping[str, t.Any],
+) -> tuple[dict[str, t.Any], list[str]]:
+    """Return `report` without its malformed fields, and their names.
+
+    A paid request is carded whatever its report holds.
+    """
     malformed = [
         field
         for field, shape in REPORT_SHAPE.items()
         if report.get(field) is not None and not isinstance(report[field], shape)
     ]
+    payment = _whole(report.get("payment"))
+    if payment is None and report.get("payment") is not None:
+        malformed.append("payment")
     if malformed:
         logger.warning(
             "mech report for %s carded without its malformed %s",
             report.get("request_ids"),
             ", ".join(malformed),
         )
-    return {key: value for key, value in report.items() if key not in malformed}
+    kept = {key: value for key, value in report.items() if key not in malformed}
+    kept["payment"] = payment
+    if "delivery_urls" in malformed:
+        kept["delivery_urls"] = dict.fromkeys(
+            kept.get("delivery_results") or {}, UNREAD_URL
+        )
+    return kept, malformed
+
+
+def _whole(value: t.Any) -> int | None:
+    """Return `value` as an integer, None when it is not a number."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 class CardOutcome(t.NamedTuple):
