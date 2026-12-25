@@ -1901,7 +1901,9 @@ finds a pending request, logs one line however it ends:
 - `outcome`: `answered`; `timed_out` (ids still pending when the wait
   ended); `failed` (an error once the request was planned, or a `chat`
   delivery holding no completion text, which chat completions answers 424
-  `mech-answer-unusable`; its `failed_phase` is the last phase reached); `not_sent`
+  `mech-answer-unusable`, whether sent, replayed or collected by
+  `mech_result`, the pending request keeping its tool for that; its
+  `failed_phase` is the last phase reached); `not_sent`
   (nothing was paid); `refused` (a guardrail or chat-content refusal, a mech
   that refused the request, or a call id another call holds); `replayed`
   (answered from the ledger). `failed_phase` names the phase the call
@@ -1922,9 +1924,9 @@ finds a pending request, logs one line however it ends:
   endpoint the request's own metadata read named.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
   the delivery when they are numbers, else it is `null`.
-- `tool` is `null` on a `mech_result` record: the pending request does not
-  keep the tool, so it is on the `mech_call` record of the `mech_request` that
-  sent it, joined by `call_id` when that call had one.
+- `tool` is `null` on a `mech_result` record (the pending request keeps it
+  only to read a chat answer by): it is on the `mech_call` record of the
+  `mech_request` that sent it, joined by `call_id` when that call had one.
 
 **At launch.** Once a session has opened, a daemon thread logs one
 `launch_latency {"session_id", "chain", "rpc_host", "rpc_ms",

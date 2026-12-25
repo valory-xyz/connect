@@ -73,25 +73,26 @@ def _failed(timer: call_log.CallTimer, error: BaseException) -> None:
     timer.finish(outcome)
 
 
-def _unusable(timer: call_log.CallTimer, payload: dict) -> bool:
+def _unusable(tool: str | None, payload: dict) -> bool:
     """Whether a delivered `chat` answer holds no completion text.
 
     The completions endpoint answers that delivery 424 `mech-answer-unusable`
-    and the Pearl chat as a failed message, so its record says `failed` too,
-    read with the same `delivered`. Other tools' results carry no text the
-    server reads.
+    (a replay of it too) and the Pearl chat as a failed message, so its
+    record says `failed` too, read with the same `delivered`. Other tools'
+    results carry no text the server reads.
     """
-    return timer.tool == CHAT_TOOL and delivered(payload) is None
+    return tool == CHAT_TOOL and delivered(payload) is None
 
 
 def _answered(timer: call_log.CallTimer, payload: dict) -> None:
     """Log the record of a call that answered `payload`."""
-    if payload.get("replayed"):
-        outcome: call_log.Outcome = "replayed"
-    elif payload.get("pending_request_ids"):
-        outcome = "timed_out"
-    elif _unusable(timer, payload):
+    replayed = bool(payload.get("replayed"))
+    if payload.get("pending_request_ids"):
+        outcome: call_log.Outcome = "replayed" if replayed else "timed_out"
+    elif _unusable(timer.tool, payload):
         outcome = "failed"  # its failed_phase: the last phase reached
+    elif replayed:
+        outcome = "replayed"
     else:
         outcome = "answered"
     timer.request_ids = list(payload.get("request_ids") or timer.request_ids)
@@ -117,12 +118,20 @@ def _unless_failed(report: dict, key: str) -> dict:
     return report
 
 
-def _collected(timer: call_log.CallTimer, key: str, report: dict) -> None:
-    """Log the record of a standalone `mech_result` that answered `report`."""
+def _collected(
+    timer: call_log.CallTimer, key: str, report: dict, tool: str | None
+) -> None:
+    """Log the record of a standalone `mech_result` that answered `report`.
+
+    `tool` is the one the request was sent with, kept on its pending entry.
+    """
     if not report["delivered"]:
         timer.finish("timed_out")
         return
-    timer.finish("answered", times=call_log.mech_times({key: report["result"]}))
+    deliveries = {key: report["result"]}
+    unusable = _unusable(tool, {"delivery_results": deliveries})
+    outcome: call_log.Outcome = "failed" if unusable else "answered"
+    timer.finish(outcome, times=call_log.mech_times(deliveries))
 
 
 def _write(record: t.Callable[P, object], *args: P.args, **kwargs: P.kwargs) -> None:
@@ -252,7 +261,7 @@ class TimedMechCalls(abc.ABC):
                 except BaseException:
                     _write(timer.finish, "failed")
                     raise
-                _write(_collected, timer, key, report)
+                _write(_collected, timer, key, report, pending.tool)
                 return report
 
     def _next_attempt(self, call_id: str | None) -> int:

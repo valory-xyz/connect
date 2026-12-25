@@ -923,6 +923,11 @@ def test_a_failed_run_mech_result_collects_is_the_same_error(
         ("chat", {"delivery_results": {"ab": {"result": ""}}}, "failed"),
         ("chat", {"completion": "  ", "delivery_results": {}}, "failed"),
         ("chat", {"completion": "hello"}, "answered"),
+        # a replay of it is the same 424 at completions
+        ("chat", {"replayed": True, "delivery_results": {}}, "failed"),
+        ("chat", {"replayed": True, "completion": "hello"}, "replayed"),
+        ("chat", {"replayed": True, "pending_request_ids": ["ab"]}, "replayed"),
+        ("chat", {"pending_request_ids": ["ab"]}, "timed_out"),
         # other tools' results carry no text the server reads
         ("prediction-online", {"delivery_results": {"ab": {"result": ""}}}, "answered"),
     ],
@@ -942,3 +947,36 @@ def test_a_chat_answer_with_no_text_is_a_failed_call(
     mech_timing._answered(timer, payload)  # pylint: disable=protected-access
     (record,) = mech_call_records(log_lines)
     assert record["outcome"] == outcome
+
+
+@pytest.mark.parametrize(
+    ("tool", "result", "outcome"),
+    [("chat", {"result": ""}, "failed"), ("prediction-online", {}, "answered")],
+)
+def test_a_chat_answer_collected_later_with_no_text_is_failed(  # pylint: disable=too-many-arguments
+    mech_service: MechService,
+    patched_mech: TimedMarketplace,
+    log_lines: io.StringIO,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    result: dict,
+    outcome: str,
+) -> None:
+    """A timed-out call's tool is kept, so mech_result reads a chat answer as sent."""
+    patched_mech.result["deliveries"] = {}
+    mech_service.request(
+        "q",
+        tool,
+        chain="testchain",
+        priority_mech=OTHER,
+        top_up_budget=None,
+        request_id=CALL_ID,
+        timeout=0.01,
+    )
+
+    async def answered(*_: object) -> dict:
+        return {"ab": DeliveryResult("ab", result, None)}
+
+    monkeypatch.setattr(MechService, "_watch", staticmethod(answered))
+    mech_service.result("ab")
+    assert mech_call_records(log_lines)[-1]["outcome"] == outcome

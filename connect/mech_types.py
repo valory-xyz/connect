@@ -461,6 +461,8 @@ class PendingDelivery(t.NamedTuple):
     # off-chain, the endpoint the request's own metadata read named, which
     # the watch polls (an off-chain plan always has one); None on-chain
     offchain_url: str | None = None
+    # the tool it was sent with, which tells a chat answer with no text apart
+    tool: str | None = None
 
 
 def published_tools(document: t.Any) -> list[str]:

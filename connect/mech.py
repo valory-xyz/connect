@@ -904,6 +904,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                     session_id=call_log.SESSION_ID.get(),
                     call_id=call_log.CALL_ID.get(),
                     offchain_url=plan.offchain_url,
+                    tool=plan.tool,
                 )
         payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)
