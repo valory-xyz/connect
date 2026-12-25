@@ -48,6 +48,7 @@ from connect.mech_types import (
     MechDeliveryFailed,
     MechNotSent,
     MechRefused,
+    delivery_failure,
 )
 from connect.safe import calldata_hex, decode_transfer
 from connect.server.receipts import ReceiptStatus, Settled, Unread, poll_settled
@@ -64,6 +65,9 @@ logger = logging.getLogger("agent")
 
 REVERTED = "The transaction reverted."
 NO_ANSWER = "No answer"
+FAILED_PREFIX = "Failed: "
+NO_REASON = "no reason given"
+REJECTED_REASON = "the mech rejected the request"
 ANY_AGENT = "Any"  # an off-chain request whose mech no one named
 NATIVE_FALLBACK_SYMBOL = "native"  # a chain whose native symbol is not known
 TO_LABEL = "To"
@@ -350,7 +354,7 @@ class FeedCards:
             if carded:
                 self._offchain_request_failed(mech, str(e))
             raise
-        except MechDeliveryFailed as e:  # paid, no answer: carded as such
+        except MechDeliveryFailed as e:  # paid: carded with the mech's reason
             if carded:
                 self._offchain_request(e.chain or chain, e.mech or mech, e.payload)
             raise
@@ -364,24 +368,26 @@ class FeedCards:
     def _offchain_request(
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
-        """Card a session's mech request; a replay carding its late answer once."""
+        """Card a session's mech request; a replay carding its late outcome once."""
         ids = report.get("request_ids") or []
-        answer = _answer(report)
-        key = mech_key(ids[0], answered=answer != NO_ANSWER) if ids else None
+        outcome = _outcome(report)
+        key = mech_key(ids[0], answered=outcome.settled) if ids else None
         fields: list[FeedEventField] = [
             _agent(mech),
-            {"label": ANSWER_LABEL, "value": answer},
+            {"label": ANSWER_LABEL, "value": outcome.text},
         ]
         if report.get("replayed"):
-            if answer != NO_ANSWER and key is not None:
+            if outcome.settled and key is not None:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
-        fields.append({"label": PAID_LABEL, "value": self._paid(chain, report)})
+        paid = 0 if outcome.rejected else int(report.get("payment") or 0)
+        fields.append({"label": PAID_LABEL, "value": self._paid(chain, report, paid)})
         self._feed.note(TITLE_OFFCHAIN, fields, key=key)
 
-    def _paid(self, chain: str | None, report: t.Mapping[str, t.Any]) -> str:
-        """Return what the request was charged, in its payment asset."""
-        amount = int(report.get("payment") or 0)
+    def _paid(
+        self, chain: str | None, report: t.Mapping[str, t.Any], amount: int
+    ) -> str:
+        """Return `amount` in the request's payment asset."""
         info = report.get("payment_info")
         asset = (
             payment_asset(info.get("type"), chain)
@@ -405,21 +411,73 @@ def _agent(mech: str | None) -> FeedEventField:
     return {"label": AGENT_LABEL, "value": short_hex(mech) if mech else ANY_AGENT}
 
 
-def _answer(report: t.Mapping[str, t.Any]) -> str:
-    """Return the delivered answer, cut to fit a card, or "No answer"."""
+class CardOutcome(t.NamedTuple):
+    """What a mech request came to, as its card shows it."""
+
+    text: str  # the Answer field, never blank, within MAX_CARD_TEXT_CHARS
+    settled: bool  # False only for "No answer"
+    rejected: bool = False  # not charged: Paid shows 0
+
+
+def _outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
+    """Return what the card says of a report: the answer, the failure or "No answer"."""
+    failed = _json_object(report.get("failed_runs")) or {}
+    # first: a failed run's report may carry partial text, which is no answer
+    if delivery_failure(report, None, None) is not None:
+        return _failed_run(failed)
+    answer = _answer(report, failed)
+    if answer is not None:
+        return CardOutcome(_cut(answer), settled=True)
+    if report.get("pending_request_ids"):
+        return CardOutcome(NO_ANSWER, settled=False)
+    if failed:
+        return _failed_run(failed)
+    return _envelope_outcome(report)
+
+
+def _failed_run(failed: dict) -> CardOutcome:
+    """Return the outcome of the first of a report's failed runs."""
+    return _failed(_json_object(next(iter(failed.values()))) or {})
+
+
+def _failed(run: dict) -> CardOutcome:
+    """Return a failed run's outcome, with the mech's own reason when it gave one."""
+    reason = _text(run.get("error"))
+    if reason is None or reason == FAILED_STATUS:  # mech-client's filler for none
+        reason = NO_REASON
+    return CardOutcome(_cut(FAILED_PREFIX + reason), settled=True)
+
+
+def _envelope_outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
+    """Return the failure or rejection an inline envelope reports, else "No answer"."""
+    urls = report.get("delivery_urls") or {}
+    rejected = False
+    for request_id, delivered in (report.get("delivery_results") or {}).items():
+        envelope = _json_object(delivered)
+        # a result file's own status is its tool's, not the mech's
+        if envelope is None or urls.get(request_id) is not None:
+            continue
+        if envelope.get("status") == FAILED_STATUS:
+            return _failed(envelope)
+        rejected = rejected or is_rejected_envelope(envelope, None)
+    if rejected:
+        return CardOutcome(FAILED_PREFIX + REJECTED_REASON, settled=True, rejected=True)
+    return CardOutcome(NO_ANSWER, settled=False)
+
+
+def _answer(report: t.Mapping[str, t.Any], failed: t.Container[str]) -> str | None:
+    """Return the delivered answer, never a `failed` run's, or None."""
     completion = _text(report.get("completion"))
     if completion:
-        return _cut(completion)
-    failed = report.get("failed_runs") or {}
+        return completion
     urls = report.get("delivery_urls") or {}
     for request_id, delivered in (report.get("delivery_results") or {}).items():
         if request_id in failed:
             continue
-        # a result file's own status is its tool's, not the mech's
         text = _result_text(delivered, url=urls.get(request_id))
         if text:
-            return _cut(text)
-    return NO_ANSWER
+            return text
+    return None
 
 
 def _result_text(delivered: t.Any, *, url: str | None) -> str | None:
