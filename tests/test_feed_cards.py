@@ -784,7 +784,6 @@ def test_a_send_that_may_have_landed_gets_no_card(
                 ("not-an-object", ["boom"], "Failed: no reason given"),
             ]
         ),
-        # partial text of a run the mech failed is no answer
         pytest.param(
             {
                 "request_ids": ["1"],
@@ -810,6 +809,29 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "No answer",
             "0 base units",
             id="failed-runs-malformed",
+        ),
+        pytest.param(
+            {"request_ids": ["1"], "delivery_results": ["x"], "payment": 5},
+            "No answer",
+            "5 base units",
+            id="delivery-results-malformed",
+        ),
+        *(
+            pytest.param(
+                {
+                    "request_ids": ["1"],
+                    "delivery_results": {"1": delivered},
+                    "delivery_urls": ["u"],
+                    "payment": 5,
+                },
+                answer,
+                "5 base units",
+                id=f"delivery-urls-malformed-{name}",
+            )
+            for name, delivered, answer in [
+                ("answer", "Yes", "Yes"),
+                ("failed", {"status": "failed", "error": "boom"}, "Failed: boom"),
+            ]
         ),
         pytest.param(
             {"delivery_results": {"1": {"requestId": "1", "status": "completed"}}},
@@ -1062,19 +1084,30 @@ def track(cards: FeedCards, report: dict) -> None:
         )
 
 
-FAILED_RUN = {"failed_runs": {"7": {"error": "boom", "fault": "mech"}}}
-REJECTED_RUN = {"delivery_results": {"7": {"requestId": "7", "status": "rejected"}}}
+# each settles request "7": the report's part, and the Answer its card shows
+SETTLED_OUTCOMES = [
+    pytest.param(
+        {"delivery_results": {"7": inline(result_object("Yes"))}}, "Yes", id="envelope"
+    ),
+    pytest.param(
+        {"failed_runs": {"7": {"error": "boom", "fault": "mech"}}},
+        "Failed: boom",
+        id="failed",
+    ),
+    pytest.param(
+        {"delivery_results": {"7": {"requestId": "7", "status": "rejected"}}},
+        "Failed: the mech rejected the request",
+        id="rejected",
+    ),
+]
 
 
 @pytest.mark.parametrize(
     ("late", "answer"),
     [
-        ({"delivery_results": {"7": "Yes"}}, "Yes"),
-        ({"delivery_results": {"7": inline(result_object("Yes"))}}, "Yes"),
-        (FAILED_RUN, "Failed: boom"),
-        (REJECTED_RUN, "Failed: the mech rejected the request"),
+        pytest.param({"delivery_results": {"7": "Yes"}}, "Yes", id="answer"),
+        *SETTLED_OUTCOMES,
     ],
-    ids=["answer", "envelope", "failed", "rejected"],
 )
 def test_an_outcome_collected_by_a_replay_is_carded_once(
     cards: FeedCards, store_path: Path, late: dict, answer: str
@@ -1133,12 +1166,9 @@ def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
 @pytest.mark.parametrize(
     ("outcome", "answer"),
     [
-        ({"completion": "Yes"}, "Yes"),
-        ({"delivery_results": {"7": inline(result_object("Yes"))}}, "Yes"),
-        (FAILED_RUN, "Failed: boom"),
-        (REJECTED_RUN, "Failed: the mech rejected the request"),
+        pytest.param({"completion": "Yes"}, "Yes", id="completion"),
+        *SETTLED_OUTCOMES,
     ],
-    ids=["completion", "envelope", "failed", "rejected"],
 )
 def test_a_replay_of_a_settled_request_writes_nothing(
     cards: FeedCards, store_path: Path, outcome: dict, answer: str

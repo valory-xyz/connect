@@ -354,7 +354,7 @@ class FeedCards:
             if carded:
                 self._offchain_request_failed(mech, str(e))
             raise
-        except MechDeliveryFailed as e:  # paid
+        except MechDeliveryFailed as e:
             if carded:
                 self._offchain_request(e.chain or chain, e.mech or mech, e.payload)
             raise
@@ -450,9 +450,10 @@ def _failed(run: dict) -> CardOutcome:
 
 def _envelope_outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
     """Return the failure or rejection an inline envelope reports, else "No answer"."""
-    urls = report.get("delivery_urls") or {}
+    urls = _json_object(report.get("delivery_urls")) or {}
     rejected = False
-    for request_id, delivered in (report.get("delivery_results") or {}).items():
+    results = _json_object(report.get("delivery_results")) or {}
+    for request_id, delivered in results.items():
         envelope = _json_object(delivered) or {}
         url = urls.get(request_id)
         if _is_failed_envelope(envelope, url):
@@ -468,8 +469,9 @@ def _answer(report: t.Mapping[str, t.Any], failed: t.Container[str]) -> str | No
     completion = _text(report.get("completion"))
     if completion:
         return completion
-    urls = report.get("delivery_urls") or {}
-    for request_id, delivered in (report.get("delivery_results") or {}).items():
+    urls = _json_object(report.get("delivery_urls")) or {}
+    results = _json_object(report.get("delivery_results")) or {}
+    for request_id, delivered in results.items():
         if request_id in failed:
             continue
         text = _result_text(delivered, url=urls.get(request_id))
