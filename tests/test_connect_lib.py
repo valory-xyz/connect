@@ -118,10 +118,8 @@ class _ReceiptW3:
         self, tx_hash: str, timeout: float, poll_latency: float
     ) -> dict:
         """Answer the wait."""
-        assert (timeout, poll_latency) == (
-            evm.RECEIPT_TIMEOUT_S,
-            evm.RECEIPT_POLL_S,
-        ), tx_hash
+        assert evm.RECEIPT_MIN_WAIT_S <= timeout <= evm.RECEIPT_TIMEOUT_S, tx_hash
+        assert poll_latency == evm.RECEIPT_POLL_S
         if self._error is not None:
             raise self._error
         return {"status": self._status}
@@ -587,12 +585,42 @@ def test_an_error_the_signer_did_not_answer_may_have_broadcast(
     assert MAY in evm.send_outcome(error)
 
 
-def test_send_calls_names_a_call_that_never_confirmed() -> None:
-    """A receipt timeout is an unknown fate, not a failure."""
+def test_send_calls_names_a_call_that_never_confirmed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A receipt timeout is an unknown fate, not a failure.
+
+    The hash and a "receipt pending" line are on stdout before it stops.
+    """
     w3 = _ReceiptW3(error=TimeoutError("slow"))
     with pytest.raises(evm.SendError, match="has not confirmed") as caught:
         evm.send_calls(w3, _Signer(), [evm.weth_deposit_call(WETH, 1)])
     assert not caught.value.inert
+    assert "transaction_status" in str(caught.value)
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2].startswith("sent wrap ETH: 0x")
+    assert out[-1].startswith("sent, receipt pending: wrap ETH 0x")
+    assert out[-1].endswith(
+        "check it with the transaction_status tool before sending anything again"
+    )
+
+
+def test_receipt_waits_share_one_budget_per_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waits stay inside an agent harness's command limit.
+
+    What is left of the budget since the command started; one read once it
+    is spent, never a full wait per call.
+    """
+    assert evm.RECEIPT_TIMEOUT_S < 120
+    monkeypatch.setattr(evm, "_STARTED", 1_000.0)
+    monkeypatch.setattr(evm.time, "monotonic", lambda: 1_030.0)
+    assert evm.receipt_wait() == evm.RECEIPT_TIMEOUT_S - 30
+    monkeypatch.setattr(
+        evm.time, "monotonic", lambda: 1_000.0 + 10 * evm.RECEIPT_TIMEOUT_S
+    )
+    assert evm.receipt_wait() == evm.RECEIPT_MIN_WAIT_S
 
 
 def test_send_calls_stops_at_a_revert() -> None:

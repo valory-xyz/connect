@@ -92,7 +92,10 @@ the signer answers, before waiting for its receipt. It also appends two JSON
 records to `pearl-connect.sends.jsonl` at the workspace root (outside a
 workspace, the current directory): a `sending` line with the request id
 before the send, and a `sent` line with the hash, written before the hash is
-printed. After an interrupted run, check those hashes before trading again.
+printed. A command waits at most 100 s for its receipts in all; one not in
+by then prints `sent, receipt pending: <what> <hash>` and the command stops
+there. Check that hash with `transaction_status`; do not resend. After an
+interrupted run, check those hashes before trading again.
 
 ## What the numbers mean
 

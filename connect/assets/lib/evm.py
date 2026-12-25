@@ -65,8 +65,15 @@ except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
 
 NATIVE = "0x0000000000000000000000000000000000000000"
 NATIVE_DECIMALS = 18
-RECEIPT_TIMEOUT_S = 300
+# every receipt wait of one command together: an agent harness may stop a
+# command at 120 s, so a slow receipt ends the command with its hash printed
+# and a "receipt pending" line instead (`send_calls`)
+RECEIPT_TIMEOUT_S = 100
+# the shortest wait, even once the budget is spent: one receipt read
+RECEIPT_MIN_WAIT_S = 1.0
 RECEIPT_POLL_S = 2.0
+# when this command started, as near as a module can tell
+_STARTED = time.monotonic()
 MAX_SLIPPAGE = 5.0
 DEFAULT_MAX_IMPACT_BPS = 500.0
 MAX_IMPACT_CEILING_BPS = 2000.0
@@ -663,6 +670,16 @@ def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
         _warn(f"warning: could not record a send in {log} ({exc})")
 
 
+def receipt_wait() -> float:
+    """Return how long the next receipt may be waited for in this command.
+
+    What is left of RECEIPT_TIMEOUT_S since the command started, and at
+    least one read once that is spent.
+    """
+    left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
+    return max(RECEIPT_MIN_WAIT_S, left)
+
+
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     """Send each call and confirm it before sending the next.
 
@@ -673,7 +690,9 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     before it is sent, and its hash is printed and recorded the moment the
     signer answers, before the receipt wait: a run killed after that still
     leaves both. Sending the same call again under that request id replays
-    the first send's answer rather than sending it twice.
+    the first send's answer rather than sending it twice. The receipt waits
+    share one RECEIPT_TIMEOUT_S budget per command (`receipt_wait`): a
+    receipt not in by then prints a "sent, receipt pending" line and stops.
 
     Raises:
         SendError: when a call reverts or does not confirm, naming what landed.
@@ -712,14 +731,18 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
         _say(f"sent {call['what']}: {tx_hash} (request_id {request_id})")
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
-                tx_hash, timeout=RECEIPT_TIMEOUT_S, poll_latency=RECEIPT_POLL_S
+                tx_hash, timeout=receipt_wait(), poll_latency=RECEIPT_POLL_S
             )
         except Exception as exc:  # pylint: disable=broad-except
+            _say(
+                f"sent, receipt pending: {call['what']} {tx_hash}; check it with "
+                f"the transaction_status tool before sending anything again"
+            )
             raise SendError(
-                f"{call['what']} ({tx_hash}) has not confirmed within "
-                f"{RECEIPT_TIMEOUT_S}s ({exc}); its fate is unknown and it may "
-                f"still land, so check that hash before resending anything. "
-                f"Confirmed so far: {summary(landed)}",
+                f"{call['what']} ({tx_hash}) was sent but has not confirmed within "
+                f"this command's {RECEIPT_TIMEOUT_S}s ({exc}); its fate is unknown "
+                f"and it may still land, so check that hash with transaction_status "
+                f"before resending anything. Confirmed so far: {summary(landed)}",
                 landed,
                 outcome=MAY_HAVE_BROADCAST,
             ) from exc
@@ -743,6 +766,7 @@ __all__ = [
     "MAX_IMPACT_CEILING_BPS",
     "MULTICALL3",
     "NATIVE",
+    "RECEIPT_MIN_WAIT_S",
     "RECEIPT_POLL_S",
     "RECEIPT_TIMEOUT_S",
     "Sent",
@@ -774,6 +798,7 @@ __all__ = [
     "parse_bytes32",
     "raw_balance_of",
     "read_web3",
+    "receipt_wait",
     "scan_logs",
     "selector",
     "send_calls",
