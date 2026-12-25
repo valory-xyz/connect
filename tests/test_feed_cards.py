@@ -931,7 +931,12 @@ def test_a_failure_with_a_malformed_mech_and_chain_still_reaches_the_session(
     cards: FeedCards, store_path: Path
 ) -> None:
     """The card falls back to what the session named; the error is the mech's."""
-    report = {"request_ids": ["7"], "failed_runs": {"7": {"error": "boom"}}}
+    report = {
+        "request_ids": ["7"],
+        "payment": 2 * 10**16,
+        "payment_info": {"type": "native"},
+        "failed_runs": {"7": {"error": "boom"}},
+    }
     failure = MechDeliveryFailed(report, ["x"], 7)  # type: ignore[arg-type]
 
     def request() -> dict:
@@ -939,14 +944,14 @@ def test_a_failure_with_a_malformed_mech_and_chain_still_reaches_the_session(
 
     with pytest.raises(MechDeliveryFailed) as raised:
         cards.track_offchain_request(
-            tool="prediction", chain="testchain", mech=RECIPIENT, request=request
+            tool="prediction", chain="gnosis", mech=RECIPIENT, request=request
         )
     assert raised.value is failure
     (card,) = feed_on_disk(store_path)
     assert [f["value"] for f in card["fields"]] == [
         "0xabab...abab",
         "Failed: boom",
-        "0 base units",
+        "0.02 xDAI",
     ]
 
 

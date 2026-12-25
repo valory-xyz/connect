@@ -379,7 +379,7 @@ class FeedCards:
         self, chain: str | None, mech: str | None, report: t.Mapping[str, t.Any]
     ) -> None:
         """Card a session's mech request; a replay carding its late outcome once."""
-        report, malformed = _well_formed(report)
+        report = _well_formed(report)
         chain = report.get("chain") or chain
         # the mech the server picked and paid, when the session named none
         mech = report.get("mech") or mech
@@ -395,8 +395,8 @@ class FeedCards:
                 self._feed.note(TITLE_OFFCHAIN, fields, key=key)
             return
         # a charge that cannot be read is unknown, not the 0 of a rejected request
-        if outcome.rejected or "payment" not in malformed:
-            paid = 0 if outcome.rejected else report["payment"]
+        paid = 0 if outcome.rejected else report["payment"]
+        if paid is not None:
             fields.append(
                 {"label": PAID_LABEL, "value": self._paid(chain, report, paid)}
             )
@@ -425,16 +425,14 @@ def _agent(mech: str | None) -> FeedEventField:
     return {"label": AGENT_LABEL, "value": short_hex(mech) if mech else ANY_AGENT}
 
 
-def _well_formed(
-    report: t.Mapping[str, t.Any],
-) -> tuple[dict[str, t.Any], list[str]]:
-    """Return `report` less its malformed fields, and their names: a paid request is carded."""
+def _well_formed(report: t.Mapping[str, t.Any]) -> dict[str, t.Any]:
+    """Return `report` with each malformed field dropped or marked unread."""
     malformed = [
         field
         for field, shape in REPORT_SHAPE.items()
         if report.get(field) is not None and not isinstance(report[field], shape)
     ]
-    payment = 0
+    payment: int | None = None
     try:
         payment = parse_amount(report.get("payment"))
     except (TypeError, ValueError):
@@ -451,7 +449,7 @@ def _well_formed(
         kept["delivery_urls"] = dict.fromkeys(
             kept.get("delivery_results") or {}, UNREAD_URL
         )
-    return kept, malformed
+    return kept
 
 
 class CardOutcome(t.NamedTuple):
