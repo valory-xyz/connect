@@ -631,7 +631,6 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
             id="result-file-status",
         ),
-        # with no result, that status is still not the mech's
         *(
             pytest.param(
                 {
@@ -693,6 +692,26 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "Failed: boom",
             "5 base units",
             id="rejected-beside-failed",
+        ),
+        pytest.param(
+            {
+                "request_ids": ["1", "2"],
+                "failed_runs": {"1": {"error": "boom", "fault": "mech"}},
+                "delivery_results": {"2": {"status": "rejected"}},
+                "payment": 5,
+            },
+            "Failed: boom",
+            "5 base units",
+            id="rejected-beside-failed-run",
+        ),
+        pytest.param(
+            {
+                "delivery_results": {"1": {"status": "rejected"}, "2": "Yes"},
+                "payment": 5,
+            },
+            "Yes",
+            "5 base units",
+            id="rejected-beside-answer",
         ),
         # a failed run's text is never shown as an answer
         *(
@@ -776,7 +795,6 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
             id="failed-run-with-completion",
         ),
-        # one run failed, the other still to come: nothing is settled yet
         pytest.param(
             {
                 "request_ids": ["1", "2"],

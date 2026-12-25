@@ -354,7 +354,7 @@ class FeedCards:
             if carded:
                 self._offchain_request_failed(mech, str(e))
             raise
-        except MechDeliveryFailed as e:  # paid: carded with the mech's reason
+        except MechDeliveryFailed as e:  # paid
             if carded:
                 self._offchain_request(e.chain or chain, e.mech or mech, e.payload)
             raise
@@ -371,7 +371,7 @@ class FeedCards:
         """Card a session's mech request; a replay carding its late outcome once."""
         ids = report.get("request_ids") or []
         outcome = _outcome(report)
-        key = mech_key(ids[0], answered=outcome.settled) if ids else None
+        key = mech_key(ids[0], settled=outcome.settled) if ids else None
         fields: list[FeedEventField] = [
             _agent(mech),
             {"label": ANSWER_LABEL, "value": outcome.text},
@@ -453,13 +453,11 @@ def _envelope_outcome(report: t.Mapping[str, t.Any]) -> CardOutcome:
     urls = report.get("delivery_urls") or {}
     rejected = False
     for request_id, delivered in (report.get("delivery_results") or {}).items():
-        envelope = _json_object(delivered)
-        # a result file's own status is its tool's, not the mech's
-        if envelope is None or urls.get(request_id) is not None:
-            continue
-        if envelope.get("status") == FAILED_STATUS:
+        envelope = _json_object(delivered) or {}
+        url = urls.get(request_id)
+        if _is_failed_envelope(envelope, url):
             return _failed(envelope)
-        rejected = rejected or is_rejected_envelope(envelope, None)
+        rejected = rejected or is_rejected_envelope(envelope, url)
     if rejected:
         return CardOutcome(FAILED_PREFIX + REJECTED_REASON, settled=True, rejected=True)
     return CardOutcome(NO_ANSWER, settled=False)
@@ -489,12 +487,15 @@ def _result_text(delivered: t.Any, *, url: str | None) -> str | None:
     if envelope is None:
         # anything but a JSON object, or no JSON at all, is the answer's text
         envelope = {"result": delivered}
-    if is_rejected_envelope(envelope, url):
-        return None
-    if url is None and envelope.get("status") == FAILED_STATUS:
+    if is_rejected_envelope(envelope, url) or _is_failed_envelope(envelope, url):
         return None
     response = _json_object(envelope.get("response")) or {}
     return _text(envelope.get("result")) or _text(response.get("result"))
+
+
+def _is_failed_envelope(envelope: dict, url: str | None) -> bool:
+    """Whether the mech failed the run; a result file's own status is its tool's."""
+    return url is None and envelope.get("status") == FAILED_STATUS
 
 
 def _json_object(value: t.Any) -> dict | None:
