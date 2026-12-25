@@ -2203,27 +2203,30 @@ def test_a_census_reads_tickers_in_batches_and_writes_the_cache_once(
         batches.append(f"depths:{len(calls)}")
         return [(True, (10**6).to_bytes(32, "big"))] * len(calls)
 
+    class _Eth:  # pylint: disable=too-few-public-methods
+        """Eth namespace."""
+
+        @property
+        def block_number(self) -> int:
+            """Count the read."""
+            blocks.append(1)
+            return 7
+
     class _W3:  # pylint: disable=too-few-public-methods
         """Counts its block number reads."""
 
-        class eth:  # pylint: disable=invalid-name,too-few-public-methods
-            """Eth namespace."""
-
-            @property
-            def block_number(self) -> int:
-                """Count the read."""
-                blocks.append(1)
-                return 7
-
-        eth = eth()  # type: ignore[assignment]
+        eth = _Eth()
 
     write = pools.state.write_json_atomic
+
+    def counted_write(path: Path, data: t.Any) -> None:
+        writes.append(path)
+        write(path, data)
+
     monkeypatch.setattr(uniswap, "multicall", lookups)
     monkeypatch.setattr(pools.evm, "multicall", depths)
     monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
-    monkeypatch.setattr(
-        pools.state, "write_json_atomic", lambda p, d: (writes.append(p), write(p, d))
-    )
+    monkeypatch.setattr(pools.state, "write_json_atomic", counted_write)
     monkeypatch.setattr(pools, "CENSUS_BATCH", 2)
     walked = list(pools.cached_discover_many(_W3(), tokens, "USDG"))
     lookup_calls = 1 + len(uniswap.V3_FEES) + len(uniswap.V4_TIERS)

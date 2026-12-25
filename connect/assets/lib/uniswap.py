@@ -369,7 +369,9 @@ def discover_many(
         ]
         for token in tokens
     ]
-    calls = [(lookup.target, lookup.data) for lookups in per_token for lookup in lookups]
+    calls = [
+        (lookup.target, lookup.data) for lookups in per_token for lookup in lookups
+    ]
     answers = list(multicall(w3, calls)) if calls else []
     found = []
     for lookups in per_token:
@@ -594,7 +596,10 @@ def quote_pools(  # pylint: disable=too-many-positional-arguments
         elif pool["version"] == "v4":
             calls.append(_v4_call(chain_id, pool, token_in, token_out, amount))
         else:
-            calls += [(pool["address"], SEL_GET_RESERVES), (pool["address"], SEL_TOKEN0)]
+            calls += [
+                (pool["address"], SEL_GET_RESERVES),
+                (pool["address"], SEL_TOKEN0),
+            ]
     answers = iter(zip(calls, multicall(w3, calls)) if calls else ())
     outs: list[int] = []
     for pool in pools:

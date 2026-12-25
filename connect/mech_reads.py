@@ -111,9 +111,7 @@ class MechReads:
                 self._keep(key, kind, value)
         return value
 
-    def priced(
-        self, service: MarketplaceService, chain: str, mech: str
-    ) -> PricedMech:
+    def priced(self, service: MarketplaceService, chain: str, mech: str) -> PricedMech:
         """Return the mech's service id, payment type and on-chain price."""
         return self._read(
             self._key(chain, mech), "priced", lambda: price_mech(service, chain, mech)

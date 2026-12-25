@@ -113,9 +113,7 @@ def discover_many(
     return [_ranked(candidates, quote_name, quote) for candidates in found]
 
 
-def _read_depths(
-    w3: Web3, quote: str, found: t.Sequence[list[uniswap.Pool]]
-) -> None:
+def _read_depths(w3: Web3, quote: str, found: t.Sequence[list[uniswap.Pool]]) -> None:
     """Set every priced pool's live `quote_depth`, all of them in one batch."""
     priced: list[t.Any] = [
         c for candidates in found for c in candidates if c["version"] != "v4"

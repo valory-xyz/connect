@@ -640,9 +640,7 @@ class TestAuth:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """`?chain=` answers that chain alone; an unconfigured one answers none."""
-        app_config.chains["other"] = dataclasses.replace(
-            app_config.chains["testchain"]
-        )
+        app_config.chains["other"] = dataclasses.replace(app_config.chains["testchain"])
         asked: list[str] = []
         signer_w3 = Signer.w3
 
