@@ -806,6 +806,17 @@ def test_a_send_that_may_have_landed_gets_no_card(
             id="failed-run-beside-pending",
         ),
         pytest.param(
+            {
+                "request_ids": ["1", "2"],
+                "delivery_results": {"1": {"status": "rejected"}},
+                "pending_request_ids": ["2"],
+                "payment": 5,
+            },
+            "No answer",
+            "5 base units",
+            id="rejected-beside-pending",
+        ),
+        pytest.param(
             {"delivery_results": {"1": {"requestId": "1", "status": "completed"}}},
             "No answer",
             "0 base units",
