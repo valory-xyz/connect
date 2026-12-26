@@ -43,7 +43,10 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
-from gql.transport.exceptions import TransportQueryError, TransportServerError
+from gql.transport.exceptions import (  # type: ignore[import-not-found]
+    TransportQueryError,
+    TransportServerError,
+)
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (

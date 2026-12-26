@@ -34,7 +34,10 @@ import typing as t
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass
 
-from gql.transport.exceptions import TransportQueryError, TransportServerError
+from gql.transport.exceptions import (  # type: ignore[import-not-found]
+    TransportQueryError,
+    TransportServerError,
+)
 from mech_client import offchain_blocker
 from mech_client.infrastructure.subgraph.queries import query_mm_mechs_info
 
