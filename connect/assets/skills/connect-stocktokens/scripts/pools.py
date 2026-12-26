@@ -272,8 +272,10 @@ def cached_discover_many(
     """`cached_discover` for many tickers, yielding each ticker's pools in order.
 
     The tickers whose cache is stale are read `CENSUS_BATCH` at a time, each
-    batch one Multicall3 of lookups and one of depths, and the cache file is
-    written once, when the last ticker is yielded.
+    batch one Multicall3 of lookups and one of depths. The cache file is
+    written after each batch is read and before its tickers are yielded, even
+    when the read fails partway, so a census that stops early, or whose
+    caller stops pulling, keeps what it read.
     """
     path = cache_file()
     cache = _load_cache(path)
@@ -287,17 +289,18 @@ def cached_discover_many(
         stale = [token for token, pools in known.items() if pools is None]
         if stale:
             block = w3.eth.block_number if block is None else block
-            for token, pools in zip(stale, discover_many(w3, stale, quote_name)):
-                known[token] = pools
-                cache[f"{token}:{quote_name}"] = {
-                    "fetched_at": time.time(),
-                    "block": block,
-                    "pools": pools,
-                }
+            try:
+                for token, pools in zip(stale, discover_many(w3, stale, quote_name)):
+                    known[token] = pools
+                    cache[f"{token}:{quote_name}"] = {
+                        "fetched_at": time.time(),
+                        "block": block,
+                        "pools": pools,
+                    }
+            finally:
+                state.write_json_atomic(path, cache)
         for token in batch:
             yield token, known[token] or []
-    if block is not None:
-        state.write_json_atomic(path, cache)
 
 
 def _cmd_list(args: argparse.Namespace) -> int:

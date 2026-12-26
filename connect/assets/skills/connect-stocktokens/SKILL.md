@@ -199,5 +199,6 @@ the **safe** the caller, so the tokens land in the safe.
   do not loop `--refresh`. Each ticker's pool lookups, and then its depth
   reads, go out as one Multicall3 call each, and so do a quote's candidate
   pool quotes. `census` reads 20 tickers per batch (one Multicall3 of
-  lookups and one of depths), writes the cache once at the end, and prints
+  lookups and one of depths), writes the cache after each batch (a census
+  that fails partway keeps the batches it read), and prints
   each ticker on stderr as its batch lands.

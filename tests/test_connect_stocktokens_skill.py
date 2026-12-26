@@ -2173,22 +2173,33 @@ def test_census_shows_each_ticker_as_it_is_read_then_ranks_them(
     assert [line.split()[0] for line in out.splitlines()] == ["NVDA", "TSLA"]
 
 
-def test_a_census_reads_tickers_in_batches_and_writes_the_cache_once(
-    cache_file: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each batch of tickers is one lookup multicall and one depth multicall.
+class _CensusRpc:
+    """A stubbed chain for census walks: counts batches, block reads and writes."""
 
-    The block number is read once and the cache written once; a second walk
-    within the hour reads nothing, and `--refresh` reads again.
-    """
-    tokens = ["0x" + digit * 40 for digit in "123"]
-    quote = stocktokens.QUOTE_ASSETS["USDG"]
-    batches: list[str] = []
-    writes: list[Path] = []
-    blocks: list[int] = []
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fail_at: int = 0) -> None:
+        """Stub the multicalls; the `fail_at`-th lookup batch (from 1) raises."""
+        self.batches: list[str] = []
+        self.writes: list[Path] = []
+        self.blocks: list[int] = []
+        self.fail_at = fail_at
+        write = pools.state.write_json_atomic
 
-    def lookups(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
-        batches.append(f"lookups:{len(calls)}")
+        def counted_write(path: Path, data: t.Any) -> None:
+            self.writes.append(path)
+            write(path, data)
+
+        monkeypatch.setattr(uniswap, "multicall", self.lookups)
+        monkeypatch.setattr(pools.evm, "multicall", self.depths)
+        monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
+        monkeypatch.setattr(pools.state, "write_json_atomic", counted_write)
+        monkeypatch.setattr(pools, "CENSUS_BATCH", 2)
+
+    def lookups(self, _w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Answer every lookup; only the 500 v3 pool exists."""
+        self.batches.append(f"lookups:{len(calls)}")
+        if self.fail_at == sum(b.startswith("lookups") for b in self.batches):
+            raise evm.SwapError("rpc down")
+        quote = stocktokens.QUOTE_ASSETS["USDG"]
         answers = []
         for _target, data in calls:
             word = 0
@@ -2199,54 +2210,93 @@ def test_a_census_reads_tickers_in_batches_and_writes_the_cache_once(
             answers.append((True, word.to_bytes(32, "big")))
         return answers
 
-    def depths(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
-        batches.append(f"depths:{len(calls)}")
+    def depths(self, _w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Every pool holds one quote token."""
+        self.batches.append(f"depths:{len(calls)}")
         return [(True, (10**6).to_bytes(32, "big"))] * len(calls)
 
-    class _Eth:  # pylint: disable=too-few-public-methods
-        """Eth namespace."""
+    @property
+    def w3(self) -> t.Any:
+        """A client whose block number reads are counted."""
+        blocks = self.blocks
 
-        @property
-        def block_number(self) -> int:
-            """Count the read."""
-            blocks.append(1)
-            return 7
+        class _Eth:  # pylint: disable=too-few-public-methods
+            """Eth namespace."""
 
-    class _W3:  # pylint: disable=too-few-public-methods
-        """Counts its block number reads."""
+            @property
+            def block_number(self) -> int:
+                """Count the read."""
+                blocks.append(1)
+                return 7
 
-        eth = _Eth()
+        class _W3:  # pylint: disable=too-few-public-methods
+            """Counts its block number reads."""
 
-    write = pools.state.write_json_atomic
+            eth = _Eth()
 
-    def counted_write(path: Path, data: t.Any) -> None:
-        writes.append(path)
-        write(path, data)
+        return _W3()
 
-    monkeypatch.setattr(uniswap, "multicall", lookups)
-    monkeypatch.setattr(pools.evm, "multicall", depths)
-    monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
-    monkeypatch.setattr(pools.state, "write_json_atomic", counted_write)
-    monkeypatch.setattr(pools, "CENSUS_BATCH", 2)
-    walked = list(pools.cached_discover_many(_W3(), tokens, "USDG"))
+
+CENSUS_TOKENS = ["0x" + digit * 40 for digit in "123"]
+
+
+def test_a_census_reads_tickers_in_batches_and_writes_the_cache_per_batch(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch of tickers is one lookup multicall and one depth multicall.
+
+    The block number is read once and the cache written after each batch; a
+    second walk within the hour reads and writes nothing, and `--refresh`
+    reads again.
+    """
+    rpc = _CensusRpc(monkeypatch)
+    walked = list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG"))
     lookup_calls = 1 + len(uniswap.V3_FEES) + len(uniswap.V4_TIERS)
-    assert batches == [
+    assert rpc.batches == [
         f"lookups:{2 * lookup_calls}",
         "depths:2",
         f"lookups:{lookup_calls}",
         "depths:1",
     ]
-    assert [token for token, _ in walked] == tokens
+    assert [token for token, _ in walked] == CENSUS_TOKENS
     assert all(found[0]["quote_depth"] == 1.0 for _, found in walked)
-    assert (writes, len(blocks)) == ([cache_file], 1)
-    batches.clear()
-    again = list(pools.cached_discover_many(_W3(), tokens, "USDG"))
+    assert (rpc.writes, len(rpc.blocks)) == ([cache_file] * 2, 1)
+    rpc.batches.clear()
+    again = list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG"))
     assert again == walked
-    assert batches == []
-    assert writes == [cache_file]
-    list(pools.cached_discover_many(_W3(), tokens, "USDG", refresh=True))
-    assert len(batches) == 4
+    assert rpc.batches == []
+    assert rpc.writes == [cache_file] * 2
+    list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG", refresh=True))
+    assert len(rpc.batches) == 4
     assert pools.discover_many(None, [], "USDG") == []
+
+
+def _census(monkeypatch: pytest.MonkeyPatch, rpc: _CensusRpc) -> int:
+    """Run `census` over CENSUS_TOKENS against the real cached discovery."""
+    registry = {f"T{n}": {"address": token} for n, token in enumerate(CENSUS_TOKENS)}
+    monkeypatch.setattr(pools.stocktokens, "asset_registry", lambda: registry)
+    monkeypatch.setattr(pools.evm, "connect", lambda _chain: (rpc.w3, None))
+    args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
+    return pools._cmd_census(args)  # pylint: disable=protected-access
+
+
+def test_a_census_leaves_every_ticker_it_read_in_the_cache(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The census itself, not only the generator, writes the pool cache."""
+    assert _census(monkeypatch, _CensusRpc(monkeypatch)) == 0
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert sorted(cached) == sorted(f"{token}:USDG" for token in CENSUS_TOKENS)
+
+
+def test_a_census_that_fails_in_its_second_batch_keeps_the_first(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read stops the walk but not the cache of the batch before it."""
+    with pytest.raises(evm.SwapError, match="rpc down"):
+        _census(monkeypatch, _CensusRpc(monkeypatch, fail_at=2))
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert sorted(cached) == sorted(f"{token}:USDG" for token in CENSUS_TOKENS[:2])
 
 
 def test_discovery_drops_the_zero_address_and_keeps_v4() -> None:
