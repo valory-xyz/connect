@@ -955,8 +955,8 @@ def test_best_route_takes_the_highest_quote(monkeypatch: pytest.MonkeyPatch) -> 
     ]
     monkeypatch.setattr(
         uniswap,
-        "quote_pool",
-        lambda _w3, _c, pool, *a: 5 if pool["fee"] == 3000 else 1,
+        "quote_pools",
+        lambda _w3, _c, pools, *a: [5 if pool["fee"] == 3000 else 1 for pool in pools],
     )
     chosen, out = uniswap.best_route(None, CHAIN_ID, USDG, NVDA, 10, pools_in)
     assert (chosen["fee"], out) == (3000, 5)
@@ -966,7 +966,7 @@ def test_best_route_raises_when_nothing_can_fill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An empty market is an error, not a silent zero."""
-    monkeypatch.setattr(uniswap, "quote_pool", lambda *a, **k: 0)
+    monkeypatch.setattr(uniswap, "quote_pools", lambda *a, **k: [0])
     with pytest.raises(evm.SwapError, match="candidates returned zero"):
         uniswap.best_route(None, CHAIN_ID, USDG, NVDA, 10, [V3_POOL])
 
@@ -992,6 +992,53 @@ def test_quote_pool_scores_a_revert_zero_but_lets_transport_errors_through(
     monkeypatch.setattr(uniswap, "_quote_v3", _timing_out)
     with pytest.raises(TimeoutError):
         uniswap.quote_pool(None, CHAIN_ID, V3_POOL, USDG, NVDA, 10)
+
+
+def test_every_candidate_is_quoted_in_one_multicall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One round trip for all candidates; a revert scores zero, as one by one.
+
+    A v2 pair's output is computed from its reserves and token0, both in the
+    batch; an empty answer raises, as a single quote's does.
+    """
+    v2: uniswap.PoolV2 = {"version": "v2", "address": PERMIT2}  # type: ignore[typeddict-item]
+    pools = t.cast(list[uniswap.Pool], [V3_POOL, V4_POOL, v2, V3_POOL])
+    reserves = (1000).to_bytes(32, "big") + (2000).to_bytes(32, "big")
+    usdg_first = bytes(12) + bytes.fromhex(USDG[2:])
+    batches: list[list] = []
+    answers: list[tuple[bool, bytes]] = [
+        (True, (7).to_bytes(32, "big")),
+        (True, (9).to_bytes(32, "big")),
+        (True, reserves),
+        (True, usdg_first),
+        (False, b""),  # the second v3 quote reverts
+    ]
+
+    def multicall(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        batches.append(calls)
+        return answers
+
+    monkeypatch.setattr(uniswap, "multicall", multicall)
+    outs = uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
+    expected_v2 = uniswap._v2_out(  # pylint: disable=protected-access
+        v2, reserves, usdg_first, USDG, NVDA, 10
+    )
+    assert outs == [7, 9, expected_v2, 0]
+    assert len(batches) == 1
+    assert len(batches[0]) == 5
+    assert batches[0][2:4] == [
+        (PERMIT2, uniswap.SEL_GET_RESERVES),
+        (PERMIT2, uniswap.SEL_TOKEN0),
+    ]
+    # a reverted half of a v2 pair cannot fill
+    answers[3] = (False, b"")
+    assert uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)[2] == 0
+    # nothing said is not a zero
+    answers[0] = (True, b"")
+    with pytest.raises(evm.SwapError, match="returned 0 bytes"):
+        uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
+    assert uniswap.quote_pools(None, CHAIN_ID, [], USDG, NVDA, 10) == []
 
 
 @pytest.fixture(name="cache_file")
@@ -1255,7 +1302,7 @@ def test_discover_output_composes_with_best_route(
         return found
 
     monkeypatch.setattr(uniswap, "multicall", answers)
-    monkeypatch.setattr(uniswap, "quote_pool", lambda *a: 42)
+    monkeypatch.setattr(uniswap, "quote_pools", lambda *a: [42])
     found = uniswap.discover(None, 4663, NVDA, USDG.lower())
     assert [(p["version"], p.get("address")) for p in found] == [
         ("v3", LIVE_NVDA_USDG_V3_500)
@@ -2114,14 +2161,142 @@ def test_census_shows_each_ticker_as_it_is_read_then_ranks_them(
     depth = {USDG: 5.0, NVDA: 50.0}
     monkeypatch.setattr(
         pools,
-        "cached_discover",
-        lambda _w3, token, _q, _r: [{**V3_POOL, "quote_depth": depth[token]}],
+        "cached_discover_many",
+        lambda _w3, tokens, _q, _r: (
+            (token, [{**V3_POOL, "quote_depth": depth[token]}]) for token in tokens
+        ),
     )
     args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
     assert pools._cmd_census(args) == 0  # pylint: disable=protected-access
     out, err = capsys.readouterr()
     assert err.splitlines() == ["census 1/2: TSLA 5 USDG", "census 2/2: NVDA 50 USDG"]
     assert [line.split()[0] for line in out.splitlines()] == ["NVDA", "TSLA"]
+
+
+class _CensusRpc:
+    """A stubbed chain for census walks: counts batches, block reads and writes."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fail_at: int = 0) -> None:
+        """Stub the multicalls; the `fail_at`-th lookup batch (from 1) raises."""
+        self.batches: list[str] = []
+        self.writes: list[Path] = []
+        self.blocks: list[int] = []
+        self.fail_at = fail_at
+        write = pools.state.write_json_atomic
+
+        def counted_write(path: Path, data: t.Any) -> None:
+            self.writes.append(path)
+            write(path, data)
+
+        monkeypatch.setattr(uniswap, "multicall", self.lookups)
+        monkeypatch.setattr(pools.evm, "multicall", self.depths)
+        monkeypatch.setattr(pools.evm, "token_decimals", lambda *a: 6)
+        monkeypatch.setattr(pools.state, "write_json_atomic", counted_write)
+        monkeypatch.setattr(pools, "CENSUS_BATCH", 2)
+
+    def lookups(self, _w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Answer every lookup; only the 500 v3 pool exists."""
+        self.batches.append(f"lookups:{len(calls)}")
+        if self.fail_at == sum(b.startswith("lookups") for b in self.batches):
+            raise evm.SwapError("rpc down")
+        quote = stocktokens.QUOTE_ASSETS["USDG"]
+        answers = []
+        for _target, data in calls:
+            word = 0
+            if data[:4] == uniswap.SEL_GET_POOL:
+                token, _, fee = abi_decode(["address", "address", "uint24"], data[4:])
+                if fee == 500:
+                    word = int(uniswap.pool_address(CHAIN_ID, token, quote, 500), 16)
+            answers.append((True, word.to_bytes(32, "big")))
+        return answers
+
+    def depths(self, _w3: object, calls: list) -> list[tuple[bool, bytes]]:
+        """Every pool holds one quote token."""
+        self.batches.append(f"depths:{len(calls)}")
+        return [(True, (10**6).to_bytes(32, "big"))] * len(calls)
+
+    @property
+    def w3(self) -> t.Any:
+        """A client whose block number reads are counted."""
+        blocks = self.blocks
+
+        class _Eth:  # pylint: disable=too-few-public-methods
+            """Eth namespace."""
+
+            @property
+            def block_number(self) -> int:
+                """Count the read."""
+                blocks.append(1)
+                return 7
+
+        class _W3:  # pylint: disable=too-few-public-methods
+            """Counts its block number reads."""
+
+            eth = _Eth()
+
+        return _W3()
+
+
+CENSUS_TOKENS = ["0x" + digit * 40 for digit in "123"]
+
+
+def test_a_census_reads_tickers_in_batches_and_writes_the_cache_per_batch(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch of tickers is one lookup multicall and one depth multicall.
+
+    The block number is read once and the cache written after each batch; a
+    second walk within the hour reads and writes nothing, and `--refresh`
+    reads again.
+    """
+    rpc = _CensusRpc(monkeypatch)
+    walked = list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG"))
+    lookup_calls = 1 + len(uniswap.V3_FEES) + len(uniswap.V4_TIERS)
+    assert rpc.batches == [
+        f"lookups:{2 * lookup_calls}",
+        "depths:2",
+        f"lookups:{lookup_calls}",
+        "depths:1",
+    ]
+    assert [token for token, _ in walked] == CENSUS_TOKENS
+    assert all(found[0]["quote_depth"] == 1.0 for _, found in walked)
+    assert (rpc.writes, len(rpc.blocks)) == ([cache_file] * 2, 1)
+    rpc.batches.clear()
+    again = list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG"))
+    assert again == walked
+    assert rpc.batches == []
+    assert rpc.writes == [cache_file] * 2
+    list(pools.cached_discover_many(rpc.w3, CENSUS_TOKENS, "USDG", refresh=True))
+    assert len(rpc.batches) == 4
+    assert pools.discover_many(None, [], "USDG") == []
+
+
+def _census(monkeypatch: pytest.MonkeyPatch, rpc: _CensusRpc) -> int:
+    """Run `census` over CENSUS_TOKENS against the real cached discovery."""
+    registry = {f"T{n}": {"address": token} for n, token in enumerate(CENSUS_TOKENS)}
+    monkeypatch.setattr(pools.stocktokens, "asset_registry", lambda: registry)
+    monkeypatch.setattr(pools.evm, "connect", lambda _chain: (rpc.w3, None))
+    args = argparse.Namespace(limit=25, quote="USDG", refresh=False)
+    return pools._cmd_census(args)  # pylint: disable=protected-access
+
+
+def test_a_census_leaves_every_ticker_it_read_in_the_cache(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The census itself, not only the generator, writes the pool cache."""
+    assert _census(monkeypatch, _CensusRpc(monkeypatch)) == 0
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert sorted(cached) == sorted(f"{token}:USDG" for token in CENSUS_TOKENS)
+
+
+def test_a_census_that_fails_in_its_second_batch_keeps_the_first(
+    cache_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read stops the walk but not the cache of the batch before it."""
+    with pytest.raises(evm.SwapError, match="rpc down"):
+        _census(monkeypatch, _CensusRpc(monkeypatch, fail_at=2))
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert sorted(cached) == sorted(f"{token}:USDG" for token in CENSUS_TOKENS[:2])
 
 
 def test_discovery_drops_the_zero_address_and_keeps_v4() -> None:
@@ -2842,13 +3017,15 @@ def test_the_nearest_workspace_marker_wins(
 
 
 @needs_bash
-def test_the_session_config_variable_does_not_move_the_workspace(
+def test_the_session_config_variable_moves_the_workspace_to_its_folder(
     tmp_path: Path,
 ) -> None:
-    """OCB_MCP_CONFIG gives the URL and token; the venv stays in the workspace.
+    """OCB_MCP_CONFIG gives the URL and token, and its folder holds the venv.
 
-    The config's directory may be a harness's own, temporary or read-only.
-    A stale one is ignored.
+    Under OCB the config is in the agent's writable directory, while the
+    marked root (the skills' folder, or the one above it) may be mounted
+    read-only by OCB's sandbox. The Python client's `find_workspace` takes
+    the same folder. A stale or blank one is refused.
     """
     session = tmp_path / "session"
     session.mkdir()
@@ -2856,13 +3033,32 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     config.write_text("{}", encoding="utf-8")
     workspace_dir = tmp_path / "ws"
     (workspace_dir / ".claude" / "skills" / "pearl-connect").mkdir(parents=True)
-    venv = _venv_with_pip_log(
-        workspace_dir, sentinels=(".bootstrap-connect-stocktokens",)
-    )
+    _venv_with_pip_log(workspace_dir, sentinels=(".bootstrap-connect-stocktokens",))
+    venv = _venv_with_pip_log(session, sentinels=(".bootstrap-connect-stocktokens",))
     result = _bootstrap(workspace_dir, OCB_MCP_CONFIG=str(config))
     assert result.returncode == 0, result.stderr
-    assert f"export PY={venv / 'bin' / 'python'}" in result.stdout
-    assert not (session / ".venv").exists()
+    assert f"export PY={venv.resolve() / 'bin' / 'python'}" in result.stdout
+    # and from anywhere: the cwd plays no part while the variable is set
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    found = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
+    assert found.returncode == 0, found.stderr
+    assert f"export PY={venv.resolve() / 'bin' / 'python'}" in found.stdout
+
+    # a config named through a link is in the link's folder, for the
+    # bootstrap and the Python client alike, not its target's
+    linked_dir = tmp_path / "linked"
+    linked_venv = _venv_with_pip_log(
+        linked_dir, sentinels=(".bootstrap-connect-stocktokens",)
+    )
+    link = linked_dir / "broker.json"
+    link.symlink_to(config)
+    linked = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(link))
+    assert linked.returncode == 0, linked.stderr
+    assert f"export PY={linked_venv.resolve() / 'bin' / 'python'}" in linked.stdout
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OCB_MCP_CONFIG", str(link))
+        assert signer_client.find_workspace() == linked_dir.resolve()
 
     # one naming a missing file is refused: the scripts never fall back from
     # the session's token to the workspace's root token
@@ -2876,11 +3072,6 @@ def test_the_session_config_variable_does_not_move_the_workspace(
     assert blank.returncode != 0
     assert "export PY=" not in blank.stdout
     assert "set\\ but\\ empty" in blank.stdout
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    lost = _bootstrap(elsewhere, OCB_MCP_CONFIG=str(config))
-    assert "could not be located" in lost.stderr
 
 
 @needs_bash

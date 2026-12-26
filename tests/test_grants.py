@@ -1982,6 +1982,43 @@ def test_mcp_a_mech_top_up_draws_on_the_token_s_mech_session_budget(
     )  # 50 + 100 drawn: the budget is spent
 
 
+def test_mcp_a_mech_request_logs_under_the_launched_session(
+    client: TestClient, mech_service: t.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workspace token's request carries the launch's id unless it names one.
+
+    An id that is not one Connect mints is ignored, and the launch's is used.
+    A token the agent minted is a family of its own: none is given to it.
+    """
+    given: list[t.Any] = []
+
+    def request(*_args: t.Any, **kwargs: t.Any) -> dict:
+        given.append(kwargs["session_id"])
+        return {"request_ids": []}
+
+    monkeypatch.setattr(mech_service, "request", request)
+    launched = call_log.new_session_id()
+    t.cast(t.Any, client.app).state.sessions.launched(launched)
+    ask = {"prompt": "q", "tool": "t", "max_payment": 1}
+    minted = client.post(
+        "/tokens",
+        json={"scopes": ["mech"], "max_mech_payment_per_session": 150, **LIVE},
+        headers=_bearer(WORKSPACE),
+    ).json()["token"]
+    own = call_log.new_session_id()
+    for token, arguments in [
+        (WORKSPACE, ask),
+        (WORKSPACE, {**ask, "session_id": own}),
+        (WORKSPACE, {**ask, "session_id": "connect-own"}),
+        (WORKSPACE, {**ask, "session_id": 7}),
+        (minted, ask),
+    ]:
+        assert (
+            _refused_rule(_mcp_call(client, token, "mech_request", arguments)) is None
+        )
+    assert given == [launched, own, launched, launched, None]
+
+
 def test_mcp_an_expired_token_is_refused_on_a_tool_call(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, store_path: t.Any
 ) -> None:

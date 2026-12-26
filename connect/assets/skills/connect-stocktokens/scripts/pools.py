@@ -46,13 +46,17 @@ import uniswap  # noqa: E402  pylint: disable=wrong-import-position
 
 CACHE_NAME = "stocktokens.pools.json"
 CACHE_MAX_AGE_S = 3600.0
+# tickers a census reads per batch: each is about ten lookups and a few
+# depth reads, so one batch stays a modest eth_call
+CENSUS_BATCH = 20
 
 
 def cache_file() -> Path:
     """Where the pool cache lives: the workspace root, whatever the cwd.
 
-    The workspace is found by its markers alone (`evm.find_workspace`, the
-    cwd outside one), without reading the MCP config or its token.
+    The workspace is `evm.find_workspace`'s (the folder of $OCB_MCP_CONFIG
+    when that is set, else the nearest marked folder, the cwd outside one),
+    found without reading the MCP config or its token.
     """
     try:
         return evm.find_workspace() / CACHE_NAME
@@ -94,12 +98,39 @@ def _depths(
 def discover(w3: Web3, token: str, quote_name: str = "USDG") -> list[uniswap.Pool]:
     """Candidate pools for a ticker, with a live depth reading for the priced ones."""
     quote = stocktokens.QUOTE_ASSETS[quote_name]
-    decimals = evm.token_decimals(w3, quote)
     candidates = uniswap.discover(w3, stocktokens.CHAIN_ID, token, quote)
-    priced = [c for c in candidates if c["version"] != "v4"]
-    singleton = [c for c in candidates if c["version"] == "v4"]
+    _read_depths(w3, quote, [candidates])
+    return _ranked(candidates, quote_name, quote)
+
+
+def discover_many(
+    w3: Web3, tokens: t.Sequence[str], quote_name: str = "USDG"
+) -> list[list[uniswap.Pool]]:
+    """`discover` for several tickers: one batch of lookups, one of depths."""
+    quote = stocktokens.QUOTE_ASSETS[quote_name]
+    found = uniswap.discover_many(w3, stocktokens.CHAIN_ID, tokens, quote)
+    _read_depths(w3, quote, found)
+    return [_ranked(candidates, quote_name, quote) for candidates in found]
+
+
+def _read_depths(w3: Web3, quote: str, found: t.Sequence[list[uniswap.Pool]]) -> None:
+    """Set every priced pool's live `quote_depth`, all of them in one batch."""
+    priced: list[t.Any] = [
+        c for candidates in found for c in candidates if c["version"] != "v4"
+    ]
+    if not priced:
+        return
+    decimals = evm.token_decimals(w3, quote)
     for candidate, depth in zip(priced, _depths(w3, quote, priced, decimals)):
         candidate["quote_depth"] = depth
+
+
+def _ranked(
+    candidates: list[uniswap.Pool], quote_name: str, quote: str
+) -> list[uniswap.Pool]:
+    """Priced pools by depth, then v4 by liquidity, each tagged with its quote."""
+    priced = [c for c in candidates if c["version"] != "v4"]
+    singleton = [c for c in candidates if c["version"] == "v4"]
     priced.sort(key=lambda c: float(c.get("quote_depth", 0.0)), reverse=True)
     singleton.sort(key=lambda c: int(c["liquidity"]), reverse=True)
     found: list[uniswap.Pool] = [*priced, *singleton]
@@ -210,20 +241,66 @@ def cached_discover(
     """Discovery behind an hour-long cache; the public RPC rate-limits hard."""
     path = cache_file()
     cache = _load_cache(path)
-    key = f"{token}:{quote_name}"
-    entry = cache.get(key)
-    if not refresh and isinstance(entry, dict):
-        age = time.time() - float(entry.get("fetched_at", 0.0))
-        if 0 <= age < CACHE_MAX_AGE_S:
-            return _validated(entry.get("pools"), token, quote_name)
+    cached = None if refresh else _fresh(cache, token, quote_name)
+    if cached is not None:
+        return cached
     pools = discover(w3, token, quote_name)
-    cache[key] = {
+    cache[f"{token}:{quote_name}"] = {
         "fetched_at": time.time(),
         "block": w3.eth.block_number,
         "pools": pools,
     }
     state.write_json_atomic(path, cache)
     return pools
+
+
+def _fresh(
+    cache: dict[str, t.Any], token: str, quote_name: str
+) -> list[uniswap.Pool] | None:
+    """Return a ticker's cached pools while they are under an hour old, else None."""
+    entry = cache.get(f"{token}:{quote_name}")
+    if isinstance(entry, dict):
+        age = time.time() - float(entry.get("fetched_at", 0.0))
+        if 0 <= age < CACHE_MAX_AGE_S:
+            return _validated(entry.get("pools"), token, quote_name)
+    return None
+
+
+def cached_discover_many(
+    w3: Web3, tokens: t.Sequence[str], quote_name: str = "USDG", refresh: bool = False
+) -> t.Iterator[tuple[str, list[uniswap.Pool]]]:
+    """`cached_discover` for many tickers, yielding each ticker's pools in order.
+
+    The tickers whose cache is stale are read `CENSUS_BATCH` at a time, each
+    batch one Multicall3 of lookups and one of depths. The cache file is
+    written after each batch is read and before its tickers are yielded, even
+    when the read fails partway, so a census that stops early, or whose
+    caller stops pulling, keeps what it read.
+    """
+    path = cache_file()
+    cache = _load_cache(path)
+    block = None
+    for start in range(0, len(tokens), CENSUS_BATCH):
+        batch = tokens[start : start + CENSUS_BATCH]
+        known = {
+            token: None if refresh else _fresh(cache, token, quote_name)
+            for token in batch
+        }
+        stale = [token for token, pools in known.items() if pools is None]
+        if stale:
+            block = w3.eth.block_number if block is None else block
+            try:
+                for token, pools in zip(stale, discover_many(w3, stale, quote_name)):
+                    known[token] = pools
+                    cache[f"{token}:{quote_name}"] = {
+                        "fetched_at": time.time(),
+                        "block": block,
+                        "pools": pools,
+                    }
+            finally:
+                state.write_json_atomic(path, cache)
+        for token in batch:
+            yield token, known[token] or []
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -254,8 +331,10 @@ def _cmd_census(args: argparse.Namespace) -> int:
     w3, _ = evm.connect(stocktokens.CHAIN)
     rows = []
     walked = list(registry.items())[: args.limit]
-    for done, (symbol, asset) in enumerate(walked, start=1):
-        found = cached_discover(w3, asset["address"], args.quote, args.refresh)
+    read = cached_discover_many(
+        w3, [asset["address"] for _, asset in walked], args.quote, args.refresh
+    )
+    for done, ((symbol, _), (_, found)) in enumerate(zip(walked, read), start=1):
         depth = sum(float(p.get("quote_depth", 0.0)) for p in found)
         rows.append((depth, symbol, found))
         # each ticker as it is read, so a long walk shows progress; the

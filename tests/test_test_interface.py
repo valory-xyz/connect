@@ -27,6 +27,7 @@ node would.
 """
 
 import dataclasses
+import functools
 import json
 import threading
 import typing as t
@@ -38,6 +39,7 @@ from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils import keccak
 from fastapi.testclient import TestClient
+from mech_client.domain.tools.manager import EXPECTED_COST_NOTE, PAYMENT_NOTE
 
 from connect import config as config_module
 from connect import keystore, testing, texts
@@ -1021,6 +1023,7 @@ class Script:
             "default_max_payment": DEFAULT_PAYMENT,
             "terms": "Valory AG Mech Terms" if mech["valory"] else None,
             "operator": None,
+            **({"expected_costs": mech["costs"]} if mech.get("costs") else {}),
         }
 
     def request(self, prompt: str, tool: str, mech: str | None = None) -> dict:
@@ -1082,6 +1085,58 @@ def test_chat_completions_are_answered_by_the_scripted_chat_mech(
     assert [m["id"] for m in models.json()["data"]] == [f"chat@{CHAIN}"]
 
 
+def test_a_scripted_answer_names_its_mech_and_asset_as_in_production(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """`mech` and `payment_info` are there, as a real request's payload has them.
+
+    `payment_info` is the mech report's `payment` block: the label and its
+    note, and the expected costs with their note when the terms state them.
+    """
+    paid.set_prepaid(2 * PRICE)
+    ask = functools.partial(
+        paid.server.state.mech.request,
+        "q",
+        "prediction",
+        chain=CHAIN,
+        priority_mech=PRED_MECH,
+        top_up_budget=None,
+    )
+    answer = ask()
+    assert answer["mech"] == PRED_MECH
+    assert answer["payment_info"] == {"type": "native", "note": PAYMENT_NOTE}
+    costs = {"prediction": {"asset": "native", "amount": str(PRICE)}}
+    script.mechs[PRED_MECH]["costs"] = costs
+    assert ask()["payment_info"] == {
+        "type": "native",
+        "note": PAYMENT_NOTE,
+        "expected_costs": costs,
+        "expected_cost_note": EXPECTED_COST_NOTE,
+    }
+
+
+def test_a_chain_spec_s_chat_mech_is_named_by_its_address(
+    fork: Fork, account: LocalAccount, records: list[dict], script: Script
+) -> None:
+    """`chat@<mech>` selects the chain's chat mech, as in Pearl, and pays only it."""
+    named = testing.build(
+        [spec(transport=fork, chat_mech=CHAT_MECH.upper().replace("0X", "0x"))],
+        account=account,
+        sink=records.append,
+        mech=script,
+    )
+    try:
+        named.set_prepaid(PRICE)
+        response = _completion(named, model=f"chat@{CHAT_MECH}")
+        assert response.status_code == 200
+        assert response.json()["model"] == f"chat@{CHAIN}"
+        assert script.asked[0]["mech"] == CHAT_MECH
+        chosen = named.server.state.chat_models.resolve("chat")
+        assert (chosen.chain, chosen.mech) == (CHAIN, CHAT_MECH)
+    finally:
+        named.stop()
+
+
 def test_a_chat_completion_s_idempotency_key_pays_once(
     paid: testing.ConnectApp, script: Script
 ) -> None:
@@ -1106,6 +1161,26 @@ def test_a_chat_completion_s_key_is_apart_from_a_tool_s_request_id(
     answer = _completion(paid, {"Idempotency-Key": "turn-1"})
     assert answer.status_code == 200
     assert [asked["tool"] for asked in script.asked] == ["prediction", "chat"]
+
+
+def test_a_key_reused_for_other_messages_is_refused_as_in_production(
+    paid: testing.ConnectApp, script: Script
+) -> None:
+    """At the bench's position too: a reused key answers 400 and pays nothing."""
+    paid.set_prepaid(2 * PRICE)
+    first = _completion(paid, {"Idempotency-Key": "turn-1"})
+    again = _completion(paid, {"Idempotency-Key": "turn-1"})
+    assert first.status_code == again.status_code == 200
+    assert first.json()["choices"] == again.json()["choices"]
+    reused = _completion(
+        paid,
+        {"Idempotency-Key": "turn-1"},
+        messages=[{"role": "user", "content": "something else"}],
+    )
+    assert reused.status_code == 400
+    assert reused.json()["error"]["code"] == "idempotency-key-reused"
+    assert len(script.asked) == 1
+    assert paid.prepaid(CHAIN) == PRICE
 
 
 @pytest.fixture

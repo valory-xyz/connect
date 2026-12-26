@@ -350,15 +350,45 @@ def discover(w3: Web3, chain_id: int, token: str, quote: str) -> list[Pool]:
         SwapError: when a read reverts or answers less than a word; "the
             contract said no pool" and "the node said nothing" differ.
     """
-    lookups = [
-        *_v2_lookups(chain_id, token, quote),
-        *_v3_lookups(chain_id, token, quote),
-        *_v4_lookups(chain_id, token, quote),
+    return discover_many(w3, chain_id, [token], quote)[0]
+
+
+def discover_many(
+    w3: Web3, chain_id: int, tokens: t.Sequence[str], quote: str
+) -> list[list[Pool]]:
+    """`discover` for several tokens, every lookup in one Multicall3 batch.
+
+    Raises:
+        SwapError: as `discover` does, for any token's lookup.
+    """
+    per_token = [
+        [
+            *_v2_lookups(chain_id, token, quote),
+            *_v3_lookups(chain_id, token, quote),
+            *_v4_lookups(chain_id, token, quote),
+        ]
+        for token in tokens
     ]
-    if not lookups:
-        return []
+    calls = [
+        (lookup.target, lookup.data) for lookups in per_token for lookup in lookups
+    ]
+    answers = list(multicall(w3, calls)) if calls else []
+    found = []
+    for lookups in per_token:
+        found.append(_found(lookups, answers[: len(lookups)], quote))
+        del answers[: len(lookups)]
+    return found
+
+
+def _found(
+    lookups: list[_Lookup], answers: t.Sequence[tuple[bool, bytes]], quote: str
+) -> list[Pool]:
+    """Read the pools one token's lookups name.
+
+    Raises:
+        SwapError: when a read reverts or answers less than a word.
+    """
     pairs: list[Pool] = []
-    answers = multicall(w3, [(lookup.target, lookup.data) for lookup in lookups])
     for lookup, (ok, raw) in zip(lookups, answers):
         if not ok or len(raw) < 32:
             said = "reverted" if not ok else f"returned {len(raw)} bytes"
@@ -374,10 +404,10 @@ def discover(w3: Web3, chain_id: int, token: str, quote: str) -> list[Pool]:
     return pairs
 
 
-def _quote_v3(  # pylint: disable=too-many-positional-arguments
-    w3: Web3, chain_id: int, pool: PoolV3, token_in: str, token_out: str, amount: int
-) -> int:
-    """Output of a v3 pool for this size, read from the deployed QuoterV2."""
+def _v3_call(
+    chain_id: int, pool: PoolV3, token_in: str, token_out: str, amount: int
+) -> tuple[str, bytes]:
+    """Build the QuoterV2 call that prices a v3 pool: (quoter, calldata)."""
     data = SEL_QUOTE_V3 + abi_encode(
         ["(address,address,uint256,uint24,uint160)"],
         [(token_in, token_out, amount, int(pool["fee"]), 0)],
@@ -387,13 +417,27 @@ def _quote_v3(  # pylint: disable=too-many-positional-arguments
         raise SwapError(
             f"chain {chain_id} has no quoter_v2 recorded; cannot price v3 pools"
         )
-    return call_int(w3, quoter, data)
+    return quoter, data
+
+
+def _quote_v3(  # pylint: disable=too-many-positional-arguments
+    w3: Web3, chain_id: int, pool: PoolV3, token_in: str, token_out: str, amount: int
+) -> int:
+    """Output of a v3 pool for this size, read from the deployed QuoterV2."""
+    return call_int(w3, *_v3_call(chain_id, pool, token_in, token_out, amount))
 
 
 def _quote_v4(  # pylint: disable=too-many-positional-arguments
     w3: Web3, chain_id: int, pool: PoolV4, token_in: str, token_out: str, amount: int
 ) -> int:
     """Output of a v4 pool for this size, read from the deployed V4Quoter."""
+    return call_int(w3, *_v4_call(chain_id, pool, token_in, token_out, amount))
+
+
+def _v4_call(
+    chain_id: int, pool: PoolV4, token_in: str, token_out: str, amount: int
+) -> tuple[str, bytes]:
+    """Build the V4Quoter call that prices a v4 pool: (quoter, calldata)."""
     currency0, currency1 = sorted((token_in, token_out), key=lambda a: int(a, 16))
     pool_key = (
         currency0,
@@ -411,7 +455,7 @@ def _quote_v4(  # pylint: disable=too-many-positional-arguments
         raise SwapError(
             f"chain {chain_id} has no v4_quoter recorded; cannot price v4 pools"
         )
-    return call_int(w3, quoter, data)
+    return quoter, data
 
 
 def constant_product_out(amount_in: int, reserve_in: int, reserve_out: int) -> int:
@@ -448,11 +492,23 @@ def _quote_v2(
 ) -> int:
     """Output of a v2 pair, computed locally from its reserves."""
     raw = bytes(w3.eth.call({"to": pool["address"], "data": SEL_GET_RESERVES}))
+    token0_raw = bytes(w3.eth.call({"to": pool["address"], "data": SEL_TOKEN0}))
+    return _v2_out(pool, raw, token0_raw, token_in, token_out, amount)
+
+
+def _v2_out(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    pool: PoolV2,
+    raw: bytes,
+    token0_raw: bytes,
+    token_in: str,
+    token_out: str,
+    amount: int,
+) -> int:
+    """Output of a v2 pair from its `getReserves()` and `token0()` answers."""
     if len(raw) < 64:
         raise SwapError(f"{pool['address']} returned {len(raw)} bytes of reserves")
     reserve0 = int.from_bytes(raw[0:32], "big")
     reserve1 = int.from_bytes(raw[32:64], "big")
-    token0_raw = bytes(w3.eth.call({"to": pool["address"], "data": SEL_TOKEN0}))
     if len(token0_raw) < 32:
         raise SwapError(f"{pool['address']} did not answer token0()")
     token0 = to_checksum_address("0x" + token0_raw[-20:].hex())
@@ -507,6 +563,60 @@ def quote_pool(  # pylint: disable=too-many-positional-arguments
         return 0
 
 
+def _word(target: str, raw: bytes) -> int:
+    """Read a batched call's first return word, as `call_int` reads one."""
+    if len(raw) < 32:
+        raise SwapError(
+            f"{target} returned {len(raw)} bytes, expected at least 32; it may not "
+            f"be a contract here"
+        )
+    return int.from_bytes(raw[:32], "big")
+
+
+def quote_pools(  # pylint: disable=too-many-positional-arguments
+    w3: Web3,
+    chain_id: int,
+    pools: list[Pool],
+    token_in: str,
+    token_out: str,
+    amount: int,
+) -> list[int]:
+    """Quote what each pool would give for this size, in one Multicall3 batch.
+
+    `quote_pool`'s answers, in one round trip instead of one per pool (two
+    per v2 pair): a call that reverts scores zero, and anything else (a
+    failed batch, an empty answer) raises, so a broken endpoint does not
+    look like an empty market.
+    """
+    calls: list[tuple[str, bytes]] = []
+    for pool in pools:
+        _refuse_native(pool, token_in, token_out)
+        if pool["version"] == "v3":
+            calls.append(_v3_call(chain_id, pool, token_in, token_out, amount))
+        elif pool["version"] == "v4":
+            calls.append(_v4_call(chain_id, pool, token_in, token_out, amount))
+        else:
+            calls += [
+                (pool["address"], SEL_GET_RESERVES),
+                (pool["address"], SEL_TOKEN0),
+            ]
+    answers = iter(zip(calls, multicall(w3, calls)) if calls else ())
+    outs: list[int] = []
+    for pool in pools:
+        (target, _), (ok, raw) = next(answers)
+        if pool["version"] != "v2":
+            outs.append(_word(target, bytes(raw)) if ok else 0)
+            continue
+        _, (token0_ok, token0_raw) = next(answers)
+        if not ok or not token0_ok:
+            outs.append(0)
+            continue
+        outs.append(
+            _v2_out(pool, bytes(raw), bytes(token0_raw), token_in, token_out, amount)
+        )
+    return outs
+
+
 def best_route(  # pylint: disable=too-many-positional-arguments
     w3: Web3,
     chain_id: int,
@@ -536,10 +646,8 @@ def best_route(  # pylint: disable=too-many-positional-arguments
                 f"{pool['version']} pool was discovered against {pair}, which is "
                 f"neither side of this trade"
             )
-    quoted = [
-        (quote_pool(w3, chain_id, pool, token_in, token_out, amount), pool)
-        for pool in candidates
-    ]
+    outs = quote_pools(w3, chain_id, candidates, token_in, token_out, amount)
+    quoted = list(zip(outs, candidates))
     fillable = [(out, pool) for out, pool in quoted if out > 0]
     if not fillable:
         raise SwapError(

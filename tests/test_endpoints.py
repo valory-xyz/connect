@@ -19,6 +19,7 @@
 
 """Test endpoints module."""
 
+import dataclasses
 import json
 import logging
 import mimetypes
@@ -622,11 +623,43 @@ class TestAuth:
         monkeypatch.setattr(
             wallet_module,
             "wallet_overview",
-            lambda config, signer: {"agent_eoa": signer.address},
+            lambda config, signer, only: {"agent_eoa": signer.address, "only": only},
         )
         response = client.get("/wallet", headers=auth())
         assert response.status_code == 200
-        assert response.json()["agent_eoa"] == test_signer.address
+        assert response.json() == {"agent_eoa": test_signer.address, "only": None}
+        # the skills' connect() asks for its one chain
+        answer = client.get("/wallet?chain=testchain", headers=auth())
+        assert answer.json()["only"] == "testchain"
+
+    def test_one_chain_s_wallet_reads_no_other(
+        self,
+        client: TestClient,
+        app_config: AppConfig,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`?chain=` answers that chain alone; an unconfigured one answers none."""
+        app_config.chains["other"] = dataclasses.replace(app_config.chains["testchain"])
+        asked: list[str] = []
+        signer_w3 = Signer.w3
+
+        def w3(self: Signer, chain: str) -> t.Any:
+            asked.append(chain)
+            return signer_w3(self, chain)
+
+        monkeypatch.setattr(Signer, "w3", w3)
+        both = client.get("/wallet", headers=auth()).json()
+        assert list(both["chains"]) == ["testchain", "other"]
+        assert sorted(asked) == ["other", "testchain"]
+        asked.clear()
+        one = client.get("/wallet?chain=TestChain", headers=auth()).json()
+        assert list(one["chains"]) == ["testchain"]
+        assert asked == ["testchain"]
+        assert one["chains"]["testchain"] == both["chains"]["testchain"]
+        none = client.get("/wallet?chain=nowhere", headers=auth()).json()
+        assert none["chains"] == {}
+        assert none["actionable_chains"] == []
 
     def test_cross_origin_rejected_even_with_token(self, client: TestClient) -> None:
         """Test cross origin rejected even with token."""
@@ -639,7 +672,7 @@ class TestAuth:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Test local origin accepted."""
-        monkeypatch.setattr(wallet_module, "wallet_overview", lambda c, s: {})
+        monkeypatch.setattr(wallet_module, "wallet_overview", lambda c, s, only: {})
         response = client.get(
             "/wallet", headers=auth({"Origin": "http://localhost:8716"})
         )

@@ -39,6 +39,7 @@ import sys
 import time
 import typing as t
 import urllib.error
+import urllib.parse
 from email.message import Message
 from pathlib import Path
 
@@ -303,6 +304,41 @@ def test_a_bundled_script_signs_with_the_handed_token(monkeypatch, tmp_path) -> 
     assert sent == ["Bearer child"]
 
 
+def test_chain_info_asks_for_its_one_chain(monkeypatch) -> None:
+    """`connect()` needs one chain's RPC and safe, so only that chain is read.
+
+    A chain the server does not answer is named against every configured
+    chain, read then.
+    """
+    entry = {"rpc": "http://rpc.example", "safe": ADDR_A}
+    asked: list[str] = []
+
+    class _Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout):  # noqa: ARG001
+        asked.append(request.full_url)
+        chain = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        wanted = chain.get("chain", ["testchain"])[0]
+        chains = {"testchain": entry} if wanted == "testchain" else {}
+        return _Answer(json.dumps({"chains": chains}).encode())
+
+    monkeypatch.setattr(signer_client.urllib.request, "urlopen", urlopen)
+    client = signer_client.SignerClient("http://127.0.0.1:8716", "tok", "testchain")
+    assert client.chain_info() == entry
+    assert asked == ["http://127.0.0.1:8716/wallet?chain=testchain"]
+    with pytest.raises(signer_client.SignerRequestError, match="configured: testchain"):
+        client.chain_info("nowhere")
+    assert asked[1:] == [
+        "http://127.0.0.1:8716/wallet?chain=nowhere",
+        "http://127.0.0.1:8716/wallet",
+    ]
+
+
 def test_mint_token_mints_a_narrower_token_the_server_honours(
     make_app, test_signer, app_config, activity, monkeypatch
 ) -> None:
@@ -388,10 +424,11 @@ def test_the_session_config_variable_comes_before_the_walk(
 ) -> None:
     """$OCB_MCP_CONFIG names this session's config, found from any cwd.
 
-    It gives the URL and token only: the workspace is still the one the cwd
-    is in, not the config's directory (a harness's, maybe temporary or
-    read-only). An explicit `start` is a search from there, whatever the
-    variable says. One naming a missing file is an error: falling back to
+    It gives the URL and token, and its directory is the workspace (the
+    agent's writable directory under OCB, whose sandbox may mount the
+    skills' root read-only), whatever the cwd. An explicit `start` is a
+    search from there, whatever the variable says. One naming a missing
+    file is an error: falling back to
     the workspace's config would sign with its root token in place of the
     session's narrower one.
     """
@@ -406,9 +443,11 @@ def test_the_session_config_variable_comes_before_the_walk(
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
     base_url, _, root = signer_client.load_mcp_config_dir()
-    assert (base_url, root) == ("http://127.0.0.1:1", workspace_dir.resolve())
-    base_url, _, _ = signer_client.load_mcp_config_dir(workspace_dir)
-    assert base_url == "http://127.0.0.1:2"
+    assert (base_url, root) == ("http://127.0.0.1:1", session.resolve())
+    assert signer_client.find_workspace() == session.resolve()
+    base_url, _, root = signer_client.load_mcp_config_dir(workspace_dir)
+    assert (base_url, root) == ("http://127.0.0.1:2", workspace_dir.resolve())
+    assert signer_client.find_workspace(workspace_dir) == workspace_dir.resolve()
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
     with pytest.raises(FileNotFoundError, match="OCB_MCP_CONFIG") as raised:
@@ -420,6 +459,8 @@ def test_the_session_config_variable_comes_before_the_walk(
         monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, blank)
         with pytest.raises(ValueError, match="set but empty"):
             signer_client.load_mcp_config_dir()
+        # the send log and pool cache, which read no config, keep the walk
+        assert signer_client.find_workspace() == workspace_dir.resolve()
 
 
 def _sandboxed(

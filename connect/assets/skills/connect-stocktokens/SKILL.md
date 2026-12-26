@@ -92,7 +92,10 @@ the signer answers, before waiting for its receipt. It also appends two JSON
 records to `pearl-connect.sends.jsonl` at the workspace root (outside a
 workspace, the current directory): a `sending` line with the request id
 before the send, and a `sent` line with the hash, written before the hash is
-printed. After an interrupted run, check those hashes before trading again.
+printed. A command waits at most 100 s for its receipts in all; one not in
+by then prints `sent, receipt pending: <what> <hash>` and the command stops
+there. Check that hash with `transaction_status`; do not resend. After an
+interrupted run, check those hashes before trading again.
 
 ## What the numbers mean
 
@@ -194,5 +197,8 @@ the **safe** the caller, so the tokens land in the safe.
   hour in `stocktokens.pools.json` at the workspace root, whatever the cwd
   (outside a workspace, the current directory);
   do not loop `--refresh`. Each ticker's pool lookups, and then its depth
-  reads, go out as one Multicall3 call each; `census` prints each ticker on
-  stderr as it is read.
+  reads, go out as one Multicall3 call each, and so do a quote's candidate
+  pool quotes. `census` reads 20 tickers per batch (one Multicall3 of
+  lookups and one of depths), writes the cache after each batch (a census
+  that fails partway keeps the batches it read), and prints
+  each ticker on stderr as its batch lands.

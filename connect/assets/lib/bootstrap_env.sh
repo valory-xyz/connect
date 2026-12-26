@@ -111,9 +111,13 @@ refuse_unreadable() {
 
 OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
 # OCB_MCP_CONFIG names this session's own MCP config (a harness sets it). It
-# gives the scripts Connect's URL and token only; the workspace, and so the
-# venv, is still found below. Set, it must be there and readable: the
-# scripts never fall back from it to the workspace's root token.
+# gives the scripts Connect's URL and token, and its directory is the
+# workspace, so the venv and the skills' state go there. A harness that sets
+# it writes the config into the agent's own writable directory, while the
+# workspace root the markers below would find (the skills' folder or above)
+# may be mounted read-only by that harness's sandbox; the Python client's
+# `find_workspace` takes the same directory. Set, it must be there and
+# readable: the scripts never fall back from it to the workspace's root token.
 SESSION_CONFIG="${OCB_MCP_CONFIG-}"
 if [ "${OCB_MCP_CONFIG+x}" = x ]; then
   if [ -z "$SESSION_CONFIG" ]; then  # as the client refuses it
@@ -124,10 +128,15 @@ if [ "${OCB_MCP_CONFIG+x}" = x ]; then
   fi
   refuse_unreadable "$SESSION_CONFIG"
 fi
-# cwd first, matching the Python client's search; then the script's own
+# The session config's directory when one is named (above); else the cwd
+# first, matching the Python client's search, then the script's own
 # location, so invoking it by absolute path from elsewhere still works.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE="$(find_up "$PWD" || find_up "$SCRIPT_DIR" || true)"
+if [ -n "$SESSION_CONFIG" ]; then
+  WORKSPACE="$(cd "$(dirname "$SESSION_CONFIG")" 2>/dev/null && pwd -P || true)"
+else
+  WORKSPACE="$(find_up "$PWD" || find_up "$SCRIPT_DIR" || true)"
+fi
 # without a session config the scripts read the workspace's own .mcp.json,
 # wherever the venv is
 if [ -z "$SESSION_CONFIG" ] && [ -n "$WORKSPACE" ] && present "$WORKSPACE/.mcp.json"; then

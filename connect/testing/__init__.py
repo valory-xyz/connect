@@ -129,6 +129,9 @@ class ChainSpec:  # pylint: disable=too-many-instance-attributes
     # a marketplace, so that is the default here
     marketplace: bool = True
     facilitator: bool = False
+    # the mech `chat@<chain>` pays, which `chat@<this address>` names too, as
+    # in Pearl; None: whichever scripted mech serves `chat` when asked
+    chat_mech: str | None = None
 
     def info(self) -> ChainInfo:
         """Return what `wallet_info` reports for this chain."""
@@ -151,6 +154,7 @@ def chain(  # pylint: disable=too-many-arguments
     transport: Transport | None = None,
     marketplace: bool = True,
     facilitator: bool = False,
+    chat_mech: str | None = None,
 ) -> ChainSpec:
     """One chain for `build`; see `ChainSpec`."""
     return ChainSpec(
@@ -163,6 +167,7 @@ def chain(  # pylint: disable=too-many-arguments
         transport=transport,
         marketplace=marketplace,
         facilitator=facilitator,
+        chat_mech=None if chat_mech is None else chat_mech.lower(),
     )
 
 
@@ -348,9 +353,11 @@ class ConnectApp:  # pylint: disable=too-many-instance-attributes
                 before_call=self._before_call,
                 after_call=self._after_call,
             ),
-            # POST /v1/chat/completions pays whichever scripted mech serves
-            # the chat tool, on each chain; the first chain is the default
-            chat_models=any_mech_models(spec.name for spec in given.chains),
+            # POST /v1/chat/completions pays each chain's chat mech, named
+            # by `chat@<chain>` or its address; the first chain is the default
+            chat_models=any_mech_models(
+                (spec.name, spec.chat_mech) for spec in given.chains
+            ),
         )
         self.server.add_exception_handler(ResponseLost, _lost_response)
         self.token = token

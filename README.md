@@ -1050,7 +1050,8 @@ on chain, off-chain requests included.
   staked with a multisig other than the configured safe, or a checker that
   returns no request count, is a failed read.
   When it is not, it writes the reminder to `pearl-session-notice.md` in the
-  workspace, which the brief tells the session to say first; otherwise it
+  workspace, which the brief tells the session to say first in its answer to
+  the first real task (a bare greeting runs no commands); otherwise it
   removes the file. A read that fails, or takes over `REMINDER_READ_SECONDS`,
   is logged and leaves the file as it was, and neither it nor the write can
   fail the launch. Every launch reads on one worker thread, and a read that times out
@@ -1319,6 +1320,14 @@ Where the 402 would ask nothing of this call (an explicit request on a
 balance that covers it), a refused prefund refuses nothing: the request is
 sent. All three refusals are audited as `mech_request_blocked` with nothing
 sent and nothing deposited.
+
+mech-client's 402 path deposits exactly the shortfall the mech names and
+knows nothing of the operator's floor, so `check_top_up` holds that top-up
+to it too: where a floor is configured for the payment asset, a top-up
+larger than what the safe holds above it, or one whose balance cannot be
+read, is refused before it is signed (audited as `mech_deposit_refused`,
+answered as the mech's refusal with nothing deposited, and the nonce freed
+as for any top-up refused before a deposit). Without a floor nothing is read.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
 402 path: a balance that cannot be read, a safe or session budget that can
@@ -1740,7 +1749,17 @@ sent, and it is handed to mech-client's `send_request`, so the terms notice
 mech-client logs for the request comes from the same identification. Off-chain
 the mech's price and metadata reads are handed over too, so neither is made
 twice; on-chain `send_request` reads the price itself, so a price that rose
-since is still refused before anything is sent. The
+since is still refused before anything is sent. A request's three reads
+before payment (the priced mech, its metadata, and its report) are kept per
+(chain, mech) for `mech_reads.MECH_READ_TTL_SECONDS` (300 s, at most
+`MAX_MECH_READS` mechs, the oldest dropped first), so a run of calls to one
+mech reads them once; a failed read, or metadata that cannot serve off-chain,
+is not kept, and the mech's entry is dropped at once when a request is
+refused over its price (by Connect's `max_payment` check or mech-client's
+cap), when the mech refuses a posted request, when the mech asks for a
+402 top-up, and when a request's answer is lost (a POST that cannot reach
+the mech's off-chain endpoint ends that way, and the endpoint may have
+moved). Within that time a request's report is the kept one. The
 report's own `mech` and `chain_id` (what mech-client checks a passed report
 against) are left out of both answers, which name the chain as `chain` and the
 mech as `mech` or `priority_mech`. mech-client's warnings, including a check that could not complete, are
@@ -1865,7 +1884,11 @@ line the launch logs, the launch check's probes included. A call's id is the cal
 `session_id`, which an OCB handed `--session-id` sends back (none yet, see
 [OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
-tool listing stays the reference's ([Bench parity](#bench-parity)). Both ids
+tool listing stays the reference's ([Bench parity](#bench-parity)). A
+`mech_request` that names none, and every `POST /v1/chat/completions`, is
+logged under the id of the session last launched when its token is the
+workspace token, the one a launched session is given (by token family:
+a token minted from it is a family of its own and gets none). Both ids
 are set inside `MechService.request`, so the Overview chat's calls are
 covered too (with neither id), and a filter on both of `setup_logging`'s
 handlers ends every line logged during a call or a launch, mech-client's
@@ -1883,7 +1906,11 @@ finds a pending request, logs one line however it ends:
 - `attempt` counts the calls this run has seen under the call id, in memory
   like the ledger and the pending ids; a call with no id is attempt 1.
 - `outcome`: `answered`; `timed_out` (ids still pending when the wait
-  ended); `failed` (an error once the request was planned); `not_sent`
+  ended); `failed` (an error once the request was planned, or a `chat`
+  delivery holding no completion text, which chat completions answers 424
+  `mech-answer-unusable`, whether sent, replayed or collected by
+  `mech_result`, the pending request keeping its tool for that; its
+  `failed_phase` is the last phase reached); `not_sent`
   (nothing was paid); `refused` (a guardrail or chat-content refusal, a mech
   that refused the request, or a call id another call holds); `replayed`
   (answered from the ledger). `failed_phase` names the phase the call
@@ -1903,10 +1930,12 @@ finds a pending request, logs one line however it ends:
   phase reads the metadata for a watch: an off-chain watch polls the
   endpoint the request's own metadata read named.
 - `mech_times` copies `inference_started_at` / `inference_finished_at` from
-  the delivery when they are numbers, else it is `null`.
-- `tool` is `null` on a `mech_result` record: the pending request does not
-  keep the tool, so it is on the `mech_call` record of the `mech_request` that
-  sent it, joined by `call_id` when that call had one.
+  the delivery when they are numbers, else it is `null`. They are read on
+  the delivery and inside its `response`/`result` wrappers, as the chat
+  answer is read; the wrapper nearest the message wins.
+- `tool` is `null` on a `mech_result` record (the pending request keeps it
+  only to read a chat answer by): it is on the `mech_call` record of the
+  `mech_request` that sent it, joined by `call_id` when that call had one.
 
 **At launch.** Once a session has opened, a daemon thread logs one
 `launch_latency {"session_id", "chain", "rpc_host", "rpc_ms",
@@ -2055,6 +2084,9 @@ reads the latest block, `mech_tools` answers every live mech,
 
 `mech_tools` with no `priority_mech` answers `{"mechs": [...]}`, one entry
 per live mech on the chain: `{address, tools, max_delivery_rate}`, the address as the indexer gave it, most active first.
+When the indexer itself answers with an error (an indexing error, a 5xx),
+the refusal says so: `could not list mechs for '<chain>': the marketplace's
+indexer failed upstream; retrying now will not help, try again later`.
 Each entry costs one contract read for the price and one metadata fetch for
 the tool list, which `mech_listing.DetailCache` keeps for
 `MECH_DETAIL_TTL_SECONDS` (120): a second listing inside that window reads
@@ -2114,7 +2146,10 @@ while `extra_response_fields` is on, which is how a Pearl session knows
 which chain it can act on at all. `GET /wallet` and `/funds-status` keep
 Connect's own answer throughout, with those four in every position and a
 `balances.error` object for a chain they could not read: the bundled skills
-read that route, and the bench compares the MCP surface.
+read that route, and the bench compares the MCP surface. `GET /wallet`
+reads the chains at once, as `wallet_info` does, and `GET /wallet?chain=<name>`
+answers that chain alone, reading no other (the skills' `connect()` asks for
+its one chain; a chain not configured answers an empty `chains`).
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
@@ -2180,7 +2215,15 @@ trial builds and stops a server of its own. `server` is the FastAPI app and
 `token` its bearer token, so an OpenAI-style client can be pointed at
 [Chat completions](#chat-completions) (in process through a test client, or
 served): each chain is a model, `chat@<chain>`, the first the default, paying
-whichever scripted mech serves the `chat` tool. Faults reach tool calls only,
+the chain's `chat_mech` (`testing.chain(..., chat_mech=...)`), which
+`chat@<mech address>` selects too, as in Pearl; with none named, whichever
+scripted mech serves the `chat` tool. An `Idempotency-Key` reused for
+different messages answers 400 `idempotency-key-reused` and pays nothing, as
+in Pearl, though the one replay map holds the key. A scripted answer carries
+the `mech` paid and `payment_info` for its asset, shaped as a real one's
+(the mech report's `payment` block: `type`, the payment label, and `note`,
+plus `expected_costs` and `expected_cost_note` when the scripted terms give
+`expected_costs`). Faults reach tool calls only,
 not this route, by design: a simulated mech-marketplace outage must not also
 cut the model of the agent under test. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and

@@ -145,10 +145,10 @@ def _held_shares(cs: pm.ConnectSigner, condition_id: str, position: dict) -> int
             cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
         )
     except (OSError, ValueError, Web3Exception) as exc:
-        print(
+        # inside `all`'s loop: a closed stderr must not stop the redemptions left
+        pm.warn(
             f"warning: could not read the shares of {position['asset']} "
-            f"({condition_id}): {exc}",
-            file=sys.stderr,
+            f"({condition_id}): {exc}"
         )
         return None
 
@@ -315,14 +315,38 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
     """Redeem every redeemable position the data API lists for the safe.
 
     Attempts each position, then fails loudly if ANY did not confirm on-chain
-    — a reverted/timed-out redemption must not hide inside a summary shaped
-    identically to full success.
+    — a reverted redemption must not hide inside a summary shaped
+    identically to full success. A redemption whose receipt is still pending
+    when the command's receipt budget runs out stops the loop: the summary of
+    what landed so far is printed, then the pending hash's error is raised.
     """
     positions = _redeemable(cs)
     if not positions:
         pm.print_json({"redeemed": [], "note": "nothing redeemable"})
         return
-    results, skipped = [], []
+    results: list = []
+    skipped: list = []
+    try:
+        _redeem_each(cs, positions, results, skipped)
+    except pm.ReceiptPending:
+        pm.print_json({"redeemed": results, "pending": 1, "skipped": skipped})
+        raise
+    failed = [r for r in results if r.get("status") != 1]
+    summary: dict = {"redeemed": results, "failed": len(failed)}
+    if skipped:
+        summary["skipped"] = skipped
+    pm.print_json(summary)
+    if failed:
+        raise SystemExit(
+            f"{len(failed)}/{len(results)} redemption(s) did not confirm on-chain; "
+            "the listed positions may still be unredeemed — re-run `redeem.py all`"
+        )
+
+
+def _redeem_each(
+    cs: pm.ConnectSigner, positions: list, results: list, skipped: list
+) -> None:
+    """Redeem each listed position, appending to `results` and `skipped`."""
     for position in positions:
         condition_id = position.get("conditionId")
         outcome_index = int(position.get("outcomeIndex") or 0)
@@ -353,16 +377,6 @@ def cmd_all(cs: pm.ConnectSigner) -> None:
                     "reason": reason,
                 }
             )
-    failed = [r for r in results if r.get("status") != 1]
-    summary: dict = {"redeemed": results, "failed": len(failed)}
-    if skipped:
-        summary["skipped"] = skipped
-    pm.print_json(summary)
-    if failed:
-        raise SystemExit(
-            f"{len(failed)}/{len(results)} redemption(s) did not confirm on-chain; "
-            "the listed positions may still be unredeemed — re-run `redeem.py all`"
-        )
 
 
 def main() -> None:

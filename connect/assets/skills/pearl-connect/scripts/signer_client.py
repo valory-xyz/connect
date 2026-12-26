@@ -52,6 +52,7 @@ import sys
 import time
 import typing as t
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -405,8 +406,17 @@ class SignerClient:
 
     def wallet_info(self) -> dict:
         """Wallet info."""
+        return self._wallet()
+
+    def _wallet(self, chain: str | None = None) -> dict:
+        """GET /wallet; with `chain`, only that chain is read and answered.
+
+        A server that predates the query answers every chain, which
+        `chain_info` reads the same way.
+        """
+        query = "" if chain is None else "?" + urllib.parse.urlencode({"chain": chain})
         request = urllib.request.Request(
-            url=f"{self.base_url}/wallet",
+            url=f"{self.base_url}/wallet{query}",
             headers={"Authorization": f"Bearer {self._token}"},
         )
         try:
@@ -423,7 +433,10 @@ class SignerClient:
         an unrecognised payload is not reported as missing operator config.
         """
         chain = chain or self.chain
-        chains = self.wallet_info().get("chains")
+        # that chain alone: the server reads no other chain's balances
+        chains = self._wallet(chain).get("chains")
+        if chains == {}:  # not configured: name the chains that are
+            chains = self.wallet_info().get("chains")
         if not isinstance(chains, dict):
             raise SignerRequestError(
                 "the signer's /wallet response carries no 'chains' map; this "
@@ -502,12 +515,22 @@ def _present(path: Path) -> bool:
 def find_workspace(start: Path | None = None) -> Path:
     """Return the agent workspace root, where skills keep their state.
 
-    The nearest directory holding the installed pearl-connect skill or a
-    .mcp.json, from `start` (default the cwd) upwards, then from this file's
-    own location (it is installed inside the workspace); else `start`. The
-    nearest wins, so a project's own root is never passed over for one
-    further up. The skills' bootstrap places the venv by the same rule.
+    Without a `start`, the directory of the file $OCB_MCP_CONFIG names, when
+    it is set and not blank: a harness that sets it writes this session's
+    config into the agent's own writable directory, while the root the
+    markers would find (the skills' folder or above) may be mounted
+    read-only by its sandbox. Otherwise the nearest directory holding the
+    installed pearl-connect skill or a .mcp.json, from `start` (default the
+    cwd) upwards, then from this file's own location (it is installed inside
+    the workspace); else `start`. The nearest wins, so a project's own root
+    is never passed over for one further up. The skills' bootstrap places
+    the venv by the same rule.
     """
+    session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
+    if session is not None and session.strip():
+        # the folder the name is in, not a link target's (as the bootstrap's
+        # dirname reads it), so the venv and the state files share one folder
+        return Path(session).absolute().parent.resolve()
     here = (start or Path.cwd()).resolve()
     for origin in (here, Path(__file__).resolve().parent):
         for candidate in (origin, *origin.parents):

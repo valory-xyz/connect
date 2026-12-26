@@ -171,6 +171,8 @@ class ReplayMap:
         self._wait = wait
         self._answers: dict[str, t.Any] = {}
         self._running: dict[str, threading.Event] = {}
+        # the ask each `run_stamped` id was claimed for, kept with its answer
+        self._stamps: dict[str, str] = {}
 
     def run(
         self,
@@ -200,6 +202,31 @@ class ReplayMap:
             # the signer's and the mech ledger's own rules still apply
             return action()
         return self._execute(request_id, action)
+
+    def run_stamped(  # pylint: disable=too-many-arguments
+        self,
+        request_id: str,
+        stamp: str,
+        action: t.Callable[[], t.Any],
+        *,
+        reused: t.Callable[[], Exception],
+        mark_replayed: bool = False,
+    ) -> t.Any:
+        """`run`, but a repeat of `request_id` for another `stamp` raises `reused()`.
+
+        For an id the caller keys a request by (the completions endpoint's
+        Idempotency-Key), where a key reused for a different ask is refused,
+        as the mech ledger refuses it at `replay_id_strict` on. The stamp is
+        taken with the claim, so a concurrent repeat for another ask is
+        refused while the first still runs; it lives and is evicted with the
+        id's answer, and an attempt that raised drops it with its claim,
+        leaving the key free for any ask.
+        """
+        with self._lock:
+            held = self._stamps.setdefault(request_id, stamp)
+        if held != stamp:
+            raise reused()
+        return self.run(request_id, action, mark_replayed=mark_replayed)
 
     def answers(self) -> dict[str, t.Any]:
         """Return each request id's answer, which a repeat of it replays."""
@@ -238,6 +265,7 @@ class ReplayMap:
     def _release(self, request_id: str) -> None:
         with self._lock:
             event = self._running.pop(request_id, None)
+            self._stamps.pop(request_id, None)  # nothing answered under it
         if event is not None:
             event.set()
 
@@ -247,6 +275,8 @@ class ReplayMap:
             event = self._running.pop(request_id, None)
             # bounded: repeats cluster within seconds of the first attempt
             while len(self._answers) > self._max_results:
-                del self._answers[next(iter(self._answers))]
+                evicted = next(iter(self._answers))
+                del self._answers[evicted]
+                self._stamps.pop(evicted, None)  # a stamp goes with its answer
         if event is not None:
             event.set()

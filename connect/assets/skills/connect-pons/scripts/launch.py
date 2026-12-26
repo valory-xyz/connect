@@ -819,7 +819,8 @@ def _cmd_claim(args: argparse.Namespace) -> int:
             f"the sweep landed ({evm.summary(swept)}) but the escrow could not be "
             f"read ({exc}); rerun claim without --sweep to collect it"
         ) from exc
-    print(json.dumps({"asset": asset, **extra, "claimable_now": claimable}))
+    # between the sweep and the claim: a closed stdout must not stop the claim
+    evm.say(json.dumps({"asset": asset, **extra, "claimable_now": claimable}))
     if not claimable:
         raise evm.SwapError("the escrow holds nothing for the safe in that asset")
     evm.send_calls(w3, signer, [claim_call])

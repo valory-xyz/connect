@@ -65,8 +65,17 @@ except ModuleNotFoundError as exc:  # pragma: no cover - install-shape guard
 
 NATIVE = "0x0000000000000000000000000000000000000000"
 NATIVE_DECIMALS = 18
-RECEIPT_TIMEOUT_S = 300
+# every receipt wait of one command together: an agent harness may stop a
+# command at 120 s, so a slow receipt ends the command with its hash printed
+# and a "receipt pending" line instead (`send_calls`)
+RECEIPT_TIMEOUT_S = 100
+# the shortest wait, even once the budget is spent: one receipt read
+RECEIPT_MIN_WAIT_S = 1.0
 RECEIPT_POLL_S = 2.0
+# when this command started, as near as a module can tell: set once at
+# import, so it assumes one command per process, as each skill script is; a
+# long-lived process importing this would share one budget across commands
+_STARTED = time.monotonic()
 MAX_SLIPPAGE = 5.0
 DEFAULT_MAX_IMPACT_BPS = 500.0
 MAX_IMPACT_CEILING_BPS = 2000.0
@@ -461,10 +470,23 @@ def token_decimals(w3: Web3, token: str) -> int:
     """
     if is_native(token):
         return NATIVE_DECIMALS
+    # a token's decimals never change, so one read per client and token: a
+    # quote reads both sides' several times. Kept on the client itself, so
+    # the cache lives exactly as long as the chain connection it was read on
+    known: dict[str, int] = getattr(w3, DECIMALS_ATTR, None) or {}
+    if token.lower() in known:
+        return known[token.lower()]
     decimals = call_int(w3, token, SEL_DECIMALS)
     if not 0 < decimals <= 36:
         raise SwapError(f"{token} reports implausible decimals: {decimals}")
+    known[token.lower()] = decimals
+    with contextlib.suppress(AttributeError):  # a client that takes no attribute
+        setattr(w3, DECIMALS_ATTR, known)
     return decimals
+
+
+# the attribute a client keeps the decimals it has read under
+DECIMALS_ATTR = "_connect_token_decimals"
 
 
 def token_identity(w3: Web3, token: str) -> tuple[str, str, int]:
@@ -589,10 +611,11 @@ class SendError(SwapError):
 def sent_log_path() -> t.Optional[Path]:
     """Return the workspace's SENT_LOG, or None (after a NOTE) when the cwd is gone.
 
-    The workspace is found by its markers alone (`find_workspace`), without
-    reading the MCP config or its token. Outside a workspace (no marker in
-    the cwd or above it) that is the cwd, so the log is written there; None
-    only when the cwd itself cannot be resolved.
+    The workspace is `find_workspace`'s: the folder of $OCB_MCP_CONFIG when
+    that is set, else the nearest marked folder, found without reading the
+    MCP config or its token. Outside a workspace (no marker in the cwd or
+    above it) that is the cwd, so the log is written there; None only when
+    the cwd itself cannot be resolved.
     """
     try:
         return find_workspace() / SENT_LOG
@@ -632,6 +655,15 @@ def _say(text: str) -> None:
         _warn(f"NOTE: stdout is closed; not shown: {text}")
 
 
+def say(text: str) -> None:
+    """Print a line a closed stdout cannot turn into a stop between two sends.
+
+    For a script's own lines between sends (`_say`): a sweep that landed
+    must still be followed by the claim it was for.
+    """
+    _say(text)
+
+
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
     """Append one line to the send log; a record that fails only warns.
 
@@ -649,6 +681,16 @@ def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
         _warn(f"warning: could not record a send in {log} ({exc})")
 
 
+def receipt_wait() -> float:
+    """Return how long the next receipt may be waited for in this command.
+
+    What is left of RECEIPT_TIMEOUT_S since the command started, and at
+    least one read once that is spent.
+    """
+    left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
+    return max(RECEIPT_MIN_WAIT_S, left)
+
+
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     """Send each call and confirm it before sending the next.
 
@@ -659,7 +701,9 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     before it is sent, and its hash is printed and recorded the moment the
     signer answers, before the receipt wait: a run killed after that still
     leaves both. Sending the same call again under that request id replays
-    the first send's answer rather than sending it twice.
+    the first send's answer rather than sending it twice. The receipt waits
+    share one RECEIPT_TIMEOUT_S budget per command (`receipt_wait`): a
+    receipt not in by then prints a "sent, receipt pending" line and stops.
 
     Raises:
         SendError: when a call reverts or does not confirm, naming what landed.
@@ -698,14 +742,18 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
         _say(f"sent {call['what']}: {tx_hash} (request_id {request_id})")
         try:
             receipt = w3.eth.wait_for_transaction_receipt(
-                tx_hash, timeout=RECEIPT_TIMEOUT_S, poll_latency=RECEIPT_POLL_S
+                tx_hash, timeout=receipt_wait(), poll_latency=RECEIPT_POLL_S
             )
         except Exception as exc:  # pylint: disable=broad-except
+            _say(
+                f"sent, receipt pending: {call['what']} {tx_hash}; check it with "
+                f"the transaction_status tool before sending anything again"
+            )
             raise SendError(
-                f"{call['what']} ({tx_hash}) has not confirmed within "
-                f"{RECEIPT_TIMEOUT_S}s ({exc}); its fate is unknown and it may "
-                f"still land, so check that hash before resending anything. "
-                f"Confirmed so far: {summary(landed)}",
+                f"{call['what']} ({tx_hash}) was sent but has not confirmed within "
+                f"this command's {RECEIPT_TIMEOUT_S}s ({exc}); its fate is unknown "
+                f"and it may still land, so check that hash with transaction_status "
+                f"before resending anything. Confirmed so far: {summary(landed)}",
                 landed,
                 outcome=MAY_HAVE_BROADCAST,
             ) from exc
@@ -729,6 +777,7 @@ __all__ = [
     "MAX_IMPACT_CEILING_BPS",
     "MULTICALL3",
     "NATIVE",
+    "RECEIPT_MIN_WAIT_S",
     "RECEIPT_POLL_S",
     "RECEIPT_TIMEOUT_S",
     "Sent",
@@ -760,6 +809,8 @@ __all__ = [
     "parse_bytes32",
     "raw_balance_of",
     "read_web3",
+    "receipt_wait",
+    "say",
     "scan_logs",
     "selector",
     "send_calls",

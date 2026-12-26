@@ -33,6 +33,7 @@ from connect import call_log, launch_check, pearl_actions
 from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
 from connect.launch_errors import LaunchError
+from connect.launched_sessions import LaunchedSessions
 
 from tests.conftest import Clock, SESSION_ID
 
@@ -439,6 +440,7 @@ def _state(
         ),
         feed=None,
         chat=SimpleNamespace(mech=chat_mech),
+        sessions=LaunchedSessions(lambda token: token, "workspace"),
         records=records,
     )
 
@@ -477,8 +479,13 @@ def test_launch_session_mints_id(
     assert workspace.opened[0]["session_id"] == session_id
     assert state.records[-1][1]["session_id"] == session_id
     assert checks == [{"session_id": session_id, "chain": chain, "mech": mech}]
+    assert state.sessions.of("workspace") == session_id
     again = pearl_actions.launch_session(state)  # type: ignore[arg-type]
     assert again["session_id"] != session_id  # one per launch attempt
+    # the latest launch's id, for its token family only
+    assert state.sessions.of("workspace") == again["session_id"]
+    assert state.sessions.of("minted") is None
+    assert state.sessions.of(None) is None
 
 
 def test_handoff_launch_mints_id(config: AppConfig, checks: list[dict]) -> None:
@@ -497,6 +504,7 @@ def test_failed_launch_has_session_id(config: AppConfig, checks: list[dict]) -> 
     launch = pearl_actions.launch_session(state)  # type: ignore[arg-type]
     assert launch["launched"] is False
     assert call_log.valid_session_id(launch["session_id"])
+    assert state.sessions.of("workspace") is None  # no session to log under
     kind, fields = state.records[-1]
     assert (kind, fields["session_id"]) == (
         "session_launch_failed",

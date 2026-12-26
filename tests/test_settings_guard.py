@@ -43,6 +43,10 @@ from eth_abi import encode as abi_encode
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from fastapi.testclient import TestClient
+from gql.transport.exceptions import (  # type: ignore[import-not-found]
+    TransportQueryError,
+    TransportServerError,
+)
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mech_client import (
@@ -5900,6 +5904,14 @@ class TestMech:
         }
         patched_mech.prepaid.balance = 0
         fake_w3.eth.balance = 2 * 10**16  # the safe holds less than the cap
+        reads: list[str] = []
+        read = allowances_module.asset_balance
+
+        def counted(*args: t.Any) -> tuple[int, int]:
+            reads.append(args[1])
+            return read(*args)
+
+        monkeypatch.setattr(allowances_module, "asset_balance", counted)
         mech_service.request(
             "q",
             "tool",
@@ -5911,6 +5923,8 @@ class TestMech:
         # the balance less the operator's floor, not the 4 * 10**16 cap
         assert patched_mech.prepaid.deposits == [(15 * 10**15, "native")]
         assert len(patched_mech.calls) == 1
+        # the prefund's own deposit is not held to the floor a second time
+        assert reads == [NATIVE_ASSET]
 
     def test_a_prepaid_deposit_is_a_tenth_of_the_payment_asset(self) -> None:
         """B27's amount, asserted as exact integers against what the tool reports.
@@ -6317,6 +6331,197 @@ class TestMech:
             isinstance(link, TopUpBudgetSpent) for link in cause_chain(refused.value)
         )
         assert not fake_w3.eth.sent
+
+    @pytest.mark.parametrize("readable", [True, False])
+    def test_a_402_top_up_never_digs_below_the_safe_s_floor(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+        store_path: Path,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+        readable: bool,
+    ) -> None:
+        """mech-client tops up the exact shortfall; Connect holds it to the floor.
+
+        The 402 path knows nothing of the funds-manager floor the prefund
+        leaves in the safe, so `check_top_up` refuses, before it is signed, a
+        shortfall that would take the safe below it, and one whose balance
+        cannot be read to show the floor holds. Nothing is sent, the refusal
+        is audited, and the mech's refusal names the floor.
+        """
+        self._native_tracker(monkeypatch)
+        # a balance that covers this call, so nothing is prepaid
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        fake_w3.eth.balance = 10**18
+        app_config.fund_requirements = {
+            "testchain": {
+                "safe": {
+                    NATIVE_ASSET: {"threshold": 10**18 - ON_CHAIN_RATE // 2, "topup": 0}
+                }
+            }
+        }
+        if not readable:
+
+            def unreadable(*_: object) -> t.NoReturn:
+                raise ConnectionError("rpc down")
+
+            monkeypatch.setattr(allowances_module, "asset_balance", unreadable)
+        patched_mech.top_up = ON_CHAIN_RATE  # the mech asks anyway
+        words = "below the floor" if readable else "could not be read"
+        with pytest.raises(MechRefused, match=words):
+            mech_service.request(
+                "q",
+                "tool",
+                chain="testchain",
+                priority_mech=OTHER,
+                max_payment=4 * 10**16,
+                top_up_budget=None,
+            )
+        assert not fake_w3.eth.sent
+        assert patched_mech.prepaid.deposits == []
+        (refused,) = [
+            e for e in audit_entries(store_path) if e["kind"] == "mech_deposit_refused"
+        ]
+        assert refused["amount"] == str(ON_CHAIN_RATE)
+        assert words in refused["reason"]
+        # both say it in the reference's words first
+        assert refused["reason"].startswith(texts.MECH_DEPOSIT_FAILED("native") + ": ")
+
+    def test_a_402_top_up_above_the_safe_s_floor_is_sent(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A shortfall the safe can pay above its floor is topped up as before."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = ON_CHAIN_RATE
+        fake_w3.eth.balance = 10**18
+        app_config.fund_requirements = {
+            "testchain": {"safe": {NATIVE_ASSET: {"threshold": 10**17, "topup": 0}}}
+        }
+        patched_mech.top_up = ON_CHAIN_RATE
+        mech_service.request(
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=None,
+        )
+        assert len(fake_w3.eth.sent) == 1  # the 402's top-up
+        assert len(patched_mech.calls) == 1
+
+    def test_a_mech_s_reads_are_kept_until_a_402_drops_them(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A run of requests to one mech reads its metadata and report once.
+
+        A 402 top-up says the balance or price the plan read may have moved,
+        so the mech's reads are dropped and the next request reads again.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18  # nothing to prepay
+        fake_w3.eth.balance = 10**18
+        metadata_reads: list[int] = []
+        read = patched_mech.tool_manager.read_tools_metadata
+
+        def counted(service_id: int) -> MetadataRead:
+            metadata_reads.append(service_id)
+            return read(service_id)
+
+        monkeypatch.setattr(patched_mech.tool_manager, "read_tools_metadata", counted)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=None,
+        )
+        ask()
+        ask()
+        assert (len(metadata_reads), len(patched_mech.report_calls)) == (1, 1)
+        patched_mech.top_up = ON_CHAIN_RATE  # the mech asks for a top-up
+        ask()
+        assert len(fake_w3.eth.sent) == 1
+        patched_mech.top_up = None
+        ask()
+        assert (len(metadata_reads), len(patched_mech.report_calls)) == (2, 2)
+
+    def test_a_price_refusal_drops_the_mech_s_reads(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A price above the request's max_payment is read again next time."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18
+        patched_mech.info = native_mech_info(DEARER_PRICE)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        with pytest.raises(MechError):
+            ask(max_payment=DEFAULT_CAP)
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)  # the price fell
+        ask(max_payment=DEFAULT_CAP)
+        assert len(patched_mech.calls) == 1
+
+    def test_a_post_that_cannot_reach_the_mech_drops_its_reads(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A POST lost in transport ends as an unknown answer, and reads again.
+
+        The off-chain endpoint the kept metadata named may have moved, so the
+        next request must not POST to it again for the rest of the TTL.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18
+        fake_w3.eth.balance = 10**18
+        metadata_reads: list[int] = []
+        read = patched_mech.tool_manager.read_tools_metadata
+
+        def counted(service_id: int) -> MetadataRead:
+            metadata_reads.append(service_id)
+            return read(service_id)
+
+        monkeypatch.setattr(patched_mech.tool_manager, "read_tools_metadata", counted)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=None,
+        )
+        ask()
+        patched_mech.raises_after_signing = ConnectionError("connection refused")
+        with pytest.raises(MechAnswerUnknown):
+            ask()
+        assert len(metadata_reads) == 1
+        patched_mech.raises_after_signing = None
+        ask()
+        assert len(metadata_reads) == 2
 
     @pytest.mark.parametrize(
         ("calls", "between", "sent"), [(10, 5, True), (12, 6, True), (10, 9, False)]
@@ -7856,6 +8061,35 @@ class TestMech:
         with pytest.raises(MechError, match="cause is in Connect's log"):
             mech_service.tools(chain="testchain")
         assert "could not list mechs for 'testchain'" in caplog.text
+
+    @pytest.mark.parametrize(
+        "upstream",
+        [
+            TransportQueryError("{'message': 'indexing_error'}"),
+            TransportServerError("502 Bad Gateway", 502),
+        ],
+    )
+    def test_an_indexer_failure_is_named_as_upstream(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        upstream: Exception,
+    ) -> None:
+        """The indexer's own error says a retry now will not help; the cause is logged."""
+
+        def query(chain: str) -> list:
+            raise upstream
+
+        monkeypatch.setattr(listing_module, "query_mm_mechs_info", query)
+        with pytest.raises(MechError) as caught:
+            mech_service.tools(chain="testchain")
+        assert str(caught.value) == (
+            f"could not list mechs for 'testchain': {listing_module.INDEXER_FAILED}"
+        )
+        assert "retrying now will not help" in str(caught.value)
+        assert type(upstream).__name__ in caplog.text
 
     def test_tools_for_one_mech(
         self, mech_service: MechService, patched_mech: FakeMarketplaceService
