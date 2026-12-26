@@ -3671,6 +3671,64 @@ class TestMech:
         assert "mech_prefund" not in kinds
         assert "mech_offchain_digest" not in kinds
 
+    def test_a_derived_cap_refusal_reads_the_metadata_again(
+        self, mech_service: MechService, patched_mech: FakeMarketplaceService
+    ) -> None:
+        """A cost the mech lowers within the TTL is read, not refused from the kept one."""
+        patched_mech.info = native_mech_info(ON_CHAIN_RATE)
+        over = MAX_DERIVED_CAP_FACTOR * ON_CHAIN_RATE // 2 + 1
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(over)}
+        )
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            PRICED_TOOL,
+            chain="testchain",
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        with pytest.raises(MechNotSent, match="on-chain price"):
+            ask()
+        patched_mech.metadata = priced_manifest(
+            {"asset": "native", "amount": str(ON_CHAIN_RATE)}
+        )
+        ask()
+        assert len(patched_mech.calls) == 1
+
+    def test_a_tool_published_within_the_ttl_is_not_refused_from_kept_metadata(
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """mech-client's tool check fails once; the next request reads the new document."""
+        send = patched_mech.send_request
+
+        async def checks_the_tool(**kwargs: t.Any) -> dict:
+            # mech-client refuses a tool the document it is handed does not list
+            listed = kwargs["tools_metadata"].document["tools"]
+            if not set(kwargs["tools"]) <= set(listed):
+                raise ValueError(f"tools {kwargs['tools']} not in {listed}")
+            return await send(**kwargs)
+
+        monkeypatch.setattr(patched_mech, "send_request", checks_the_tool)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "new-tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            top_up_budget=None,
+        )
+        with pytest.raises(MechNotSent):
+            ask()
+        published = dict(patched_mech.metadata)
+        published["tools"] = [*published["tools"], "new-tool"]
+        patched_mech.metadata = published
+        ask()
+        assert patched_mech.calls[-1]["tools"] == ("new-tool",)
+
     def test_a_cap_over_the_budget_is_refused_though_the_on_chain_price_fits(
         self,
         mech_service: MechService,

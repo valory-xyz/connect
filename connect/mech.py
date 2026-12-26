@@ -556,7 +556,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             try:
                 with call_log.phase("price_lookup"):
                     priced = offchain_priced(service, priced, tool, read.document)
-            except MechNotSent as e:
+            except MechNotSent as e:  # read from kept metadata: read it again
+                self._reads.drop(chain, priority_mech)
                 self._blocked(chain, tool, "over-derived-cap", str(e))
                 raise
         if priced.rate > max_payment:
