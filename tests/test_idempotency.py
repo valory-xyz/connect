@@ -119,6 +119,43 @@ def test_a_stamped_id_reused_for_another_ask_is_refused() -> None:
     assert replays.answers() == {"k": {"n": 1}}  # the stamp is not an answer
 
 
+def test_a_concurrent_repeat_for_another_ask_is_refused_while_the_first_runs() -> None:
+    """The stamp is taken with the claim, not once the first attempt answers."""
+    replays = ReplayMap()
+    started, finish = threading.Event(), threading.Event()
+    answers: list[t.Any] = []
+
+    def slow() -> dict:
+        started.set()
+        finish.wait(5)
+        return {"n": 1}
+
+    first = threading.Thread(
+        target=lambda: answers.append(
+            replays.run_stamped("k", "ask-1", slow, reused=ValueError)
+        )
+    )
+    first.start()
+    assert started.wait(5)
+    with pytest.raises(ValueError, match="reused"):
+        replays.run_stamped(
+            "k", "ask-2", lambda: {"n": 2}, reused=lambda: ValueError("reused")
+        )
+    finish.set()
+    first.join(5)
+    assert answers == [{"n": 1}]
+
+
+def test_a_stamp_is_evicted_with_its_answer() -> None:
+    """Once the answer is gone the key is new, for any ask."""
+    replays = ReplayMap(max_results=1)
+    replays.run_stamped("k", "ask-1", lambda: {"n": 1}, reused=ValueError)
+    replays.run("other", lambda: {"n": 0})
+    assert replays.run_stamped("k", "ask-2", lambda: {"n": 2}, reused=ValueError) == {
+        "n": 2
+    }
+
+
 def test_the_map_keeps_the_most_recent_ids() -> None:
     """Bounded: repeats cluster within seconds, long after is a new request."""
     replays = ReplayMap(max_results=2)

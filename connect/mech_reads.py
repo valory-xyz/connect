@@ -36,6 +36,8 @@ requests, is never kept. Split out of `mech.py`, which is at pylint's line
 limit.
 """
 
+import hashlib
+import json
 import threading
 import time
 import typing as t
@@ -133,12 +135,21 @@ class MechReads:
     def report(
         self, service: MarketplaceService, chain: str, mech: str, document: t.Any
     ) -> dict:
-        """Return the mech's report on its document, as mech-client words it."""
-        return self._read(
-            self._key(chain, mech),
-            "report",
-            lambda: service.tool_manager.mech_report_or_terms(mech, document),
-        )
+        """Return the mech's report on its document, as mech-client words it.
+
+        Kept with the document's hash, so a new document (a metadata re-read
+        once its own TTL ran out) is never paired with the old report.
+        """
+        key = self._key(chain, mech)
+        digest = hashlib.sha256(
+            json.dumps(document, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        kept = self._kept(key, "report")
+        if kept is not None and kept[0] == digest:
+            return t.cast(dict, kept[1])
+        report = service.tool_manager.mech_report_or_terms(mech, document)
+        self._keep(key, "report", (digest, report))
+        return t.cast(dict, report)
 
     def drop(self, chain: str, mech: str) -> None:
         """Forget everything kept for this mech: its price or balance moved."""

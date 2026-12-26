@@ -27,6 +27,7 @@ node would.
 """
 
 import dataclasses
+import functools
 import json
 import threading
 import typing as t
@@ -38,6 +39,7 @@ from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils import keccak
 from fastapi.testclient import TestClient
+from mech_client.domain.tools.manager import EXPECTED_COST_NOTE, PAYMENT_NOTE
 
 from connect import config as config_module
 from connect import keystore, testing, texts
@@ -1021,6 +1023,7 @@ class Script:
             "default_max_payment": DEFAULT_PAYMENT,
             "terms": "Valory AG Mech Terms" if mech["valory"] else None,
             "operator": None,
+            **({"expected_costs": mech["costs"]} if mech.get("costs") else {}),
         }
 
     def request(self, prompt: str, tool: str, mech: str | None = None) -> dict:
@@ -1083,15 +1086,33 @@ def test_chat_completions_are_answered_by_the_scripted_chat_mech(
 
 
 def test_a_scripted_answer_names_its_mech_and_asset_as_in_production(
-    paid: testing.ConnectApp,
+    paid: testing.ConnectApp, script: Script
 ) -> None:
-    """`mech` and `payment_info` are there, as a real request's payload has them."""
-    paid.set_prepaid(PRICE)
-    answer = paid.server.state.mech.request(
-        "q", "prediction", chain=CHAIN, priority_mech=PRED_MECH, top_up_budget=None
+    """`mech` and `payment_info` are there, as a real request's payload has them.
+
+    `payment_info` is the mech report's `payment` block: the label and its
+    note, and the expected costs with their note when the terms state them.
+    """
+    paid.set_prepaid(2 * PRICE)
+    ask = functools.partial(
+        paid.server.state.mech.request,
+        "q",
+        "prediction",
+        chain=CHAIN,
+        priority_mech=PRED_MECH,
+        top_up_budget=None,
     )
+    answer = ask()
     assert answer["mech"] == PRED_MECH
-    assert answer["payment_info"] == {"type": "native"}
+    assert answer["payment_info"] == {"type": "native", "note": PAYMENT_NOTE}
+    costs = {"prediction": {"asset": "native", "amount": str(PRICE)}}
+    script.mechs[PRED_MECH]["costs"] = costs
+    assert ask()["payment_info"] == {
+        "type": "native",
+        "note": PAYMENT_NOTE,
+        "expected_costs": costs,
+        "expected_cost_note": EXPECTED_COST_NOTE,
+    }
 
 
 def test_a_chain_spec_s_chat_mech_is_named_by_its_address(

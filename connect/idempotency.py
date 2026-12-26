@@ -31,9 +31,6 @@ MAX_CACHED_COMPLETIONS = 1024
 # request at most its clamped timeout), so the wait ends because the first
 # attempt answered, not because it ran out
 REPLAY_WAIT_SECONDS = 600.0
-# where `run_stamped` keeps a keyed request's stamp beside its answer; the
-# NUL keeps it apart from any id a caller can send
-STAMP_PREFIX = "\x00stamp:"
 
 _MISSING = object()
 
@@ -174,6 +171,8 @@ class ReplayMap:
         self._wait = wait
         self._answers: dict[str, t.Any] = {}
         self._running: dict[str, threading.Event] = {}
+        # the ask each `run_stamped` id was claimed for, kept with its answer
+        self._stamps: dict[str, str] = {}
 
     def run(
         self,
@@ -218,25 +217,21 @@ class ReplayMap:
         For an id the caller keys a request by (the completions endpoint's
         Idempotency-Key), where a key reused for a different ask is refused,
         as the mech ledger refuses it at `replay_id_strict` on. The stamp is
-        kept beside the answer once the action has answered, so an attempt
-        that raised leaves the key free for any ask.
+        taken with the claim, so a concurrent repeat for another ask is
+        refused while the first still runs; it lives and is evicted with the
+        id's answer, and an attempt that raised drops it with its claim,
+        leaving the key free for any ask.
         """
-        key = f"{STAMP_PREFIX}{request_id}"
-        held = self._held(key)
-        if held is not _MISSING and held != stamp:
+        with self._lock:
+            held = self._stamps.setdefault(request_id, stamp)
+        if held != stamp:
             raise reused()
-        answer = self.run(request_id, action, mark_replayed=mark_replayed)
-        self.run(key, lambda: stamp)
-        return answer
+        return self.run(request_id, action, mark_replayed=mark_replayed)
 
     def answers(self) -> dict[str, t.Any]:
         """Return each request id's answer, which a repeat of it replays."""
         with self._lock:
-            return {
-                key: answer
-                for key, answer in self._answers.items()
-                if not key.startswith(STAMP_PREFIX)
-            }
+            return dict(self._answers)
 
     def _claim(self, request_id: str) -> tuple[t.Any, threading.Event | None]:
         """Return the answer held, or the event of the attempt already running.
@@ -270,6 +265,7 @@ class ReplayMap:
     def _release(self, request_id: str) -> None:
         with self._lock:
             event = self._running.pop(request_id, None)
+            self._stamps.pop(request_id, None)  # nothing answered under it
         if event is not None:
             event.set()
 
@@ -279,6 +275,8 @@ class ReplayMap:
             event = self._running.pop(request_id, None)
             # bounded: repeats cluster within seconds of the first attempt
             while len(self._answers) > self._max_results:
-                del self._answers[next(iter(self._answers))]
+                evicted = next(iter(self._answers))
+                del self._answers[evicted]
+                self._stamps.pop(evicted, None)  # a stamp goes with its answer
         if event is not None:
             event.set()

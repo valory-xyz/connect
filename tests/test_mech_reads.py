@@ -116,6 +116,18 @@ def test_a_dropped_mech_is_read_again() -> None:
     assert service.reads == ["priced", "metadata", "report"] * 2
 
 
+def test_a_new_document_is_never_paired_with_the_old_report() -> None:
+    """The report is kept with its document's hash; another document reads again."""
+    service = FakeService()
+    reads = MechReads()
+    reads.report(t.cast(t.Any, service), "gnosis", MECH, DOCUMENT)
+    reads.report(t.cast(t.Any, service), "gnosis", MECH, dict(DOCUMENT))
+    assert service.reads == ["report"]
+    moved = {**DOCUMENT, "url": "https://moved.example/offchain"}
+    reads.report(t.cast(t.Any, service), "gnosis", MECH, moved)
+    assert service.reads == ["report", "report"]
+
+
 def test_failed_reads_are_not_kept() -> None:
     """A price read that raises, or metadata that cannot serve, is read again."""
     service = FakeService()

@@ -72,7 +72,9 @@ RECEIPT_TIMEOUT_S = 100
 # the shortest wait, even once the budget is spent: one receipt read
 RECEIPT_MIN_WAIT_S = 1.0
 RECEIPT_POLL_S = 2.0
-# when this command started, as near as a module can tell
+# when this command started, as near as a module can tell: set once at
+# import, so it assumes one command per process, as each skill script is; a
+# long-lived process importing this would share one budget across commands
 _STARTED = time.monotonic()
 MAX_SLIPPAGE = 5.0
 DEFAULT_MAX_IMPACT_BPS = 500.0

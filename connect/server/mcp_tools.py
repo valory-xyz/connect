@@ -42,7 +42,7 @@ from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
 
 from connect import answers as reference
-from connect import chain_read
+from connect import call_log, chain_read
 from connect import settings as settings_config
 from connect import wallet
 from connect.activity import ActivityLog
@@ -774,9 +774,10 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 max_payment=cap,
                 request_id=request_id,
                 top_up_budget=_top_up_budget(grants, ctx),
-                # the caller's id, else the launch's its token runs under
+                # the caller's minted id, else the launch's its token runs under
                 session_id=(
-                    sessions.of(_ctx_token(ctx)) if session_id is None else session_id
+                    call_log.valid_session_id(session_id)
+                    or sessions.of(_ctx_token(ctx))
                 ),
             ),
         )

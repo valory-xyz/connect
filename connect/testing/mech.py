@@ -31,6 +31,7 @@ import functools
 import typing as t
 
 from eth_abi import encode as abi_encode
+from mech_client.domain.tools.manager import EXPECTED_COST_NOTE, PAYMENT_NOTE
 from mech_client.infrastructure.config.payment_config import PaymentType
 from web3 import Web3
 
@@ -339,6 +340,10 @@ class ScriptedMechs(MechService):
         )
         token = str(terms.get("payment_token") or NATIVE_PAYMENT)
         label = payment_label(token, chain)
+        payment_info: dict[str, t.Any] = {"type": label, "note": PAYMENT_NOTE}
+        if terms.get("expected_costs"):  # in the manifest's shape, as scripted
+            payment_info["expected_costs"] = terms["expected_costs"]
+            payment_info["expected_cost_note"] = EXPECTED_COST_NOTE
         return {
             # the mech paid and the asset it was paid in, as production
             # answers them (`MechService.request`'s payload, `payment_labelled`)
@@ -350,7 +355,7 @@ class ScriptedMechs(MechService):
             },
             "pending_request_ids": [],
             "payment": price,
-            **({} if label is None else {"payment_info": {"type": label}}),
+            **({} if label is None else {"payment_info": payment_info}),
             "valory_operated": terms.get("valory_operated"),
         }
 
