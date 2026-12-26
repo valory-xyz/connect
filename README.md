@@ -1756,8 +1756,10 @@ before payment (the priced mech, its metadata, and its report) are kept per
 mech reads them once; a failed read, or metadata that cannot serve off-chain,
 is not kept, and the mech's entry is dropped at once when a request is
 refused over its price (by Connect's `max_payment` check or mech-client's
-cap), when the mech refuses a posted request, and when the mech asks for a
-402 top-up. Within that time a request's report is the kept one. The
+cap), when the mech refuses a posted request, when the mech asks for a
+402 top-up, and when a request's answer is lost (a POST that cannot reach
+the mech's off-chain endpoint ends that way, and the endpoint may have
+moved). Within that time a request's report is the kept one. The
 report's own `mech` and `chain_id` (what mech-client checks a passed report
 against) are left out of both answers, which name the chain as `chain` and the
 mech as `mech` or `priority_mech`. mech-client's warnings, including a check that could not complete, are

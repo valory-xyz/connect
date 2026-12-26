@@ -6482,6 +6482,47 @@ class TestMech:
         ask(max_payment=DEFAULT_CAP)
         assert len(patched_mech.calls) == 1
 
+    def test_a_post_that_cannot_reach_the_mech_drops_its_reads(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A POST lost in transport ends as an unknown answer, and reads again.
+
+        The off-chain endpoint the kept metadata named may have moved, so the
+        next request must not POST to it again for the rest of the TTL.
+        """
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18
+        fake_w3.eth.balance = 10**18
+        metadata_reads: list[int] = []
+        read = patched_mech.tool_manager.read_tools_metadata
+
+        def counted(service_id: int) -> MetadataRead:
+            metadata_reads.append(service_id)
+            return read(service_id)
+
+        monkeypatch.setattr(patched_mech.tool_manager, "read_tools_metadata", counted)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=4 * 10**16,
+            top_up_budget=None,
+        )
+        ask()
+        patched_mech.raises_after_signing = ConnectionError("connection refused")
+        with pytest.raises(MechAnswerUnknown):
+            ask()
+        assert len(metadata_reads) == 1
+        patched_mech.raises_after_signing = None
+        ask()
+        assert len(metadata_reads) == 2
+
     @pytest.mark.parametrize(
         ("calls", "between", "sent"), [(10, 5, True), (12, 6, True), (10, 9, False)]
     )

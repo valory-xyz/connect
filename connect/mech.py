@@ -621,6 +621,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         try:
             result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
+            self._reads.drop(plan.chain, plan.priced.mech)  # its endpoint may move
             self._with_pending(  # the allocator holds that slot as unknown: no salt
                 {"request_ids": e.pending_request_ids}, plan, salt=None
             )
