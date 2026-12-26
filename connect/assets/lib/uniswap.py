@@ -584,10 +584,35 @@ def quote_pools(  # pylint: disable=too-many-positional-arguments
     """Quote what each pool would give for this size, in one Multicall3 batch.
 
     `quote_pool`'s answers, in one round trip instead of one per pool (two
-    per v2 pair): a call that reverts scores zero, and anything else (a
-    failed batch, an empty answer) raises, so a broken endpoint does not
-    look like an empty market.
+    per v2 pair): a call that reverts scores zero, and an empty answer
+    raises, so a broken endpoint does not look like an empty market. All the
+    calls share one gas limit, so a batch that fails is quoted again pool by
+    pool, and so is each pool whose call failed with no return data (how an
+    inner call that ran out of gas fails, a large trade crossing many ticks),
+    with `quote_pool`: neither a big size nor its gas hides a pool.
     """
+
+    def one(pool: Pool) -> int:
+        return quote_pool(w3, chain_id, pool, token_in, token_out, amount)
+
+    try:
+        outs = _quote_batch(w3, chain_id, pools, token_in, token_out, amount)
+    except SwapError:
+        raise
+    except Exception:  # pylint: disable=broad-exception-caught
+        return [one(pool) for pool in pools]
+    return [one(pool) if out is None else out for pool, out in zip(pools, outs)]
+
+
+def _quote_batch(  # pylint: disable=too-many-positional-arguments
+    w3: Web3,
+    chain_id: int,
+    pools: list[Pool],
+    token_in: str,
+    token_out: str,
+    amount: int,
+) -> list[int | None]:
+    """`quote_pools` in one batch; None for a pool whose call failed empty."""
     calls: list[tuple[str, bytes]] = []
     for pool in pools:
         _refuse_native(pool, token_in, token_out)
@@ -601,15 +626,18 @@ def quote_pools(  # pylint: disable=too-many-positional-arguments
                 (pool["address"], SEL_TOKEN0),
             ]
     answers = iter(zip(calls, multicall(w3, calls)) if calls else ())
-    outs: list[int] = []
+    outs: list[int | None] = []
     for pool in pools:
         (target, _), (ok, raw) = next(answers)
         if pool["version"] != "v2":
-            outs.append(_word(target, bytes(raw)) if ok else 0)
+            if ok:
+                outs.append(_word(target, bytes(raw)))
+            else:  # empty: maybe out of gas, so asked again on its own
+                outs.append(0 if raw else None)
             continue
         _, (token0_ok, token0_raw) = next(answers)
         if not ok or not token0_ok:
-            outs.append(0)
+            outs.append(0 if raw or token0_raw else None)
             continue
         outs.append(
             _v2_out(pool, bytes(raw), bytes(token0_raw), token_in, token_out, amount)

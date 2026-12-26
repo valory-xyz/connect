@@ -1012,7 +1012,7 @@ def test_every_candidate_is_quoted_in_one_multicall(
         (True, (9).to_bytes(32, "big")),
         (True, reserves),
         (True, usdg_first),
-        (False, b""),  # the second v3 quote reverts
+        (False, REVERT_DATA),  # the second v3 quote reverts
     ]
 
     def multicall(_w3: object, calls: list) -> list[tuple[bool, bytes]]:
@@ -1032,13 +1032,61 @@ def test_every_candidate_is_quoted_in_one_multicall(
         (PERMIT2, uniswap.SEL_TOKEN0),
     ]
     # a reverted half of a v2 pair cannot fill
-    answers[3] = (False, b"")
+    answers[3] = (False, REVERT_DATA)
     assert uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)[2] == 0
     # nothing said is not a zero
     answers[0] = (True, b"")
     with pytest.raises(evm.SwapError, match="returned 0 bytes"):
         uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
     assert uniswap.quote_pools(None, CHAIN_ID, [], USDG, NVDA, 10) == []
+
+
+# a revert's data: a call that reverted said so, unlike one that ran out of gas
+REVERT_DATA = bytes.fromhex("08c379a0")
+
+
+def test_a_call_failing_empty_is_quoted_again_on_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inner call out of gas fails with no data: it is quoted alone, not zeroed."""
+    v2: uniswap.PoolV2 = {"version": "v2", "address": PERMIT2}  # type: ignore[typeddict-item]
+    pools = t.cast(list[uniswap.Pool], [V3_POOL, V4_POOL, v2])
+    monkeypatch.setattr(
+        uniswap,
+        "multicall",
+        lambda _w3, calls: [(True, (7).to_bytes(32, "big")), (False, b"")]
+        + [(False, b""), (True, b"")],
+    )
+    alone: list[str] = []
+
+    def quote_pool(_w3: object, _chain: int, pool: dict, *_args: object) -> int:
+        alone.append(pool["version"])
+        return 11
+
+    monkeypatch.setattr(uniswap, "quote_pool", quote_pool)
+    assert uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10) == [7, 11, 11]
+    assert alone == ["v4", "v2"]
+
+
+def test_a_failed_batch_is_quoted_pool_by_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One shared gas limit: a batch that fails is not a failed quote."""
+
+    def out_of_gas(_w3: object, _calls: list) -> list:
+        raise ValueError({"code": -32000, "message": "out of gas"})
+
+    monkeypatch.setattr(uniswap, "multicall", out_of_gas)
+    monkeypatch.setattr(uniswap, "quote_pool", lambda *_a: 5)
+    pools = t.cast(list[uniswap.Pool], [V3_POOL, V4_POOL])
+    assert uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10) == [5, 5]
+
+    def down(*_a: object) -> int:
+        raise TimeoutError("429")
+
+    monkeypatch.setattr(uniswap, "quote_pool", down)  # a broken RPC still raises
+    with pytest.raises(TimeoutError):
+        uniswap.quote_pools(None, CHAIN_ID, pools, USDG, NVDA, 10)
 
 
 @pytest.fixture(name="cache_file")
