@@ -98,6 +98,27 @@ def test_a_call_with_no_request_id_stands_for_nothing() -> None:
     assert replays.answers() == {}
 
 
+def test_a_stamped_id_reused_for_another_ask_is_refused() -> None:
+    """The same ask replays; another raises `reused()`; a failed attempt frees the key."""
+    replays = ReplayMap()
+
+    def boom() -> dict:
+        raise RuntimeError("nothing answered")
+
+    with pytest.raises(RuntimeError):
+        replays.run_stamped("k", "ask-0", boom, reused=lambda: ValueError("reused"))
+    kept = replays.run_stamped("k", "ask-1", lambda: {"n": 1}, reused=ValueError)
+    again = replays.run_stamped(
+        "k", "ask-1", lambda: {"n": 2}, reused=ValueError, mark_replayed=True
+    )
+    assert (kept, again) == ({"n": 1}, {"n": 1, "replayed": True})
+    with pytest.raises(ValueError, match="reused"):
+        replays.run_stamped(
+            "k", "ask-2", lambda: {"n": 3}, reused=lambda: ValueError("reused")
+        )
+    assert replays.answers() == {"k": {"n": 1}}  # the stamp is not an answer
+
+
 def test_the_map_keeps_the_most_recent_ids() -> None:
     """Bounded: repeats cluster within seconds, long after is a new request."""
     replays = ReplayMap(max_results=2)

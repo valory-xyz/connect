@@ -2213,7 +2213,13 @@ trial builds and stops a server of its own. `server` is the FastAPI app and
 `token` its bearer token, so an OpenAI-style client can be pointed at
 [Chat completions](#chat-completions) (in process through a test client, or
 served): each chain is a model, `chat@<chain>`, the first the default, paying
-whichever scripted mech serves the `chat` tool. Faults reach tool calls only,
+the chain's `chat_mech` (`testing.chain(..., chat_mech=...)`), which
+`chat@<mech address>` selects too, as in Pearl; with none named, whichever
+scripted mech serves the `chat` tool. An `Idempotency-Key` reused for
+different messages answers 400 `idempotency-key-reused` and pays nothing, as
+in Pearl, though the one replay map holds the key. A scripted answer carries
+the `mech` paid and `payment_info: {"type": <payment label>}` for its asset,
+as a real one does. Faults reach tool calls only,
 not this route, by design: a simulated mech-marketplace outage must not also
 cut the model of the agent under test. `set_settings`, `set_faults`,
 `rearm`, `set_abis`, `set_abi_notes`, `set_tool_descriptions` and

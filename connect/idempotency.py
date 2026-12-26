@@ -31,6 +31,9 @@ MAX_CACHED_COMPLETIONS = 1024
 # request at most its clamped timeout), so the wait ends because the first
 # attempt answered, not because it ran out
 REPLAY_WAIT_SECONDS = 600.0
+# where `run_stamped` keeps a keyed request's stamp beside its answer; the
+# NUL keeps it apart from any id a caller can send
+STAMP_PREFIX = "\x00stamp:"
 
 _MISSING = object()
 
@@ -201,10 +204,39 @@ class ReplayMap:
             return action()
         return self._execute(request_id, action)
 
+    def run_stamped(  # pylint: disable=too-many-arguments
+        self,
+        request_id: str,
+        stamp: str,
+        action: t.Callable[[], t.Any],
+        *,
+        reused: t.Callable[[], Exception],
+        mark_replayed: bool = False,
+    ) -> t.Any:
+        """`run`, but a repeat of `request_id` for another `stamp` raises `reused()`.
+
+        For an id the caller keys a request by (the completions endpoint's
+        Idempotency-Key), where a key reused for a different ask is refused,
+        as the mech ledger refuses it at `replay_id_strict` on. The stamp is
+        kept beside the answer once the action has answered, so an attempt
+        that raised leaves the key free for any ask.
+        """
+        key = f"{STAMP_PREFIX}{request_id}"
+        held = self._held(key)
+        if held is not _MISSING and held != stamp:
+            raise reused()
+        answer = self.run(request_id, action, mark_replayed=mark_replayed)
+        self.run(key, lambda: stamp)
+        return answer
+
     def answers(self) -> dict[str, t.Any]:
         """Return each request id's answer, which a repeat of it replays."""
         with self._lock:
-            return dict(self._answers)
+            return {
+                key: answer
+                for key, answer in self._answers.items()
+                if not key.startswith(STAMP_PREFIX)
+            }
 
     def _claim(self, request_id: str) -> tuple[t.Any, threading.Event | None]:
         """Return the answer held, or the event of the attempt already running.

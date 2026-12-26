@@ -30,8 +30,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from mech_client import NonceRefused, RULE_NONCE_GAP
+from mech_client import NonceRefused, PaymentType, RULE_NONCE_GAP
 
+from connect import mech_budget
 from connect.activity import ActivityLog
 from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
@@ -976,11 +977,21 @@ def test_pearl_s_one_model_is_the_default(tmp_path: Path) -> None:
     assert models.default == "chat@base"
 
 
+def test_a_payment_token_reads_back_as_its_payment_label() -> None:
+    """The label `usd_cost` reads a charge's asset from, for a scripted answer too."""
+    usdc = mech_budget.payment_report(PaymentType.USDC_TOKEN, "base")["payment_token"]
+    assert mech_budget.payment_label("native", "base") == "native"
+    label = mech_budget.payment_label(usdc.upper().replace("0X", "0x"), "base")
+    assert mech_budget.payment_asset(label, "base") == usdc
+    assert mech_budget.payment_label("0x" + "99" * 20, "base") is None
+
+
 def test_any_mech_models_serve_each_chain() -> None:
-    """The test interface's: no mech named, no cap, the first chain the default."""
-    models = completions.any_mech_models(["one", "two"])
+    """The test interface's: no cap, the first chain the default, a mech if named."""
+    models = completions.any_mech_models([("one", MECH), ("two", None)])
     assert models.default == "chat@one"
     assert models.models["chat@two"] == ChatModel("two", None, None)
+    assert models.resolve(f"chat@{MECH}") == ChatModel("one", MECH, None)
     assert completions.any_mech_models([]).default is None
 
 

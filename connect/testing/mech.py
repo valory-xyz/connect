@@ -40,7 +40,7 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.idempotency import InFlightError
 from connect.mech import MechService, no_live_mechs
-from connect.mech_budget import DEFAULT_MAX_PAYMENT
+from connect.mech_budget import DEFAULT_MAX_PAYMENT, payment_label
 from connect.mech_stamp import request_stamp
 from connect.mech_types import (
     MechError,
@@ -337,13 +337,20 @@ class ScriptedMechs(MechService):
             payment=str(price),
             mech_request_ids=[request],
         )
+        token = str(terms.get("payment_token") or NATIVE_PAYMENT)
+        label = payment_label(token, chain)
         return {
+            # the mech paid and the asset it was paid in, as production
+            # answers them (`MechService.request`'s payload, `payment_labelled`)
+            "chain": chain,
+            "mech": mech,
             "request_ids": [request],
             "delivery_results": {
                 request: {"requestId": request, "tool": tool, "result": result}
             },
             "pending_request_ids": [],
             "payment": price,
+            **({} if label is None else {"payment_info": {"type": label}}),
             "valory_operated": terms.get("valory_operated"),
         }
 

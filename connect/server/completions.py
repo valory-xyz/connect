@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from connect.config import AppConfig
 from connect.idempotency import COMPLETION_ID_PREFIX
+from connect.mech_stamp import request_stamp
 from connect.mech_types import (
     CHAT_TOOL,
     MechAnswerUnknown,
@@ -199,9 +200,9 @@ def pearl_models(config: AppConfig, default: "ChatMech | None") -> ChatModels:
     return ChatModels(models, chosen)
 
 
-def any_mech_models(chains: t.Iterable[str]) -> ChatModels:
-    """Return one model per chain, paying whichever mech serves the chat tool."""
-    models = {m.id: m for m in (ChatModel(chain, None, None) for chain in chains)}
+def any_mech_models(chains: t.Iterable[tuple[str, str | None]]) -> ChatModels:
+    """Return one model per (chain, chat mech); no mech: whichever serves chat."""
+    models = {m.id: m for m in (ChatModel(c, mech, None) for c, mech in chains)}
     return ChatModels(models, next(iter(models), None))
 
 
@@ -938,7 +939,24 @@ def _start(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     )
     replays = state.mcp.replays
     if replays is not None and ask.key is not None:
-        send = functools.partial(replays.run, ask.request_id, send, mark_replayed=True)
+        # a key reused for another ask is refused, as the ledger refuses it
+        stamp = request_stamp(
+            ask.prompt,
+            CHAT_TOOL,
+            chain=ask.model.chain,
+            priority_mech=ask.model.mech,
+            legacy_on_chain=False,
+            request_context=None,
+        )
+        reused = functools.partial(MechRequestIdReused, f"'{ask.key}' was reused")
+        send = functools.partial(
+            replays.run_stamped,
+            ask.request_id,
+            stamp,
+            send,
+            reused=reused,
+            mark_replayed=True,
+        )
     state.completions.start(
         merged,
         future,
