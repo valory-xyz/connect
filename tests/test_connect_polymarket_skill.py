@@ -561,12 +561,44 @@ def test_wait_receipt_returns_status() -> None:
     assert cs.wait_receipt("0xabc") == {"tx_hash": "0xabc", "status": 1}
 
 
-def test_wait_receipt_timeout_is_status_none() -> None:
-    """A web3 TimeExhausted becomes status None, not an exception."""
+def test_a_receipt_not_in_within_the_budget_says_pending_and_stops(capsys) -> None:
+    """A web3 TimeExhausted prints the pending line and stops the command."""
     cs = _cs_with_eth(_FakeEth(timeout=True))
-    out = cs.wait_receipt("0xabc", timeout=0.01)
-    assert out["status"] is None
-    assert "timeout" in out["note"]
+    with pytest.raises(pm.ReceiptPending, match="0xabc was sent but has not"):
+        cs.wait_receipt("0xabc", timeout=0.01)
+    assert capsys.readouterr().out == (
+        "sent, receipt pending: transaction 0xabc; check it with the "
+        "transaction_status tool before sending anything again\n"
+    )
+
+
+def test_receipt_waits_share_the_command_budget(monkeypatch) -> None:
+    """Without a timeout, a wait gets what is left of RECEIPT_TIMEOUT_S."""
+    waits: list[float] = []
+
+    class _Eth:
+        def wait_for_transaction_receipt(self, tx_hash, timeout, poll_latency):
+            waits.append(timeout)
+            return {"status": 1}
+
+    cs = _cs_with_eth(_Eth())
+    monkeypatch.setattr(pm, "_STARTED", time.monotonic() - 40)
+    cs.wait_receipt("0xabc")
+    monkeypatch.setattr(pm, "_STARTED", time.monotonic() - 1000)
+    cs.wait_receipt("0xabc")
+    assert 59 < waits[0] <= 60
+    assert waits[1] == pm.RECEIPT_MIN_WAIT_S
+
+
+def test_say_survives_a_closed_stdout(monkeypatch) -> None:
+    """The pending line must not raise on a closed pipe."""
+
+    class _Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stdout", _Gone())
+    pm.say("sent, receipt pending")
 
 
 # --- state: atomic write, corrupt-raise, token hints ----------------------------
@@ -934,6 +966,33 @@ def test_redeem_all_raises_if_any_failed(monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit):
         redeem.cmd_all(object())
     assert json.loads(capsys.readouterr().out)["failed"] == 1
+
+
+def test_redeem_all_stops_at_a_pending_receipt(monkeypatch, capsys) -> None:
+    """A pending receipt stops the loop before the next send; the summary is kept."""
+    positions = [
+        {"conditionId": "0x" + digit * 64, "outcomeIndex": 0, "negativeRisk": False}
+        for digit in "123"
+    ]
+    attempts: list[str] = []
+
+    def redeem_one(_cs, cid, _idx, _nr, _row):
+        attempts.append(cid)
+        if len(attempts) == 2:
+            raise pm.ReceiptPending("transaction 0xdef was sent but has not ...")
+        return {"status": 1, "tx_hash": "0xabc"}
+
+    monkeypatch.setattr(redeem, "_redeemable", lambda cs: positions)
+    monkeypatch.setattr(redeem, "_ensure_adapter_approvals", lambda cs: [])
+    monkeypatch.setattr(redeem, "_redeem_one", redeem_one)
+    with pytest.raises(pm.ReceiptPending, match="0xdef"):
+        redeem.cmd_all(object())
+    assert len(attempts) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "redeemed": [{"status": 1, "tx_hash": "0xabc"}],
+        "pending": 1,
+        "skipped": [],
+    }
 
 
 def test_an_unread_share_balance_warns_without_stopping_on_a_closed_stderr(

@@ -224,6 +224,10 @@ yet", never "no position".
 - pUSD has **no unwrap**: the onramp is wrap-only. The exit back to USDC is
   a DEX swap (Uniswap v3 pUSD/USDC pools) or selling positions and
   withdrawing pUSD as-is.
+- A command waits at most 100 s for its receipts in all. One not in by then
+  prints `sent, receipt pending: transaction <hash>` and the command stops
+  (`redeem.py all` first prints what it redeemed so far). Check that hash
+  with `transaction_status`; do not rerun until it has landed or failed.
 - Report every order response, tx hash and failure honestly. A guardrail
   refusal names the violated rule — relay it to the user rather than
   retrying around it.

@@ -19,6 +19,7 @@
 
 """Unit tests for the shared skill modules."""
 
+import ast
 import contextlib
 import http.client
 import io
@@ -621,6 +622,22 @@ def test_receipt_waits_share_one_budget_per_command(
         evm.time, "monotonic", lambda: 1_000.0 + 10 * evm.RECEIPT_TIMEOUT_S
     )
     assert evm.receipt_wait() == evm.RECEIPT_MIN_WAIT_S
+
+
+def test_polymarket_keeps_the_same_receipt_budget() -> None:
+    """Polymarket's scripts stand alone, so its copy of the budget is pinned."""
+    source = (
+        LIB.parent / "skills" / "connect-polymarket" / "scripts" / "pm_common.py"
+    ).read_text(encoding="utf-8")
+    values = {
+        target.id: node.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    for name in ("RECEIPT_TIMEOUT_S", "RECEIPT_MIN_WAIT_S"):
+        assert ast.literal_eval(values[name]) == getattr(evm, name), name
 
 
 def test_send_calls_stops_at_a_revert() -> None:
