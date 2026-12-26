@@ -31,9 +31,10 @@ a request signed, or asks for a top-up over HTTP 402 (`drop`): both say the
 price or balance the plan read may no longer hold, so the next request reads
 again. It is dropped too when a request's answer was lost
 (`MechAnswerUnknown`), which is how a POST that cannot reach the mech's
-off-chain endpoint ends: the endpoint the metadata named may have moved. A read that fails, or a metadata read that cannot serve off-chain
-requests, is never kept. Split out of `mech.py`, which is at pylint's line
-limit.
+off-chain endpoint ends: the endpoint the metadata named may have moved. A
+read that fails, or a metadata read that cannot serve off-chain requests, is
+never kept. The terms report is kept with its document's hash. Split out of
+`mech.py`, which is at pylint's line limit.
 """
 
 import hashlib
