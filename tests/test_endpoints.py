@@ -672,7 +672,7 @@ class TestAuth:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Test local origin accepted."""
-        monkeypatch.setattr(wallet_module, "wallet_overview", lambda c, s: {})
+        monkeypatch.setattr(wallet_module, "wallet_overview", lambda c, s, only: {})
         response = client.get(
             "/wallet", headers=auth({"Origin": "http://localhost:8716"})
         )
