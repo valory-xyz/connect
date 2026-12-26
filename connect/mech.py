@@ -79,6 +79,7 @@ from connect.mech_listing import (
     detail_of,
     listing,
     live_mechs,
+    no_live_mechs,
     report_of,
 )
 from connect.mech_queue import MechQueue
@@ -129,11 +130,6 @@ DEFAULT_MECH_CHAIN = "gnosis"
 # how long an off-chain send waits for a delivery under the nonce lock;
 # positive, since mech-client reads 0 as its 300 s default
 ACK_WAIT_SECONDS = 1.0
-
-
-def no_live_mechs(chain: str) -> str:
-    """Return the refusal for a chain whose marketplace lists no mech."""
-    return f"no live mechs found for '{chain}'"
 
 
 class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attributes
@@ -618,10 +614,10 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         before it watches, so a failure below may still have spent funds.
         """
         deadline = time.monotonic() + timeout
-        try:
-            result = self._send(plan, prompt, timeout, min_wait)
+        try:  # any failure: the price, tools or endpoint read may have moved
+            with self._reads.dropping(plan.chain, plan.priced.mech):
+                result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
-            self._reads.drop(plan.chain, plan.priced.mech)  # its endpoint may move
             self._with_pending(  # the allocator holds that slot as unknown: no salt
                 {"request_ids": e.pending_request_ids}, plan, salt=None
             )
@@ -636,7 +632,6 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             )
             raise
         except MechPriceExceeded as e:  # mech-client's cap: nothing was paid
-            self._reads.drop(plan.chain, plan.priced.mech)
             self._blocked(plan.chain, plan.tool, "over-max-payment", str(e))
             raise over_cap(e.price, e.max_price) from e
         except NonceRefused as e:
@@ -653,11 +648,13 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             )
             raise refusal(e, note) from e
         except (MechNotSent, MechRefused) as e:  # nothing was paid to the mech
-            if refused := isinstance(e, MechRefused):  # its price may have moved
-                self._reads.drop(plan.chain, plan.priced.mech)
             self._allowances.record_deposit(plan.chain, request_id, e.deposited)
             self._activity.record(
-                "mech_request_rejected" if refused else "mech_request_not_sent",
+                (
+                    "mech_request_rejected"
+                    if isinstance(e, MechRefused)
+                    else "mech_request_not_sent"
+                ),
                 chain=plan.chain,
                 tool=plan.tool,
                 request_id=request_id,

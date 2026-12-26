@@ -6523,6 +6523,103 @@ class TestMech:
         ask()
         assert len(metadata_reads) == 2
 
+    def _counted_price_reads(
+        self, patched_mech: FakeMarketplaceService, monkeypatch: pytest.MonkeyPatch
+    ) -> list[str]:
+        """Count the mech's on-chain price reads."""
+        reads: list[str] = []
+        info = patched_mech.mech_info
+
+        def counted(mech: str) -> t.Any:
+            reads.append(mech)
+            return info(mech)
+
+        monkeypatch.setattr(patched_mech, "mech_info", counted)
+        return reads
+
+    @pytest.mark.parametrize("nonce_mode", MECH_NONCE_MODES)
+    def test_a_402_after_a_price_rise_reads_the_price_again(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        app_config: AppConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        nonce_mode: MechNonceMode,
+    ) -> None:
+        """The mech's refusal of a stale cap drops the kept price, in both modes."""
+        app_config.mech_nonce_mode = nonce_mode
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18
+        reads = self._counted_price_reads(patched_mech, monkeypatch)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=DEFAULT_CAP,
+            top_up_budget=None,
+        )
+        ask()
+        patched_mech.info = native_mech_info(2 * ON_CHAIN_RATE)  # the price doubled
+        patched_mech.raises = OffchainRequestRejected(
+            "HTTP 402",
+            request_id="0x01",
+            nonce=5,
+            status=402,
+            reason="Payment Required",
+            unsent=[],
+        )
+        with pytest.raises(MechRefused):
+            ask()
+        assert len(reads) == 1
+        patched_mech.raises = None
+        ask()
+        assert len(reads) == 2
+
+    @pytest.mark.parametrize("failure", ["price", "rejected"])
+    def test_mech_client_s_cap_and_a_refusal_drop_the_kept_price(  # pylint: disable=too-many-arguments
+        self,
+        mech_service: MechService,
+        patched_mech: FakeMarketplaceService,
+        monkeypatch: pytest.MonkeyPatch,
+        failure: str,
+    ) -> None:
+        """A MechPriceExceeded or a MechRefused reads the price again next time."""
+        self._native_tracker(monkeypatch)
+        patched_mech.prepaid.balance = 10**18
+        reads = self._counted_price_reads(patched_mech, monkeypatch)
+        ask = functools.partial(
+            mech_service.request,
+            "q",
+            "tool",
+            chain="testchain",
+            priority_mech=OTHER,
+            max_payment=DEFAULT_CAP,
+            top_up_budget=None,
+        )
+        ask()
+        # mech-client's own cap check, or a refusal already typed as MechRefused
+        error: Exception = (
+            MechPriceExceeded("over", price=2, max_price=1)
+            if failure == "price"
+            else MechRefused("rule 'mech-request-rejected': no")
+        )
+        send = patched_mech.send_request
+        failed: list[bool] = []
+
+        async def once(**kwargs: object) -> dict:
+            if not failed:
+                failed.append(True)
+                raise error
+            return await send(**kwargs)
+
+        monkeypatch.setattr(patched_mech, "send_request", once)
+        with pytest.raises(MechError):
+            ask()
+        ask()
+        assert len(reads) == 2  # read again after the failure
+
     @pytest.mark.parametrize(
         ("calls", "between", "sent"), [(10, 5, True), (12, 6, True), (10, 9, False)]
     )

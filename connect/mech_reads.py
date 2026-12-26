@@ -26,16 +26,17 @@ and a domain-proof fetch). An agent's calls go to the same mech again and
 again within minutes, so each of those reads is kept for `MECH_READ_TTL_SECONDS`
 per (chain, mech), at most `MAX_MECH_READS` mechs, the oldest dropped first.
 
-An entry is dropped whole, before its time, when the mech refuses the price
-a request signed, or asks for a top-up over HTTP 402 (`drop`): both say the
-price or balance the plan read may no longer hold, so the next request reads
-again. It is dropped too when a request's answer was lost
-(`MechAnswerUnknown`), which is how a POST that cannot reach the mech's
-off-chain endpoint ends: the endpoint the metadata named may have moved. A
-read that fails, or a metadata read that cannot serve off-chain requests, is
-never kept. The terms report is kept with its document's hash. Split out of
-`mech.py`, which is at pylint's line limit.
+An entry is dropped whole, before its time (`drop`), when a request planned
+from it fails in any way once it is sent (`dropping`), when the plan is
+refused over its price or derived cap, and when the mech asks for a top-up
+over HTTP 402. Any of these may mean what the plan read no longer holds: a
+price that rose, a tool newly published, an endpoint that moved. So the
+next request reads again. A read that fails, or a metadata read that cannot
+serve off-chain requests, is never kept. The terms report is kept with its
+document's hash. Split out of `mech.py`, which is at pylint's line limit.
 """
+
+import contextlib
 
 import hashlib
 import json
@@ -153,6 +154,15 @@ class MechReads:
         return t.cast(dict, report)
 
     def drop(self, chain: str, mech: str) -> None:
-        """Forget everything kept for this mech: its price or balance moved."""
+        """Forget everything kept for this mech: what the plan read may be stale."""
         with self._lock:
             self._entries.pop(self._key(chain, mech), None)
+
+    @contextlib.contextmanager
+    def dropping(self, chain: str, mech: str) -> t.Iterator[None]:
+        """Drop the mech's reads when the block raises, whatever it raised."""
+        try:
+            yield
+        except BaseException:
+            self.drop(chain, mech)
+            raise

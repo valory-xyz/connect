@@ -271,6 +271,11 @@ def _wait_for(
     return set(pending.values())
 
 
+def no_live_mechs(chain: str) -> str:
+    """Return the refusal for a chain whose marketplace lists no mech."""
+    return f"no live mechs found for '{chain}'"
+
+
 def live_mechs(chain: str, *, limit: int | None, offset: int) -> list[str]:
     """Return the marketplace's live mechs on `chain`, most active first.
 
