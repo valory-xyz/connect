@@ -20,6 +20,7 @@
 """Unit tests for the connect-pons skill's launch and creator-fee script."""
 
 import argparse
+import io
 import json
 import sys
 import typing as t
@@ -975,6 +976,31 @@ def test_claim_sweeps_then_claims_the_pair_asset(
     claim = data_of(launch.SEL_CLAIM_TOKEN, ["address"], [pons.USDG])
     assert sent[1][0]["data"] == "0x" + claim.hex()
     assert sent[1][0]["to"] == pons.FEE_ESCROW
+
+
+def test_a_closed_stdout_between_sweep_and_claim_still_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `| head` gone, the line between the two sends must not stop the claim."""
+
+    class _Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    sent: list[list[evm.Call]] = []
+    w3 = FakeW3(fee_answers(fees=9))
+
+    def sweep_lands(calls: list[evm.Call]) -> None:
+        if calls[0]["what"] == "sweep fees":
+            key = (pons.FEE_ESCROW.lower(), launch.SEL_ESCROW_TOKEN)
+            w3.eth.answers[key] = word(9)
+
+    connected(monkeypatch, w3, sent, sweep_lands)
+    monkeypatch.setattr(pons, "launch_record", lambda w3_, token: pooled())
+    monkeypatch.setattr(sys, "stdout", _Gone())
+    monkeypatch.setattr(sys, "stderr", _Gone())
+    assert run("claim", claim_args(sweep=True, token=TOKEN, asset="USDG")) == 0
+    assert [[c["what"] for c in batch] for batch in sent] == [["sweep fees"], ["claim"]]
 
 
 def test_claim_names_a_landed_sweep_when_the_escrow_read_fails(

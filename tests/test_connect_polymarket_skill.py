@@ -36,6 +36,7 @@ are the SDK's own.
 
 import base64
 import importlib.util
+import io
 import json
 import os
 import re
@@ -45,6 +46,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
 
 import httpx
@@ -932,6 +934,27 @@ def test_redeem_all_raises_if_any_failed(monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit):
         redeem.cmd_all(object())
     assert json.loads(capsys.readouterr().out)["failed"] == 1
+
+
+def test_an_unread_share_balance_warns_without_stopping_on_a_closed_stderr(
+    monkeypatch,
+) -> None:
+    """Inside `all`'s loop, a closed pipe on stderr must not stop the rest."""
+
+    class _Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    def unreadable(*_args):
+        raise ValueError("rpc down")
+
+    monkeypatch.setattr(pm, "erc1155_balance_of", unreadable)
+    monkeypatch.setattr(sys, "stderr", _Gone())
+    cs = SimpleNamespace(w3=None, safe_address=SAFE_ADDR)
+    held = redeem._held_shares(  # pylint: disable=protected-access
+        cs, "0x" + "ab" * 32, {"asset": "77"}
+    )
+    assert held is None
 
 
 def test_redeem_all_success(monkeypatch, capsys) -> None:

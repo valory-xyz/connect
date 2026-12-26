@@ -145,10 +145,10 @@ def _held_shares(cs: pm.ConnectSigner, condition_id: str, position: dict) -> int
             cs.w3, pm.CTF, cs.safe_address, int(position["asset"])
         )
     except (OSError, ValueError, Web3Exception) as exc:
-        print(
+        # inside `all`'s loop: a closed stderr must not stop the redemptions left
+        pm.warn(
             f"warning: could not read the shares of {position['asset']} "
-            f"({condition_id}): {exc}",
-            file=sys.stderr,
+            f"({condition_id}): {exc}"
         )
         return None
 

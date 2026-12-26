@@ -1094,6 +1094,18 @@ def print_json(payload: t.Any) -> None:
     print(json.dumps(payload, indent=2, default=str))
 
 
+def warn(text: str) -> None:
+    """Print a line on stderr that cannot stop a run between two sends.
+
+    With `2>&1 | head` stderr is the closed pipe stdout is, and an error
+    raised there in a loop of sends would leave the rest unsent.
+    """
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except OSError:  # BrokenPipeError (EPIPE) and a closed stream alike
+        pass
+
+
 def constants_report() -> dict:
     """Return the published reference: every address and host, named."""
     return {

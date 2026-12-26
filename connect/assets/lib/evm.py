@@ -653,6 +653,15 @@ def _say(text: str) -> None:
         _warn(f"NOTE: stdout is closed; not shown: {text}")
 
 
+def say(text: str) -> None:
+    """Print a line a closed stdout cannot turn into a stop between two sends.
+
+    For a script's own lines between sends (`_say`): a sweep that landed
+    must still be followed by the claim it was for.
+    """
+    _say(text)
+
+
 def _record_send(log: t.Optional[Path], **record: t.Any) -> None:
     """Append one line to the send log; a record that fails only warns.
 
@@ -799,6 +808,7 @@ __all__ = [
     "raw_balance_of",
     "read_web3",
     "receipt_wait",
+    "say",
     "scan_logs",
     "selector",
     "send_calls",
