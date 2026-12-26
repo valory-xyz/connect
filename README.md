@@ -1753,8 +1753,9 @@ since is still refused before anything is sent. A request's three reads
 before payment (the priced mech, its metadata, and its report) are kept per
 (chain, mech) for `mech_reads.MECH_READ_TTL_SECONDS` (300 s, at most
 `MAX_MECH_READS` mechs, the oldest dropped first), so a run of calls to one
-mech reads them once; a failed read, or metadata that cannot serve off-chain,
-is not kept, and the mech's entry is dropped at once when Connect's
+mech reads them once; a failed read, metadata that cannot serve off-chain,
+or a report reduced to the terms with a `report_note` (an indexer read
+failed) is not kept, and the mech's entry is dropped at once when Connect's
 `max_payment` check refuses a request, when the mech asks for a 402 top-up,
 and when a send fails in any way: mech-client's cap, the mech's refusal of
 a posted request (a 402 or other 4xx after a price rise among them, in

@@ -128,6 +128,19 @@ def test_a_new_document_is_never_paired_with_the_old_report() -> None:
     assert service.reads == ["report", "report"]
 
 
+def test_a_degraded_report_is_not_kept() -> None:
+    """The terms alone with a `report_note` (a failed indexer read) are read again."""
+    service = FakeService()
+    reads = MechReads()
+    degraded = {"terms": "t", "report_note": "the indexer could not be read"}
+    service.tool_manager.mech_report_or_terms = lambda mech, document: (
+        service.reads.append("report") or degraded
+    )
+    assert reads.report(t.cast(t.Any, service), "gnosis", MECH, DOCUMENT) == degraded
+    reads.report(t.cast(t.Any, service), "gnosis", MECH, DOCUMENT)
+    assert service.reads == ["report", "report"]
+
+
 def test_failed_reads_are_not_kept() -> None:
     """A price read that raises, or metadata that cannot serve, is read again."""
     service = FakeService()

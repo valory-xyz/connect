@@ -31,9 +31,11 @@ from it fails in any way once it is sent (`dropping`), when the plan is
 refused over its price or derived cap, and when the mech asks for a top-up
 over HTTP 402. Any of these may mean what the plan read no longer holds: a
 price that rose, a tool newly published, an endpoint that moved. So the
-next request reads again. A read that fails, or a metadata read that cannot
-serve off-chain requests, is never kept. The terms report is kept with its
-document's hash. Split out of `mech.py`, which is at pylint's line limit.
+next request reads again. A read that fails, a metadata read that cannot
+serve off-chain requests, and a degraded report (one with a `report_note`:
+the terms alone, after a failed indexer read) are never kept. The terms
+report is kept with its document's hash. Split out of `mech.py`, which is
+at pylint's line limit.
 """
 
 import contextlib
@@ -150,7 +152,8 @@ class MechReads:
         if kept is not None and kept[0] == digest:
             return t.cast(dict, kept[1])
         report = service.tool_manager.mech_report_or_terms(mech, document)
-        self._keep(key, "report", (digest, report))
+        if "report_note" not in report:  # the terms alone: read again next time
+            self._keep(key, "report", (digest, report))
         return t.cast(dict, report)
 
     def drop(self, chain: str, mech: str) -> None:
