@@ -1050,7 +1050,8 @@ on chain, off-chain requests included.
   staked with a multisig other than the configured safe, or a checker that
   returns no request count, is a failed read.
   When it is not, it writes the reminder to `pearl-session-notice.md` in the
-  workspace, which the brief tells the session to say first; otherwise it
+  workspace, which the brief tells the session to say first in its answer to
+  the first real task (a bare greeting runs no commands); otherwise it
   removes the file. A read that fails, or takes over `REMINDER_READ_SECONDS`,
   is logged and leaves the file as it was, and neither it nor the write can
   fail the launch. Every launch reads on one worker thread, and a read that times out

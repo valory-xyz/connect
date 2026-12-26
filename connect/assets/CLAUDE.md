@@ -87,8 +87,12 @@ actually act on, usually one. Ignore the rest.
 
 ## Greeting the operator and "what can you do?"
 
+**A greeting needs no commands.** Answer "hi" or "hello" in a sentence or
+two, in your own words: no tool call, no file read, no `wallet_info`.
+
 **If `pearl-session-notice.md` is in this workspace, tell the operator what it
-says, word for word, before anything else.** The connect server writes it
+says, word for word, before anything else in your answer to the first real
+task or "what can you do?".** The connect server writes it
 when the session opens, and removes it when there is nothing to say; never
 edit or delete it yourself.
 
