@@ -38,7 +38,8 @@ eval "$(bash scripts/bootstrap_env.sh)"   # sets $PY and the TLS trust store
 "$PY" scripts/pools.py list --symbol NVDA
 ```
 
-It creates or reuses `.venv` at the workspace root — the same venv
+It creates or reuses `.venv` in the folder of `$OCB_MCP_CONFIG` when it is
+set, else at the workspace root — the same venv
 connect-polymarket uses, so the two skills share it. `CONNECT_STOCKTOKENS_VENV` moves it.
 It needs Python 3.11+: the interpreter is `CONNECT_PYTHON` when set, else the
 newest of `python3.13`, `python3.12` and `python3.11` on PATH that can build a
@@ -89,10 +90,15 @@ that shape from the start. Do not try to work around a refusal any other way.
 time: a repeat places another trade. `pools.py` is safe to re-run — it only
 reads. Each send prints `sent <what>: <hash> (request_id <id>)` the moment
 the signer answers, before waiting for its receipt. It also appends two JSON
-records to `pearl-connect.sends.jsonl` at the workspace root (outside a
-workspace, the current directory): a `sending` line with the request id
+records to `pearl-connect.sends.jsonl` in the folder of `$OCB_MCP_CONFIG`
+when it is set (a NOTE names the path), else at the workspace root (outside
+a workspace, the current directory): a `sending` line with the request id
 before the send, and a `sent` line with the hash, written before the hash is
-printed. After an interrupted run, check those hashes before trading again.
+printed. A command waits at most 100 s for its receipts in all, not counting
+the time a send waits on your approval; one not in by then prints
+`sent, receipt pending: <what> <hash>` and the command stops there. Check
+that hash with `transaction_status`; do not resend. After an interrupted
+run, check those hashes before trading again.
 
 ## What the numbers mean
 
@@ -191,8 +197,12 @@ the **safe** the caller, so the tokens land in the safe.
   broadcast with "Transaction rejected by chain policy" — no hash, nonce
   untouched. Report it; there is nothing to retry.
 - The public RPC rate-limits aggressively. Pool discovery is cached for an
-  hour in `stocktokens.pools.json` at the workspace root, whatever the cwd
-  (outside a workspace, the current directory);
+  hour in `stocktokens.pools.json` in the folder of `$OCB_MCP_CONFIG` when
+  it is set, else at the workspace root, whatever the cwd (outside a
+  workspace, the current directory);
   do not loop `--refresh`. Each ticker's pool lookups, and then its depth
-  reads, go out as one Multicall3 call each; `census` prints each ticker on
-  stderr as it is read.
+  reads, go out as one Multicall3 call each, and so do a quote's candidate
+  pool quotes. `census` reads 20 tickers per batch (one Multicall3 of
+  lookups and one of depths), writes the cache after each batch (a census
+  that fails partway keeps the batches it read), and prints
+  each ticker on stderr as its batch lands.

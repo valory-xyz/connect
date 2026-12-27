@@ -305,11 +305,11 @@ def sign_message(body: SignMessageRequest, request: Request) -> dict:
 
 
 @router.get("/wallet")
-def wallet_info(request: Request) -> dict:
-    """Wallet info."""
+def wallet_info(request: Request, chain: str | None = None) -> dict:
+    """Wallet info; `?chain=<name>` answers that chain alone, reading no other."""
     _authorize(request, "wallet_info")
     overview = wallet.wallet_overview(
-        request.app.state.config, request.app.state.signer
+        request.app.state.config, request.app.state.signer, only=chain
     )
     if settings_config.EXPOSE_MODE_TO_AGENT:
         overview["mode"] = request.app.state.guard.mode()

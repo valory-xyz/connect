@@ -33,6 +33,7 @@ MAX_CACHED_COMPLETIONS = 1024
 REPLAY_WAIT_SECONDS = 600.0
 
 _MISSING = object()
+_REUSED = object()  # an id stamped for another ask
 
 
 class InFlightError(Exception):
@@ -171,6 +172,8 @@ class ReplayMap:
         self._wait = wait
         self._answers: dict[str, t.Any] = {}
         self._running: dict[str, threading.Event] = {}
+        # the ask each `run_stamped` id was claimed for, kept with its answer
+        self._stamps: dict[str, str] = {}
 
     def run(
         self,
@@ -188,7 +191,19 @@ class ReplayMap:
         """
         if not request_id:
             return action()
-        held, running = self._claim(request_id)
+        return self._run(request_id, action, mark_replayed, None)
+
+    def _run(
+        self,
+        request_id: str,
+        action: t.Callable[[], t.Any],
+        mark_replayed: bool,
+        stamped: tuple[str, t.Callable[[], Exception]] | None,
+    ) -> t.Any:
+        """`run` for an id, its stamp (and the error for another) taken with the claim."""
+        held, running = self._claim(request_id, None if stamped is None else stamped[0])
+        if held is _REUSED and stamped is not None:
+            raise stamped[1]()
         if held is not _MISSING:
             return _marked(held) if mark_replayed else held
         if running is not None:
@@ -201,17 +216,48 @@ class ReplayMap:
             return action()
         return self._execute(request_id, action)
 
+    def run_stamped(  # pylint: disable=too-many-arguments
+        self,
+        request_id: str,
+        stamp: str,
+        action: t.Callable[[], t.Any],
+        *,
+        reused: t.Callable[[], Exception],
+        mark_replayed: bool = False,
+    ) -> t.Any:
+        """`run`, but a repeat of `request_id` for another `stamp` raises `reused()`.
+
+        For an id the caller keys a request by (the completions endpoint's
+        Idempotency-Key), where a key reused for a different ask is refused,
+        as the mech ledger refuses it at `replay_id_strict` on. The stamp is
+        checked and taken in the claim's own lock section, so a concurrent
+        repeat for another ask is refused while the first still runs, and no
+        attempt is claimed without its stamp; it lives and is evicted with
+        the id's answer, and an attempt that raised drops it with its claim,
+        leaving the key free for any ask.
+        """
+        return self._run(request_id, action, mark_replayed, (stamp, reused))
+
     def answers(self) -> dict[str, t.Any]:
         """Return each request id's answer, which a repeat of it replays."""
         with self._lock:
             return dict(self._answers)
 
-    def _claim(self, request_id: str) -> tuple[t.Any, threading.Event | None]:
+    def _claim(
+        self, request_id: str, stamp: str | None = None
+    ) -> tuple[t.Any, threading.Event | None]:
         """Return the answer held, or the event of the attempt already running.
 
-        Claims the id, answering `(_MISSING, None)`, when neither holds.
+        Claims the id, answering `(_MISSING, None)`, when neither holds. With
+        a `stamp`, the id's stamp is taken first, and `(_REUSED, None)`
+        answers an id stamped for another ask.
         """
         with self._lock:
+            if (
+                stamp is not None
+                and self._stamps.setdefault(request_id, stamp) != stamp
+            ):
+                return _REUSED, None
             if request_id in self._answers:
                 return self._answers[request_id], None
             running = self._running.get(request_id)
@@ -238,6 +284,7 @@ class ReplayMap:
     def _release(self, request_id: str) -> None:
         with self._lock:
             event = self._running.pop(request_id, None)
+            self._stamps.pop(request_id, None)  # nothing answered under it
         if event is not None:
             event.set()
 
@@ -247,6 +294,8 @@ class ReplayMap:
             event = self._running.pop(request_id, None)
             # bounded: repeats cluster within seconds of the first attempt
             while len(self._answers) > self._max_results:
-                del self._answers[next(iter(self._answers))]
+                evicted = next(iter(self._answers))
+                del self._answers[evicted]
+                self._stamps.pop(evicted, None)  # a stamp goes with its answer
         if event is not None:
             event.set()

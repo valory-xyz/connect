@@ -19,6 +19,7 @@
 
 """Unit tests for the shared skill modules."""
 
+import ast
 import contextlib
 import http.client
 import io
@@ -118,10 +119,8 @@ class _ReceiptW3:
         self, tx_hash: str, timeout: float, poll_latency: float
     ) -> dict:
         """Answer the wait."""
-        assert (timeout, poll_latency) == (
-            evm.RECEIPT_TIMEOUT_S,
-            evm.RECEIPT_POLL_S,
-        ), tx_hash
+        assert evm.RECEIPT_MIN_WAIT_S <= timeout <= evm.RECEIPT_TIMEOUT_S, tx_hash
+        assert poll_latency == evm.RECEIPT_POLL_S
         if self._error is not None:
             raise self._error
         return {"status": self._status}
@@ -163,6 +162,40 @@ def test_native_decimals_need_no_call() -> None:
     w3 = _CallW3()
     assert evm.token_decimals(w3, NATIVE) == 18  # type: ignore[arg-type]
     assert not w3.calls
+
+
+def test_token_decimals_are_read_once_per_client() -> None:
+    """A token's decimals never change: the client keeps what it read.
+
+    Another client reads again, and a client that takes no attribute reads
+    every time rather than failing.
+    """
+    w3 = _CallW3(answer=(6).to_bytes(32, "big"))
+    for spelling in (WETH, WETH.upper().replace("0X", "0x")):
+        assert evm.token_decimals(w3, spelling) == 6  # type: ignore[arg-type]
+    assert len(w3.calls) == 1
+    other = _CallW3(answer=(18).to_bytes(32, "big"))
+    assert evm.token_decimals(other, WETH) == 18  # type: ignore[arg-type]
+
+    class _Fixed:  # pylint: disable=too-few-public-methods
+        """A client with no room for another attribute."""
+
+        __slots__ = ("eth", "calls")
+
+        def __init__(self) -> None:
+            """Answer 8."""
+            self.eth = self
+            self.calls: list[dict] = []
+
+        def call(self, tx: dict) -> bytes:
+            """Record the call and answer."""
+            self.calls.append(tx)
+            return (8).to_bytes(32, "big")
+
+    fixed = _Fixed()
+    for _ in range(2):
+        assert evm.token_decimals(fixed, WETH) == 8  # type: ignore[arg-type]
+    assert len(fixed.calls) == 2
 
 
 def test_native_balance_is_the_account_balance() -> None:
@@ -401,6 +434,23 @@ def test_each_call_gets_its_own_request_id() -> None:
     assert len(set(signer.request_ids)) == 2
 
 
+def test_a_send_log_in_the_session_folder_says_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """With $OCB_MCP_CONFIG set, the log is in its folder, and a NOTE names the path."""
+    (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
+    session = tmp_path / "session"
+    session.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OCB_MCP_CONFIG", str(session / "broker.json"))
+    log = session.resolve() / evm.SENT_LOG
+    assert _SENT_LOG_PATH() == log
+    assert f"sends are recorded in {log}" in capsys.readouterr().err
+    monkeypatch.delenv("OCB_MCP_CONFIG")
+    assert _SENT_LOG_PATH() == tmp_path.resolve() / evm.SENT_LOG
+    assert capsys.readouterr().err == ""  # the workspace root: no NOTE
+
+
 def test_the_send_log_lives_in_the_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -415,7 +465,7 @@ def test_the_send_log_lives_in_the_workspace(
         """Fail as a deleted cwd does."""
         raise FileNotFoundError("cwd is gone")
 
-    monkeypatch.setattr(evm, "find_workspace", gone)
+    monkeypatch.setattr(evm, "session_folder", gone)
     assert _SENT_LOG_PATH() is None
     assert "not recorded" in capsys.readouterr().err
 
@@ -553,12 +603,94 @@ def test_an_error_the_signer_did_not_answer_may_have_broadcast(
     assert MAY in evm.send_outcome(error)
 
 
-def test_send_calls_names_a_call_that_never_confirmed() -> None:
-    """A receipt timeout is an unknown fate, not a failure."""
+def test_send_calls_names_a_call_that_never_confirmed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A receipt timeout is an unknown fate, not a failure.
+
+    The hash and a "receipt pending" line are on stdout before it stops.
+    """
     w3 = _ReceiptW3(error=TimeoutError("slow"))
     with pytest.raises(evm.SendError, match="has not confirmed") as caught:
         evm.send_calls(w3, _Signer(), [evm.weth_deposit_call(WETH, 1)])
     assert not caught.value.inert
+    assert "transaction_status" in str(caught.value)
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2].startswith("sent wrap ETH: 0x")
+    assert out[-1].startswith("sent, receipt pending: wrap ETH 0x")
+    assert out[-1].endswith(
+        "check it with the transaction_status tool before sending anything again"
+    )
+
+
+def test_receipt_waits_share_one_budget_per_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waits stay inside an agent harness's command limit.
+
+    What is left of the budget since the command started; one read once it
+    is spent, never a full wait per call.
+    """
+    assert evm.RECEIPT_TIMEOUT_S < 120
+    monkeypatch.setattr(evm, "_STARTED", 1_000.0)
+    monkeypatch.setattr(evm.time, "monotonic", lambda: 1_030.0)
+    assert evm.receipt_wait() == evm.RECEIPT_TIMEOUT_S - 30
+    monkeypatch.setattr(
+        evm.time, "monotonic", lambda: 1_000.0 + 10 * evm.RECEIPT_TIMEOUT_S
+    )
+    assert evm.receipt_wait() == evm.RECEIPT_MIN_WAIT_S
+
+
+def test_polymarket_keeps_the_same_receipt_budget() -> None:
+    """Polymarket's scripts stand alone, so its copy of the budget is pinned."""
+    source = (
+        LIB.parent / "skills" / "connect-polymarket" / "scripts" / "pm_common.py"
+    ).read_text(encoding="utf-8")
+    values = {
+        target.id: node.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    for name in ("RECEIPT_TIMEOUT_S", "RECEIPT_MIN_WAIT_S", "RECEIPT_POLL_S"):
+        assert ast.literal_eval(values[name]) == getattr(evm, name), name
+
+
+def test_the_user_s_approval_time_is_not_receipt_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three calls approved over minutes each still get their receipt waits.
+
+    Each send takes 120 s (the user approving it), more than the whole
+    budget, and each receipt 10 s: the budget counts only the receipts. A
+    send that raises is left out too.
+    """
+    clock = [1_000.0]
+    waits: list[float] = []
+    monkeypatch.setattr(evm, "_STARTED", 1_000.0)
+    monkeypatch.setattr(evm.time, "monotonic", lambda: clock[0])
+
+    class _Approving(_Signer):
+        def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
+            clock[0] += 120
+            return super().send_transaction(tx, request_id)
+
+    class _Receipts(_ReceiptW3):
+        def wait_for_transaction_receipt(
+            self, tx_hash: str, timeout: float, poll_latency: float
+        ) -> dict:
+            waits.append(timeout)
+            clock[0] += 10
+            return super().wait_for_transaction_receipt(tx_hash, timeout, poll_latency)
+
+    calls = [evm.weth_deposit_call(WETH, 1)] * 3
+    assert len(evm.send_calls(_Receipts(), _Approving(), calls)) == 3
+    assert waits == [100, 90, 80]
+    with pytest.raises(evm.SendError):
+        evm.send_calls(_Receipts(), _Approving(error=RuntimeError("refused")), calls)
+    assert evm.receipt_wait() == 70  # the refused send's 120 s are not counted
+    assert evm.RECEIPT_MIN_WAIT_S >= 3 * evm.RECEIPT_POLL_S  # a few reads, not one
 
 
 def test_send_calls_stops_at_a_revert() -> None:

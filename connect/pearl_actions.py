@@ -37,6 +37,7 @@ from connect.activity import (
 from connect.config import AppConfig
 from connect.feed import Feed, TITLE_SETTING
 from connect.launch_errors import LaunchReason, WorkspaceNotReady
+from connect.launched_sessions import LaunchedSessions
 from connect.mech import MechService
 from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
 from connect.signer import Signer
@@ -83,6 +84,7 @@ class PearlState(t.Protocol):  # pylint: disable=too-few-public-methods
     feed: Feed
     mech: MechService
     chat: ChatRef
+    sessions: LaunchedSessions
 
 
 class _Unknown(enum.Enum):
@@ -228,6 +230,8 @@ def _launch(
             message=e.message,
             session_id=session_id,
         )
+    # its mech calls log under this id when they name none (`LaunchedSessions`)
+    state.sessions.launched(session_id)
     # both: the trail shows the preference a fallback stopped honouring
     state.activity.record(
         SESSION_LAUNCHED_KIND,

@@ -30,8 +30,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from mech_client import NonceRefused, RULE_NONCE_GAP
+from mech_client import NonceRefused, PaymentType, RULE_NONCE_GAP
 
+from connect import mech_budget
 from connect.activity import ActivityLog
 from connect.chat import ChatMech
 from connect.config import AppConfig, ChainConfig
@@ -68,7 +69,7 @@ from connect.signer import Signer
 from connect.signer_errors import SignerError, TopUpBudgetSpent
 from connect.tokens import WELL_KNOWN_TOKENS, usd_stablecoin_decimals
 
-from tests.conftest import TOKEN_EXPIRES_AT, audit_entries
+from tests.conftest import SESSION_ID, TOKEN_EXPIRES_AT, audit_entries
 
 TOKEN = "completions-token"  # nosec B105
 MECH = "0x" + "ab" * 20
@@ -187,6 +188,20 @@ def test_a_completion_is_the_chat_mech_s_answer_in_openai_shape(
     assert call["request_id"] == f"completion:{answer['id'].removeprefix('chatcmpl-')}"
     assert call["top_up_budget"] is not None
     assert call["replay_only"] is False
+    assert call["session_id"] is None  # nothing launched
+
+
+def test_a_completion_logs_under_the_launched_session(
+    client: TestClient, served: t.Any, fake: FakeMech
+) -> None:
+    """The workspace token's calls carry the launch's id; a minted token's do not."""
+    served.state.sessions.launched(SESSION_ID)
+    assert post(client).status_code == 200
+    minted = mint(
+        served, scopes=("mech",), max_mech_payment=CAP, max_mech_payment_per_session=CAP
+    )
+    assert post(client, Authorization=f"Bearer {minted}").status_code == 200
+    assert [call["session_id"] for call in fake.calls] == [SESSION_ID, None]
 
 
 def test_token_counts_are_left_out_unless_the_mech_reported_both(
@@ -962,11 +977,21 @@ def test_pearl_s_one_model_is_the_default(tmp_path: Path) -> None:
     assert models.default == "chat@base"
 
 
+def test_a_payment_token_reads_back_as_its_payment_label() -> None:
+    """The label `usd_cost` reads a charge's asset from, for a scripted answer too."""
+    usdc = mech_budget.payment_report(PaymentType.USDC_TOKEN, "base")["payment_token"]
+    assert mech_budget.payment_label("native", "base") == "native"
+    label = mech_budget.payment_label(usdc.upper().replace("0X", "0x"), "base")
+    assert mech_budget.payment_asset(label, "base") == usdc
+    assert mech_budget.payment_label("0x" + "99" * 20, "base") is None
+
+
 def test_any_mech_models_serve_each_chain() -> None:
-    """The test interface's: no mech named, no cap, the first chain the default."""
-    models = completions.any_mech_models(["one", "two"])
+    """The test interface's: no cap, the first chain the default, a mech if named."""
+    models = completions.any_mech_models([("one", MECH), ("two", None)])
     assert models.default == "chat@one"
     assert models.models["chat@two"] == ChatModel("two", None, None)
+    assert models.resolve(f"chat@{MECH}") == ChatModel("one", MECH, None)
     assert completions.any_mech_models([]).default is None
 
 

@@ -1312,6 +1312,9 @@ class TestSessionNotice:
             encoding="utf-8"
         )
         assert f"If `{SESSION_NOTICE_FILE}` is in this workspace" in brief
+        # checked when a real task comes in: a greeting runs nothing
+        assert "**A greeting needs no commands.**" in brief
+        assert "first real\ntask" in brief
 
     def test_the_skill_tells_the_session_to_say_it_too(self) -> None:
         """The pearl-connect skill repeats it, for a harness that skips the brief."""
