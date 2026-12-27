@@ -290,8 +290,9 @@ def receipt_wait() -> float:
 def outside_budget() -> t.Iterator[None]:
     """Leave the time spent in the block out of the receipt budget, even on a raise.
 
-    A send waiting on the user's approval, or the relayer's own polling, is
-    not time spent waiting for a receipt.
+    A send waiting on the user's approval is not time spent waiting for a
+    receipt, and an agent harness does not count it toward its command
+    limit either. The relayer's polling is not left out: a harness counts it.
     """
     global _STARTED  # pylint: disable=global-statement
     began = time.monotonic()

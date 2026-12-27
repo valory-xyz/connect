@@ -1716,7 +1716,8 @@ def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
 ) -> None:
     """The relayer tx is saved before polling; a rerun polls it, deploying nothing new.
 
-    The relayer's polling (minutes) is left out of the receipt budget.
+    The relayer's polling counts toward the receipt budget, as a harness
+    counts it toward its command limit.
     """
     cs = _DeployCS(tmp_path)
     clock = [1_000.0]
@@ -1741,7 +1742,7 @@ def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
         "relayer_tx": "deploy-tx",
         "owner": cs.agent_eoa,
     }
-    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S  # the polling is not counted
+    assert pm.receipt_wait() == pm.RECEIPT_MIN_WAIT_S  # the polling is counted
 
     class _Mined(_Killed):
         def wait_terminal(self, tx_id):
@@ -1752,7 +1753,7 @@ def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
     assert deposit_wallet._deploy(cs, _Mined()) == DW_ADDR
     assert deploys == ["deploy"]  # resumed, not submitted again
     assert "pending_deploy" not in pm.load_state(cs)
-    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S
+    assert pm.receipt_wait() == pm.RECEIPT_MIN_WAIT_S
 
 
 def test_a_deploy_the_relayer_failed_is_not_resumed(monkeypatch, tmp_path) -> None:
@@ -1856,6 +1857,43 @@ def test_a_deploy_the_relayer_forgot_is_not_resumed(
     with pytest.raises(SystemExit, match="state=NOT_FOUND"):
         deposit_wallet._deploy(cs, proxy)
     assert "pending_deploy" not in pm.load_state(cs)
+
+
+def test_an_approval_batch_stopped_mid_poll_is_safe_to_rerun(
+    monkeypatch, tmp_path
+) -> None:
+    """A rerun reads the chain again: the same DW nonce while pending, nothing once landed.
+
+    The polling counts toward the receipt budget.
+    """
+    cs = _DeployCS(tmp_path)
+    clock = [1_000.0]
+    monkeypatch.setattr(pm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pm, "_STARTED", 1_000.0)
+    missing = [["call"]]
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: missing[0])
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+    batches: list[int] = []
+
+    class _Batch(_DeployProxy):
+        def exec_wallet_batch(self, dw, nonce, calls):
+            batches.append(nonce)
+            return "batch-tx"
+
+        def wait_terminal(self, tx_id):
+            clock[0] += 230
+            raise KeyboardInterrupt  # the command killed mid-poll
+
+    for _ in range(2):  # still pending on the chain: resubmitted under nonce 7
+        with pytest.raises(KeyboardInterrupt):
+            deposit_wallet._approve(cs, _Batch(), DW_ADDR)
+    assert batches == [7, 7]
+    assert pm.receipt_wait() == pm.RECEIPT_MIN_WAIT_S
+    missing[0] = []  # landed: nothing left to submit
+    assert deposit_wallet._approve(cs, _Batch(), DW_ADDR) == {
+        "approvals": "already complete"
+    }
+    assert batches == [7, 7]
 
 
 def test_a_relayer_error_other_than_404_still_raises(monkeypatch) -> None:

@@ -127,8 +127,9 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         state["pending_deploy"] = {"relayer_tx": tx_id, "owner": cs.agent_eoa}
         pm.save_state(cs, state)
         print(f"deploy_dw submitted (relayer tx {tx_id}); waiting to mine...")
-    with pm.outside_budget():
-        ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
+    # the polling counts toward the command's time, as a harness counts it;
+    # a deploy that outlasts the command is resumed from the saved record
+    ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         if tx_state in (*TX_TERMINAL_FAIL, TX_NOT_FOUND):
             _drop_pending_deploy(cs)  # it will never mine: a rerun deploys anew
@@ -182,6 +183,12 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     `approvals_done` is persisted only once the relayer tx is confirmed mined
     AND its on-chain receipt shows success — a submitted-but-unmined or
     reverted batch must not look done.
+
+    A run stopped after the submit is safe to rerun without a record: the
+    rerun reads the missing approvals and the DW nonce from the chain again,
+    so a batch that landed leaves nothing to resubmit, and one still pending
+    is resubmitted under the same nonce, which the DW executes at most once
+    (and an approval granted twice is the same approval).
     """
     calls = pm.missing_approval_calls(cs.w3, dw)
     if not calls:
@@ -192,8 +199,7 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     nonce = pm.dw_nonce(cs.w3, dw)
     tx_id = proxy.exec_wallet_batch(dw, nonce, calls)
     print(f"approval batch of {len(calls)} calls submitted (relayer tx {tx_id})...")
-    with pm.outside_budget():  # the relayer's polling is not receipt time
-        ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
+    ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
     pm.check_mined(cs.wait_receipt(tx_hash), "approval batch")  # relayer-agnostic
