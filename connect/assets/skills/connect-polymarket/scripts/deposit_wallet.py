@@ -36,6 +36,7 @@ import time
 import pm_common as pm
 from relayer_proxy import (
     RelayerProxyClient,
+    TX_NOT_FOUND,
     TX_TERMINAL_FAIL,
     extract_dw_from_receipt,
 )
@@ -80,34 +81,65 @@ def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
     return dw
 
 
+def _pending_deploy(cs: pm.ConnectSigner) -> str | None:
+    """Return the relayer tx id of this agent's unfinished deploy, if one is saved.
+
+    One saved for another EOA (a restored or foreign workspace) is dropped:
+    resuming it could never pass the owner check.
+    """
+    state = pm.load_state(cs)
+    pending = state.get("pending_deploy") or {}
+    if not pending:
+        return None
+    if str(pending.get("owner") or "").lower() != cs.agent_eoa.lower():
+        pm.warn(
+            f"note: dropping the saved deploy (relayer tx {pending.get('relayer_tx')}) "
+            f"made for {pending.get('owner')}, not the agent EOA {cs.agent_eoa}"
+        )
+        _drop_pending_deploy(cs)
+        return None
+    return pending.get("relayer_tx")
+
+
+def _drop_pending_deploy(cs: pm.ConnectSigner) -> None:
+    """Forget the saved unfinished deploy, so the next `ensure` deploys anew."""
+    state = pm.load_state(cs)
+    if state.pop("pending_deploy", None) is not None:
+        pm.save_state(cs, state)
+
+
 def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     """Deploy a fresh DW via the relayer proxy and persist its address.
 
-    The relayer's tx id is saved before it is polled, so a run stopped while
-    the relayer mines (its polling can outlast a command) resumes that
-    deploy rather than submitting another; the polling is left out of the
-    receipt budget.
+    The relayer's tx id is saved, with the agent EOA it deploys for, before
+    it is polled, so a run stopped while the relayer mines (its polling can
+    outlast a command) resumes that deploy rather than submitting another.
+    The record is dropped whenever that deploy can never give this agent a
+    DW: the relayer failed it or has no record of it, its receipt reverted,
+    the DW's owner is not this agent, or it was saved for another EOA.
     """
-    state = pm.load_state(cs)
-    tx_id = (state.get("pending_deploy") or {}).get("relayer_tx")
+    tx_id = _pending_deploy(cs)
     if tx_id:
         print(f"resuming the deploy already submitted (relayer tx {tx_id})...")
     else:
         tx_id = proxy.deploy_dw()
-        state["pending_deploy"] = {"relayer_tx": tx_id}
+        state = pm.load_state(cs)
+        state["pending_deploy"] = {"relayer_tx": tx_id, "owner": cs.agent_eoa}
         pm.save_state(cs, state)
         print(f"deploy_dw submitted (relayer tx {tx_id}); waiting to mine...")
     with pm.outside_budget():
         ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
-        if tx_state in TX_TERMINAL_FAIL:  # it will never mine: a rerun deploys anew
-            state = pm.load_state(cs)
-            state.pop("pending_deploy", None)
-            pm.save_state(cs, state)
+        if tx_state in (*TX_TERMINAL_FAIL, TX_NOT_FOUND):
+            _drop_pending_deploy(cs)  # it will never mine: a rerun deploys anew
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
     # Confirm the deploy tx actually succeeded on-chain, not just that the
-    # relayer classified it "mined".
-    pm.check_mined(cs.wait_receipt(tx_hash), "DW deploy")
+    # relayer classified it "mined". A receipt not in yet (ReceiptPending)
+    # keeps the record, so a rerun checks that deploy again.
+    receipt = cs.wait_receipt(tx_hash)
+    if receipt.get("status") == 0:
+        _drop_pending_deploy(cs)  # reverted: a rerun deploys anew
+    pm.check_mined(receipt, "DW deploy")
     dw = extract_dw_from_receipt(cs, tx_hash)
     if not dw:
         raise SystemExit(
@@ -123,6 +155,7 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
             break
         time.sleep(OWNER_CONFIRM_BACKOFF)
     if owner is None or owner.lower() != cs.agent_eoa.lower():
+        _drop_pending_deploy(cs)  # resuming it would fail the same way
         raise SystemExit(
             f"deployed DW {dw} owner reads as {owner}, expected the agent EOA "
             f"{cs.agent_eoa}; not persisting an unverified DW"

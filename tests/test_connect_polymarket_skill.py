@@ -1707,8 +1707,8 @@ def test_deploy_fatal_when_owner_never_reads(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(pm, "contract_owner", lambda w3, a: None)
     with pytest.raises(SystemExit):
         deposit_wallet._deploy(cs, _DeployProxy())
-    # no DW recorded; the relayer tx is, so a rerun checks that deploy again
-    assert pm.load_state(cs) == {"pending_deploy": {"relayer_tx": "deploy-tx"}}
+    # no DW recorded, and no deploy to resume: it would fail the same way
+    assert pm.load_state(cs) == {}
 
 
 def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
@@ -1737,7 +1737,10 @@ def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
 
     with pytest.raises(KeyboardInterrupt):
         deposit_wallet._deploy(cs, _Killed())
-    assert pm.load_state(cs)["pending_deploy"] == {"relayer_tx": "deploy-tx"}
+    assert pm.load_state(cs)["pending_deploy"] == {
+        "relayer_tx": "deploy-tx",
+        "owner": cs.agent_eoa,
+    }
     assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S  # the polling is not counted
 
     class _Mined(_Killed):
@@ -1763,6 +1766,108 @@ def test_a_deploy_the_relayer_failed_is_not_resumed(monkeypatch, tmp_path) -> No
     with pytest.raises(SystemExit, match="did not mine"):
         deposit_wallet._deploy(cs, _Failed())
     assert "pending_deploy" not in pm.load_state(cs)
+
+
+def _saved_deploy(cs, owner=None) -> None:
+    """Save an unfinished deploy, as a run stopped mid-poll leaves it."""
+    pending = {"relayer_tx": "old-tx", "owner": owner or cs.agent_eoa}
+    pm.save_state(cs, {"pending_deploy": pending})
+
+
+def test_a_deploy_whose_receipt_reverted_is_not_resumed(monkeypatch, tmp_path) -> None:
+    """Mined but reverted: the record goes, and the next run deploys anew."""
+    cs = _DeployCS(tmp_path)
+    _saved_deploy(cs)
+    monkeypatch.setattr(cs, "wait_receipt", lambda h: {"status": 0, "tx_hash": h})
+    with pytest.raises(SystemExit, match="did not confirm"):
+        deposit_wallet._deploy(cs, _DeployProxy())
+    assert "pending_deploy" not in pm.load_state(cs)
+
+
+def test_a_deploy_whose_receipt_is_pending_is_resumed(monkeypatch, tmp_path) -> None:
+    """A receipt not in yet keeps the record: that deploy may still land."""
+    cs = _DeployCS(tmp_path)
+    _saved_deploy(cs)
+
+    def pending(tx_hash):
+        raise pm.ReceiptPending("not yet")
+
+    monkeypatch.setattr(cs, "wait_receipt", pending)
+    with pytest.raises(pm.ReceiptPending):
+        deposit_wallet._deploy(cs, _DeployProxy())
+    assert pm.load_state(cs)["pending_deploy"]["relayer_tx"] == "old-tx"
+
+
+def test_another_eoa_s_saved_deploy_is_dropped(monkeypatch, tmp_path, capsys) -> None:
+    """A deploy saved for another agent EOA is never resumed: this agent deploys its own."""
+    cs = _DeployCS(tmp_path)
+    _saved_deploy(cs, owner=to_checksum_address("0x" + "11" * 20))
+    monkeypatch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: DW_ADDR)
+    monkeypatch.setattr(pm, "contract_owner", lambda w3, a: cs.agent_eoa)
+    polled: list[str] = []
+
+    class _Fresh(_DeployProxy):
+        def wait_terminal(self, tx_id):
+            polled.append(tx_id)
+            return super().wait_terminal(tx_id)
+
+    assert deposit_wallet._deploy(cs, _Fresh()) == DW_ADDR
+    assert polled == ["deploy-tx"]
+    assert "dropping the saved deploy" in capsys.readouterr().err
+    assert "pending_deploy" not in pm.load_state(cs)
+
+
+def test_a_deploy_owned_by_another_eoa_is_not_resumed(monkeypatch, tmp_path) -> None:
+    """A mined DW whose owner is not this agent: the record goes with the refusal."""
+    cs = _DeployCS(tmp_path)
+    _saved_deploy(cs)
+    monkeypatch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: DW_ADDR)
+    monkeypatch.setattr(
+        pm, "contract_owner", lambda w3, a: to_checksum_address("0x" + "11" * 20)
+    )
+    with pytest.raises(SystemExit, match="not persisting"):
+        deposit_wallet._deploy(cs, _DeployProxy())
+    assert pm.load_state(cs) == {}
+
+
+def _relayer_error(text: str, status: int) -> Exception:
+    """Return a RelayerProxyError for an answer with this HTTP status."""
+    error = relayer_proxy.RelayerProxyError(text)
+    error.status = status
+    return error
+
+
+@pytest.mark.parametrize("forgotten", ["empty", "404"])
+def test_a_deploy_the_relayer_forgot_is_not_resumed(
+    monkeypatch, tmp_path, forgotten
+) -> None:
+    """No record of the id (an empty answer or a 404) is terminal, at once."""
+    cs = _DeployCS(tmp_path)
+    _saved_deploy(cs)
+    monkeypatch.setattr(relayer_proxy.time, "sleep", pytest.fail)  # no polling on
+
+    def transaction(self, tx_id):
+        if forgotten == "404":
+            raise _relayer_error("gone", 404)
+        return "", None
+
+    monkeypatch.setattr(relayer_proxy.RelayerProxyClient, "transaction", transaction)
+    proxy = relayer_proxy.RelayerProxyClient.__new__(relayer_proxy.RelayerProxyClient)
+    with pytest.raises(SystemExit, match="state=NOT_FOUND"):
+        deposit_wallet._deploy(cs, proxy)
+    assert "pending_deploy" not in pm.load_state(cs)
+
+
+def test_a_relayer_error_other_than_404_still_raises(monkeypatch) -> None:
+    """Only a 404 means "no such tx"; a 502 is the relayer failing, not an answer."""
+
+    def transaction(self, tx_id):
+        raise _relayer_error("bad gateway", 502)
+
+    monkeypatch.setattr(relayer_proxy.RelayerProxyClient, "transaction", transaction)
+    proxy = relayer_proxy.RelayerProxyClient.__new__(relayer_proxy.RelayerProxyClient)
+    with pytest.raises(relayer_proxy.RelayerProxyError, match="bad gateway"):
+        proxy.wait_terminal("tx")
 
 
 def test_the_user_s_approval_time_is_not_receipt_time(monkeypatch) -> None:
@@ -3876,6 +3981,7 @@ def test_relayer_error_body_surfaced(monkeypatch) -> None:
     proxy = relayer_proxy.RelayerProxyClient(_RelayerCS(), "http://proxy.test")
     call = "Relayer proxy GET deployed failed:"
     url = "http://proxy.test/polymarket/relayer/deployed"
+    statuses = []
     for shown in (
         f"{call} 400 Client Error: Nope for url: {url}: {_RELAYER_REFUSAL}",
         f"{call} 502 Server Error: Nope for url: {url}: <html>" + "-" * 494,
@@ -3884,6 +3990,8 @@ def test_relayer_error_body_surfaced(monkeypatch) -> None:
         with pytest.raises(relayer_proxy.RelayerProxyError) as failed:
             proxy.deployed(DW_ADDR)
         assert str(failed.value) == shown
+        statuses.append(failed.value.status)
+    assert statuses == [400, 502, None]  # what `wait_terminal` reads a 404 by
 
 
 # --- the CLOB client on the unified SDK --------------------------------------------
