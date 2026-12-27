@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import typing as t
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -111,6 +112,12 @@ pytestmark = [
         not RPC_URL, reason=f"{RPC_ENV} not set and {MIDDLEWARE_ENV_FILE} not usable"
     ),
 ]
+
+MECH_LISTING_SKIP_ENDS = date(2026, 12, 28)
+needs_gnosis_mech_listing = pytest.mark.skipif(
+    datetime.now(timezone.utc).date() < MECH_LISTING_SKIP_ENDS,
+    reason=f"marketplace-gnosis subgraph is down; skipped until {MECH_LISTING_SKIP_ENDS}",
+)
 
 
 def _set_balance(rpc_url: str, address: str, wei: int) -> None:
@@ -660,6 +667,7 @@ def _pick_offchain_incapable_mech(
     return None, read
 
 
+@needs_gnosis_mech_listing
 def test_offchain_preflight_refuses_an_unreachable_mech_on_fork(
     rpc_url: str,
     funded_signer: Signer,
@@ -711,6 +719,7 @@ def test_offchain_preflight_refuses_an_unreachable_mech_on_fork(
     assert w3.eth.get_transaction_count(eoa) == nonce_before
 
 
+@needs_gnosis_mech_listing
 def test_mech_request_on_fork_restricted_mode(
     rpc_url: str,
     funded_signer: Signer,
@@ -937,6 +946,7 @@ def _serving_mech_endpoint(endpoint: _LocalMechEndpoint) -> t.Iterator[str]:
         thread.join(timeout=10)
 
 
+@needs_gnosis_mech_listing
 @pytest.mark.parametrize("nonce_mode", MECH_NONCE_MODES)
 def test_offchain_request_end_to_end_restricted_on_fork(  # pylint: disable=too-many-locals,too-many-statements,too-many-arguments
     rpc_url: str,
