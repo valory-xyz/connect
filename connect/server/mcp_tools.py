@@ -42,7 +42,7 @@ from pydantic_core import ErrorDetails
 from typing_extensions import TypedDict
 
 from connect import answers as reference
-from connect import chain_read
+from connect import call_log, chain_read
 from connect import settings as settings_config
 from connect import wallet
 from connect.activity import ActivityLog
@@ -56,6 +56,7 @@ from connect.input_errors import (
     checked_hex,
 )
 from connect.intent import AgentIntent, parse_amount
+from connect.launched_sessions import LaunchedSessions
 from connect.mech import MechError, MechService
 from connect.mech_allowances import TopUpBudget
 from connect.mech_types import (
@@ -288,6 +289,9 @@ class ConnectMCP(FastMCP):
         # the one map of request ids at `replay_id_strict` off (`build_mcp`),
         # which `POST /v1/chat/completions` shares for its Idempotency-Key
         self.replays: ReplayMap | None = None
+        # the launched session's id by token family (`build_mcp`), which
+        # `mech_request` and the completions endpoint log their calls under
+        self.sessions: LaunchedSessions | None = None
         # `extra_response_fields`: a failed delivery's charge as structured data
         self.structured_errors = False
 
@@ -563,6 +567,8 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
         payloads=gate,
     )
     mcp.replays = replays
+    sessions = LaunchedSessions(grants.family, grants.workspace_family)
+    mcp.sessions = sessions
     mcp.structured_errors = extras
 
     @mcp.tool(description=TOOL_DESCRIPTIONS["wallet_info"], annotations=READ_ONLY)
@@ -768,7 +774,11 @@ def build_mcp(  # pylint: disable=unused-argument, too-many-arguments, too-many-
                 max_payment=cap,
                 request_id=request_id,
                 top_up_budget=_top_up_budget(grants, ctx),
-                session_id=session_id,
+                # the caller's minted id, else the launch's its token runs under
+                session_id=(
+                    call_log.valid_session_id(session_id)
+                    or sessions.of(_ctx_token(ctx))
+                ),
             ),
         )
         try:

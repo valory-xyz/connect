@@ -85,7 +85,7 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
     # Confirm the deploy tx actually succeeded on-chain, not just that the
     # relayer classified it "mined".
-    pm.check_mined(cs.wait_receipt(tx_hash), "DW deploy")
+    pm.check_mined(cs.wait_receipt(tx_hash, timeout=300), "DW deploy")
     dw = extract_dw_from_receipt(cs, tx_hash)
     if not dw:
         raise SystemExit(
@@ -139,7 +139,8 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
-    pm.check_mined(cs.wait_receipt(tx_hash), "approval batch")  # relayer-agnostic
+    # relayer-agnostic; its own 300 s, not the command budget
+    pm.check_mined(cs.wait_receipt(tx_hash, timeout=300), "approval batch")
     state = pm.load_state(cs)
     state["approvals_done"] = True
     pm.save_state(cs, state)

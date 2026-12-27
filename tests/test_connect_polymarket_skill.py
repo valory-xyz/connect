@@ -36,6 +36,7 @@ are the SDK's own.
 
 import base64
 import importlib.util
+import io
 import json
 import os
 import re
@@ -45,6 +46,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
 
 import httpx
@@ -559,12 +561,49 @@ def test_wait_receipt_returns_status() -> None:
     assert cs.wait_receipt("0xabc") == {"tx_hash": "0xabc", "status": 1}
 
 
-def test_wait_receipt_timeout_is_status_none() -> None:
-    """A web3 TimeExhausted becomes status None, not an exception."""
+def test_a_receipt_not_in_within_the_budget_says_pending_and_stops(capsys) -> None:
+    """A web3 TimeExhausted prints the pending line and stops the command."""
     cs = _cs_with_eth(_FakeEth(timeout=True))
-    out = cs.wait_receipt("0xabc", timeout=0.01)
-    assert out["status"] is None
-    assert "timeout" in out["note"]
+    with pytest.raises(pm.ReceiptPending, match="0xabc was sent but has not"):
+        cs.wait_receipt("0xabc", timeout=0.01)
+    with pytest.raises(pm.ReceiptPending, match="confirmed within 300s;"):
+        cs.wait_receipt("0xabc", timeout=300)  # names the wait it had, not the budget
+    capsys.readouterr()
+    with pytest.raises(pm.ReceiptPending, match="0xabc was sent but has not"):
+        cs.wait_receipt("0xabc", timeout=0.01)
+    assert capsys.readouterr().out == (
+        "sent, receipt pending: transaction 0xabc; check it with the "
+        "transaction_status tool before sending anything again\n"
+    )
+
+
+def test_receipt_waits_share_the_command_budget(monkeypatch) -> None:
+    """Without a timeout, a wait gets what is left of RECEIPT_TIMEOUT_S."""
+    waits: list[float] = []
+
+    class _Eth:
+        def wait_for_transaction_receipt(self, tx_hash, timeout, poll_latency):
+            waits.append(timeout)
+            return {"status": 1}
+
+    cs = _cs_with_eth(_Eth())
+    monkeypatch.setattr(pm, "_STARTED", time.monotonic() - 40)
+    cs.wait_receipt("0xabc")
+    monkeypatch.setattr(pm, "_STARTED", time.monotonic() - 1000)
+    cs.wait_receipt("0xabc")
+    assert 59 < waits[0] <= 60
+    assert waits[1] == pm.RECEIPT_MIN_WAIT_S
+
+
+def test_say_survives_a_closed_stdout(monkeypatch) -> None:
+    """The pending line must not raise on a closed pipe."""
+
+    class _Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stdout", _Gone())
+    pm.say("sent, receipt pending")
 
 
 # --- state: atomic write, corrupt-raise, token hints ----------------------------
@@ -574,6 +613,32 @@ def _cs_with_workspace(tmp_path):
     cs = pm.ConnectSigner.__new__(pm.ConnectSigner)
     cs.workspace = tmp_path
     return cs
+
+
+def test_a_session_config_keeps_the_workspace_s_state(tmp_path, monkeypatch) -> None:
+    """With $OCB_MCP_CONFIG naming a session folder, state.json stays at the workspace root.
+
+    The session folder holds the venv and the pool cache; the DepositWallet
+    record stays where it was, so no `ensure` deploys a second one.
+    """
+    workspace_dir, session = tmp_path / "ws", tmp_path / "session"
+    (workspace_dir / pm.STATE_SUBDIR).mkdir(parents=True)
+    session.mkdir()
+    entry = {"url": "http://127.0.0.1:1/mcp/", "headers": {"Authorization": "Bearer t"}}
+    config = json.dumps({"mcpServers": {pm.signer_client.MCP_SERVER_NAME: entry}})
+    (workspace_dir / ".mcp.json").write_text(config, encoding="utf-8")
+    (session / "broker.json").write_text(config, encoding="utf-8")
+    recorded = {"deposit_wallet": {"address": DW_ADDR}}
+    (workspace_dir / pm.STATE_SUBDIR / pm.STATE_FILE).write_text(
+        json.dumps(recorded), encoding="utf-8"
+    )
+    monkeypatch.chdir(workspace_dir)
+    monkeypatch.setenv(
+        pm.signer_client.SESSION_CONFIG_ENV_VAR, str(session / "broker.json")
+    )
+    *_, root = pm._find_mcp_config()
+    assert pm.load_state(_cs_with_workspace(root)) == recorded
+    assert pm.signer_client.session_folder() == session.resolve()
 
 
 def test_state_round_trip_atomic(tmp_path) -> None:
@@ -774,6 +839,24 @@ def test_sweep_confirms_and_forgets(monkeypatch, capsys) -> None:
     assert forgotten == [7]
 
 
+def test_sweep_keeps_its_own_300_s_receipt_wait(monkeypatch, capsys) -> None:
+    """The relayer's polling may use up the command budget: sweep waits 300 s, as before."""
+    timeouts: list = []
+    _sweep_mocks(monkeypatch, pusd=1_000_000, ctf_balance=500, recorded=[7], indexed=[])
+    monkeypatch.setattr(pm, "forget_dw_tokens", lambda cs, ids: None)
+    _FakeRelayer.result = (True, "STATE_MINED", "0xhash")
+    cs = _SweepCS({"status": 1, "tx_hash": "0xhash"})
+
+    def wait_receipt(tx_hash, timeout=None):
+        timeouts.append(timeout)
+        return {"status": 1, "tx_hash": tx_hash}
+
+    monkeypatch.setattr(cs, "wait_receipt", wait_receipt)
+    funds.cmd_sweep(cs, None)
+    assert timeouts == [300]
+    assert json.loads(capsys.readouterr().out)["swept"] is True
+
+
 def test_sweep_checks_pending_token_without_holdings_hint(monkeypatch, capsys) -> None:
     """A pending-only token remains an on-chain sweep candidate."""
     forgotten = []
@@ -932,6 +1015,54 @@ def test_redeem_all_raises_if_any_failed(monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit):
         redeem.cmd_all(object())
     assert json.loads(capsys.readouterr().out)["failed"] == 1
+
+
+def test_redeem_all_stops_at_a_pending_receipt(monkeypatch, capsys) -> None:
+    """A pending receipt stops the loop before the next send; the summary is kept."""
+    positions = [
+        {"conditionId": "0x" + digit * 64, "outcomeIndex": 0, "negativeRisk": False}
+        for digit in "123"
+    ]
+    attempts: list[str] = []
+
+    def redeem_one(_cs, cid, _idx, _nr, _row):
+        attempts.append(cid)
+        if len(attempts) == 2:
+            raise pm.ReceiptPending("transaction 0xdef was sent but has not ...")
+        return {"status": 1, "tx_hash": "0xabc"}
+
+    monkeypatch.setattr(redeem, "_redeemable", lambda cs: positions)
+    monkeypatch.setattr(redeem, "_ensure_adapter_approvals", lambda cs: [])
+    monkeypatch.setattr(redeem, "_redeem_one", redeem_one)
+    with pytest.raises(pm.ReceiptPending, match="0xdef"):
+        redeem.cmd_all(object())
+    assert len(attempts) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "redeemed": [{"status": 1, "tx_hash": "0xabc"}],
+        "pending": 1,
+        "skipped": [],
+    }
+
+
+def test_an_unread_share_balance_warns_without_stopping_on_a_closed_stderr(
+    monkeypatch,
+) -> None:
+    """Inside `all`'s loop, a closed pipe on stderr must not stop the rest."""
+
+    class _Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    def unreadable(*_args):
+        raise ValueError("rpc down")
+
+    monkeypatch.setattr(pm, "erc1155_balance_of", unreadable)
+    monkeypatch.setattr(sys, "stderr", _Gone())
+    cs = SimpleNamespace(w3=None, safe_address=SAFE_ADDR)
+    held = redeem._held_shares(  # pylint: disable=protected-access
+        cs, "0x" + "ab" * 32, {"asset": "77"}
+    )
+    assert held is None
 
 
 def test_redeem_all_success(monkeypatch, capsys) -> None:
@@ -1602,6 +1733,54 @@ def test_deploy_fatal_when_owner_never_reads(monkeypatch, tmp_path) -> None:
     assert pm.load_state(cs) == {}
 
 
+def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> None:
+    """The deploy and approval batch wait 300 s for a receipt, as before, not the budget."""
+    cs = _DeployCS(tmp_path)
+    timeouts: list = []
+
+    def wait_receipt(tx_hash, timeout=None):
+        timeouts.append(timeout)
+        return {"status": 1, "tx_hash": tx_hash}
+
+    monkeypatch.setattr(cs, "wait_receipt", wait_receipt)
+    monkeypatch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: DW_ADDR)
+    monkeypatch.setattr(pm, "contract_owner", lambda w3, a: cs.agent_eoa)
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: [["call"]])
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+
+    class _Batch(_DeployProxy):
+        def exec_wallet_batch(self, dw, nonce, calls):
+            return "batch-tx"
+
+    assert deposit_wallet._deploy(cs, _Batch()) == DW_ADDR
+    deposit_wallet._approve(cs, _Batch(), DW_ADDR)
+    assert timeouts == [300, 300]
+
+
+def test_the_user_s_approval_time_is_not_receipt_time(monkeypatch) -> None:
+    """A send waiting minutes on approval leaves the receipt budget whole, even raising."""
+    clock = [1_000.0]
+    monkeypatch.setattr(pm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pm, "_STARTED", 1_000.0)
+    outcomes = iter(["0xabc", RuntimeError("refused")])
+
+    def approving(self, tx, request_id=None, intent=None):
+        clock[0] += 120
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(pm.signer_client.SignerClient, "send_transaction", approving)
+    cs = pm.ConnectSigner.__new__(pm.ConnectSigner)
+    assert cs.safe_transaction(SAFE_ADDR, "0x") == "0xabc"
+    with pytest.raises(RuntimeError):
+        cs.safe_transaction(SAFE_ADDR, "0x")
+    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S
+    clock[0] += 1_000
+    assert pm.receipt_wait() == pm.RECEIPT_MIN_WAIT_S == 3 * pm.RECEIPT_POLL_S
+
+
 # --- the published constants table ----------------------------------------------
 
 
@@ -1747,6 +1926,27 @@ def test_chain_info_defaults_to_the_client_s_own_chain() -> None:
     """Called with no argument it reads self.chain, not a hardcoded default."""
     cs = _cs_with_info(_wallet_payload(safe=SAFE_ADDR, rpc="https://rpc.example"))
     assert cs.chain_info()["rpc"] == "https://rpc.example"
+
+
+def test_a_flow_reads_the_wallet_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The EOA, the safe and the RPC come from one read of every chain.
+
+    The base client asks for one chain per `chain_info`; this client keeps
+    its one cached read instead, so a flow sends a single request.
+    """
+    payload = _wallet_payload(safe=SAFE_ADDR, rpc="https://rpc.example")
+    urls: list[str] = []
+
+    def wallet(self, chain=None):  # noqa: ARG001
+        urls.append(chain)
+        return payload
+
+    monkeypatch.setattr(pm.signer_client.SignerClient, "_wallet", wallet)
+    cs = _cs_with_info(None)
+    assert cs.agent_eoa == ADDR_A
+    assert cs.safe_address == SAFE_ADDR
+    assert cs.chain_info()["rpc"] == "https://rpc.example"
+    assert urls == [None]
 
 
 def test_unconfigured_chain_on_an_empty_deployment_says_none() -> None:

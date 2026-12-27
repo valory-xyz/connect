@@ -47,7 +47,8 @@ eval "$(bash scripts/bootstrap_env.sh)"   # sets $PY and the TLS trust store
 "$PY" scripts/tokens.py search --query pepe
 ```
 
-It creates or reuses `.venv` at the workspace root, shared with the other
+It creates or reuses `.venv` in the folder of `$OCB_MCP_CONFIG` when it is
+set, else at the workspace root, shared with the other
 skills; `CONNECT_PONS_VENV` moves it. Never install into the system Python.
 
 ## Finding tokens

@@ -22,6 +22,7 @@
 # the card writers are private to track_*; these tests pin their output
 # pylint: disable=protected-access
 
+import contextlib
 import functools
 import json
 import threading
@@ -528,6 +529,7 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0.00 USDG",
         ),
         ({"pending_request_ids": ["1"]}, "No answer", "0 base units"),
+        ({"payment": 5, "payment_info": None}, "No answer", "5 base units"),
         # the mech's completion is the answer over any delivery
         ({"completion": "A", "delivery_results": {"1": "B"}}, "A", "0 base units"),
         # a delivery with no text gives way to a later one that has it
@@ -630,17 +632,41 @@ def test_a_send_that_may_have_landed_gets_no_card(
             "0 base units",
             id="result-file-status",
         ),
-        pytest.param(
-            {"delivery_results": {"1": {"requestId": "1", "status": "rejected"}}},
-            "No answer",
-            "0 base units",
-            id="rejected",
-        ),
-        # a failed or rejected run is never shown as an answer
         *(
             pytest.param(
-                {"delivery_results": {"1": delivered}},
+                {
+                    "delivery_results": {"1": {"status": status, "error": "boom"}},
+                    "delivery_urls": {"1": "https://gateway.example/ab"},
+                    "payment": 5,
+                },
                 "No answer",
+                "5 base units",
+                id=f"result-file-{status}-no-result",
+            )
+            for status in ("failed", "rejected")
+        ),
+        # a rejected request is not charged, whatever the report's payment says
+        *(
+            pytest.param(
+                {
+                    "delivery_results": {"1": {"requestId": "1", "status": "rejected"}},
+                    "payment": 20000,
+                    "payment_info": {"type": label},
+                },
+                "Failed: the mech rejected the request",
+                paid,
+                id=f"rejected-{label}",
+            )
+            for label, paid in [
+                ("usdc", "0.00 USDG"),
+                ("native", "0.00 native"),
+                ("unknown", "0 base units"),
+            ]
+        ),
+        *(
+            pytest.param(
+                {"delivery_results": {"1": delivered}, "payment": 5},
+                "Failed: the mech rejected the request",
                 "0 base units",
                 id=name,
             )
@@ -649,15 +675,70 @@ def test_a_send_that_may_have_landed_gets_no_card(
                     "rejected-with-response",
                     inline(result_object("Yes"), status="rejected"),
                 ),
-                ("failed-with-response", inline(result_object("Yes"), status="failed")),
-                ("failed-with-result", {"status": "failed", "result": "Yes"}),
                 (
                     "rejected-as-json",
                     json.dumps(inline(result_object("Yes"), status="rejected")),
                 ),
+            ]
+        ),
+        # a charged failure beside a rejection keeps its reason and its Paid
+        pytest.param(
+            {
+                "delivery_results": {
+                    "1": {"status": "rejected"},
+                    "2": {"status": "failed", "error": "boom"},
+                },
+                "payment": 5,
+            },
+            "Failed: boom",
+            "5 base units",
+            id="rejected-beside-failed",
+        ),
+        pytest.param(
+            {
+                "request_ids": ["1", "2"],
+                "failed_runs": {"1": {"error": "boom", "fault": "mech"}},
+                "delivery_results": {"2": {"status": "rejected"}},
+                "payment": 5,
+            },
+            "Failed: boom",
+            "5 base units",
+            id="rejected-beside-failed-run",
+        ),
+        pytest.param(
+            {
+                "delivery_results": {"1": {"status": "rejected"}, "2": "Yes"},
+                "payment": 5,
+            },
+            "Yes",
+            "5 base units",
+            id="rejected-beside-answer",
+        ),
+        # a failed run's text is never shown as an answer
+        *(
+            pytest.param(
+                {"delivery_results": {"1": delivered}, "payment": 5},
+                answer,
+                "5 base units",
+                id=name,
+            )
+            for name, delivered, answer in [
+                (
+                    "failed-with-response",
+                    inline(result_object("Yes"), status="failed", error="boom"),
+                    "Failed: boom",
+                ),
+                (
+                    "failed-with-result",
+                    {"status": "failed", "result": "Yes"},
+                    "Failed: no reason given",
+                ),
                 (
                     "failed-as-json",
-                    json.dumps(inline(result_object("Yes"), status="failed")),
+                    json.dumps(
+                        inline(result_object("Yes"), status="failed", error="boom")
+                    ),
+                    "Failed: boom",
                 ),
             ]
         ),
@@ -678,9 +759,62 @@ def test_a_send_that_may_have_landed_gets_no_card(
                 "delivery_results": {"1": inline(result_object("Bad"))},
                 "failed_runs": {"1": {"error": "boom", "fault": None}},
             },
-            "No answer",
+            "Failed: boom",
             "0 base units",
             id="failed-run-only",
+        ),
+        *(
+            pytest.param(
+                {"request_ids": ["1"], "failed_runs": {"1": run}, "payment": 5},
+                answer,
+                "5 base units",
+                id=f"failed-run-{name}",
+            )
+            for name, run, answer in [
+                ("reason-cut", {"error": "x" * 400}, "Failed: " + "x" * 269 + "..."),
+                ("reason-fits", {"error": "x" * 272}, "Failed: " + "x" * 272),
+                (
+                    "reason-on-lines",
+                    {"error": "NotFoundError:\n  no\tmodel\n"},
+                    "Failed: NotFoundError: no model",
+                ),
+                ("reason-blank", {"error": " \n "}, "Failed: no reason given"),
+                ("reason-filler", {"error": "failed"}, "Failed: no reason given"),
+                ("reason-number", {"error": 3}, "Failed: no reason given"),
+                ("reason-missing", {}, "Failed: no reason given"),
+                ("not-an-object", ["boom"], "Failed: no reason given"),
+            ]
+        ),
+        pytest.param(
+            {
+                "request_ids": ["1"],
+                "completion": "Partial",
+                "failed_runs": {"1": {"error": "boom", "fault": "mech"}},
+            },
+            "Failed: boom",
+            "0 base units",
+            id="failed-run-with-completion",
+        ),
+        pytest.param(
+            {
+                "request_ids": ["1", "2"],
+                "failed_runs": {"1": {"error": "boom", "fault": "mech"}},
+                "pending_request_ids": ["2"],
+            },
+            "No answer",
+            "0 base units",
+            id="failed-run-beside-pending",
+        ),
+        pytest.param(
+            {
+                "request_ids": ["1", "2"],
+                "delivery_results": {"1": {"status": "rejected"}},
+                "pending_request_ids": ["2"],
+                "payment": 5,
+            },
+            "No answer",
+            "5 base units",
+            id="rejected-beside-pending",
         ),
         pytest.param(
             {"delivery_results": {"1": {"requestId": "1", "status": "completed"}}},
@@ -698,7 +832,8 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
     paid: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The answer or "No answer", and what the mech charged in its asset."""
+    """The answer, the failure or "No answer", and what the mech charged in its asset."""
+    payment = report.get("payment")
     monkeypatch.setattr(
         "connect.server.feed_cards.payment_asset",
         lambda label, chain: {"native": "native", "usdc": TOKEN, "olas": TOKEN}.get(
@@ -712,6 +847,122 @@ def test_an_offchain_request_card_shows_agent_answer_and_paid(  # pylint: disabl
         {"label": AGENT_LABEL, "value": "0xabab...abab"},
         {"label": ANSWER_LABEL, "value": answer},
         {"label": PAID_LABEL, "value": paid},
+    ]
+    assert report.get("payment") == payment  # the session's budget reads it after
+
+
+@pytest.mark.parametrize(
+    ("bad", "values"),
+    [
+        ({"chain": ["x"]}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
+        ({"mech": 7}, ["Any", "Yes", "0.000005 USDG"]),
+        ({"request_ids": 7}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
+        ({"request_ids": {"7": 1}}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
+        ({"payment_info": "x"}, ["0xabab...abab", "Yes", "5 base units"]),
+        ({"failed_runs": 3}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
+        ({"delivery_results": ["x"]}, ["0xabab...abab", "No answer", "0.000005 USDG"]),
+        ({"delivery_urls": ["u"]}, ["0xabab...abab", "Yes", "0.000005 USDG"]),
+        ({"payment": "abc"}, ["0xabab...abab", "Yes"]),
+        ({"payment": True}, ["0xabab...abab", "Yes"]),
+        ({"payment": float("inf")}, ["0xabab...abab", "Yes"]),
+        ({"payment": [5]}, ["0xabab...abab", "Yes"]),
+        ({"payment": 5.7}, ["0xabab...abab", "Yes"]),
+        ({"payment": -5}, ["0xabab...abab", "Yes"]),
+        (
+            {"delivery_results": ["x"], "delivery_urls": ["u"]},
+            ["0xabab...abab", "No answer", "0.000005 USDG"],
+        ),
+    ],
+    ids=str,
+)
+def test_a_malformed_report_is_still_carded(
+    cards: FeedCards,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    bad: dict,
+    values: list[str],
+) -> None:
+    """The request may be paid: the session gets its report, the log the bad field."""
+    monkeypatch.setattr(
+        "connect.server.feed_cards.payment_asset",
+        lambda label, chain: {"usdc": TOKEN}.get(label),
+    )
+    report = {
+        "chain": "testchain",
+        "mech": RECIPIENT,
+        "request_ids": ["7"],
+        "payment": 5,
+        "payment_info": {"type": "usdc"},
+        # a result file whose tool says it failed: the mech still answered
+        "delivery_results": {"7": {"status": "failed", "result": "Yes"}},
+        "delivery_urls": {"7": "https://gateway.example/ab"},
+        **bad,
+    }
+    assert (
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=lambda: report
+        )
+        is report
+    )
+    (card,) = feed_on_disk(store_path)
+    assert [f["value"] for f in card["fields"]] == values
+    (message,) = [m for m in caplog.messages if "malformed" in m]
+    assert message.endswith(f"without its malformed {', '.join(bad)}")
+
+
+@pytest.mark.parametrize("payment", [5, "5", 5.0])
+def test_a_charge_that_reads_as_a_number_is_shown(
+    cards: FeedCards,
+    store_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    payment: t.Any,
+) -> None:
+    """A number in another type is no malformed charge."""
+    cards._offchain_request("testchain", None, {"payment": payment})
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][2] == {"label": PAID_LABEL, "value": "5 base units"}
+    assert "malformed" not in caplog.text
+
+
+def test_a_rejected_request_with_an_unreadable_charge_shows_paid_0(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """A rejection is never charged, whatever its report says."""
+    cards._offchain_request(
+        "testchain",
+        None,
+        {"payment": "abc", "delivery_results": {"7": {"status": "rejected"}}},
+    )
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][2] == {"label": PAID_LABEL, "value": "0 base units"}
+
+
+def test_a_failure_with_a_malformed_mech_and_chain_still_reaches_the_session(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The card falls back to what the session named; the error is the mech's."""
+    report = {
+        "request_ids": ["7"],
+        "payment": 2 * 10**16,
+        "payment_info": {"type": "native"},
+        "failed_runs": {"7": {"error": "boom"}},
+    }
+    failure = MechDeliveryFailed(report, ["x"], 7)  # type: ignore[arg-type]
+
+    def request() -> dict:
+        raise failure
+
+    with pytest.raises(MechDeliveryFailed) as raised:
+        cards.track_offchain_request(
+            tool="prediction", chain="gnosis", mech=RECIPIENT, request=request
+        )
+    assert raised.value is failure
+    (card,) = feed_on_disk(store_path)
+    assert [f["value"] for f in card["fields"]] == [
+        "0xabab...abab",
+        "Failed: boom",
+        "0.02 xDAI",
     ]
 
 
@@ -916,34 +1167,78 @@ def test_a_request_with_no_mech_named_shows_the_mech_paid(
     assert card["fields"][0] == {"label": AGENT_LABEL, "value": "0xabab...abab"}
 
 
-@pytest.mark.parametrize("delivered", ["Yes", inline(result_object("Yes"))])
-def test_an_answer_collected_by_a_replay_is_carded_once(
-    cards: FeedCards, store_path: Path, delivered: t.Any
+def track(cards: FeedCards, report: dict) -> None:
+    """Card `report` as `MechService.request` hands it over: raised when every run failed."""
+    failure = delivery_failure(report, "testchain", RECIPIENT)
+
+    def request() -> dict:
+        if failure is not None:
+            raise failure
+        return dict(report)
+
+    with pytest.raises(MechDeliveryFailed) if failure else contextlib.nullcontext():
+        cards.track_offchain_request(
+            tool="prediction", chain="testchain", mech=None, request=request
+        )
+
+
+SETTLED_OUTCOMES = [
+    pytest.param(
+        {"delivery_results": {"7": inline(result_object("Yes"))}}, "Yes", id="envelope"
+    ),
+    pytest.param(
+        {"failed_runs": {"7": {"error": "boom", "fault": "mech"}}},
+        "Failed: boom",
+        id="failed",
+    ),
+    pytest.param(
+        {"delivery_results": {"7": {"requestId": "7", "status": "rejected"}}},
+        "Failed: the mech rejected the request",
+        id="rejected",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("late", "answer"),
+    [
+        pytest.param({"delivery_results": {"7": "Yes"}}, "Yes", id="answer"),
+        *SETTLED_OUTCOMES,
+    ],
+)
+def test_an_outcome_collected_by_a_replay_is_carded_once(
+    cards: FeedCards, store_path: Path, late: dict, answer: str
 ) -> None:
-    """Pending, then replayed with the answer: the paid answer reaches the feed."""
+    """Pending, then replayed with the outcome: it reaches the feed, with no Paid."""
     sent = {"chain": "testchain", "mech": RECIPIENT, "request_ids": ["7"]}
     for report in (
         {**sent, "pending_request_ids": ["7"], "payment": 5},
         {**sent, "replayed": True, "pending_request_ids": ["7"]},  # still waiting
-        {**sent, "replayed": True, "delivery_results": {"7": delivered}},
-        {**sent, "replayed": True, "delivery_results": {"7": delivered}},  # once
+        {**sent, "replayed": True, **late},
+        {**sent, "replayed": True, **late},  # once
     ):
-        cards.track_offchain_request(
-            tool="prediction",
-            chain="testchain",
-            mech=None,
-            request=functools.partial(dict, report),
-        )
-    first, answered = feed_on_disk(store_path)
+        track(cards, report)
+    first, settled = feed_on_disk(store_path)
     assert [f["value"] for f in first["fields"]] == [
         "0xabab...abab",
         "No answer",
         "5 base units",
     ]
-    assert answered["fields"] == [
+    assert settled["fields"] == [
         {"label": AGENT_LABEL, "value": "0xabab...abab"},
-        {"label": ANSWER_LABEL, "value": "Yes"},
+        {"label": ANSWER_LABEL, "value": answer},
     ]
+
+
+def test_a_replay_after_mech_result_took_the_failure_writes_nothing(
+    cards: FeedCards, store_path: Path
+) -> None:
+    """The replay no longer has the outcome, so its "No answer" card stands."""
+    sent = {"chain": "testchain", "mech": RECIPIENT, "request_ids": ["7"]}
+    track(cards, {**sent, "pending_request_ids": ["7"]})
+    track(cards, {**sent, "replayed": True, "unrecoverable_request_ids": ["7"]})
+    (card,) = feed_on_disk(store_path)
+    assert card["fields"][1] == {"label": ANSWER_LABEL, "value": "No answer"}
 
 
 @pytest.mark.parametrize(
@@ -966,35 +1261,34 @@ def test_a_paid_answer_too_deep_to_parse_is_still_returned_and_carded(
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [{"completion": "Yes"}, {"delivery_results": {"8": inline(result_object("Yes"))}}],
+    ("outcome", "answer"),
+    [
+        pytest.param({"completion": "Yes"}, "Yes", id="completion"),
+        *SETTLED_OUTCOMES,
+    ],
 )
-def test_a_replay_of_an_answered_request_writes_nothing(
-    cards: FeedCards, store_path: Path, answer: dict
+def test_a_replay_of_a_settled_request_writes_nothing(
+    cards: FeedCards, store_path: Path, outcome: dict, answer: str
 ) -> None:
-    """Its first card already holds the answer and the payment."""
-    sent = {"chain": "testchain", "request_ids": ["8"], **answer}
+    """Its first card already holds the outcome and the payment."""
+    sent = {"chain": "testchain", "request_ids": ["7"], **outcome}
     for report in (sent, {**sent, "replayed": True}):
-        cards.track_offchain_request(
-            tool="prediction",
-            chain="testchain",
-            mech=None,
-            request=functools.partial(dict, report),
-        )
+        track(cards, report)
     (card,) = feed_on_disk(store_path)
-    assert card["fields"][1] == {"label": ANSWER_LABEL, "value": "Yes"}
+    assert card["fields"][1] == {"label": ANSWER_LABEL, "value": answer}
 
 
-def test_a_delivery_the_mech_failed_is_carded_as_paid_with_no_answer(
+def test_a_delivery_the_mech_failed_is_carded_as_paid_with_its_reason(
     cards: FeedCards, store_path: Path
 ) -> None:
-    """The error still reaches the session; the card is as before the change."""
+    """The error still reaches the session; the card says why and what was charged."""
     report = {
         "request_ids": ["9"],
-        "payment": 5,
+        "payment": 2 * 10**16,
+        "payment_info": {"type": "native"},
         "failed_runs": {"9": {"error": "boom", "fault": "mech"}},
     }
-    failure = delivery_failure(report, "testchain", RECIPIENT)
+    failure = delivery_failure(report, "gnosis", RECIPIENT)
 
     def request() -> dict:
         raise t.cast(MechDeliveryFailed, failure)
@@ -1006,8 +1300,8 @@ def test_a_delivery_the_mech_failed_is_carded_as_paid_with_no_answer(
     (card,) = feed_on_disk(store_path)
     assert [f["value"] for f in card["fields"]] == [
         "0xabab...abab",
-        "No answer",
-        "5 base units",
+        "Failed: boom",
+        "0.02 xDAI",
     ]
 
 

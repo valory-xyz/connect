@@ -110,7 +110,10 @@ which a pyenv or source-built Python fails every HTTPS call with
 `CERTIFICATE_VERIFY_FAILED` — an error that reads like a venue outage but is
 a local gap.
 
-The venv is `.venv` at this workspace's root: persistent, so it survives
+The venv is `.venv` in the folder of `$OCB_MCP_CONFIG` when it is set,
+else at this workspace's root (`polymarket/state.json` stays in the
+workspace root that the skill finds from where it runs, whether or not
+`$OCB_MCP_CONFIG` is set): persistent, so it survives
 restarts, and outside `.claude/skills/` and `.agents/skills/`, which the
 server overwrites on every boot. Override with `CONNECT_POLYMARKET_VENV`;
 never install into the system Python.
@@ -224,6 +227,13 @@ yet", never "no position".
 - pUSD has **no unwrap**: the onramp is wrap-only. The exit back to USDC is
   a DEX swap (Uniswap v3 pUSD/USDC pools) or selling positions and
   withdrawing pUSD as-is.
+- A command waits at most 100 s for its receipts in all (time a send waits
+  on your approval is not counted; the relayed deploy and approvals in
+  `deposit_wallet.py` and `funds.py sweep` keep their own 300 s waits).
+  A receipt not in by then prints
+  `sent, receipt pending: transaction <hash>` and the command stops
+  (`redeem.py all` first prints what it redeemed so far). Check that hash
+  with `transaction_status`; do not rerun until it has landed or failed.
 - Report every order response, tx hash and failure honestly. A guardrail
   refusal names the violated rule — relay it to the user rather than
   retrying around it.
