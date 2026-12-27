@@ -39,7 +39,6 @@ at pylint's line limit.
 """
 
 import contextlib
-
 import hashlib
 import json
 import threading

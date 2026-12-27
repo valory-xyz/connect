@@ -41,8 +41,8 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.idempotency import InFlightError
 from connect.mech import MechService
-from connect.mech_listing import no_live_mechs
 from connect.mech_budget import DEFAULT_MAX_PAYMENT, payment_label
+from connect.mech_listing import no_live_mechs
 from connect.mech_stamp import request_stamp
 from connect.mech_types import (
     MechError,
