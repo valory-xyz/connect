@@ -130,6 +130,21 @@ def payment_asset(label: object, chain: str) -> str | None:
     return None if kind is None else _payment_token(kind, chain)
 
 
+def payment_label(token: str, chain: str) -> str | None:
+    """Return mech-client's `payment_info` label for a mech paid in `token`.
+
+    `token` is a report's `payment_token`: "native" or an address. The first
+    payment type that pays in it on `chain`, in mech-client's label order
+    (the plain native and token kinds before the NVM ones), names it; None
+    when none does.
+    """
+    for kind, label in PAYMENT_LABELS.items():
+        paid_in = _payment_token(kind, chain)
+        if paid_in is not None and paid_in.lower() == token.lower():
+            return label
+    return None
+
+
 def payment_report(payment_type: PaymentType, chain: str) -> dict[str, t.Any]:
     """Report the token a mech is paid in and the budget a request defaults to."""
     default = DEFAULT_MAX_PAYMENT.get(payment_type)

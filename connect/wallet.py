@@ -409,55 +409,75 @@ def _not_actionable_because(safe: str | None, eoa_native: str | None) -> str | N
     return None
 
 
-def wallet_overview(config: AppConfig, signer: Signer) -> dict:
+def wallet_overview(
+    config: AppConfig, signer: Signer, *, only: str | None = None
+) -> dict:
     """Agent addresses and, per chain, whether it can actually be acted on.
 
     The launcher sets an RPC per supported chain but safes come from the
     operator's list, so a one-chain agent sees many chains. `actionable_chains`
     states the verdict rather than leaving it to be inferred.
+
+    The chains are read at once (one worker per chain, as `tool_overview`
+    reads them) and answered in the configured order. `only` names the one
+    chain to answer (the skills' `connect()` needs a single chain's RPC and
+    safe), so no other chain is read; a chain not configured answers none.
     """
-    chains: dict = {}
-    for chain, chain_config in config.chains.items():
-        safe = chain_config.safe_address
-        try:
-            w3 = signer.w3(chain)
-            balances = {
-                "agent_eoa": str(
-                    w3.eth.get_balance(Web3.to_checksum_address(signer.address))
-                )
-            }
-            if safe:
-                balances["safe"] = str(
-                    w3.eth.get_balance(Web3.to_checksum_address(safe))
-                )
-        except Exception:  # pylint: disable=broad-exception-caught
-            # the RPC library's text may name the RPC URL and its key
-            logger.warning("balance read on %s failed", chain, exc_info=True)
-            balances = {"error": BALANCE_READ_FAILED}
-        reason = _not_actionable_because(
-            safe, None if "error" in balances else balances.get("agent_eoa")
-        )
-        entry: dict = {
-            # the url the agent is given, which is the one Connect dials
-            # unless the caller published another (`connect.testing`, T13)
-            "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
-            "safe": safe,
-            "balances": balances,
-            "actionable": reason is None,
+    wanted = {
+        chain: chain_config
+        for chain, chain_config in config.chains.items()
+        if only is None or chain == only.lower()
+    }
+    with ThreadPoolExecutor(
+        max_workers=max(len(wanted), 1), thread_name_prefix="wallet-overview"
+    ) as pool:
+        futures = {
+            chain: pool.submit(_overview_entry, signer, chain, chain_config)
+            for chain, chain_config in wanted.items()
         }
-        if reason is not None:
-            entry["not_actionable_because"] = reason
-        # the caller's own table first, so a chain the shipped one does not
-        # hold is still reported in full (`connect.testing`, T1)
-        info = chain_config.info or chain_info(chain)
-        if info is not None:
-            # chain id, native symbol, and whether a mech marketplace (or the
-            # facilitator) is there, so "none here" is known before a request
-            entry.update(info)
-        chains[chain] = entry
+        chains = {chain: future.result() for chain, future in futures.items()}
     actionable = [chain for chain, entry in chains.items() if entry["actionable"]]
     return {
         "agent_eoa": signer.address,
         "actionable_chains": actionable,
         "chains": chains,
     }
+
+
+def _overview_entry(signer: Signer, chain: str, chain_config: ChainConfig) -> dict:
+    """Return one chain's `wallet_overview` entry; a failed read is reported in it."""
+    safe = chain_config.safe_address
+    try:
+        w3 = signer.w3(chain)
+        balances = {
+            "agent_eoa": str(
+                w3.eth.get_balance(Web3.to_checksum_address(signer.address))
+            )
+        }
+        if safe:
+            balances["safe"] = str(w3.eth.get_balance(Web3.to_checksum_address(safe)))
+    except Exception:  # pylint: disable=broad-exception-caught
+        # the RPC library's text may name the RPC URL and its key
+        logger.warning("balance read on %s failed", chain, exc_info=True)
+        balances = {"error": BALANCE_READ_FAILED}
+    reason = _not_actionable_because(
+        safe, None if "error" in balances else balances.get("agent_eoa")
+    )
+    entry: dict = {
+        # the url the agent is given, which is the one Connect dials
+        # unless the caller published another (`connect.testing`, T13)
+        "rpc": chain_config.published_rpc_url or chain_config.rpc_url,
+        "safe": safe,
+        "balances": balances,
+        "actionable": reason is None,
+    }
+    if reason is not None:
+        entry["not_actionable_because"] = reason
+    # the caller's own table first, so a chain the shipped one does not
+    # hold is still reported in full (`connect.testing`, T1)
+    info = chain_config.info or chain_info(chain)
+    if info is not None:
+        # chain id, native symbol, and whether a mech marketplace (or the
+        # facilitator) is there, so "none here" is known before a request
+        entry.update(info)
+    return entry

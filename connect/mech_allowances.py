@@ -186,6 +186,11 @@ class _TopUp(t.NamedTuple):
     deposited: int = 0  # what this send has put in already, prepaid or on a 402
     drawn: int = 0  # what its deposits have drawn on the session budget
     sent: str | None = None  # the hash of the last top-up it sent
+    # the request's MarketplaceService, for the floor read; None while the
+    # prefund deposits, so a top-up seen with it is one the mech asked for
+    service: t.Any = None
+    payment_type: str = ""  # the mech's payment type, naming the asset moved
+    mech: str = ""  # the mech paid
 
 
 def deposit_tracker(chain: str, payment_type: str) -> tuple[str | None, bool]:
@@ -240,11 +245,18 @@ def read_map_nonces(contract: t.Any, safe: str) -> int:
 class MechAllowances:
     """Registers the single-use grants an off-chain mech request needs."""
 
-    def __init__(self, config: AppConfig, guard: Guard, activity: ActivityLog) -> None:
-        """Initialize."""
+    def __init__(
+        self,
+        config: AppConfig,
+        guard: Guard,
+        activity: ActivityLog,
+        on_top_up: t.Callable[[str, str], None] = lambda chain, mech: None,
+    ) -> None:
+        """Initialize; `on_top_up(chain, mech)` hears of each 402 top-up asked for."""
         self._config = config
         self._guard = guard
         self._activity = activity
+        self._on_top_up = on_top_up
         # chain -> the deposits the send under its queue's lock may make
         self._top_ups: dict[str, _TopUp] = {}
         self._lock = threading.Lock()  # guards the two tables below
@@ -424,15 +436,28 @@ class MechAllowances:
         with self._lock:
             return self._locks.setdefault(chain, threading.Lock())
 
-    def _arm_deposit(self, plan: RequestPlan, armed: Armed, deposited: int) -> None:
-        """Arm the deposits' bound (every mode) and grant (restricted only), audited."""
+    def _arm_deposit(
+        self, plan: RequestPlan, armed: Armed, deposited: int, prepaying: bool = False
+    ) -> None:
+        """Arm the deposits' bound (every mode) and grant (restricted only), audited.
+
+        `prepaying`: the deposit is the prefund's, already clamped to what the
+        safe can spend above its floor (`_spendable`), so the floor is not
+        read again for it; a 402 top-up is held to the floor in `check_top_up`.
+        """
         chain, priced = plan.chain, plan.priced
         tracker, is_token = deposit_tracker(chain, priced.payment_type)
         if tracker is None:  # restricted already disarmed it; unrestricted needs none
             return
         amount_cap = deposit_cap(priced, plan.max_payment)
         self._top_ups[chain] = _TopUp(
-            tracker, amount_cap, plan.top_up_budget, deposited
+            tracker,
+            amount_cap,
+            plan.top_up_budget,
+            deposited,
+            service=None if prepaying else plan.service,
+            payment_type=priced.payment_type,
+            mech=priced.mech,
         )
         armed.append(functools.partial(self._disarm_top_up, chain))
         remaining = max(amount_cap - deposited, 0)
@@ -494,7 +519,7 @@ class MechAllowances:
             if short is None:  # nothing to prepay, or refused above
                 return
             try:
-                self._arm_deposit(plan, armed, plan.prefunded.amount)
+                self._arm_deposit(plan, armed, plan.prefunded.amount, prepaying=True)
                 plan.prefunded.amount += self._deposit_shortfall(plan, safe, short)
             finally:
                 self.revoke(armed)
@@ -760,15 +785,63 @@ class MechAllowances:
         is), so prepaying mech calls cannot drain what every other action
         spends.
         """
+        asset = self._payment_asset(chain, kind)
+        balance, _ = asset_balance(deposits.ledger_api.api, asset, safe, chain)
+        return max(balance - self._safe_floor(chain, asset), 0)
+
+    @staticmethod
+    def _payment_asset(chain: str, kind: PaymentType) -> str:
+        """Return the asset a deposit of `kind` moves: a token address or native."""
         token = (
             payment_token(kind, mech_client_chain(chain)) if kind.is_token() else None
         )
-        asset = NATIVE_ASSET if token is None else token
-        balance, _ = asset_balance(deposits.ledger_api.api, asset, safe, chain)
+        return NATIVE_ASSET if token is None else token
+
+    def _safe_floor(self, chain: str, asset: str) -> int:
+        """Return the floor the operator keeps in the safe of `asset`; 0 if none."""
         rules = self._config.fund_requirements.get(chain, {}).get("safe", {})
         rule = next((r for a, r in rules.items() if a.lower() == asset.lower()), None)
-        floor = 0 if rule is None else rule["threshold"]
-        return max(balance - floor, 0)
+        return 0 if rule is None else rule["threshold"]
+
+    def _below_floor(self, chain: str, top_up: "_TopUp", amount: int) -> str | None:
+        """Say why a top-up of `amount` would take the safe below its floor; None if not.
+
+        mech-client's 402 path deposits exactly the shortfall the mech names,
+        with no notion of the funds-manager floor `_spendable` leaves for
+        every other action, and a shortfall Connect did not foresee (the
+        mech counts what it has not settled; a balance read that failed
+        before the send) reaches it unchecked otherwise. Read only where a
+        floor is configured for the asset, so no other request pays for the
+        read; a read that fails refuses, since the floor cannot be shown to
+        hold.
+        """
+        if top_up.service is None:
+            return None
+        kind = PaymentType(top_up.payment_type)
+        if not self._safe_floor(chain, self._payment_asset(chain, kind)):
+            return None
+        safe = str(self._config.chain(chain).safe_address)
+        try:
+            deposits, _ = self._deposit_path(top_up.service)
+            spendable = self._spendable(deposits, chain, kind, safe)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.warning(
+                "could not read the safe's balance for a top-up on %s: %s",
+                chain,
+                cause_of(e),
+            )
+            return (
+                f"{MECH_DEPOSIT_FAILED(deposit_asset(top_up.payment_type))}: the "
+                f"top-up of {amount} was not sent, as the safe's balance could "
+                "not be read to keep the floor the operator set for it; try again"
+            )
+        if amount <= spendable:
+            return None
+        return (
+            f"{MECH_DEPOSIT_FAILED(deposit_asset(top_up.payment_type))}: the "
+            f"top-up of {amount} would take the safe below the floor the "
+            f"operator keeps in it ({spendable} spendable above it)"
+        )
 
     @staticmethod
     def _deposit_path(service: MarketplaceService) -> tuple[DepositService, _Sends]:
@@ -833,6 +906,8 @@ class MechAllowances:
         if call.to.lower() != top_up.tracker:
             return None
         amount = call.value + (decode_deposit(call.data) or 0)
+        if top_up.service is not None:  # the mech asked for it over HTTP 402
+            self._on_top_up(chain, top_up.mech)
         remaining = top_up.cap - top_up.deposited
         refusal, refused = None, SignerError
         if amount > remaining:
@@ -842,6 +917,8 @@ class MechAllowances:
                 f"{_MAX_AUTO_DEPOSIT_RATIO}x the mech's price); deposit it "
                 "yourself or raise max_payment"
             )
+        elif (floor := self._below_floor(chain, top_up, amount)) is not None:
+            refusal = floor
         elif top_up.budget is not None:
             refusal, refused = top_up.budget(amount), TopUpBudgetSpent
         if refusal is not None:

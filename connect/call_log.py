@@ -63,6 +63,10 @@ _BARE_PATH = re.compile(r"(with url: )[^\s'\")\]]+")
 
 MECH_CALL_LINE = "mech_call"
 MECH_TIMES = ("inference_started_at", "inference_finished_at")
+# the wrappers a delivery may nest its message in (mech-client's `chat_report`
+# reads the same two), and how deep `mech_times` follows them
+WRAPPER_KEYS = ("response", "result")
+MAX_WRAPPER_DEPTH = 8
 # in the order a call reaches them; `phases_ms` keeps this order
 Phase = t.Literal[
     "price_lookup",
@@ -234,16 +238,37 @@ def has_filters(handler: logging.Handler) -> bool:
 
 
 def mech_times(deliveries: Mapping[str, t.Any]) -> dict[str, int] | None:
-    """Return the mech's own inference times a delivery carries, numbers only."""
+    """Return the mech's own inference times a delivery carries, numbers only.
+
+    Read on the delivery and inside its `response`/`result` wrappers, as
+    mech-client's `chat_report` reads its tally: a wrapper nearer the
+    message wins, and a wrapped JSON string is decoded.
+    """
     found: dict[str, int] = {}
     for data in deliveries.values():
-        if not isinstance(data, Mapping):
-            continue
-        for key in MECH_TIMES:
-            value = data.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                found[key] = int(value)
+        for level in _wrapped_levels(data):
+            for key in MECH_TIMES:
+                value = level.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    found[key] = int(value)
     return found or None
+
+
+def _wrapped_levels(data: t.Any) -> Iterator[Mapping[str, t.Any]]:
+    """Yield a delivery's object, then each `response`/`result` one inside it."""
+    for _ in range(MAX_WRAPPER_DEPTH):
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except (ValueError, RecursionError):
+                return
+        if not isinstance(data, Mapping):
+            return
+        yield data
+        key = next((key for key in WRAPPER_KEYS if key in data), None)
+        if key is None:
+            return
+        data = data[key]
 
 
 def _recorded(name: _OpenBlock) -> Phase:

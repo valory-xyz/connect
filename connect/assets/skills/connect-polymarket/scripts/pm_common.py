@@ -28,9 +28,11 @@ Polygon mainnet addresses and API hosts mirror the production
 ``polymarket_trader`` service (valory/trader).
 """
 
+import contextlib
 import json
 import os
 import sys
+import time
 import typing as t
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
@@ -265,6 +267,48 @@ send_outcome = signer_client.send_outcome
 REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
 REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
 
+# every receipt wait of one command together, the shared library's
+# `evm.RECEIPT_TIMEOUT_S` budget (pinned equal by a test): an agent harness may
+# stop a command at 120 s, so a slow receipt ends the command with a "receipt
+# pending" line instead of being killed mid-wait
+RECEIPT_TIMEOUT_S = 100
+RECEIPT_POLL_S = 2.0
+# the shortest wait, even once the budget is spent: three receipt reads
+RECEIPT_MIN_WAIT_S = 6.0
+# when this command started (a script is one command per process), moved
+# later by the time spent outside the budget (`outside_budget`)
+_STARTED = time.monotonic()
+
+
+def receipt_wait() -> float:
+    """Return how long the next receipt may be waited for in this command.
+
+    What is left of RECEIPT_TIMEOUT_S since the command started, and at
+    least RECEIPT_MIN_WAIT_S (three reads) once that is spent.
+    """
+    left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
+    return max(RECEIPT_MIN_WAIT_S, left)
+
+
+@contextlib.contextmanager
+def outside_budget() -> t.Iterator[None]:
+    """Leave the time spent in the block out of the receipt budget, even on a raise.
+
+    A send waiting on the user's approval is not time spent waiting for a
+    receipt, and an agent harness does not count it toward its command
+    limit either.
+    """
+    global _STARTED  # pylint: disable=global-statement
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        _STARTED += time.monotonic() - began
+
+
+class ReceiptPending(SystemExit):
+    """A sent transaction whose receipt did not come within the command's budget."""
+
 
 # --- connect signer client ------------------------------------------------------
 
@@ -306,8 +350,17 @@ class ConnectSigner(signer_client.SignerClient):
 
     def wallet_info(self) -> dict:  # type: ignore[override]
         """Agent addresses, per-chain safes/RPCs and native balances (cached)."""
+        return self._wallet()
+
+    def _wallet(self, chain: str | None = None) -> dict:
+        """Read every chain once and answer `chain_info` from that read too.
+
+        A flow reads the agent EOA and the Polygon entry, so one cached read
+        of every chain costs one request where a per-chain one would add more.
+        """
+        del chain  # the cached answer holds every chain
         if self._info is None:
-            self._info = super().wallet_info()
+            self._info = super()._wallet()
         return self._info
 
     @property
@@ -374,19 +427,42 @@ class ConnectSigner(signer_client.SignerClient):
             intent=intent,
         )
 
-    def wait_receipt(self, tx_hash: str, timeout: float = 300) -> dict:
-        """Wait for the tx receipt via web3; returns {'status': 1|0|None, 'tx_hash'}.
+    def send_transaction(
+        self, tx: dict, request_id: str | None = None, intent: dict | None = None
+    ) -> str:
+        """Send as inherited, its time (the user's approval) outside the receipt budget."""
+        # this also leaves out the client's own transport retries inside the send
+        with outside_budget():
+            return super().send_transaction(tx, request_id=request_id, intent=intent)
+
+    def wait_receipt(self, tx_hash: str, timeout: float | None = None) -> dict:
+        """Wait for the tx receipt via web3; returns {'status': 1|0, 'tx_hash'}.
 
         Delegates polling to web3 (which handles a not-yet-mined tx
-        internally). A timeout returns status None rather than raising, so
-        ``check_mined`` reports it as an unconfirmed send instead of crashing.
+        internally). The wait is what is left of the command's
+        RECEIPT_TIMEOUT_S (`receipt_wait`) unless `timeout` is given.
+
+        Raises:
+            ReceiptPending: when no receipt came in time, after printing a
+                "sent, receipt pending" line: the command stops rather than
+                send anything more, and a rerun must check the hash first.
         """
+        wait = receipt_wait() if timeout is None else timeout
         try:
             receipt = self.w3.eth.wait_for_transaction_receipt(
-                tx_hash, timeout=timeout, poll_latency=3
+                tx_hash, timeout=wait, poll_latency=RECEIPT_POLL_S
             )
-        except TimeExhausted:
-            return {"tx_hash": tx_hash, "status": None, "note": "receipt timeout"}
+        except TimeExhausted as exc:
+            say(
+                f"sent, receipt pending: transaction {tx_hash}; check it with "
+                "the transaction_status tool before sending anything again"
+            )
+            raise ReceiptPending(
+                f"transaction {tx_hash} was sent but has not confirmed within "
+                f"{wait:.0f}s; its fate is unknown and it "
+                "may still land, so check that hash with transaction_status "
+                "before resending anything"
+            ) from exc
         return {"tx_hash": tx_hash, "status": int(receipt["status"])}
 
 
@@ -563,7 +639,7 @@ def check_mined(receipt: dict, action: str) -> dict:
     """Raise unless the tx receipt confirms success (status == 1).
 
     Fund-moving commands must fail loudly on a reverted (status 0) or
-    unconfirmed (status None, e.g. receipt timeout) transaction rather than
+    unconfirmed (status None) transaction rather than
     printing an optimistic label next to a failure.
     """
     if receipt.get("status") != 1:
@@ -1083,6 +1159,26 @@ def require_supported_market(token_id: str) -> None:
 def print_json(payload: t.Any) -> None:
     """Print a JSON result for the calling agent to read."""
     print(json.dumps(payload, indent=2, default=str))
+
+
+def say(text: str) -> None:
+    """Print a line on stdout at once; a closed stdout loses nothing else."""
+    try:
+        print(text, flush=True)
+    except OSError:  # BrokenPipeError (EPIPE) and a closed stream alike
+        pass
+
+
+def warn(text: str) -> None:
+    """Print a line on stderr that cannot stop a run between two sends.
+
+    With `2>&1 | head` stderr is the closed pipe stdout is, and an error
+    raised there in a loop of sends would leave the rest unsent.
+    """
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except OSError:  # BrokenPipeError (EPIPE) and a closed stream alike
+        pass
 
 
 def constants_report() -> dict:

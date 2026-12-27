@@ -20,6 +20,7 @@
 """Tests for the per-call timing record and the log filters (connect/call_log.py)."""
 
 import io
+import json
 import logging
 import typing as t
 
@@ -413,6 +414,24 @@ def test_mech_times_numeric_only() -> None:
             "d": {"inference_started_at": True},
         }
     ) == {"inference_started_at": 1765000000123, "inference_finished_at": 1765000001000}
+
+
+def test_mech_times_inside_the_wrappers() -> None:
+    """Read inside `response`/`result` as `chat_report` reads them.
+
+    The wrapper nearest the message wins; a wrapped JSON string is decoded;
+    a string that is not JSON, or a wrapper past the depth, ends the walk.
+    """
+    inner = {"inference_started_at": 2, "inference_finished_at": 3}
+    assert call_log.mech_times(
+        {"a": {"inference_started_at": 1, "result": {"response": json.dumps(inner)}}}
+    ) == {"inference_started_at": 2, "inference_finished_at": 3}
+    assert call_log.mech_times({"a": json.dumps({"result": inner})}) == inner
+    assert call_log.mech_times({"a": {"response": "not json {"}}) is None
+    deep: dict = inner
+    for _ in range(call_log.MAX_WRAPPER_DEPTH):
+        deep = {"result": deep}
+    assert call_log.mech_times({"a": deep}) is None
 
 
 def test_mech_times_absent() -> None:

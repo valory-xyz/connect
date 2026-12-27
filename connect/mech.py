@@ -79,9 +79,11 @@ from connect.mech_listing import (
     detail_of,
     listing,
     live_mechs,
+    no_live_mechs,
     report_of,
 )
 from connect.mech_queue import MechQueue
+from connect.mech_reads import MechReads
 from connect.mech_signer import MechSigner
 from connect.mech_stamp import canonical_context, metadata_extras, request_stamp
 from connect.mech_timing import TimedMechCalls
@@ -130,11 +132,6 @@ DEFAULT_MECH_CHAIN = "gnosis"
 ACK_WAIT_SECONDS = 1.0
 
 
-def no_live_mechs(chain: str) -> str:
-    """Return the refusal for a chain whose marketplace lists no mech."""
-    return f"no live mechs found for '{chain}'"
-
-
 class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attributes
     """Per-chain mech-client marketplace services over the guarded signer."""
 
@@ -146,7 +143,8 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         self._signer = signer
         self._config = config
         self._activity = activity
-        self._allowances = MechAllowances(config, guard, activity)
+        self._reads = MechReads()  # a 402 top-up drops the mech's reads
+        self._allowances = MechAllowances(config, guard, activity, self._reads.drop)
         self._lock = threading.Lock()
         self._services_lock = threading.Lock()
         self._services: dict[str, MarketplaceService] = {}
@@ -542,7 +540,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             # problem. Most listed mechs publish no endpoint at all, so decide
             # it here, before any payment, and name the flow that does work.
             with call_log.phase("price_lookup"):
-                read = service.tool_manager.read_tools_metadata(service_id)
+                read = self._reads.metadata(service, chain, priced)
             blocker = offchain_blocker(read)
             if blocker is not None:
                 self._blocked(chain, tool, "offchain-unreachable", blocker)
@@ -558,19 +556,19 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             try:
                 with call_log.phase("price_lookup"):
                     priced = offchain_priced(service, priced, tool, read.document)
-            except MechNotSent as e:
+            except MechNotSent as e:  # read from kept metadata: read it again
+                self._reads.drop(chain, priority_mech)
                 self._blocked(chain, tool, "over-derived-cap", str(e))
                 raise
         if priced.rate > max_payment:
             detail = f"{priced.rate} > {max_payment}"
             self._blocked(chain, tool, "over-max-payment", detail)
+            self._reads.drop(chain, priority_mech)  # the next request reads again
             raise over_cap(priced.rate, max_payment)
         if read is not None:
             # before any allowance is armed, so a failure here spends nothing
             with call_log.phase("mech_report"):
-                terms = service.tool_manager.mech_report_or_terms(
-                    priority_mech, read.document
-                )
+                terms = self._reads.report(service, chain, priority_mech, read.document)
             # the pinned metadata salt: a resend of the allocator's nonce
             # signs the same request id
             extra_attributes = metadata_extras(request_context)
@@ -617,8 +615,9 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
         before it watches, so a failure below may still have spent funds.
         """
         deadline = time.monotonic() + timeout
-        try:
-            result = self._send(plan, prompt, timeout, min_wait)
+        try:  # any failure: the price, tools or endpoint read may have moved
+            with self._reads.dropping(plan.chain, plan.priced.mech):
+                result = self._send(plan, prompt, timeout, min_wait)
         except MechAnswerUnknown as e:  # the mech may hold it: keep its id pending
             self._with_pending(  # the allocator holds that slot as unknown: no salt
                 {"request_ids": e.pending_request_ids}, plan, salt=None
@@ -650,10 +649,13 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             )
             raise refusal(e, note) from e
         except (MechNotSent, MechRefused) as e:  # nothing was paid to the mech
-            refused = isinstance(e, MechRefused)
             self._allowances.record_deposit(plan.chain, request_id, e.deposited)
             self._activity.record(
-                "mech_request_rejected" if refused else "mech_request_not_sent",
+                (
+                    "mech_request_rejected"
+                    if isinstance(e, MechRefused)
+                    else "mech_request_not_sent"
+                ),
                 chain=plan.chain,
                 tool=plan.tool,
                 request_id=request_id,
@@ -901,6 +903,7 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
                     session_id=call_log.SESSION_ID.get(),
                     call_id=call_log.CALL_ID.get(),
                     offchain_url=plan.offchain_url,
+                    tool=plan.tool,
                 )
         payload = {"chain": chain, "mech": mech, **result}
         payload.pop("deliveries", None)
@@ -991,4 +994,4 @@ class MechService(TimedMechCalls):  # pylint: disable=too-many-instance-attribut
             if not addresses:
                 raise MechError(no_live_mechs(chain))
             priority_mech = addresses[0]
-        return price_mech(service, chain, priority_mech)
+        return self._reads.priced(service, chain, priority_mech)

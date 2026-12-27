@@ -315,7 +315,8 @@ def cmd_sweep(cs: pm.ConnectSigner, token_ids: list, force: bool = False) -> Non
     tx_id = proxy.exec_wallet_batch(dw, nonce, calls)
     ok, state, tx_hash = proxy.wait_terminal(tx_id)
     # Confirm on-chain, not just the relayer's self-reported state.
-    receipt = cs.wait_receipt(tx_hash) if tx_hash else {"status": None}
+    # its own 300 s, as main, not the command budget (the relayer's polling used it)
+    receipt = cs.wait_receipt(tx_hash, timeout=300) if tx_hash else {"status": None}
     confirmed = ok and receipt.get("status") == 1
     state_warnings = []
     if confirmed and swept_tokens:
