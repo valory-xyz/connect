@@ -146,6 +146,49 @@ def test_a_concurrent_repeat_for_another_ask_is_refused_while_the_first_runs() -
     assert answers == [{"n": 1}]
 
 
+def test_a_repeat_never_claims_without_its_stamp() -> None:
+    """The first attempt failing just before a repeat's claim leaves no unstamped answer.
+
+    Were the stamp checked apart from the claim, the failure would drop it
+    in between: the repeat would answer with no stamp kept, and another ask
+    under the key would read that answer back.
+    """
+    replays = ReplayMap()
+    started, fail, failed = threading.Event(), threading.Event(), threading.Event()
+    claim = replays._claim  # pylint: disable=protected-access
+    calls: list[str] = []
+
+    def slow_then_fails() -> dict:
+        started.set()
+        fail.wait(5)
+        raise RuntimeError("the first attempt failed")
+
+    def first_attempt() -> None:
+        with pytest.raises(RuntimeError):
+            replays.run_stamped("k", "ask-1", slow_then_fails, reused=ValueError)
+        failed.set()
+
+    def claim_after_the_failure(request_id: str, *args: t.Any) -> t.Any:
+        calls.append(request_id)
+        if len(calls) == 2:  # the repeat: the first attempt fails just now
+            fail.set()
+            assert failed.wait(5)
+        return claim(request_id, *args)
+
+    setattr(replays, "_claim", claim_after_the_failure)  # noqa: B010
+    first = threading.Thread(target=first_attempt)
+    first.start()
+    assert started.wait(5)
+    assert replays.run_stamped("k", "ask-1", lambda: {"n": 1}, reused=ValueError) == {
+        "n": 1
+    }
+    first.join(5)
+    with pytest.raises(ValueError, match="reused"):
+        replays.run_stamped(
+            "k", "ask-2", lambda: {"n": 2}, reused=lambda: ValueError("reused")
+        )
+
+
 def test_a_stamp_is_evicted_with_its_answer() -> None:
     """Once the answer is gone the key is new, for any ask."""
     replays = ReplayMap(max_results=1)

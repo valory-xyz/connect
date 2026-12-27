@@ -133,9 +133,12 @@ def test_a_degraded_report_is_not_kept() -> None:
     service = FakeService()
     reads = MechReads()
     degraded = {"terms": "t", "report_note": "the indexer could not be read"}
-    service.tool_manager.mech_report_or_terms = lambda mech, document: (
-        service.reads.append("report") or degraded
-    )
+
+    def terms_alone(mech: str, document: t.Any) -> dict:
+        service.reads.append("report")
+        return degraded
+
+    service.tool_manager.mech_report_or_terms = terms_alone
     assert reads.report(t.cast(t.Any, service), "gnosis", MECH, DOCUMENT) == degraded
     reads.report(t.cast(t.Any, service), "gnosis", MECH, DOCUMENT)
     assert service.reads == ["report", "report"]

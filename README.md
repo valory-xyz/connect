@@ -1326,8 +1326,9 @@ knows nothing of the operator's floor, so `check_top_up` holds that top-up
 to it too: where a floor is configured for the payment asset, a top-up
 larger than what the safe holds above it, or one whose balance cannot be
 read, is refused before it is signed (audited as `mech_deposit_refused`,
-answered as the mech's refusal with nothing deposited, and the nonce freed
-as for any top-up refused before a deposit). Without a floor nothing is read.
+answered as the mech's refusal with nothing deposited; the request was
+posted, so its nonce stays held until it settles, as for any guard refusal
+of the 402 top-up below). Without a floor nothing is read.
 
 Everything else that can stop the deposit leaves the mech's shortfall to the
 402 path: a balance that cannot be read, a safe or session budget that can

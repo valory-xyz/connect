@@ -33,6 +33,7 @@ MAX_CACHED_COMPLETIONS = 1024
 REPLAY_WAIT_SECONDS = 600.0
 
 _MISSING = object()
+_REUSED = object()  # an id stamped for another ask
 
 
 class InFlightError(Exception):
@@ -190,7 +191,19 @@ class ReplayMap:
         """
         if not request_id:
             return action()
-        held, running = self._claim(request_id)
+        return self._run(request_id, action, mark_replayed, None)
+
+    def _run(
+        self,
+        request_id: str,
+        action: t.Callable[[], t.Any],
+        mark_replayed: bool,
+        stamped: tuple[str, t.Callable[[], Exception]] | None,
+    ) -> t.Any:
+        """`run` for an id, its stamp (and the error for another) taken with the claim."""
+        held, running = self._claim(request_id, None if stamped is None else stamped[0])
+        if held is _REUSED and stamped is not None:
+            raise stamped[1]()
         if held is not _MISSING:
             return _marked(held) if mark_replayed else held
         if running is not None:
@@ -217,28 +230,34 @@ class ReplayMap:
         For an id the caller keys a request by (the completions endpoint's
         Idempotency-Key), where a key reused for a different ask is refused,
         as the mech ledger refuses it at `replay_id_strict` on. The stamp is
-        taken with the claim, so a concurrent repeat for another ask is
-        refused while the first still runs; it lives and is evicted with the
-        id's answer, and an attempt that raised drops it with its claim,
+        checked and taken in the claim's own lock section, so a concurrent
+        repeat for another ask is refused while the first still runs, and no
+        attempt is claimed without its stamp; it lives and is evicted with
+        the id's answer, and an attempt that raised drops it with its claim,
         leaving the key free for any ask.
         """
-        with self._lock:
-            held = self._stamps.setdefault(request_id, stamp)
-        if held != stamp:
-            raise reused()
-        return self.run(request_id, action, mark_replayed=mark_replayed)
+        return self._run(request_id, action, mark_replayed, (stamp, reused))
 
     def answers(self) -> dict[str, t.Any]:
         """Return each request id's answer, which a repeat of it replays."""
         with self._lock:
             return dict(self._answers)
 
-    def _claim(self, request_id: str) -> tuple[t.Any, threading.Event | None]:
+    def _claim(
+        self, request_id: str, stamp: str | None = None
+    ) -> tuple[t.Any, threading.Event | None]:
         """Return the answer held, or the event of the attempt already running.
 
-        Claims the id, answering `(_MISSING, None)`, when neither holds.
+        Claims the id, answering `(_MISSING, None)`, when neither holds. With
+        a `stamp`, the id's stamp is taken first, and `(_REUSED, None)`
+        answers an id stamped for another ask.
         """
         with self._lock:
+            if (
+                stamp is not None
+                and self._stamps.setdefault(request_id, stamp) != stamp
+            ):
+                return _REUSED, None
             if request_id in self._answers:
                 return self._answers[request_id], None
             running = self._running.get(request_id)

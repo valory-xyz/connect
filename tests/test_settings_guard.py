@@ -3723,7 +3723,7 @@ class TestMech:
         )
         with pytest.raises(MechNotSent):
             ask()
-        published = dict(patched_mech.metadata)
+        published = dict(t.cast(dict, patched_mech.metadata))
         published["tools"] = [*published["tools"], "new-tool"]
         patched_mech.metadata = published
         ask()
