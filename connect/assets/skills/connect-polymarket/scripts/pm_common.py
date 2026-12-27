@@ -281,7 +281,11 @@ _STARTED = time.monotonic()
 
 
 def receipt_wait() -> float:
-    """Return how long the next receipt may be waited for in this command."""
+    """Return how long the next receipt may be waited for in this command.
+
+    What is left of RECEIPT_TIMEOUT_S since the command started, and at
+    least RECEIPT_MIN_WAIT_S (three reads) once that is spent.
+    """
     left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
     return max(RECEIPT_MIN_WAIT_S, left)
 
@@ -427,6 +431,7 @@ class ConnectSigner(signer_client.SignerClient):
         self, tx: dict, request_id: str | None = None, intent: dict | None = None
     ) -> str:
         """Send as inherited, its time (the user's approval) outside the receipt budget."""
+        # this also leaves out the client's own transport retries inside the send
         with outside_budget():
             return super().send_transaction(tx, request_id=request_id, intent=intent)
 

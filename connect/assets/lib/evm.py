@@ -692,7 +692,7 @@ def receipt_wait() -> float:
     """Return how long the next receipt may be waited for in this command.
 
     What is left of RECEIPT_TIMEOUT_S since the command started, and at
-    least one read once that is spent.
+    least RECEIPT_MIN_WAIT_S (three reads) once that is spent.
     """
     left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
     return max(RECEIPT_MIN_WAIT_S, left)
@@ -746,7 +746,9 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
             data=call["data"],
         )
         try:
-            with outside_budget():  # the user's approval is not receipt time
+            # the user's approval is not receipt time; this also leaves out
+            # the signer client's own transport retries inside the send
+            with outside_budget():
                 tx_hash = signer.send_transaction(dict(call), request_id=request_id)
         except Exception as exc:  # pylint: disable=broad-except
             outcome = send_outcome(exc)
