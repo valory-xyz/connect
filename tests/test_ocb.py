@@ -1923,7 +1923,7 @@ def test_a_log_folder_inside_the_workspace_never_reaches_ocb(
     caplog: pytest.LogCaptureFixture,
     cwd_under_store: str,
 ) -> None:
-    """A cwd at or under STORE_PATH puts the log folder where OCB refuses it: no flags, no folder."""
+    """A cwd at or under STORE_PATH puts the log folder in the workspace: no flags, no folder."""
     cwd = store_path / cwd_under_store
     cwd.mkdir(exist_ok=True)
     monkeypatch.chdir(cwd)

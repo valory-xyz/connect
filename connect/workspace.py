@@ -520,7 +520,8 @@ class Workspace:
         if self.ocb.takes_session_flags():
             log_dir = Path.cwd() / OCB_LOG_SUBDIR
             if log_dir_inside(log_dir, self.path):
-                # OCB would refuse it and not start: Pearl's cwd is never there
+                # wider than OCB, which exits on one in its agent directory
+                # (ocb-agent/ here); Pearl's cwd is never in the workspace
                 logger.warning(
                     "OCB gets no session flags: its log folder %s is inside the "
                     "workspace %s",

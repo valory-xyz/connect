@@ -740,9 +740,11 @@ launch's session id and `--log-dir` the `ocb/` folder under Connect's
 working directory (the service's `deployment/agent/`), created before the
 launch, where OCB then writes `ocb.log` (see [Timing logs](#timing-logs)); a
 folder that cannot be created is logged, and OCB gets the command line
-without the flags. OCB refuses a log folder inside its `--dir`, so one there
-(Connect run from STORE_PATH or a folder under it, which Pearl never does)
-is logged and OCB gets the command line without the flags too. They are flags, not
+without the flags. OCB refuses a log folder inside its agent directory
+(`ocb-agent/` under `--dir`). Connect's check is wider: a log folder anywhere
+in the workspace (Connect run from STORE_PATH or a folder under it, which
+Pearl never does) is logged, and OCB gets the command line without the flags
+too. They are flags, not
 environment variables: on macOS the terminal opens through `open -a
 Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
