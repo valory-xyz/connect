@@ -111,8 +111,9 @@ which a pyenv or source-built Python fails every HTTPS call with
 a local gap.
 
 The venv is `.venv` in the folder of `$OCB_MCP_CONFIG` when it is set,
-else at this workspace's root (`polymarket/state.json` stays at the
-workspace root either way): persistent, so it survives
+else at this workspace's root (`polymarket/state.json` stays in the
+workspace root that the skill finds from where it runs, whether or not
+`$OCB_MCP_CONFIG` is set): persistent, so it survives
 restarts, and outside `.claude/skills/` and `.agents/skills/`, which the
 server overwrites on every boot. Override with `CONNECT_POLYMARKET_VENV`;
 never install into the system Python.
@@ -227,8 +228,9 @@ yet", never "no position".
   a DEX swap (Uniswap v3 pUSD/USDC pools) or selling positions and
   withdrawing pUSD as-is.
 - A command waits at most 100 s for its receipts in all (time a send waits
-  on your approval is not counted; `deposit_wallet.py`'s relayed deploy and
-  approvals keep their own waits). A receipt not in by then prints
+  on your approval is not counted; the relayed deploy and approvals in
+  `deposit_wallet.py` and `funds.py sweep` keep their own 300 s waits).
+  A receipt not in by then prints
   `sent, receipt pending: transaction <hash>` and the command stops
   (`redeem.py all` first prints what it redeemed so far). Check that hash
   with `transaction_status`; do not rerun until it has landed or failed.

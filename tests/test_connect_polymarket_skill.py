@@ -566,6 +566,11 @@ def test_a_receipt_not_in_within_the_budget_says_pending_and_stops(capsys) -> No
     cs = _cs_with_eth(_FakeEth(timeout=True))
     with pytest.raises(pm.ReceiptPending, match="0xabc was sent but has not"):
         cs.wait_receipt("0xabc", timeout=0.01)
+    with pytest.raises(pm.ReceiptPending, match="confirmed within 300s;"):
+        cs.wait_receipt("0xabc", timeout=300)  # names the wait it had, not the budget
+    capsys.readouterr()
+    with pytest.raises(pm.ReceiptPending, match="0xabc was sent but has not"):
+        cs.wait_receipt("0xabc", timeout=0.01)
     assert capsys.readouterr().out == (
         "sent, receipt pending: transaction 0xabc; check it with the "
         "transaction_status tool before sending anything again\n"
@@ -832,6 +837,24 @@ def test_sweep_confirms_and_forgets(monkeypatch, capsys) -> None:
     assert out["swept"] is True
     assert out["positions"] == {"7": 500}
     assert forgotten == [7]
+
+
+def test_sweep_keeps_its_own_300_s_receipt_wait(monkeypatch, capsys) -> None:
+    """The relayer's polling may use up the command budget: sweep waits 300 s, as before."""
+    timeouts: list = []
+    _sweep_mocks(monkeypatch, pusd=1_000_000, ctf_balance=500, recorded=[7], indexed=[])
+    monkeypatch.setattr(pm, "forget_dw_tokens", lambda cs, ids: None)
+    _FakeRelayer.result = (True, "STATE_MINED", "0xhash")
+    cs = _SweepCS({"status": 1, "tx_hash": "0xhash"})
+
+    def wait_receipt(tx_hash, timeout=None):
+        timeouts.append(timeout)
+        return {"status": 1, "tx_hash": tx_hash}
+
+    monkeypatch.setattr(cs, "wait_receipt", wait_receipt)
+    funds.cmd_sweep(cs, None)
+    assert timeouts == [300]
+    assert json.loads(capsys.readouterr().out)["swept"] is True
 
 
 def test_sweep_checks_pending_token_without_holdings_hint(monkeypatch, capsys) -> None:

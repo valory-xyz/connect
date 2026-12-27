@@ -459,7 +459,7 @@ class ConnectSigner(signer_client.SignerClient):
             )
             raise ReceiptPending(
                 f"transaction {tx_hash} was sent but has not confirmed within "
-                f"this command's {RECEIPT_TIMEOUT_S}s; its fate is unknown and it "
+                f"{wait:.0f}s; its fate is unknown and it "
                 "may still land, so check that hash with transaction_status "
                 "before resending anything"
             ) from exc
