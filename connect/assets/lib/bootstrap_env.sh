@@ -73,8 +73,8 @@ present() {
 # Whether a directory is the workspace root: it holds the pearl-connect skill
 # (the server installs it there on every boot, so this needs no read of the
 # token-holding .mcp.json) or a .mcp.json. The Python client's
-# `find_workspace` takes the same nearest match, so the venv and the skills'
-# state land in one directory.
+# `find_workspace` takes the same nearest match, so without OCB_MCP_CONFIG
+# the venv and the skills' state land in one directory.
 is_workspace() {
   [ -d "$1/.claude/skills/pearl-connect" ] || [ -d "$1/.agents/skills/pearl-connect" ] ||
     present "$1/.mcp.json"
@@ -112,11 +112,12 @@ refuse_unreadable() {
 OVERRIDDEN="$(printenv "$VENV_OVERRIDE" || true)"
 # OCB_MCP_CONFIG names this session's own MCP config (a harness sets it). It
 # gives the scripts Connect's URL and token, and its directory is the
-# workspace, so the venv and the skills' state go there. A harness that sets
-# it writes the config into the agent's own writable directory, while the
-# workspace root the markers below would find (the skills' folder or above)
-# may be mounted read-only by that harness's sandbox; the Python client's
-# `find_workspace` takes the same directory. Set, it must be there and
+# session folder, so the venv goes there. A harness that sets it writes the
+# config into the agent's own writable directory, while the workspace root
+# the markers below would find (the skills' folder or above) may be mounted
+# read-only by that harness's sandbox; the Python client's `session_folder`
+# takes the same directory (skills' state stays at the workspace root, the
+# client's `find_workspace`). Set, it must be there and
 # readable: the scripts never fall back from it to the workspace's root token.
 SESSION_CONFIG="${OCB_MCP_CONFIG-}"
 if [ "${OCB_MCP_CONFIG+x}" = x ]; then

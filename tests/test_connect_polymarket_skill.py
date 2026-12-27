@@ -610,30 +610,30 @@ def _cs_with_workspace(tmp_path):
     return cs
 
 
-def test_a_moved_workspace_keeps_the_recorded_deposit_wallet(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """A session folder with no state reads the marked workspace's, then keeps its own."""
-    marked, session = tmp_path / "marked", tmp_path / "session"
-    (marked / pm.STATE_SUBDIR).mkdir(parents=True)
-    (marked / ".mcp.json").write_text("{}", encoding="utf-8")
-    recorded = {"deposit_wallet": "0x" + "ab" * 20}
-    (marked / pm.STATE_SUBDIR / pm.STATE_FILE).write_text(
+def test_a_session_config_keeps_the_workspace_s_state(tmp_path, monkeypatch) -> None:
+    """With $OCB_MCP_CONFIG naming a session folder, state.json stays at the workspace root.
+
+    The session folder holds the venv and the pool cache; the DepositWallet
+    record stays where it was, so no `ensure` deploys a second one.
+    """
+    workspace_dir, session = tmp_path / "ws", tmp_path / "session"
+    (workspace_dir / pm.STATE_SUBDIR).mkdir(parents=True)
+    session.mkdir()
+    entry = {"url": "http://127.0.0.1:1/mcp/", "headers": {"Authorization": "Bearer t"}}
+    config = json.dumps({"mcpServers": {pm.signer_client.MCP_SERVER_NAME: entry}})
+    (workspace_dir / ".mcp.json").write_text(config, encoding="utf-8")
+    (session / "broker.json").write_text(config, encoding="utf-8")
+    recorded = {"deposit_wallet": {"address": DW_ADDR}}
+    (workspace_dir / pm.STATE_SUBDIR / pm.STATE_FILE).write_text(
         json.dumps(recorded), encoding="utf-8"
     )
-    session.mkdir()
-    monkeypatch.chdir(marked)
-    cs = _cs_with_workspace(session)
-    assert pm.load_state(cs) == recorded
-    assert str(marked / pm.STATE_SUBDIR / pm.STATE_FILE) in capsys.readouterr().err
-    pm.save_state(cs, {**recorded, "pending": []})
-    assert pm.state_path(cs).exists()  # saved where the session keeps it
-    assert pm.load_state(cs) == {**recorded, "pending": []}
-    assert capsys.readouterr().err == ""  # its own state now: no note
-    # the marked workspace itself, or one with no state, reads as before
-    assert pm.load_state(_cs_with_workspace(marked)) == recorded
-    (marked / pm.STATE_SUBDIR / pm.STATE_FILE).unlink()
-    assert pm.load_state(_cs_with_workspace(tmp_path / "other")) == {}
+    monkeypatch.chdir(workspace_dir)
+    monkeypatch.setenv(
+        pm.signer_client.SESSION_CONFIG_ENV_VAR, str(session / "broker.json")
+    )
+    *_, root = pm._find_mcp_config()
+    assert pm.load_state(_cs_with_workspace(root)) == recorded
+    assert pm.signer_client.session_folder() == session.resolve()
 
 
 def test_state_round_trip_atomic(tmp_path) -> None:

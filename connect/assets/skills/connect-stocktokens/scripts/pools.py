@@ -52,14 +52,14 @@ CENSUS_BATCH = 20
 
 
 def cache_file() -> Path:
-    """Where the pool cache lives: the workspace root, whatever the cwd.
+    """Where the pool cache lives: the session folder, whatever the cwd.
 
-    The workspace is `evm.find_workspace`'s (the folder of $OCB_MCP_CONFIG
-    when that is set, else the nearest marked folder, the cwd outside one),
-    found without reading the MCP config or its token.
+    The folder is `evm.session_folder`'s (the folder of $OCB_MCP_CONFIG
+    when that is set, else the workspace root, the nearest marked folder,
+    the cwd outside one), found without reading the MCP config or its token.
     """
     try:
-        return evm.find_workspace() / CACHE_NAME
+        return evm.session_folder() / CACHE_NAME
     except OSError:  # the cwd itself is gone
         return Path(CACHE_NAME)
 

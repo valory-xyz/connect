@@ -434,6 +434,23 @@ def test_each_call_gets_its_own_request_id() -> None:
     assert len(set(signer.request_ids)) == 2
 
 
+def test_a_send_log_in_the_session_folder_says_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """With $OCB_MCP_CONFIG set, the log is in its folder, and a NOTE names the path."""
+    (tmp_path / ".agents" / "skills" / "pearl-connect").mkdir(parents=True)
+    session = tmp_path / "session"
+    session.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OCB_MCP_CONFIG", str(session / "broker.json"))
+    log = session.resolve() / evm.SENT_LOG
+    assert _SENT_LOG_PATH() == log
+    assert f"sends are recorded in {log}" in capsys.readouterr().err
+    monkeypatch.delenv("OCB_MCP_CONFIG")
+    assert _SENT_LOG_PATH() == tmp_path.resolve() / evm.SENT_LOG
+    assert capsys.readouterr().err == ""  # the workspace root: no NOTE
+
+
 def test_the_send_log_lives_in_the_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -448,7 +465,7 @@ def test_the_send_log_lives_in_the_workspace(
         """Fail as a deleted cwd does."""
         raise FileNotFoundError("cwd is gone")
 
-    monkeypatch.setattr(evm, "find_workspace", gone)
+    monkeypatch.setattr(evm, "session_folder", gone)
     assert _SENT_LOG_PATH() is None
     assert "not recorded" in capsys.readouterr().err
 

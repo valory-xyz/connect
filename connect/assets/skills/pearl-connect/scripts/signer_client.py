@@ -515,22 +515,13 @@ def _present(path: Path) -> bool:
 def find_workspace(start: Path | None = None) -> Path:
     """Return the agent workspace root, where skills keep their state.
 
-    Without a `start`, the directory of the file $OCB_MCP_CONFIG names, when
-    it is set and not blank: a harness that sets it writes this session's
-    config into the agent's own writable directory, while the root the
-    markers would find (the skills' folder or above) may be mounted
-    read-only by its sandbox. Otherwise the nearest directory holding the
-    installed pearl-connect skill or a .mcp.json, from `start` (default the
-    cwd) upwards, then from this file's own location (it is installed inside
-    the workspace); else `start`. The nearest wins, so a project's own root
-    is never passed over for one further up. The skills' bootstrap places
-    the venv by the same rule.
+    The nearest directory holding the installed pearl-connect skill or a
+    .mcp.json, from `start` (default the cwd) upwards, then from this file's
+    own location (it is installed inside the workspace); else `start`. The
+    nearest wins, so a project's own root is never passed over for one
+    further up. $OCB_MCP_CONFIG does not move it: state such as Polymarket's
+    DepositWallet record stays here (`session_folder` is for what may move).
     """
-    session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
-    if session is not None and session.strip():
-        # the folder the name is in, not a link target's (as the bootstrap's
-        # dirname reads it), so the venv and the state files share one folder
-        return Path(session).absolute().parent.resolve()
     here = (start or Path.cwd()).resolve()
     for origin in (here, Path(__file__).resolve().parent):
         for candidate in (origin, *origin.parents):
@@ -540,6 +531,24 @@ def find_workspace(start: Path | None = None) -> Path:
             ):
                 return candidate
     return here
+
+
+def session_folder(start: Path | None = None) -> Path:
+    """Return where this session's own files go: the venv, the pool cache, the send log.
+
+    Without a `start`, the directory of the file $OCB_MCP_CONFIG names, when
+    it is set and not blank: a harness that sets it writes this session's
+    config into the agent's own writable directory, while the workspace
+    root (the skills' folder or above) may be mounted read-only by its
+    sandbox. Otherwise the workspace root (`find_workspace`). The skills'
+    bootstrap places the venv by the same rule.
+    """
+    session = os.environ.get(SESSION_CONFIG_ENV_VAR) if start is None else None
+    if session is not None and session.strip():
+        # the folder the name is in, not a link target's (as the bootstrap's
+        # dirname reads it), so the venv and the session's files share one
+        return Path(session).absolute().parent.resolve()
+    return find_workspace(start)
 
 
 def _read_config(path: Path, source: str) -> str:

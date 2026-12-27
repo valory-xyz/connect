@@ -471,15 +471,6 @@ def state_path(cs: ConnectSigner) -> Path:
     return cs.workspace / STATE_SUBDIR / STATE_FILE
 
 
-def _marked_state_path(cs: ConnectSigner) -> Path | None:
-    """Return the marked workspace's state file when it is not `cs`'s and exists."""
-    marked = signer_client.find_workspace(Path.cwd())  # markers, not the session
-    path = marked / STATE_SUBDIR / STATE_FILE
-    if marked == Path(cs.workspace).resolve() or not path.exists():
-        return None
-    return path
-
-
 def load_state(cs: ConnectSigner) -> dict:
     """Load the persisted skill state.
 
@@ -488,23 +479,10 @@ def load_state(cs: ConnectSigner) -> dict:
     redeploy over a funded DW (orphaning it). The atomic write in
     ``save_state`` makes corruption unlikely, but if it happens the operator
     must see it, not have it hidden.
-
-    With $OCB_MCP_CONFIG naming a session folder, the workspace is that
-    folder. If it holds no state yet but the marked workspace (the one the
-    installed skills mark) does, that state is read, so a DepositWallet
-    recorded before the move is not lost to a redeploy, and it is saved to
-    the session folder from then on.
     """
     path = state_path(cs)
     if not path.exists():
-        marked = _marked_state_path(cs)
-        if marked is None:
-            return {}
-        warn(
-            f"note: no Polymarket state in {path.parent}; using the one "
-            f"recorded in {marked} (saved to the session folder from now on)"
-        )
-        path = marked
+        return {}
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:

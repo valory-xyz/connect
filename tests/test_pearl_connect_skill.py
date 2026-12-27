@@ -443,11 +443,13 @@ def test_the_session_config_variable_comes_before_the_walk(
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(named))
     base_url, _, root = signer_client.load_mcp_config_dir()
-    assert (base_url, root) == ("http://127.0.0.1:1", session.resolve())
-    assert signer_client.find_workspace() == session.resolve()
+    # the session's config, but state stays in the marked workspace
+    assert (base_url, root) == ("http://127.0.0.1:1", workspace_dir.resolve())
+    assert signer_client.find_workspace() == workspace_dir.resolve()
+    assert signer_client.session_folder() == session.resolve()
     base_url, _, root = signer_client.load_mcp_config_dir(workspace_dir)
     assert (base_url, root) == ("http://127.0.0.1:2", workspace_dir.resolve())
-    assert signer_client.find_workspace(workspace_dir) == workspace_dir.resolve()
+    assert signer_client.session_folder(workspace_dir) == workspace_dir.resolve()
 
     monkeypatch.setenv(signer_client.SESSION_CONFIG_ENV_VAR, str(tmp_path / "gone"))
     with pytest.raises(FileNotFoundError, match="OCB_MCP_CONFIG") as raised:
@@ -460,7 +462,7 @@ def test_the_session_config_variable_comes_before_the_walk(
         with pytest.raises(ValueError, match="set but empty"):
             signer_client.load_mcp_config_dir()
         # the send log and pool cache, which read no config, keep the walk
-        assert signer_client.find_workspace() == workspace_dir.resolve()
+        assert signer_client.session_folder() == workspace_dir.resolve()
 
 
 def _sandboxed(

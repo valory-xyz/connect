@@ -1111,7 +1111,7 @@ def test_the_pool_cache_sits_in_the_workspace_whatever_the_cwd(
         """Fail as a deleted cwd does."""
         raise FileNotFoundError("cwd is gone")
 
-    monkeypatch.setattr(pools.evm, "find_workspace", gone)
+    monkeypatch.setattr(pools.evm, "session_folder", gone)
     assert pools.cache_file() == Path(pools.CACHE_NAME)
 
 
@@ -3072,7 +3072,7 @@ def test_the_session_config_variable_moves_the_workspace_to_its_folder(
 
     Under OCB the config is in the agent's writable directory, while the
     marked root (the skills' folder, or the one above it) may be mounted
-    read-only by OCB's sandbox. The Python client's `find_workspace` takes
+    read-only by OCB's sandbox. The Python client's `session_folder` takes
     the same folder. A stale or blank one is refused.
     """
     session = tmp_path / "session"
@@ -3106,7 +3106,7 @@ def test_the_session_config_variable_moves_the_workspace_to_its_folder(
     assert f"export PY={linked_venv.resolve() / 'bin' / 'python'}" in linked.stdout
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("OCB_MCP_CONFIG", str(link))
-        assert signer_client.find_workspace() == linked_dir.resolve()
+        assert signer_client.session_folder() == linked_dir.resolve()
 
     # one naming a missing file is refused: the scripts never fall back from
     # the session's token to the workspace's root token
