@@ -80,8 +80,6 @@ _BATCH_DEADLINE_SECONDS = 3600
 # success; FAILED/INVALID are terminal failure; anything else is in-flight.
 TX_TERMINAL_OK = ("STATE_MINED", "STATE_CONFIRMED")
 TX_TERMINAL_FAIL = ("STATE_FAILED", "STATE_INVALID")
-# what `wait_terminal` answers for an id the relayer has no record of
-TX_NOT_FOUND = "NOT_FOUND"
 
 # Cooperative-poll backoffs (seconds) for a relayer tx to mine — ~4 minutes
 # total, comfortably above the observed relayer mining latency.
@@ -90,9 +88,6 @@ POLL_BACKOFFS = (5, 10, 15, 20, 30, 30, 60, 60)
 
 class RelayerProxyError(Exception):
     """Raised when the relayer proxy returns an error or an unusable response."""
-
-    # the HTTP status of the answer, when one came
-    status: int | None = None
 
 
 def proxy_url() -> str:
@@ -158,12 +153,9 @@ class RelayerProxyClient:
             # the relayer's own reason (e.g. a refused call) is in the body;
             # only its start, as a gateway can answer with a whole HTML page
             body = f": {e.response.text[:500]}" if e.response is not None else ""
-            error = RelayerProxyError(
+            raise RelayerProxyError(
                 f"Relayer proxy {method} {endpoint} failed: {e}{body}"
-            )
-            if e.response is not None:
-                error.status = e.response.status_code
-            raise error from e
+            ) from e
         except ValueError as e:
             raise RelayerProxyError(
                 f"Relayer proxy {method} {endpoint} returned non-JSON: {e}"
@@ -290,22 +282,10 @@ class RelayerProxyClient:
         return state, tx_hash
 
     def wait_terminal(self, tx_id: str) -> tuple:
-        """Poll a relayer tx to a terminal state: ``(ok, state, tx_hash)``.
-
-        A relayer that has no record of the id (a 404, or no matching
-        record) answers ``TX_NOT_FOUND`` at once: polling an id it has
-        forgotten would only use up the command's time.
-        """
+        """Poll a relayer tx to a terminal state: ``(ok, state, tx_hash)``."""
         state, tx_hash = "", None
         for backoff in POLL_BACKOFFS:
-            try:
-                state, tx_hash = self.transaction(tx_id)
-            except RelayerProxyError as e:
-                if e.status != 404:
-                    raise
-                state = ""
-            if not state:
-                return False, TX_NOT_FOUND, None
+            state, tx_hash = self.transaction(tx_id)
             if state in TX_TERMINAL_OK:
                 return True, state, tx_hash
             if state in TX_TERMINAL_FAIL:

@@ -227,10 +227,8 @@ yet", never "no position".
   a DEX swap (Uniswap v3 pUSD/USDC pools) or selling positions and
   withdrawing pUSD as-is.
 - A command waits at most 100 s for its receipts in all (time a send waits
-  on your approval is not counted; the relayer's own polling is). A deploy
-  the relayer is still mining when the command stops is resumed by the next
-  `ensure`; an approval batch is safe to rerun, as `ensure` reads what is
-  still missing from the chain. A receipt not in by then prints
+  on your approval is not counted; `deposit_wallet.py`'s relayed deploy and
+  approvals keep their own waits). A receipt not in by then prints
   `sent, receipt pending: transaction <hash>` and the command stops
   (`redeem.py all` first prints what it redeemed so far). Check that hash
   with `transaction_status`; do not rerun until it has landed or failed.
