@@ -1707,7 +1707,86 @@ def test_deploy_fatal_when_owner_never_reads(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(pm, "contract_owner", lambda w3, a: None)
     with pytest.raises(SystemExit):
         deposit_wallet._deploy(cs, _DeployProxy())
-    assert pm.load_state(cs) == {}
+    # no DW recorded; the relayer tx is, so a rerun checks that deploy again
+    assert pm.load_state(cs) == {"pending_deploy": {"relayer_tx": "deploy-tx"}}
+
+
+def test_a_deploy_stopped_while_the_relayer_mines_is_resumed(
+    monkeypatch, tmp_path
+) -> None:
+    """The relayer tx is saved before polling; a rerun polls it, deploying nothing new.
+
+    The relayer's polling (minutes) is left out of the receipt budget.
+    """
+    cs = _DeployCS(tmp_path)
+    clock = [1_000.0]
+    monkeypatch.setattr(pm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pm, "_STARTED", 1_000.0)
+    monkeypatch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: DW_ADDR)
+    monkeypatch.setattr(pm, "contract_owner", lambda w3, a: cs.agent_eoa)
+    deploys: list[str] = []
+
+    class _Killed(_DeployProxy):
+        def deploy_dw(self):
+            deploys.append("deploy")
+            return "deploy-tx"
+
+        def wait_terminal(self, tx_id):
+            clock[0] += 230
+            raise KeyboardInterrupt  # the command killed mid-poll
+
+    with pytest.raises(KeyboardInterrupt):
+        deposit_wallet._deploy(cs, _Killed())
+    assert pm.load_state(cs)["pending_deploy"] == {"relayer_tx": "deploy-tx"}
+    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S  # the polling is not counted
+
+    class _Mined(_Killed):
+        def wait_terminal(self, tx_id):
+            assert tx_id == "deploy-tx"
+            clock[0] += 230
+            return (True, "STATE_MINED", "0xhash")
+
+    assert deposit_wallet._deploy(cs, _Mined()) == DW_ADDR
+    assert deploys == ["deploy"]  # resumed, not submitted again
+    assert "pending_deploy" not in pm.load_state(cs)
+    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S
+
+
+def test_a_deploy_the_relayer_failed_is_not_resumed(monkeypatch, tmp_path) -> None:
+    """A terminal failure clears the saved relayer tx: the next run deploys anew."""
+    cs = _DeployCS(tmp_path)
+
+    class _Failed(_DeployProxy):
+        def wait_terminal(self, tx_id):
+            return (False, "STATE_FAILED", None)
+
+    with pytest.raises(SystemExit, match="did not mine"):
+        deposit_wallet._deploy(cs, _Failed())
+    assert "pending_deploy" not in pm.load_state(cs)
+
+
+def test_the_user_s_approval_time_is_not_receipt_time(monkeypatch) -> None:
+    """A send waiting minutes on approval leaves the receipt budget whole, even raising."""
+    clock = [1_000.0]
+    monkeypatch.setattr(pm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pm, "_STARTED", 1_000.0)
+    outcomes = iter(["0xabc", RuntimeError("refused")])
+
+    def approving(self, tx, request_id=None, intent=None):
+        clock[0] += 120
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(pm.signer_client.SignerClient, "send_transaction", approving)
+    cs = pm.ConnectSigner.__new__(pm.ConnectSigner)
+    assert cs.safe_transaction(SAFE_ADDR, "0x") == "0xabc"
+    with pytest.raises(RuntimeError):
+        cs.safe_transaction(SAFE_ADDR, "0x")
+    assert pm.receipt_wait() == pm.RECEIPT_TIMEOUT_S
+    clock[0] += 1_000
+    assert pm.receipt_wait() == pm.RECEIPT_MIN_WAIT_S == 3 * pm.RECEIPT_POLL_S
 
 
 # --- the published constants table ----------------------------------------------

@@ -34,7 +34,11 @@ import sys
 import time
 
 import pm_common as pm
-from relayer_proxy import RelayerProxyClient, extract_dw_from_receipt
+from relayer_proxy import (
+    RelayerProxyClient,
+    TX_TERMINAL_FAIL,
+    extract_dw_from_receipt,
+)
 
 # Retries for reading a just-deployed DW's owner() while the node indexes it.
 OWNER_CONFIRM_ATTEMPTS = 6
@@ -77,11 +81,29 @@ def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
 
 
 def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
-    """Deploy a fresh DW via the relayer proxy and persist its address."""
-    tx_id = proxy.deploy_dw()
-    print(f"deploy_dw submitted (relayer tx {tx_id}); waiting to mine...")
-    ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
+    """Deploy a fresh DW via the relayer proxy and persist its address.
+
+    The relayer's tx id is saved before it is polled, so a run stopped while
+    the relayer mines (its polling can outlast a command) resumes that
+    deploy rather than submitting another; the polling is left out of the
+    receipt budget.
+    """
+    state = pm.load_state(cs)
+    tx_id = (state.get("pending_deploy") or {}).get("relayer_tx")
+    if tx_id:
+        print(f"resuming the deploy already submitted (relayer tx {tx_id})...")
+    else:
+        tx_id = proxy.deploy_dw()
+        state["pending_deploy"] = {"relayer_tx": tx_id}
+        pm.save_state(cs, state)
+        print(f"deploy_dw submitted (relayer tx {tx_id}); waiting to mine...")
+    with pm.outside_budget():
+        ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
+        if tx_state in TX_TERMINAL_FAIL:  # it will never mine: a rerun deploys anew
+            state = pm.load_state(cs)
+            state.pop("pending_deploy", None)
+            pm.save_state(cs, state)
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
     # Confirm the deploy tx actually succeeded on-chain, not just that the
     # relayer classified it "mined".
@@ -107,6 +129,7 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         )
     state = pm.load_state(cs)
     state["deposit_wallet"] = {"address": dw, "owner": cs.agent_eoa}
+    state.pop("pending_deploy", None)
     pm.save_state(cs, state)
     return dw
 
@@ -136,7 +159,8 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     nonce = pm.dw_nonce(cs.w3, dw)
     tx_id = proxy.exec_wallet_batch(dw, nonce, calls)
     print(f"approval batch of {len(calls)} calls submitted (relayer tx {tx_id})...")
-    ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
+    with pm.outside_budget():  # the relayer's polling is not receipt time
+        ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
     pm.check_mined(cs.wait_receipt(tx_hash), "approval batch")  # relayer-agnostic

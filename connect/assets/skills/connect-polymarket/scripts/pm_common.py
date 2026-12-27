@@ -28,6 +28,7 @@ Polygon mainnet addresses and API hosts mirror the production
 ``polymarket_trader`` service (valory/trader).
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -271,9 +272,11 @@ REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
 # stop a command at 120 s, so a slow receipt ends the command with a "receipt
 # pending" line instead of being killed mid-wait
 RECEIPT_TIMEOUT_S = 100
-# the shortest wait, even once the budget is spent: one receipt read
-RECEIPT_MIN_WAIT_S = 1.0
-# when this command started; a script is one command per process
+RECEIPT_POLL_S = 2.0
+# the shortest wait, even once the budget is spent: three receipt reads
+RECEIPT_MIN_WAIT_S = 6.0
+# when this command started (a script is one command per process), moved
+# later by the time spent outside the budget (`outside_budget`)
 _STARTED = time.monotonic()
 
 
@@ -281,6 +284,21 @@ def receipt_wait() -> float:
     """Return how long the next receipt may be waited for in this command."""
     left = RECEIPT_TIMEOUT_S - (time.monotonic() - _STARTED)
     return max(RECEIPT_MIN_WAIT_S, left)
+
+
+@contextlib.contextmanager
+def outside_budget() -> t.Iterator[None]:
+    """Leave the time spent in the block out of the receipt budget, even on a raise.
+
+    A send waiting on the user's approval, or the relayer's own polling, is
+    not time spent waiting for a receipt.
+    """
+    global _STARTED  # pylint: disable=global-statement
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        _STARTED += time.monotonic() - began
 
 
 class ReceiptPending(SystemExit):
@@ -404,6 +422,13 @@ class ConnectSigner(signer_client.SignerClient):
             intent=intent,
         )
 
+    def send_transaction(
+        self, tx: dict, request_id: str | None = None, intent: dict | None = None
+    ) -> str:
+        """Send as inherited, its time (the user's approval) outside the receipt budget."""
+        with outside_budget():
+            return super().send_transaction(tx, request_id=request_id, intent=intent)
+
     def wait_receipt(self, tx_hash: str, timeout: float | None = None) -> dict:
         """Wait for the tx receipt via web3; returns {'status': 1|0, 'tx_hash'}.
 
@@ -419,7 +444,7 @@ class ConnectSigner(signer_client.SignerClient):
         wait = receipt_wait() if timeout is None else timeout
         try:
             receipt = self.w3.eth.wait_for_transaction_receipt(
-                tx_hash, timeout=wait, poll_latency=3
+                tx_hash, timeout=wait, poll_latency=RECEIPT_POLL_S
             )
         except TimeExhausted as exc:
             say(

@@ -69,12 +69,14 @@ NATIVE_DECIMALS = 18
 # command at 120 s, so a slow receipt ends the command with its hash printed
 # and a "receipt pending" line instead (`send_calls`)
 RECEIPT_TIMEOUT_S = 100
-# the shortest wait, even once the budget is spent: one receipt read
-RECEIPT_MIN_WAIT_S = 1.0
 RECEIPT_POLL_S = 2.0
-# when this command started, as near as a module can tell: set once at
-# import, so it assumes one command per process, as each skill script is; a
-# long-lived process importing this would share one budget across commands
+# the shortest wait, even once the budget is spent: three receipt reads
+RECEIPT_MIN_WAIT_S = 6.0
+# when this command started, as near as a module can tell, moved later by
+# the time spent outside the budget (`outside_budget`: a send waiting on the
+# user's approval). Set once at import, so it assumes one command per
+# process, as each skill script is; a long-lived process importing this
+# would share one budget across commands
 _STARTED = time.monotonic()
 MAX_SLIPPAGE = 5.0
 DEFAULT_MAX_IMPACT_BPS = 500.0
@@ -691,6 +693,21 @@ def receipt_wait() -> float:
     return max(RECEIPT_MIN_WAIT_S, left)
 
 
+@contextlib.contextmanager
+def outside_budget() -> t.Iterator[None]:
+    """Leave the time spent in the block out of the receipt budget, even on a raise.
+
+    A send can wait on the user's approval for minutes; that is not time
+    spent waiting for receipts, and counting it would stop a trade halfway.
+    """
+    global _STARTED  # pylint: disable=global-statement
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        _STARTED += time.monotonic() - began
+
+
 def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     """Send each call and confirm it before sending the next.
 
@@ -702,8 +719,10 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
     signer answers, before the receipt wait: a run killed after that still
     leaves both. Sending the same call again under that request id replays
     the first send's answer rather than sending it twice. The receipt waits
-    share one RECEIPT_TIMEOUT_S budget per command (`receipt_wait`): a
-    receipt not in by then prints a "sent, receipt pending" line and stops.
+    share one RECEIPT_TIMEOUT_S budget per command (`receipt_wait`), which
+    leaves out the time a send spends waiting on the user's approval
+    (`outside_budget`): a receipt not in by then prints a "sent, receipt
+    pending" line and stops.
 
     Raises:
         SendError: when a call reverts or does not confirm, naming what landed.
@@ -722,7 +741,8 @@ def send_calls(w3: Web3, signer: t.Any, calls: list[Call]) -> list[Sent]:
             data=call["data"],
         )
         try:
-            tx_hash = signer.send_transaction(dict(call), request_id=request_id)
+            with outside_budget():  # the user's approval is not receipt time
+                tx_hash = signer.send_transaction(dict(call), request_id=request_id)
         except Exception as exc:  # pylint: disable=broad-except
             outcome = send_outcome(exc)
             raise SendError(
@@ -806,6 +826,7 @@ __all__ = [
     "get_logs",
     "is_native",
     "multicall",
+    "outside_budget",
     "parse_bytes32",
     "raw_balance_of",
     "read_web3",

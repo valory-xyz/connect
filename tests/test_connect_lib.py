@@ -636,8 +636,44 @@ def test_polymarket_keeps_the_same_receipt_budget() -> None:
         for target in node.targets
         if isinstance(target, ast.Name)
     }
-    for name in ("RECEIPT_TIMEOUT_S", "RECEIPT_MIN_WAIT_S"):
+    for name in ("RECEIPT_TIMEOUT_S", "RECEIPT_MIN_WAIT_S", "RECEIPT_POLL_S"):
         assert ast.literal_eval(values[name]) == getattr(evm, name), name
+
+
+def test_the_user_s_approval_time_is_not_receipt_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three calls approved over minutes each still get their receipt waits.
+
+    Each send takes 120 s (the user approving it), more than the whole
+    budget, and each receipt 10 s: the budget counts only the receipts. A
+    send that raises is left out too.
+    """
+    clock = [1_000.0]
+    waits: list[float] = []
+    monkeypatch.setattr(evm, "_STARTED", 1_000.0)
+    monkeypatch.setattr(evm.time, "monotonic", lambda: clock[0])
+
+    class _Approving(_Signer):
+        def send_transaction(self, tx: dict, request_id: t.Optional[str] = None) -> str:
+            clock[0] += 120
+            return super().send_transaction(tx, request_id)
+
+    class _Receipts(_ReceiptW3):
+        def wait_for_transaction_receipt(
+            self, tx_hash: str, timeout: float, poll_latency: float
+        ) -> dict:
+            waits.append(timeout)
+            clock[0] += 10
+            return super().wait_for_transaction_receipt(tx_hash, timeout, poll_latency)
+
+    calls = [evm.weth_deposit_call(WETH, 1)] * 3
+    assert len(evm.send_calls(_Receipts(), _Approving(), calls)) == 3
+    assert waits == [100, 90, 80]
+    with pytest.raises(evm.SendError):
+        evm.send_calls(_Receipts(), _Approving(error=RuntimeError("refused")), calls)
+    assert evm.receipt_wait() == 70  # the refused send's 120 s are not counted
+    assert evm.RECEIPT_MIN_WAIT_S >= 3 * evm.RECEIPT_POLL_S  # a few reads, not one
 
 
 def test_send_calls_stops_at_a_revert() -> None:

@@ -228,7 +228,10 @@ yet", never "no position".
 - pUSD has **no unwrap**: the onramp is wrap-only. The exit back to USDC is
   a DEX swap (Uniswap v3 pUSD/USDC pools) or selling positions and
   withdrawing pUSD as-is.
-- A command waits at most 100 s for its receipts in all. One not in by then
+- A command waits at most 100 s for its receipts in all (time a send waits
+  on your approval, and the relayer's own polling, are not counted; a
+  deploy the relayer is still mining is resumed by the next `ensure`). One
+  not in by then
   prints `sent, receipt pending: transaction <hash>` and the command stops
   (`redeem.py all` first prints what it redeemed so far). Check that hash
   with `transaction_status`; do not rerun until it has landed or failed.
