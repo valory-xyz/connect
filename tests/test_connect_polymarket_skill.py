@@ -610,6 +610,32 @@ def _cs_with_workspace(tmp_path):
     return cs
 
 
+def test_a_moved_workspace_keeps_the_recorded_deposit_wallet(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A session folder with no state reads the marked workspace's, then keeps its own."""
+    marked, session = tmp_path / "marked", tmp_path / "session"
+    (marked / pm.STATE_SUBDIR).mkdir(parents=True)
+    (marked / ".mcp.json").write_text("{}", encoding="utf-8")
+    recorded = {"deposit_wallet": "0x" + "ab" * 20}
+    (marked / pm.STATE_SUBDIR / pm.STATE_FILE).write_text(
+        json.dumps(recorded), encoding="utf-8"
+    )
+    session.mkdir()
+    monkeypatch.chdir(marked)
+    cs = _cs_with_workspace(session)
+    assert pm.load_state(cs) == recorded
+    assert str(marked / pm.STATE_SUBDIR / pm.STATE_FILE) in capsys.readouterr().err
+    pm.save_state(cs, {**recorded, "pending": []})
+    assert pm.state_path(cs).exists()  # saved where the session keeps it
+    assert pm.load_state(cs) == {**recorded, "pending": []}
+    assert capsys.readouterr().err == ""  # its own state now: no note
+    # the marked workspace itself, or one with no state, reads as before
+    assert pm.load_state(_cs_with_workspace(marked)) == recorded
+    (marked / pm.STATE_SUBDIR / pm.STATE_FILE).unlink()
+    assert pm.load_state(_cs_with_workspace(tmp_path / "other")) == {}
+
+
 def test_state_round_trip_atomic(tmp_path) -> None:
     """save_state persists, leaves no temp file; a missing file loads as {}."""
     cs = _cs_with_workspace(tmp_path)

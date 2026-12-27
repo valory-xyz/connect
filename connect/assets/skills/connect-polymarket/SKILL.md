@@ -210,7 +210,11 @@ yet", never "no position".
   balances or positions in the DW after trading — sweep.**
 - `polymarket/state.json` caches the DW address and CLOB API creds
   (revocable API credentials, never key material). Don't commit it; don't
-  hand-edit it.
+  hand-edit it. It lives in the workspace, which is the session folder when
+  `$OCB_MCP_CONFIG` names one: that folder must persist between runs, or a
+  recorded DepositWallet is lost from view. A session folder with no state
+  yet reads the one the installed skills' workspace holds (and says so) and
+  keeps its own from then on.
 - Amount semantics: buys use pUSD (`--usd`), sells move shares
   (`--shares`) — same as the Polystrat agent.
 - Taker fees are per-market: `fee = shares × rate × (p·(1-p))^exponent`,
