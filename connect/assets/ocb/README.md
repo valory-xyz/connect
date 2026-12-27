@@ -17,13 +17,13 @@ with another `VERSION` makes Connect run the installer again.
 
 ## What is here now
 
-- Source: `valory-xyz/olas-ocb-agent` tag `v0.1.4`; `install.sh` copied byte
+- Source: `valory-xyz/olas-ocb-agent` tag `v0.1.5`; `install.sh` copied byte
   for byte from it
-- `VERSION`: `v0.1.4`, published to PyPI on 2026-12-22; the release's code
+- `VERSION`: `v0.1.5`, published to PyPI on 2026-12-27; the release's code
   digest of the installed package is
-  `21736ab69dc6d79badaa9f4dd65616641d3ac0b0d6bae414bf48b62b334b6ab4`, for
+  `cf935e25dbb4d122ddebfac9dc012a0e5863d9a0d824fd0cfc15619f921d48d4`, for
   reference: nothing here checks it
 - What pins the install: `install.sh` resolves `olas-ocb-agent` as PyPI stood
-  at its `RELEASE_TIME` (`2026-12-22T18:15:00Z`) and its dependencies as PyPI
-  stood at its `EXCLUDE_NEWER` (`2026-12-22T09:00:00Z`), so a file published
+  at its `RELEASE_TIME` (`2026-12-27T13:00:00Z`) and its dependencies as PyPI
+  stood at its `EXCLUDE_NEWER` (`2026-12-27T10:00:00Z`), so a file published
   for this version, or for a dependency, after those times is never installed
