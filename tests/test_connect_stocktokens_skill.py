@@ -3064,6 +3064,32 @@ def test_the_nearest_workspace_marker_wins(
     assert signer_client.find_workspace(nested) == project.resolve()
 
 
+@pytest.mark.parametrize(
+    ("skill", "files"),
+    [
+        ("connect-stocktokens", ("`.venv`", "sends.jsonl", "stocktokens.pools.json")),
+        ("connect-pons", ("`.venv`",)),
+        ("connect-polymarket", ("`.venv`",)),
+    ],
+)
+def test_the_skill_docs_put_session_files_in_the_session_folder(
+    skill: str, files: tuple[str, ...]
+) -> None:
+    """Where a skill doc places the venv, send log or pool cache, it names $OCB_MCP_CONFIG's folder."""
+    doc = (ASSETS / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    paragraphs = doc.split("\n\n")
+    for name in files:
+        placing = [
+            p
+            for p in paragraphs
+            if name in p and "workspace root" in p.replace("\n", " ")
+        ]
+        assert placing, (skill, name)
+        assert all(
+            "folder of `$OCB_MCP_CONFIG`" in p.replace("\n", " ") for p in placing
+        ), (skill, name)
+
+
 @needs_bash
 def test_the_session_config_variable_moves_the_workspace_to_its_folder(
     tmp_path: Path,

@@ -110,7 +110,9 @@ which a pyenv or source-built Python fails every HTTPS call with
 `CERTIFICATE_VERIFY_FAILED` — an error that reads like a venue outage but is
 a local gap.
 
-The venv is `.venv` at this workspace's root: persistent, so it survives
+The venv is `.venv` in the folder of `$OCB_MCP_CONFIG` when it is set,
+else at this workspace's root (`polymarket/state.json` stays at the
+workspace root either way): persistent, so it survives
 restarts, and outside `.claude/skills/` and `.agents/skills/`, which the
 server overwrites on every boot. Override with `CONNECT_POLYMARKET_VENV`;
 never install into the system Python.
