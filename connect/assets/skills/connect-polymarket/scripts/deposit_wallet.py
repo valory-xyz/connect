@@ -122,6 +122,16 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     if tx_id:
         print(f"resuming the deploy already submitted (relayer tx {tx_id})...")
     else:
+        state = pm.load_state(cs)
+        try:  # a no-op save first: a deploy must never go out unrecorded
+            pm.save_state(cs, state)
+        except OSError as exc:
+            raise SystemExit(
+                f"cannot write the Polymarket state in {pm.state_path(cs).parent} "
+                f"({type(exc).__name__}: {exc}); not deploying a DepositWallet "
+                "whose record could not be kept. Make that folder writable "
+                "(under a sandbox, the workspace root) and rerun `ensure`."
+            ) from exc
         tx_id = proxy.deploy_dw()
         state = pm.load_state(cs)
         state["pending_deploy"] = {"relayer_tx": tx_id, "owner": cs.agent_eoa}

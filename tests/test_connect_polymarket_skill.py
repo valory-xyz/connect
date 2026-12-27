@@ -1859,6 +1859,28 @@ def test_a_deploy_the_relayer_forgot_is_not_resumed(
     assert "pending_deploy" not in pm.load_state(cs)
 
 
+def test_no_deploy_goes_out_when_its_record_cannot_be_written(
+    monkeypatch, tmp_path
+) -> None:
+    """A read-only state folder refuses before deploy_dw, naming the folder."""
+    cs = _DeployCS(tmp_path)
+
+    def read_only(cs, state):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(pm, "save_state", read_only)
+
+    class _NoDeploy(_DeployProxy):
+        def deploy_dw(self):
+            raise AssertionError("deployed with nowhere to record it")
+
+    with pytest.raises(
+        SystemExit, match="cannot write the Polymarket state"
+    ) as refused:
+        deposit_wallet._deploy(cs, _NoDeploy())
+    assert str(tmp_path / pm.STATE_SUBDIR) in str(refused.value)
+
+
 def test_an_approval_batch_stopped_mid_poll_is_safe_to_rerun(
     monkeypatch, tmp_path
 ) -> None:
