@@ -812,8 +812,9 @@ class TestMain:
                 mech,
                 boot_env,
                 workspace_module.skill_hashes(),
+                session=ocb.OcbSession(SESSION_ID, Path.cwd() / ocb.OCB_LOG_SUBDIR),
             ),
-        ]  # the bundled OCB takes no --session-id/--log-dir yet
+        ]  # the bundled OCB takes --session-id/--log-dir
         # what GET /v1/models lists, and the model the launch line names
         assert list(state.chat_models.models) == ["chat@gnosis"]
         served_model = state.chat_models.resolve(f"chat@{mech}")

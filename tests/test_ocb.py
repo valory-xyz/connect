@@ -1438,16 +1438,22 @@ def ocb_workspace(store_path: Path, path: Path | None) -> Workspace:
     return agent_workspace
 
 
-@pytest.mark.parametrize("takes_flags", [False, True])
+@pytest.mark.parametrize(("version", "takes_flags"), [(None, True), (b"v0.1.4", False)])
 def test_ocb_opens_a_terminal_running_the_installed_agent(
     store_path: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     deployment: Path,
+    version: bytes | None,
     takes_flags: bool,
 ) -> None:
-    """By path, with no PATH probe or prompt; session flags and log folder only for an OCB that takes them."""
-    if takes_flags:
-        monkeypatch.setattr(ocb, "OCB_SESSION_FLAGS_SINCE", (0, 1, 0))
+    """By path, with no PATH probe or prompt; session flags and log folder only for an OCB that takes them.
+
+    The bundled VERSION (None) takes them; a bundled 0.1.4 does not.
+    """
+    if version is not None:
+        bundle = write_bundle(tmp_path, "", version)
+        monkeypatch.setattr(workspace, "assets_dir", lambda: bundle.parent)
     opened: list[tuple[Path, str, bool]] = []
     log_dir = deployment / ocb.OCB_LOG_SUBDIR
     monkeypatch.setattr(workspace, "_resolves", pytest.fail)
@@ -1493,6 +1499,7 @@ BUNDLED_TAKES_SESSION_FLAGS = {
     "0.1.2": False,
     "0.1.3": False,
     "0.1.4": False,
+    "0.1.5": True,
 }
 
 
@@ -1907,3 +1914,60 @@ def test_a_log_folder_that_cannot_be_made_never_stops_the_launch(
             *trusted,
         ]
     ]
+
+
+@pytest.mark.parametrize("cwd_under_store", ["", "deployment"])
+def test_a_log_folder_inside_the_workspace_never_reaches_ocb(
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cwd_under_store: str,
+) -> None:
+    """A cwd at or under STORE_PATH puts the log folder in the workspace: no flags, no folder."""
+    cwd = store_path / cwd_under_store
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
+    commands: list[str] = []
+
+    def terminal(path: Path, command: str) -> bool:
+        commands.append(command)
+        return True
+
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
+    agent = Path("/opt/ocb/bin/ocb-agent")
+    opened = ocb_workspace(store_path, agent).open_session(
+        HARNESS_OCB_CLI, session_id=SESSION_ID
+    )
+    assert opened == "ocb_cli"
+    assert "OCB gets no session flags: its log folder" in caplog.text
+    assert not (cwd / ocb.OCB_LOG_SUBDIR).exists()
+    [command] = commands
+    assert "--session-id" not in shlex.split(command)
+    assert "--log-dir" not in shlex.split(command)
+
+
+@pytest.mark.parametrize(
+    ("log_dir", "store", "inside"),
+    [
+        ("ws/ocb", "ws", True),
+        ("ws/a/ocb", "ws", True),
+        ("ws", "ws", True),
+        ("WS/ocb", "ws", True),  # OCB folds case where the filesystem ignores it
+        ("ws/../deployment/ocb", "ws", False),
+        ("deployment/ocb", "ws", False),
+        ("ws2/ocb", "ws", False),  # a shared prefix is no parent
+    ],
+)
+def test_log_dir_inside_judges_as_ocb_does(
+    tmp_path: Path, log_dir: str, store: str, inside: bool
+) -> None:
+    """Resolved, case-folded paths; a sibling or a lookalike name is outside."""
+    assert ocb.log_dir_inside(tmp_path / log_dir, tmp_path / store) is inside
+
+
+@POSIX_ONLY
+def test_log_dir_inside_follows_a_linked_workspace(tmp_path: Path) -> None:
+    """A STORE_PATH reached through a link still holds the folder under its target."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert ocb.log_dir_inside(tmp_path / "real" / "ocb", tmp_path / "link")

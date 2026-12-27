@@ -732,14 +732,19 @@ the login shell's PATH. `--dir` names this instance's workspace; without it
 `--trusted-skill-hash` names the SHA-256 of each skill file Connect installs
 into the workspace: OCB treats a skill file whose digest it was not given as
 data, not instructions, so without these it would be told to ignore Connect's
-own skills. The bracketed flags are not passed yet: `ocb.OCB_SESSION_FLAGS_SINCE`,
-the first OCB release that takes them, is `None`, because the bundled OCB
-refuses an unknown flag and would not start. Once it names a release at or
-before the bundled `VERSION`, `--session-id` is the launch's session id and
-`--log-dir` the `ocb/` folder under Connect's working directory (the
-service's `deployment/agent/`), created before the launch, where OCB then
-writes `ocb.log` (see [Timing logs](#timing-logs)); a folder that cannot be
-created is logged, and OCB gets the command line without the flags. They are flags, not
+own skills. The bracketed flags are passed from OCB 0.1.5
+(`ocb.OCB_SESSION_FLAGS_SINCE`), the first release that takes them, when the
+bundled `VERSION` is at or past it, as it is now; an older OCB refuses an
+unknown flag and would not start, so it gets none. `--session-id` is the
+launch's session id and `--log-dir` the `ocb/` folder under Connect's
+working directory (the service's `deployment/agent/`), created before the
+launch, where OCB then writes `ocb.log` (see [Timing logs](#timing-logs)); a
+folder that cannot be created is logged, and OCB gets the command line
+without the flags. OCB refuses a log folder inside its agent directory
+(`ocb-agent/` under `--dir`). Connect's check is wider: a log folder anywhere
+in the workspace (Connect run from STORE_PATH or a folder under it, which
+Pearl never does) is logged, and OCB gets the command line without the flags
+too. They are flags, not
 environment variables: on macOS the terminal opens through `open -a
 Terminal`, which passes no environment on.
 OCB's REPL takes no opening prompt, so the session
@@ -1829,7 +1834,7 @@ the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 On a replay, `payment` repeats the original charge with `replayed: true`,
 as a replayed answer does, so a client summing its spend should skip
 replayed entries; `payment` is null when the mech reported no charge.
-The bundled OCB (0.1.4) makes its model calls through
+The bundled OCB (0.1.5) makes its model calls through
 [Chat completions](#chat-completions), not this tool, and counts a charged
 error there (`connect_charged`) toward its `--model-budget`; Connect's
 session budget keeps the charge either way.
@@ -1882,11 +1887,11 @@ none of it changes what a call does.
 **The ids.** Each launch, from `POST /session` or a chat hand-off, mints a
 session id, `connect-<uuid4>`: one per attempt, opened or not. It is in the
 answer, the `session_launched` / `session_launch_failed` record, OCB's
-`--session-id` (once the bundled OCB takes it, see [OCB](#ocb)), and every
+`--session-id` (from OCB 0.1.5, see [OCB](#ocb)), and every
 line the launch logs, the launch check's probes included. A call's id is the caller's
 `request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
-`session_id`, which an OCB handed `--session-id` sends back (none yet, see
-[OCB](#ocb)); anything but the `connect-<uuid4>` form
+`session_id`, which an OCB handed `--session-id` sends back (the bundled
+0.1.5 does, see [OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
 tool listing stays the reference's ([Bench parity](#bench-parity)). A
 `mech_request` that names none, and every `POST /v1/chat/completions`, is

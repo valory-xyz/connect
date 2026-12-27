@@ -36,7 +36,7 @@ import signal
 import subprocess  # nosec B404
 import threading
 import typing as t
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import MappingProxyType
 
 from connect.call_log import SessionId
@@ -64,8 +64,8 @@ OCB_LOG_SUBDIR = "ocb"
 # first OCB release running the launch's `connect:` model from a [facilitator]
 # install (README, "OCB"); the bundled VERSION must be at or past it
 OCB_CONNECT_MODEL_SINCE: tuple[int, ...] = (0, 1, 4)
-# first OCB release taking --session-id/--log-dir, None until one does (README, "OCB")
-OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = None
+# first OCB release taking --session-id/--log-dir (README, "OCB"); None would mean none does
+OCB_SESSION_FLAGS_SINCE: tuple[int, ...] | None = (0, 1, 5)
 # the script fetches uv, a Python, olas-ocb-agent and its dependencies
 OCB_INSTALL_TIMEOUT_SECONDS = 600.0
 # how long POST /session waits for an install: Pearl gives up at ~300s
@@ -159,6 +159,20 @@ def release_takes_session_flags(version: str) -> bool:
         logger.warning("OCB gets no session flags: %r is not a release number", version)
         return False
     return release >= OCB_SESSION_FLAGS_SINCE
+
+
+def log_dir_inside(log_dir: Path, store_path: Path) -> bool:
+    """Whether `log_dir` is `store_path` or under it, as OCB judges --log-dir.
+
+    OCB refuses a --log-dir inside its agent directory, which is `--dir` or a
+    folder under it, comparing resolved, case-folded paths; folding case on
+    every OS here can only skip the flags, never let a refused folder through.
+    """
+    folded = [
+        PurePath(os.path.normcase(str(path.resolve())).casefold())
+        for path in (log_dir, store_path)
+    ]
+    return folded[0].is_relative_to(folded[1])
 
 
 def install_identity(version: str) -> str:

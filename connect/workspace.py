@@ -64,6 +64,7 @@ from connect.ocb import (
     OCB_SESSION_WAIT_SECONDS,
     OcbInstaller,
     OcbSession,
+    log_dir_inside,
     ocb_command,
 )
 from connect.private_files import write_private
@@ -518,11 +519,24 @@ class Workspace:
         session: OcbSession | None = None
         if self.ocb.takes_session_flags():
             log_dir = Path.cwd() / OCB_LOG_SUBDIR
-            try:
-                log_dir.mkdir(parents=True, exist_ok=True)
-                session = OcbSession(session_id, log_dir)
-            except OSError as e:  # OCB gets its old command line, never a bad folder
-                logger.warning("could not create OCB's log folder %s: %s", log_dir, e)
+            if log_dir_inside(log_dir, self.path):
+                # wider than OCB, which exits on one in its agent directory
+                # (ocb-agent/ here); Pearl's cwd is never in the workspace
+                logger.warning(
+                    "OCB gets no session flags: its log folder %s is inside the "
+                    "workspace %s",
+                    log_dir,
+                    self.path,
+                )
+            else:
+                # OCB gets its old command line, never a bad folder
+                try:
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    session = OcbSession(session_id, log_dir)
+                except OSError as e:
+                    logger.warning(
+                        "could not create OCB's log folder %s: %s", log_dir, e
+                    )
         command = ocb_command(
             path, self._ocb_mech, self.path, skill_hashes(), session=session
         )
