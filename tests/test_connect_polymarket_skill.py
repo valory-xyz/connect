@@ -1784,8 +1784,8 @@ def _word(address: str) -> bytes:
 class _Chain:
     """Polygon as `ensure` reads it: the factory, and DW_ADDR once it has an owner."""
 
-    def __init__(self, dw_owner: str | None = None) -> None:
-        self.dw_owner = dw_owner
+    def __init__(self) -> None:
+        self.dw_owner: str | None = None
         self.eth = self
         self.calls: list[tuple[str, str]] = []
         self.answers = {

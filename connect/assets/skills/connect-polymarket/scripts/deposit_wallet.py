@@ -144,9 +144,10 @@ def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     if not ok or not tx_hash:
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
     try:
-        status = cs.wait_receipt(tx_hash, timeout=300).get("status")
+        receipt = cs.wait_receipt(tx_hash, timeout=pm.RELAYED_RECEIPT_TIMEOUT_S)
     except pm.ReceiptPending as e:
         raise SystemExit(f"deploy tx {tx_hash} has not confirmed yet") from e
+    status = receipt.get("status")
     # not check_mined: its advice against re-running is wrong here
     if status != 1:
         raise SystemExit(f"deploy tx {tx_hash} failed on-chain (status={status})")
@@ -200,8 +201,8 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
-    # relayer-agnostic; its own 300 s, not the command budget
-    pm.check_mined(cs.wait_receipt(tx_hash, timeout=300), "approval batch")
+    receipt = cs.wait_receipt(tx_hash, timeout=pm.RELAYED_RECEIPT_TIMEOUT_S)
+    pm.check_mined(receipt, "approval batch")
     state = pm.load_state(cs)
     state["approvals_done"] = True
     _save_state(cs, state, dw)

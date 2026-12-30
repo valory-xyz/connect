@@ -275,6 +275,8 @@ RECEIPT_TIMEOUT_S = 100
 RECEIPT_POLL_S = 2.0
 # the shortest wait, even once the budget is spent: three receipt reads
 RECEIPT_MIN_WAIT_S = 6.0
+# a relayed transaction's own wait, outside the command budget
+RELAYED_RECEIPT_TIMEOUT_S = 300
 # when this command started (a script is one command per process), moved
 # later by the time spent outside the budget (`outside_budget`)
 _STARTED = time.monotonic()
@@ -794,7 +796,7 @@ def _ask_factory_for_address(w3: Web3, signature: str, types: list, args: list) 
 def predicted_dw(w3: Web3, owner: str) -> str:
     """Return the address the factory gives `owner`'s DepositWallet, deployed or not."""
     implementation = _ask_factory_for_address(w3, "implementation()", [], [])
-    owner_id = bytes.fromhex(owner.removeprefix("0x")).rjust(32, b"\x00")
+    owner_id = abi_encode(["address"], [owner])
     return _ask_factory_for_address(
         w3,
         "predictWalletAddress(address,bytes32)",
