@@ -46,6 +46,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
@@ -1963,7 +1964,7 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
     assert run.record is None
 
     run.chain.dw_owner = run.cs.agent_eoa
-    capsys.readouterr()
+    assert "Traceback" not in capsys.readouterr().err
     run.ensure()
     assert _result(capsys)["deployed_now"] is False
     assert run.record == _OWN_RECORD
@@ -1976,8 +1977,9 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
         (relayer_proxy.RelayerProxyError("already exists"), None, "already exists"),
         (pm.ConnectError("signer returned HTTP 403"), None, "HTTP 403"),
         (requests.ConnectionError("node is down"), None, "node is down"),
-        (TimeoutError(), None, "TimeoutError"),
-        (None, (False, "STATE_FAILED", "0xdead"), "STATE_FAILED"),
+        (TimeoutError(), None, "completed: TimeoutError. Nothing"),
+        (IncompleteRead(b""), None, "IncompleteRead"),
+        (None, (False, "STATE_FAILED", "0xdead"), "completed: DW deploy did not mine"),
     ],
 )
 def test_ensure_failed_deploy_says_to_run_again(

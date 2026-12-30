@@ -30,6 +30,7 @@ Usage:
 """
 
 import argparse
+import http.client
 import sys
 import time
 import traceback
@@ -52,6 +53,7 @@ _EXPECTED_DEPLOY_ERRORS = (
     RelayerProxyError,
     pm.ConnectError,
     OSError,  # signer and node transport, requests' errors included
+    http.client.HTTPException,
     Web3Exception,
 )
 
@@ -76,10 +78,7 @@ def _record_dw(cs: pm.ConnectSigner, dw: str) -> None:
 
 
 def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
-    """Return the recorded DW if the agent EOA owns it, None if no record is usable.
-
-    Raises when the recorded DW's owner cannot be read.
-    """
+    """Return the recorded DW if the agent EOA owns it, None if no record is usable."""
     state = pm.load_state(cs)
     dw = (state.get("deposit_wallet") or {}).get("address")
     if not dw:
@@ -126,7 +125,8 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     except (Exception, SystemExit) as e:  # noqa: BLE001 - it may still land
         if not isinstance(e, _EXPECTED_DEPLOY_ERRORS):
             pm.warn("".join(traceback.format_exception(e)))
-        reason = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+        kind = "" if isinstance(e, SystemExit) else type(e).__name__
+        reason = ": ".join(filter(None, (kind, str(e))))
         raise SystemExit(
             f"DW deploy not completed: {reason}. Nothing was recorded; run "
             "`deposit_wallet.py ensure` again: it looks for the wallet on chain "
