@@ -108,7 +108,11 @@ def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
 
 
 def _find_dw(cs: pm.ConnectSigner) -> str | None:
-    """Return the agent's DW on chain, or None only when there is none."""
+    """Return the agent's DW on chain, or None when there is none.
+
+    Only a DW of the factory's current wallet type is found: one of an older
+    type with no record also reads as None.
+    """
     dw = pm.predicted_dw(cs.w3, cs.agent_eoa)
     if not cs.w3.eth.get_code(dw):
         return None
