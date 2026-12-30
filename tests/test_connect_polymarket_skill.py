@@ -96,6 +96,7 @@ from web3.exceptions import (  # noqa: E402
 
 from connect import workspace  # noqa: E402
 from connect.server.chat_routes import FeedEventReport  # noqa: E402
+from connect.texts import GUARD_RAW_DIGEST  # noqa: E402
 
 # The skill ships as bundled assets, not an installed package; put its scripts
 # dir on the path so we can import the modules under test. pm_common locates
@@ -1997,8 +1998,28 @@ def test_ensure_failed_deploy_says_to_run_again(
     with pytest.raises(SystemExit) as e:
         run.ensure()
     assert reason in str(e.value)
-    assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    assert "Nothing was recorded; run `deposit_wallet.py ensure` again:" in str(e.value)
     assert "Traceback" not in capsys.readouterr().err
+    assert run.record is None
+
+
+@pytest.mark.parametrize("refused_at", ["deploy_dw", "wait_terminal"])
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(400, GUARD_RAW_DIGEST), (403, "rule 'token-cap-sign': this token cannot sign")],
+)
+def test_ensure_a_deploy_the_signer_refuses_says_to_tell_the_user(
+    run, monkeypatch, refused_at, status, detail
+) -> None:
+    """A signer refusal, also while polling, is for the user to lift before a rerun."""
+    refusal = pm.ConnectError.answered(status, detail)
+    monkeypatch.setattr(run, refused_at, _raiser(refusal))
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert detail in str(e.value)
+    assert (
+        "tell the user, and run `deposit_wallet.py ensure` again only once it is allowed"
+    ) in str(e.value)
     assert run.record is None
 
 

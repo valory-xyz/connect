@@ -58,8 +58,10 @@ actually did before repeating it:
   existing DW and approvals on chain first) and `funds.py sweep` (moves
   whatever is there). These converge. If `ensure` stops because a deploy
   failed or did not confirm in time, run it again, even after
-  `receipt pending`. If it cannot save `polymarket/state.json`, it stops and
-  names the file: that has to be fixed first.
+  `receipt pending`. If the signer refused it (a guardrail or token rule),
+  tell the user, and run it again only once it is allowed. If it cannot
+  save `polymarket/state.json`, it stops and names the file: that has to be
+  fixed first.
 - **NOT idempotent — a re-run repeats the action:** `funds.py wrap` /
   `top-up` / `return-position` and `redeem.py` each send a fresh transaction
   every run, and `trade.py buy` / `sell` / `limit` place a *new* order each

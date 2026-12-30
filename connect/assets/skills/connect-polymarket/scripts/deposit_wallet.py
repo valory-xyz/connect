@@ -130,10 +130,12 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
             pm.warn("".join(traceback.format_exception(e)))
         kind = "" if isinstance(e, SystemExit) else type(e).__name__
         reason = ": ".join(filter(None, (kind, str(e))))
+        advice = "run `deposit_wallet.py ensure` again"
+        if pm.send_outcome(e) == pm.REFUSED_BEFORE_SIGNING:
+            advice = f"tell the user, and {advice} only once it is allowed"
         raise SystemExit(
-            f"DW deploy not completed: {reason}. Nothing was recorded; run "
-            "`deposit_wallet.py ensure` again: it looks for the wallet on chain "
-            "before deploying."
+            f"DW deploy not completed: {reason}. Nothing was recorded; {advice}: "
+            "it looks for the wallet on chain before deploying."
         ) from e
     _record_dw(cs, dw)
     return dw
