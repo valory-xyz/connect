@@ -786,6 +786,30 @@ def contract_owner(w3: Web3, address: str) -> str | None:
     return to_checksum_address("0x" + raw.hex()[-40:])
 
 
+def _factory_address(w3: Web3, signature: str, types: list, args: list) -> str:
+    """Return the non-zero address a DW factory view answers, or raise."""
+    raw = _eth_call(w3, DW_FACTORY, _call(signature, types, args))
+    if len(raw) != 32 or any(raw[:12]) or not any(raw[12:]):
+        raise SystemExit(
+            f"the DepositWallet factory {DW_FACTORY} answered {signature} with "
+            f"0x{raw.hex()}, which is not an address; cannot tell whether this "
+            "agent already has a DepositWallet"
+        )
+    return to_checksum_address(raw[12:])
+
+
+def predicted_dw(w3: Web3, owner: str) -> str:
+    """Return the address the factory gives `owner`'s DepositWallet, deployed or not."""
+    implementation = _factory_address(w3, "implementation()", [], [])
+    owner_id = bytes.fromhex(owner.removeprefix("0x")).rjust(32, b"\x00")
+    return _factory_address(
+        w3,
+        "predictWalletAddress(address,bytes32)",
+        ["address", "bytes32"],
+        [implementation, owner_id],
+    )
+
+
 # --- canonical approval set ------------------------------------------------------------
 
 # Polymarket's relayer refuses a pUSD approval to ExchangeV3 unless it is MaxUint256.
