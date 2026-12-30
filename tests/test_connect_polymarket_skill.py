@@ -95,7 +95,7 @@ from web3.exceptions import (  # noqa: E402
 )
 
 from connect import workspace  # noqa: E402
-from connect.server.auth import RATE_LIMIT_MESSAGE, GrantRefused  # noqa: E402
+from connect.server.auth import GrantRefused, RATE_LIMIT_MESSAGE  # noqa: E402
 from connect.server.chat_routes import FeedEventReport  # noqa: E402
 from connect.texts import GUARD_RAW_DIGEST  # noqa: E402
 
