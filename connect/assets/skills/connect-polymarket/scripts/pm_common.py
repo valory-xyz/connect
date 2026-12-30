@@ -288,7 +288,7 @@ _STARTED = time.monotonic()
 
 
 def refused_by_rule(exc: Exception) -> bool:
-    """Whether the signer refused under a rule, which a rerun alone does not lift."""
+    """Whether the signer refused before signing, naming the rule it refused under."""
     return (
         send_outcome(exc) == REFUSED_BEFORE_SIGNING and SIGNER_RULE_MARKER in exc.detail
     )
