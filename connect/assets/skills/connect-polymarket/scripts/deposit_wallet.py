@@ -32,13 +32,28 @@ Usage:
 import argparse
 import sys
 import time
+import traceback
 
 import pm_common as pm
-from relayer_proxy import RelayerProxyClient, extract_dw_from_receipt
+from relayer_proxy import (
+    RelayerProxyClient,
+    RelayerProxyError,
+    extract_dw_from_receipt,
+)
+from web3.exceptions import Web3Exception
 
 # Retries for reading a just-deployed DW's owner() while the node indexes it.
 OWNER_CONFIRM_ATTEMPTS = 6
 OWNER_CONFIRM_BACKOFF = 5
+
+# Deploy failures whose message is enough; any other also prints its traceback.
+_EXPECTED_DEPLOY_ERRORS = (
+    SystemExit,
+    RelayerProxyError,
+    pm.ConnectError,
+    OSError,  # signer and node transport, requests' errors included
+    Web3Exception,
+)
 
 
 def _save_state(cs: pm.ConnectSigner, state: dict, dw: str | None = None) -> None:
@@ -61,14 +76,9 @@ def _record_dw(cs: pm.ConnectSigner, dw: str) -> None:
 
 
 def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
-    """Return the persisted DW if its on-chain owner is still the agent EOA.
+    """Return the recorded DW if the agent EOA owns it, None if no record is usable.
 
-    Returns None only when there is NO usable record (none persisted, or a
-    persisted one owned by a different EOA — a restored/foreign workspace —
-    which is discarded). A persisted record whose owner cannot be read is a
-    hard error, NOT a silent None: treating it as "no wallet" could orphan the
-    recorded DW and any funds in it. RPC failures propagate out of
-    ``contract_owner`` for the same reason.
+    Raises when the recorded DW's owner cannot be read.
     """
     state = pm.load_state(cs)
     dw = (state.get("deposit_wallet") or {}).get("address")
@@ -114,8 +124,11 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     try:
         dw = _deploy_and_confirm(cs, proxy)
     except (Exception, SystemExit) as e:  # noqa: BLE001 - it may still land
+        if not isinstance(e, _EXPECTED_DEPLOY_ERRORS):
+            pm.warn("".join(traceback.format_exception(e)))
+        reason = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
         raise SystemExit(
-            f"DW deploy not completed: {str(e) or type(e).__name__}. Nothing was recorded; run "
+            f"DW deploy not completed: {reason}. Nothing was recorded; run "
             "`deposit_wallet.py ensure` again: it looks for the wallet on chain "
             "before deploying."
         ) from e
@@ -139,7 +152,10 @@ def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         raise SystemExit(f"deploy tx {tx_hash} failed on-chain (status={status})")
     dw = extract_dw_from_receipt(cs, tx_hash)
     if not dw:
-        raise SystemExit(f"could not find the DW address in deploy receipt {tx_hash}")
+        raise SystemExit(
+            f"could not read the DW address from deploy receipt {tx_hash} (the "
+            "node did not return the receipt, or it has no factory log)"
+        )
     # Require a POSITIVE owner match before persisting — a None owner (indexing
     # lag) is retried, then treated as failure, never skipped.
     owner = None

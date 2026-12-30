@@ -478,14 +478,7 @@ def state_path(cs: ConnectSigner) -> Path:
 
 
 def load_state(cs: ConnectSigner) -> dict:
-    """Load the persisted skill state.
-
-    A missing file is an empty state. A *corrupt* file is NOT silently reset:
-    it would drop the DepositWallet record and the hints of what the DW holds,
-    which could orphan a funded DW. The atomic write in
-    ``save_state`` makes corruption unlikely, but if it happens the operator
-    must see it, not have it hidden.
-    """
+    """Load the persisted skill state: empty if missing, an error if corrupt."""
     path = state_path(cs)
     if not path.exists():
         return {}
@@ -786,7 +779,7 @@ def contract_owner(w3: Web3, address: str) -> str | None:
     return to_checksum_address("0x" + raw.hex()[-40:])
 
 
-def _factory_address(w3: Web3, signature: str, types: list, args: list) -> str:
+def _ask_factory_for_address(w3: Web3, signature: str, types: list, args: list) -> str:
     """Return the non-zero address a DW factory view answers, or raise."""
     raw = _eth_call(w3, DW_FACTORY, _call(signature, types, args))
     if len(raw) != 32 or any(raw[:12]) or not any(raw[12:]):
@@ -800,9 +793,9 @@ def _factory_address(w3: Web3, signature: str, types: list, args: list) -> str:
 
 def predicted_dw(w3: Web3, owner: str) -> str:
     """Return the address the factory gives `owner`'s DepositWallet, deployed or not."""
-    implementation = _factory_address(w3, "implementation()", [], [])
+    implementation = _ask_factory_for_address(w3, "implementation()", [], [])
     owner_id = bytes.fromhex(owner.removeprefix("0x")).rjust(32, b"\x00")
-    return _factory_address(
+    return _ask_factory_for_address(
         w3,
         "predictWalletAddress(address,bytes32)",
         ["address", "bytes32"],

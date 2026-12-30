@@ -1764,10 +1764,9 @@ def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> No
 
 _IMPLEMENTATION = "0x58CA52ebe0DadfdF531CDE7062e76746de4Db1eB"
 _FACTORY = "0x00000000000Fb5C9ADea0298D729A0CB3823Cc07"
-# selectors
-_IMPLEMENTATION_VIEW = "0x5c60da1b"
-_PREDICT_VIEW = "0x1f264778"
-_OWNER_VIEW = "0x8da5cb5b"
+_IMPLEMENTATION_SELECTOR = "0x5c60da1b"
+_PREDICT_SELECTOR = "0x1f264778"
+_OWNER_SELECTOR = "0x8da5cb5b"
 
 
 def _raiser(error: BaseException):
@@ -1789,13 +1788,13 @@ class _Chain:
         self.eth = self
         self.calls: list[tuple[str, str]] = []
         self.answers = {
-            (_FACTORY, _IMPLEMENTATION_VIEW): _word(_IMPLEMENTATION),
-            (_FACTORY, _PREDICT_VIEW): _word(DW_ADDR),
+            (_FACTORY, _IMPLEMENTATION_SELECTOR): _word(_IMPLEMENTATION),
+            (_FACTORY, _PREDICT_SELECTOR): _word(DW_ADDR),
         }
 
     def call(self, tx: dict) -> bytes:
         self.calls.append((tx["to"], tx["data"]))
-        if (tx["to"], tx["data"]) == (DW_ADDR, _OWNER_VIEW):
+        if (tx["to"], tx["data"]) == (DW_ADDR, _OWNER_SELECTOR):
             return _word(self.dw_owner) if self.dw_owner else b""
         answer = self.answers[(tx["to"], tx["data"][:10])]
         if isinstance(answer, Exception):
@@ -1900,10 +1899,8 @@ def test_ensure_deploys_nothing_with_a_read_only_workspace(
     monkeypatch.delenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
     monkeypatch.setattr(sys, "argv", ["deposit_wallet.py", "ensure"])
 
-    def read_only(path, *args, **kwargs):
-        raise OSError(errno.EROFS, "Read-only file system", str(path))
-
-    monkeypatch.setattr(Path, "mkdir", read_only)
+    read_only = OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(Path, "mkdir", _raiser(read_only))
     with pytest.raises(SystemExit, match="cannot save the DepositWallet record") as e:
         deposit_wallet.main()
     assert str(tmp_path / "polymarket" / "state.json") in str(e.value)
@@ -1924,11 +1921,20 @@ def test_ensure_reuses_a_wallet_whose_record_was_lost(run, capsys) -> None:
 
 
 @pytest.mark.parametrize(
-    "unread",
-    ["relayer", "signer", "receipt", "node", "reverted", "log", "owner"],
+    ("unread", "reason"),
+    [
+        ("relayer", "state=TIMEOUT"),
+        ("signer", "refused"),
+        ("receipt", "has not confirmed yet"),
+        ("node", "busy"),
+        ("reverted", "failed on-chain (status=0)"),
+        ("no status", "failed on-chain (status=None)"),
+        ("log", "could not read the DW address"),
+        ("owner", "owner reads as None"),
+    ],
 )
 def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
-    run, monkeypatch, capsys, unread
+    run, monkeypatch, capsys, unread, reason
 ) -> None:
     """A deploy that lands after its run gave up is found by the next run."""
     run.deploy_lands = False
@@ -1944,11 +1950,14 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
             patch.setattr(run.cs, "wait_receipt", _raiser(pending))
         elif unread == "reverted":
             patch.setattr(run.cs, "wait_receipt", lambda h, timeout: {"status": 0})
+        elif unread == "no status":
+            patch.setattr(run.cs, "wait_receipt", lambda h, timeout: {"status": None})
         elif unread == "log":
             patch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: None)
         with pytest.raises(SystemExit) as e:
             run.ensure()
     assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    assert reason in str(e.value)
     assert "not a no-op" not in str(e.value)
     assert "before resending" not in str(e.value)
     assert run.record is None
@@ -1967,10 +1976,13 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
         (relayer_proxy.RelayerProxyError("already exists"), None, "already exists"),
         (pm.ConnectError("signer returned HTTP 403"), None, "HTTP 403"),
         (requests.ConnectionError("node is down"), None, "node is down"),
+        (TimeoutError(), None, "TimeoutError"),
         (None, (False, "STATE_FAILED", "0xdead"), "STATE_FAILED"),
     ],
 )
-def test_ensure_failed_deploy_says_to_run_again(run, refusal, outcome, reason) -> None:
+def test_ensure_failed_deploy_says_to_run_again(
+    run, capsys, refusal, outcome, reason
+) -> None:
     """A refused or failed deploy stops with its reason, recording nothing."""
     run.deploy_lands = False
     run.refusal, run.outcome = refusal, outcome
@@ -1978,7 +1990,20 @@ def test_ensure_failed_deploy_says_to_run_again(run, refusal, outcome, reason) -
         run.ensure()
     assert reason in str(e.value)
     assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    assert "Traceback" not in capsys.readouterr().err
     assert run.record is None
+
+
+def test_ensure_an_unexpected_deploy_error_keeps_its_traceback(run, capsys) -> None:
+    """A fault in the code shows its type and traceback, and still says to run again."""
+    run.refusal = KeyError("transactionID")
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert "KeyError: 'transactionID'" in str(e.value)
+    assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    err = capsys.readouterr().err
+    assert "Traceback" in err
+    assert "in deploy_dw" in err
 
 
 def test_ensure_deploys_once_when_there_is_no_wallet(run, capsys) -> None:
@@ -2000,7 +2025,7 @@ def test_ensure_with_a_record_skips_the_lookup(run, monkeypatch) -> None:
         pm, "save_state", lambda cs, state: (saves.append(state), save(cs, state))
     )
     run.ensure()
-    assert run.chain.calls == [(DW_ADDR, _OWNER_VIEW)]
+    assert run.chain.calls == [(DW_ADDR, _OWNER_SELECTOR)]
     assert saves == [{"deposit_wallet": _OWN_RECORD, "approvals_done": True}]
     assert run.deploys == 0
 
@@ -2011,7 +2036,7 @@ def test_ensure_deploys_nothing_when_the_lookup_fails(run, monkeypatch, unread) 
     down = requests.ConnectionError("node is down")
     run.chain.dw_owner = run.cs.agent_eoa
     if unread == "factory":
-        run.chain.answers[(_FACTORY, _PREDICT_VIEW)] = down
+        run.chain.answers[(_FACTORY, _PREDICT_SELECTOR)] = down
     elif unread == "code":
         monkeypatch.setattr(run.chain, "get_code", _raiser(down))
     elif unread == "owner":
@@ -2024,7 +2049,7 @@ def test_ensure_deploys_nothing_when_the_lookup_fails(run, monkeypatch, unread) 
     assert run.record is None
 
 
-@pytest.mark.parametrize("view", [_IMPLEMENTATION_VIEW, _PREDICT_VIEW])
+@pytest.mark.parametrize("view", [_IMPLEMENTATION_SELECTOR, _PREDICT_SELECTOR])
 @pytest.mark.parametrize(
     "answer", [b"", b"\x01" * 20, bytes(32), b"\x01" * 32, _word(DW_ADDR) * 2]
 )
@@ -2142,10 +2167,10 @@ def test_ensure_keeps_the_rest_of_the_state(run, monkeypatch) -> None:
 def test_predicted_dw_encodes_the_factory_call() -> None:
     """The factory is asked as on Polygon, where it answered this wallet for this owner."""
     chain = _Chain()
-    chain.answers[(_FACTORY, _PREDICT_VIEW)] = _word(_AGENT_DW)
+    chain.answers[(_FACTORY, _PREDICT_SELECTOR)] = _word(_AGENT_DW)
     assert pm.predicted_dw(chain, _AGENT_EOA) == _AGENT_DW
     assert chain.calls == [
-        (_FACTORY, _IMPLEMENTATION_VIEW),
+        (_FACTORY, _IMPLEMENTATION_SELECTOR),
         (
             _FACTORY,
             "0x1f264778"
