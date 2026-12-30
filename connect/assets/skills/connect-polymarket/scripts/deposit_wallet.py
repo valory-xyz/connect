@@ -70,11 +70,14 @@ def _save_state(cs: pm.ConnectSigner, state: dict, dw: str | None = None) -> Non
         ) from e
 
 
+def _update_state(cs: pm.ConnectSigner, dw: str, **fields: object) -> None:
+    """Persist `fields` about the agent's DW, keeping the rest of the state."""
+    _save_state(cs, {**pm.load_state(cs), **fields}, dw)
+
+
 def _record_dw(cs: pm.ConnectSigner, dw: str) -> None:
-    """Persist `dw` as the agent's DW, keeping the rest of the state."""
-    state = pm.load_state(cs)
-    state["deposit_wallet"] = {"address": dw, "owner": cs.agent_eoa}
-    _save_state(cs, state, dw)
+    """Persist `dw` as the agent's DW."""
+    _update_state(cs, dw, deposit_wallet={"address": dw, "owner": cs.agent_eoa})
 
 
 def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
@@ -144,7 +147,11 @@ def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     if not ok or not tx_hash:
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
     try:
-        receipt = cs.wait_receipt(tx_hash, timeout=pm.RELAYED_RECEIPT_TIMEOUT_S)
+        receipt = cs.wait_receipt(
+            tx_hash,
+            timeout=pm.RELAYED_RECEIPT_TIMEOUT_S,
+            pending_advice="run `deposit_wallet.py ensure` again",
+        )
     except pm.ReceiptPending as e:
         raise SystemExit(f"deploy tx {tx_hash} has not confirmed yet") from e
     status = receipt.get("status")
@@ -191,9 +198,7 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     """
     calls = pm.missing_approval_calls(cs.w3, dw)
     if not calls:
-        state = pm.load_state(cs)
-        state["approvals_done"] = True
-        _save_state(cs, state, dw)
+        _update_state(cs, dw, approvals_done=True)
         return {"approvals": "already complete"}
     nonce = pm.dw_nonce(cs.w3, dw)
     tx_id = proxy.exec_wallet_batch(dw, nonce, calls)
@@ -203,9 +208,7 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
     receipt = cs.wait_receipt(tx_hash, timeout=pm.RELAYED_RECEIPT_TIMEOUT_S)
     pm.check_mined(receipt, "approval batch")
-    state = pm.load_state(cs)
-    state["approvals_done"] = True
-    _save_state(cs, state, dw)
+    _update_state(cs, dw, approvals_done=True)
     return {"approvals": f"granted {len(calls)} missing", "tx_hash": tx_hash}
 
 

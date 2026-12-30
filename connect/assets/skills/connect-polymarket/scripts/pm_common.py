@@ -277,6 +277,9 @@ RECEIPT_POLL_S = 2.0
 RECEIPT_MIN_WAIT_S = 6.0
 # a relayed transaction's own wait, outside the command budget
 RELAYED_RECEIPT_TIMEOUT_S = 300
+PENDING_ADVICE = (
+    "check it with the transaction_status tool before sending anything again"
+)
 # when this command started (a script is one command per process), moved
 # later by the time spent outside the budget (`outside_budget`)
 _STARTED = time.monotonic()
@@ -437,7 +440,12 @@ class ConnectSigner(signer_client.SignerClient):
         with outside_budget():
             return super().send_transaction(tx, request_id=request_id, intent=intent)
 
-    def wait_receipt(self, tx_hash: str, timeout: float | None = None) -> dict:
+    def wait_receipt(
+        self,
+        tx_hash: str,
+        timeout: float | None = None,
+        pending_advice: str = PENDING_ADVICE,
+    ) -> dict:
         """Wait for the tx receipt via web3; returns {'status': 1|0, 'tx_hash'}.
 
         Delegates polling to web3 (which handles a not-yet-mined tx
@@ -446,8 +454,7 @@ class ConnectSigner(signer_client.SignerClient):
 
         Raises:
             ReceiptPending: when no receipt came in time, after printing a
-                "sent, receipt pending" line: the command stops rather than
-                send anything more, and a rerun must check the hash first.
+                "sent, receipt pending" line that ends with `pending_advice`.
         """
         wait = receipt_wait() if timeout is None else timeout
         try:
@@ -455,10 +462,7 @@ class ConnectSigner(signer_client.SignerClient):
                 tx_hash, timeout=wait, poll_latency=RECEIPT_POLL_S
             )
         except TimeExhausted as exc:
-            say(
-                f"sent, receipt pending: transaction {tx_hash}; check it with "
-                "the transaction_status tool before sending anything again"
-            )
+            say(f"sent, receipt pending: transaction {tx_hash}; {pending_advice}")
             raise ReceiptPending(
                 f"transaction {tx_hash} was sent but has not confirmed within "
                 f"{wait:.0f}s; its fate is unknown and it "

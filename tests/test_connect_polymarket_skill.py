@@ -46,6 +46,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
@@ -1703,7 +1704,7 @@ class _DeployCS:
     def __init__(self, tmp_path) -> None:
         self.workspace = tmp_path
 
-    def wait_receipt(self, tx_hash, timeout=300):
+    def wait_receipt(self, tx_hash, timeout=300, pending_advice=None):
         return {"status": 1, "tx_hash": tx_hash}
 
 
@@ -1742,7 +1743,7 @@ def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> No
     cs = _DeployCS(tmp_path)
     timeouts: list = []
 
-    def wait_receipt(tx_hash, timeout=None):
+    def wait_receipt(tx_hash, timeout=None, pending_advice=None):
         timeouts.append(timeout)
         return {"status": 1, "tx_hash": tx_hash}
 
@@ -1947,12 +1948,13 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
         elif unread == "node":
             patch.setattr(run.cs, "wait_receipt", _raiser(Web3RPCError("busy")))
         elif unread == "receipt":
-            pending = pm.ReceiptPending("check that hash before resending anything")
-            patch.setattr(run.cs, "wait_receipt", _raiser(pending))
+            run.chain.wait_for_transaction_receipt = _raiser(TimeExhausted())
+            wait_receipt = partial(pm.ConnectSigner.wait_receipt, run.cs)
+            patch.setattr(run.cs, "wait_receipt", wait_receipt)
         elif unread == "reverted":
-            patch.setattr(run.cs, "wait_receipt", lambda h, timeout: {"status": 0})
+            patch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": 0})
         elif unread == "no status":
-            patch.setattr(run.cs, "wait_receipt", lambda h, timeout: {"status": None})
+            patch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": None})
         elif unread == "log":
             patch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: None)
         with pytest.raises(SystemExit) as e:
@@ -1964,7 +1966,11 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
     assert run.record is None
 
     run.chain.dw_owner = run.cs.agent_eoa
-    assert "Traceback" not in capsys.readouterr().err
+    printed = capsys.readouterr()
+    assert "Traceback" not in printed.err
+    assert "before sending anything again" not in printed.out
+    pending = "transaction 0xhash; run `deposit_wallet.py ensure` again\n"
+    assert (pending in printed.out) == (unread == "receipt")
     run.ensure()
     assert _result(capsys)["deployed_now"] is False
     assert run.record == _OWN_RECORD
@@ -2074,6 +2080,22 @@ def test_ensure_stops_on_a_wallet_with_another_owner(run) -> None:
     assert run.deploys == 0
 
 
+def test_ensure_does_not_record_a_deployed_wallet_with_another_owner(
+    run, monkeypatch
+) -> None:
+    """A deploy that yields someone else's wallet is not recorded."""
+
+    def deploy_dw() -> str:
+        run.chain.dw_owner = ADDR_B
+        return "deploy-tx"
+
+    monkeypatch.setattr(run, "deploy_dw", deploy_dw)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert ADDR_B in str(e.value)
+    assert run.record is None
+
+
 def test_ensure_looks_up_after_discarding_a_foreign_record(
     run, monkeypatch, capsys
 ) -> None:
@@ -2122,6 +2144,20 @@ def test_ensure_names_the_wallet_when_the_approvals_save_fails(
         run.ensure()
     assert str(pm.state_path(run.cs)) in str(e.value)
     assert DW_ADDR in str(e.value)
+
+
+def test_ensure_a_reverted_approval_batch_is_not_recorded_as_done(
+    run, monkeypatch
+) -> None:
+    """A reverted approval batch stops `ensure`, leaving the approvals not done."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    pm.save_state(run.cs, {"deposit_wallet": _OWN_RECORD})
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: [["call"]])
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+    monkeypatch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": 0})
+    with pytest.raises(SystemExit, match="approval batch"):
+        run.ensure()
+    assert "approvals_done" not in run.state
 
 
 def test_ensure_names_the_file_when_a_foreign_record_cannot_be_dropped(
