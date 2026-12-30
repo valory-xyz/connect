@@ -134,7 +134,7 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         reason = ": ".join(filter(None, (kind, str(e))))
         advice = _RUN_AGAIN
         # a stale token or a rate limit names no rule, and a rerun can clear it
-        if pm.send_outcome(e) == pm.REFUSED_BEFORE_SIGNING and "rule '" in str(e):
+        if pm.refused_by_rule(e):
             advice = f"tell the user, and {_RUN_AGAIN} only once it is allowed"
         raise SystemExit(
             f"DW deploy not completed: {reason}. Nothing was recorded; {advice}: "

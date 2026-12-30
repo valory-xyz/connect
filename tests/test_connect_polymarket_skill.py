@@ -95,7 +95,7 @@ from web3.exceptions import (  # noqa: E402
 )
 
 from connect import workspace  # noqa: E402
-from connect.server.auth import RATE_LIMIT_MESSAGE  # noqa: E402
+from connect.server.auth import RATE_LIMIT_MESSAGE, GrantRefused  # noqa: E402
 from connect.server.chat_routes import FeedEventReport  # noqa: E402
 from connect.texts import GUARD_RAW_DIGEST  # noqa: E402
 
@@ -1983,6 +1983,8 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
     ("refusal", "outcome", "reason"),
     [
         (relayer_proxy.RelayerProxyError("already exists"), None, "already exists"),
+        # names a rule, but is not the signer's answer
+        (relayer_proxy.RelayerProxyError("rule 'x': no"), None, "rule 'x'"),
         (pm.ConnectError.answered(401, "unauthorized"), None, "HTTP 401"),
         (pm.ConnectError.answered(429, RATE_LIMIT_MESSAGE), None, "HTTP 429"),
         (pm.ConnectError.answered(500, "Internal Server Error"), None, "HTTP 500"),
@@ -2011,8 +2013,15 @@ def test_ensure_failed_deploy_says_to_run_again(
     ("status", "detail"),
     [
         (400, GUARD_RAW_DIGEST),
-        (401, "rule 'token-expired': this token has expired"),
-        (403, "rule 'token-cap-sign': this token cannot sign"),
+        (401, GrantRefused("token-expired", "this token has expired", 401).message),
+        (
+            403,
+            GrantRefused(
+                "token-cap-sign",
+                "a value-capped token may not sign raw digests: a digest can "
+                "authorize a safe transaction that no cap or intent sees",
+            ).message,
+        ),
     ],
 )
 def test_ensure_a_deploy_the_signer_refuses_says_to_tell_the_user(

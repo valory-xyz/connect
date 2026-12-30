@@ -266,6 +266,8 @@ BLANK_VALUE = signer_client.BLANK_VALUE
 send_outcome = signer_client.send_outcome
 REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
 REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
+# how a refusal under a guardrail, intent or token rule names that rule
+SIGNER_RULE_MARKER = "rule '"
 
 # every receipt wait of one command together, the shared library's
 # `evm.RECEIPT_TIMEOUT_S` budget (pinned equal by a test): an agent harness may
@@ -283,6 +285,13 @@ PENDING_ADVICE = (
 # when this command started (a script is one command per process), moved
 # later by the time spent outside the budget (`outside_budget`)
 _STARTED = time.monotonic()
+
+
+def refused_by_rule(exc: Exception) -> bool:
+    """Whether the signer refused under a rule, which a rerun alone does not lift."""
+    return (
+        send_outcome(exc) == REFUSED_BEFORE_SIGNING and SIGNER_RULE_MARKER in exc.detail
+    )
 
 
 def receipt_wait() -> float:
