@@ -47,6 +47,8 @@ from web3.exceptions import Web3Exception
 OWNER_CONFIRM_ATTEMPTS = 6
 OWNER_CONFIRM_BACKOFF = 5
 
+_RUN_AGAIN = "run `deposit_wallet.py ensure` again"
+
 # Deploy failures whose message is enough; any other also prints its traceback.
 _EXPECTED_DEPLOY_ERRORS = (
     SystemExit,
@@ -66,7 +68,7 @@ def _save_state(cs: pm.ConnectSigner, state: dict, dw: str | None = None) -> Non
         wallet = f" This agent's DepositWallet is {dw}." if dw else ""
         raise SystemExit(
             f"cannot save the DepositWallet record to {pm.state_path(cs)} ({e})."
-            f"{wallet} Once it can be written, run `deposit_wallet.py ensure` again."
+            f"{wallet} Once it can be written, {_RUN_AGAIN}."
         ) from e
 
 
@@ -122,7 +124,7 @@ def _find_dw(cs: pm.ConnectSigner) -> str | None:
 
 
 def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
-    """Deploy a fresh DW and persist its address, or exit saying to run again."""
+    """Deploy a fresh DW and persist its address, or exit saying what to do next."""
     try:
         dw = _deploy_and_confirm(cs, proxy)
     except (Exception, SystemExit) as e:  # noqa: BLE001 - it may still land
@@ -130,9 +132,10 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
             pm.warn("".join(traceback.format_exception(e)))
         kind = "" if isinstance(e, SystemExit) else type(e).__name__
         reason = ": ".join(filter(None, (kind, str(e))))
-        advice = "run `deposit_wallet.py ensure` again"
-        if pm.send_outcome(e) == pm.REFUSED_BEFORE_SIGNING:
-            advice = f"tell the user, and {advice} only once it is allowed"
+        advice = _RUN_AGAIN
+        # a stale token or a rate limit names no rule, and a rerun can clear it
+        if pm.send_outcome(e) == pm.REFUSED_BEFORE_SIGNING and "rule '" in str(e):
+            advice = f"tell the user, and {_RUN_AGAIN} only once it is allowed"
         raise SystemExit(
             f"DW deploy not completed: {reason}. Nothing was recorded; {advice}: "
             "it looks for the wallet on chain before deploying."
@@ -152,7 +155,7 @@ def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
         receipt = cs.wait_receipt(
             tx_hash,
             timeout=pm.RELAYED_RECEIPT_TIMEOUT_S,
-            pending_advice="run `deposit_wallet.py ensure` again",
+            pending_advice=_RUN_AGAIN,
         )
     except pm.ReceiptPending as e:
         raise SystemExit(f"deploy tx {tx_hash} has not confirmed yet") from e
