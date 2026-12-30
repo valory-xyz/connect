@@ -49,6 +49,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
+from urllib.error import URLError
 
 import httpx
 import pytest
@@ -88,6 +89,7 @@ from web3.exceptions import (  # noqa: E402
     BadFunctionCallOutput,
     ContractLogicError,
     TimeExhausted,
+    Web3RPCError,
 )
 
 from connect import workspace  # noqa: E402
@@ -1762,6 +1764,10 @@ def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> No
 
 _IMPLEMENTATION = "0x58CA52ebe0DadfdF531CDE7062e76746de4Db1eB"
 _FACTORY = "0x00000000000Fb5C9ADea0298D729A0CB3823Cc07"
+# selectors
+_IMPLEMENTATION_VIEW = "0x5c60da1b"
+_PREDICT_VIEW = "0x1f264778"
+_OWNER_VIEW = "0x8da5cb5b"
 
 
 def _raiser(error: BaseException):
@@ -1783,13 +1789,13 @@ class _Chain:
         self.eth = self
         self.calls: list[tuple[str, str]] = []
         self.answers = {
-            (_FACTORY, "0x5c60da1b"): _word(_IMPLEMENTATION),
-            (_FACTORY, "0x1f264778"): _word(DW_ADDR),
+            (_FACTORY, _IMPLEMENTATION_VIEW): _word(_IMPLEMENTATION),
+            (_FACTORY, _PREDICT_VIEW): _word(DW_ADDR),
         }
 
     def call(self, tx: dict) -> bytes:
         self.calls.append((tx["to"], tx["data"]))
-        if (tx["to"], tx["data"]) == (DW_ADDR, "0x8da5cb5b"):
+        if (tx["to"], tx["data"]) == (DW_ADDR, _OWNER_VIEW):
             return _word(self.dw_owner) if self.dw_owner else b""
         answer = self.answers[(tx["to"], tx["data"][:10])]
         if isinstance(answer, Exception):
@@ -1808,7 +1814,7 @@ class _EnsureRun:
         self.cs = _DeployCS(tmp_path)
         self.chain = self.cs.w3 = _Chain()
         self.deploys = 0
-        self.lands = True  # whether a deploy puts the wallet on chain
+        self.deploy_lands = True
         self.outcome = (True, "STATE_MINED", "0xhash")
         self.refusal: Exception | None = None
         monkeypatch.setattr(deposit_wallet, "RelayerProxyClient", lambda cs: self)
@@ -1822,12 +1828,15 @@ class _EnsureRun:
         self.deploys += 1
         if self.refusal:
             raise self.refusal
-        if self.lands:
+        if self.deploy_lands:
             self.chain.dw_owner = self.cs.agent_eoa
         return "deploy-tx"
 
     def wait_terminal(self, tx_id: str) -> tuple:
         return self.outcome
+
+    def exec_wallet_batch(self, dw: str, nonce: int, calls: list) -> str:
+        return "batch-tx"
 
     def ensure(self) -> None:
         deposit_wallet.cmd_ensure(self.cs)
@@ -1843,6 +1852,7 @@ class _EnsureRun:
 
 @pytest.fixture(name="run")
 def fixture_run(monkeypatch, tmp_path) -> _EnsureRun:
+    """Return an agent with no record and no wallet, whose deploys land."""
     return _EnsureRun(monkeypatch, tmp_path)
 
 
@@ -1913,17 +1923,24 @@ def test_ensure_reuses_a_wallet_whose_record_was_lost(run, capsys) -> None:
     assert run.deploys == 0
 
 
-@pytest.mark.parametrize("unread", ["relayer", "receipt", "reverted", "log", "owner"])
+@pytest.mark.parametrize(
+    "unread",
+    ["relayer", "signer", "receipt", "node", "reverted", "log", "owner"],
+)
 def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
     run, monkeypatch, capsys, unread
 ) -> None:
     """A deploy that lands after its run gave up is found by the next run."""
-    run.lands = False
+    run.deploy_lands = False
     with monkeypatch.context() as patch:
         if unread == "relayer":
             run.outcome = (False, "TIMEOUT", None)
+        elif unread == "signer":
+            patch.setattr(run, "wait_terminal", _raiser(URLError("refused")))
+        elif unread == "node":
+            patch.setattr(run.cs, "wait_receipt", _raiser(Web3RPCError("busy")))
         elif unread == "receipt":
-            pending = pm.ReceiptPending("transaction 0xhash was sent")
+            pending = pm.ReceiptPending("check that hash before resending anything")
             patch.setattr(run.cs, "wait_receipt", _raiser(pending))
         elif unread == "reverted":
             patch.setattr(run.cs, "wait_receipt", lambda h, timeout: {"status": 0})
@@ -1933,6 +1950,7 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
             run.ensure()
     assert "run `deposit_wallet.py ensure` again" in str(e.value)
     assert "not a no-op" not in str(e.value)
+    assert "before resending" not in str(e.value)
     assert run.record is None
 
     run.chain.dw_owner = run.cs.agent_eoa
@@ -1954,7 +1972,7 @@ def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
 )
 def test_ensure_failed_deploy_says_to_run_again(run, refusal, outcome, reason) -> None:
     """A refused or failed deploy stops with its reason, recording nothing."""
-    run.lands = False
+    run.deploy_lands = False
     run.refusal, run.outcome = refusal, outcome
     with pytest.raises(SystemExit) as e:
         run.ensure()
@@ -1982,7 +2000,7 @@ def test_ensure_with_a_record_skips_the_lookup(run, monkeypatch) -> None:
         pm, "save_state", lambda cs, state: (saves.append(state), save(cs, state))
     )
     run.ensure()
-    assert run.chain.calls == [(DW_ADDR, "0x8da5cb5b")]
+    assert run.chain.calls == [(DW_ADDR, _OWNER_VIEW)]
     assert saves == [{"deposit_wallet": _OWN_RECORD, "approvals_done": True}]
     assert run.deploys == 0
 
@@ -1993,7 +2011,7 @@ def test_ensure_deploys_nothing_when_the_lookup_fails(run, monkeypatch, unread) 
     down = requests.ConnectionError("node is down")
     run.chain.dw_owner = run.cs.agent_eoa
     if unread == "factory":
-        run.chain.answers[(_FACTORY, "0x1f264778")] = down
+        run.chain.answers[(_FACTORY, _PREDICT_VIEW)] = down
     elif unread == "code":
         monkeypatch.setattr(run.chain, "get_code", _raiser(down))
     elif unread == "owner":
@@ -2006,7 +2024,7 @@ def test_ensure_deploys_nothing_when_the_lookup_fails(run, monkeypatch, unread) 
     assert run.record is None
 
 
-@pytest.mark.parametrize("view", ["0x5c60da1b", "0x1f264778"])
+@pytest.mark.parametrize("view", [_IMPLEMENTATION_VIEW, _PREDICT_VIEW])
 @pytest.mark.parametrize(
     "answer", [b"", b"\x01" * 20, bytes(32), b"\x01" * 32, _word(DW_ADDR) * 2]
 )
@@ -2063,6 +2081,35 @@ def test_ensure_names_the_wallet_when_the_later_save_fails(
     assert run.deploys == deploys == (0 if on_chain else 1)
 
 
+@pytest.mark.parametrize("missing", [[], [["call"]]])
+def test_ensure_names_the_wallet_when_the_approvals_save_fails(
+    run, monkeypatch, missing
+) -> None:
+    """With a valid record, a failed save after the approvals names file and wallet."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    pm.save_state(run.cs, {"deposit_wallet": _OWN_RECORD})
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: missing)
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+    _fail_saves_after(monkeypatch, good=0)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert str(pm.state_path(run.cs)) in str(e.value)
+    assert DW_ADDR in str(e.value)
+
+
+def test_ensure_names_the_file_when_a_foreign_record_cannot_be_dropped(
+    run, monkeypatch
+) -> None:
+    """A failed save while discarding another agent's record deploys nothing."""
+    run.chain.dw_owner = ADDR_B
+    pm.save_state(run.cs, {"deposit_wallet": {"address": DW_ADDR, "owner": ADDR_B}})
+    _fail_saves_after(monkeypatch, good=0)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert str(pm.state_path(run.cs)) in str(e.value)
+    assert run.deploys == 0
+
+
 def test_ensure_stops_on_a_corrupt_record(run) -> None:
     """A corrupt state file stops `ensure` before any lookup or deploy."""
     path = pm.state_path(run.cs)
@@ -2095,10 +2142,10 @@ def test_ensure_keeps_the_rest_of_the_state(run, monkeypatch) -> None:
 def test_predicted_dw_encodes_the_factory_call() -> None:
     """The factory is asked as on Polygon, where it answered this wallet for this owner."""
     chain = _Chain()
-    chain.answers[(_FACTORY, "0x1f264778")] = _word(_AGENT_DW)
+    chain.answers[(_FACTORY, _PREDICT_VIEW)] = _word(_AGENT_DW)
     assert pm.predicted_dw(chain, _AGENT_EOA) == _AGENT_DW
     assert chain.calls == [
-        (_FACTORY, "0x5c60da1b"),
+        (_FACTORY, _IMPLEMENTATION_VIEW),
         (
             _FACTORY,
             "0x1f264778"

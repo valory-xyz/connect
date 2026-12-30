@@ -34,27 +34,11 @@ import sys
 import time
 
 import pm_common as pm
-import requests
-from relayer_proxy import (
-    RelayerProxyClient,
-    RelayerProxyError,
-    extract_dw_from_receipt,
-)
-from web3.exceptions import Web3Exception
+from relayer_proxy import RelayerProxyClient, extract_dw_from_receipt
 
 # Retries for reading a just-deployed DW's owner() while the node indexes it.
 OWNER_CONFIRM_ATTEMPTS = 6
 OWNER_CONFIRM_BACKOFF = 5
-
-# What a deploy can fail with: this module's own exits, the relayer, the signer
-# and the RPC node.
-_DEPLOY_ERRORS = (
-    SystemExit,
-    RelayerProxyError,
-    pm.ConnectError,
-    requests.RequestException,
-    Web3Exception,
-)
 
 
 def _save_state(cs: pm.ConnectSigner, state: dict, dw: str | None = None) -> None:
@@ -81,10 +65,10 @@ def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
 
     Returns None only when there is NO usable record (none persisted, or a
     persisted one owned by a different EOA — a restored/foreign workspace —
-    which is discarded so a fresh deploy is safe). A persisted record whose
-    owner cannot be read is a hard error, NOT a silent None: treating it as
-    "deploy a new one" would orphan the recorded DW and any funds in it. RPC
-    failures propagate out of ``contract_owner`` for the same reason.
+    which is discarded). A persisted record whose owner cannot be read is a
+    hard error, NOT a silent None: treating it as "no wallet" could orphan the
+    recorded DW and any funds in it. RPC failures propagate out of
+    ``contract_owner`` for the same reason.
     """
     state = pm.load_state(cs)
     dw = (state.get("deposit_wallet") or {}).get("address")
@@ -129,9 +113,9 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     """Deploy a fresh DW and persist its address, or exit saying to run again."""
     try:
         dw = _deploy_and_confirm(cs, proxy)
-    except _DEPLOY_ERRORS as e:
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - it may still land
         raise SystemExit(
-            f"DW deploy not completed: {e}. Nothing was recorded; run "
+            f"DW deploy not completed: {str(e) or type(e).__name__}. Nothing was recorded; run "
             "`deposit_wallet.py ensure` again: it looks for the wallet on chain "
             "before deploying."
         ) from e
@@ -146,10 +130,11 @@ def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
     ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
-    # Confirm the deploy tx actually succeeded on-chain, not just that the
-    # relayer classified it "mined". Not check_mined, whose advice against
-    # re-running is wrong here.
-    status = cs.wait_receipt(tx_hash, timeout=300).get("status")
+    try:
+        status = cs.wait_receipt(tx_hash, timeout=300).get("status")
+    except pm.ReceiptPending as e:
+        raise SystemExit(f"deploy tx {tx_hash} has not confirmed yet") from e
+    # not check_mined: its advice against re-running is wrong here
     if status != 1:
         raise SystemExit(f"deploy tx {tx_hash} failed on-chain (status={status})")
     dw = extract_dw_from_receipt(cs, tx_hash)

@@ -481,8 +481,8 @@ def load_state(cs: ConnectSigner) -> dict:
     """Load the persisted skill state.
 
     A missing file is an empty state. A *corrupt* file is NOT silently reset:
-    it would send callers down the "no DepositWallet recorded" path and
-    redeploy over a funded DW (orphaning it). The atomic write in
+    it would drop the DepositWallet record and the hints of what the DW holds,
+    which could orphan a funded DW. The atomic write in
     ``save_state`` makes corruption unlikely, but if it happens the operator
     must see it, not have it hidden.
     """
