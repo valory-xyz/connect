@@ -516,7 +516,7 @@ class Workspace:
         if self._ocb_mech is None:
             raise HarnessUnusable(
                 "OCB has no confirmed chat mech on this instance's chain",
-                UNAVAILABLE_MESSAGES[UNAVAILABLE_MODEL],
+                message=UNAVAILABLE_MESSAGES[UNAVAILABLE_MODEL],
             )
         path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
         session: OcbSession | None = None

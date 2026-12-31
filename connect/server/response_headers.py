@@ -50,7 +50,7 @@ def unhandled_error(_request: Request, _error: Exception) -> PlainTextResponse:
 
 
 class FrameHeaders:  # pylint: disable=too-few-public-methods
-    """ASGI middleware: `FRAME_HEADERS` on every answer."""
+    """ASGI middleware: `FRAME_HEADERS` on every answer but `unhandled_error`'s."""
 
     def __init__(self, app: t.Any) -> None:
         """Wrap `app`."""

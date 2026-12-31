@@ -532,7 +532,7 @@ class SettingsStore:
         if reason is not None:
             raise HarnessUnusable(
                 f"harness {harness} is unavailable: {unavailable_text(reason)}",
-                UNAVAILABLE_MESSAGES[reason],
+                message=UNAVAILABLE_MESSAGES[reason],
             )
 
     def harnesses(self) -> list[dict]:

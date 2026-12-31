@@ -62,6 +62,7 @@ from connect.settings import (
     SETTINGS_FILE,
     Settings,
     SettingsStore,
+    UNAVAILABLE_MESSAGES,
     UnavailableReason,
     derive_mac_key,
     harness_unavailable_reason,
@@ -489,6 +490,11 @@ def test_require_available_names_why_a_harness_is_unusable(
         store.require_available(HARNESS_OCB_CLI)
     assert issubclass(HarnessUnusable, ValueError)
     store.require_available(DEFAULT_HARNESS)  # an available one passes
+
+
+def test_every_unavailable_reason_has_a_message() -> None:
+    """A refusal looks its reason up there, so none may be left out."""
+    assert set(UNAVAILABLE_MESSAGES) == set(t.get_args(UnavailableReason))
 
 
 def test_a_missing_bubblewrap_says_how_to_install_it(

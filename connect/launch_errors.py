@@ -81,14 +81,16 @@ class HarnessUnusable(ValueError):
 
     reason: LaunchReason = NOT_OPENED_REASON
 
-    def __init__(self, cause: str, message: str) -> None:
-        """Initialize with the cause for the log, and the words the user is answered."""
+    def __init__(  # noqa: B042  never pickled
+        self, cause: str, *, message: str
+    ) -> None:
+        """Initialize with the cause, for the log and a refused patch, and a launch's words."""
         super().__init__(cause, message)
         self.cause = cause
         self.message = message
 
     def __str__(self) -> str:
-        """Return the cause, as the log says it."""
+        """Return the cause."""
         return self.cause
 
 

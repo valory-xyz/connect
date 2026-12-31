@@ -57,24 +57,16 @@ class AuthFailureLimiter:
         self._logging_since = float("-inf")
         self._logged = 0
 
-    def _prune(self) -> None:
-        cutoff = time.monotonic() - self._window
-        while self._failures and self._failures[0] < cutoff:
-            self._failures.popleft()
-
-    def blocked(self) -> bool:
-        """Whether the brake is currently engaged; never, without `hardening`."""
-        if not self._hardening:
-            return False
+    def count_failure(self) -> bool:
+        """Count one wrong token; False, uncounted, once the window has its limit."""
         with self._lock:
-            self._prune()
-            return len(self._failures) >= self._max_failures
-
-    def record_failure(self) -> None:
-        """Count one failed authentication attempt."""
-        with self._lock:
-            self._prune()
-            self._failures.append(time.monotonic())
+            now = time.monotonic()
+            while self._failures and self._failures[0] < now - self._window:
+                self._failures.popleft()
+            if self._hardening and len(self._failures) >= self._max_failures:
+                return False
+            self._failures.append(now)
+            return True
 
     def audit(self, activity: ActivityLog, path: str, reason: str) -> None:
         """Log a failed request: the window's first ones, then one line for the rest."""

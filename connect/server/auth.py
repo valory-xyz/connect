@@ -28,10 +28,11 @@ value caps per transaction and per session, mech payment caps, an expiry).
 Origin validation
 defends the localhost server against DNS-rebinding: browsers always attach an
 Origin to cross-origin requests, so anything non-local is rejected before
-auth. Repeated auth failures across
-every authenticated surface are audited to the activity log and, past a
-threshold, rate-limited — a stolen token being probed should be loud and
-slow, not silent. A valid token is never held back by either.
+auth. Failed requests on every authenticated surface are audited to the
+activity log, up to a limit a minute, and wrong tokens past a threshold are
+rate-limited — a stolen token being probed should be loud and slow, not
+silent. A request without a token is not counted, and a valid one is never
+held back.
 """
 
 import hashlib
@@ -855,10 +856,7 @@ def check_token(
         return TokenCheck(token, 200)
     if header is None:
         return TokenCheck(None, 401)
-    if limiter.blocked():
-        return TokenCheck(None, 429)
-    limiter.record_failure()
-    return TokenCheck(None, 401)
+    return TokenCheck(None, 401 if limiter.count_failure() else 429)
 
 
 def origin_is_local(origin: str | None) -> bool:

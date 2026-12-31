@@ -26,6 +26,7 @@ import typing as t
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import INVALID_REQUEST as JSONRPC_INVALID_REQUEST
 from mcp.types import PARSE_ERROR as JSONRPC_PARSE_ERROR
+from starlette.datastructures import Headers
 
 from connect.activity import ActivityLog
 from connect.payloads import PayloadRefused
@@ -113,7 +114,7 @@ class AuthMiddleware:  # pylint: disable=too-many-instance-attributes
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close"})
             return  # nothing serves non-http scopes
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        headers = Headers(raw=list(scope.get("headers", [])))
         path = scope.get("path", "")
         if self._hardening and not origin_is_local(headers.get("origin")):
             # audited, never brake-counted — see RequireAuth for the rationale

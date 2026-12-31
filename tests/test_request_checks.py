@@ -19,7 +19,11 @@
 
 """Which requests both login checks let in, count and log, and the headers of every answer."""
 
+import threading
+import time
 import typing as t
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -29,6 +33,7 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.server import auth_failures
 from connect.server.auth_failures import (
+    AuthFailureLimiter,
     MAX_AUTH_FAILURES,
     MAX_LOGGED_FAILURES,
     MORE_FAILURES,
@@ -39,7 +44,7 @@ from connect.signer import Signer
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 from connect.texts import ECHO_LIMIT, UNAUTHORIZED_BODY
 
-from tests.conftest import Clock, audit_entries, pay
+from tests.conftest import Clock, MCP_HEADERS, audit_entries, pay
 
 VALID = {"Authorization": "Bearer tok"}
 WRONG = {"Authorization": "Bearer nope"}
@@ -61,8 +66,17 @@ def models(client: TestClient, headers: dict[str, str]) -> t.Any:
 
 def mcp(client: TestClient, headers: dict[str, str]) -> t.Any:
     """Ask the MCP mount."""
-    accept = {"Accept": "application/json, text/event-stream"}
-    return client.post("/mcp/", json=LIST_TOOLS, headers={**accept, **headers})
+    return client.post("/mcp/", json=LIST_TOOLS, headers={**MCP_HEADERS, **headers})
+
+
+class SlowDeque(deque):
+    """A deque whose length takes a moment to read, so threads that don't take turns collide."""
+
+    def __len__(self) -> int:
+        """Return the length as it was before the pause."""
+        length = super().__len__()
+        time.sleep(0.002)
+        return length
 
 
 every_check = pytest.mark.parametrize("ask", [wallet, models, mcp])
@@ -122,7 +136,8 @@ def test_requests_without_a_token_are_not_counted(client: TestClient, ask: Ask) 
 
 @every_check
 @pytest.mark.parametrize(
-    "header", ["Bearer nope", "", "Bearer", "Basic dG9rOg==", "tok"]
+    "header",
+    ["Bearer nope", "", "Bearer", "Basic dG9rOg==", "tok"],
 )
 def test_a_header_that_is_no_valid_token_counts(
     client: TestClient, ask: Ask, header: str
@@ -133,6 +148,37 @@ def test_a_header_that_is_no_valid_token_counts(
         for _ in range(MAX_AUTH_FAILURES + 1)
     ]
     assert answers == [401] * MAX_AUTH_FAILURES + [429]
+
+
+@every_check
+def test_a_header_that_is_not_utf8_is_a_wrong_token(
+    client: TestClient, store_path: Path, ask: Ask
+) -> None:
+    """Put into the scope by hand: the test client sends its headers as UTF-8."""
+
+    async def app(scope: dict, receive: t.Any, send: t.Any) -> None:
+        header = (b"authorization", b"Bearer \xff\xfe")
+        scope = {**scope, "headers": [*scope["headers"], header]}
+        await client.app(scope, receive, send)
+
+    raw = TestClient(app, base_url="http://127.0.0.1:8716")
+    answers = [ask(raw, {}).status_code for _ in range(MAX_AUTH_FAILURES + 1)]
+    assert answers == [401] * MAX_AUTH_FAILURES + [429]
+    assert failures(store_path)[0]["reason"] == "bad token"
+
+
+def test_wrong_tokens_sent_at_once_are_counted_one_by_one() -> None:
+    """No more than the limit answer 401, whatever thread each is on."""
+    limiter, threads = AuthFailureLimiter(), MAX_AUTH_FAILURES * 3
+    limiter._failures = SlowDeque()  # pylint: disable=protected-access
+    start = threading.Barrier(threads)
+
+    def count(_: int) -> bool:
+        start.wait(5)
+        return limiter.count_failure()
+
+    with ThreadPoolExecutor(threads) as pool:
+        assert sum(pool.map(count, range(threads))) == MAX_AUTH_FAILURES
 
 
 def test_both_checks_count_together(client: TestClient) -> None:

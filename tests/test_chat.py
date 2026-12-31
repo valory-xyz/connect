@@ -489,7 +489,8 @@ def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
 
     def unusable(self: t.Any, harness: str, **kwargs: t.Any) -> str:
         raise HarnessUnusable(
-            "OCB has no confirmed chat mech on this instance's chain", "No chat mech."
+            "OCB has no confirmed chat mech on this instance's chain",
+            message="No chat mech.",
         )
 
     response = handoff(client, fake_mech, monkeypatch, unusable)
@@ -1417,7 +1418,7 @@ def test_a_handoff_that_opened_nothing_and_was_not_saved_says_nothing_opened(
     """A confirmed hand-off that failed is never answered as done when unsaved."""
 
     def unusable(self: object, harness: str, **kw: object) -> str:
-        raise HarnessUnusable("no harness", "No tool.")
+        raise HarnessUnusable("no harness", message="No tool.")
 
     monkeypatch.setattr(workspace_module.Workspace, "open_session", unusable)
     fake_mech.answers.append(

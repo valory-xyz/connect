@@ -1062,7 +1062,7 @@ class TestGuard:
         store_path: Path,
         activity: ActivityLog,
     ) -> None:
-        """A settings read waiting on the login shell does not hold the store lock."""
+        """An availability check waiting on the login shell does not hold the store lock."""
         probing, release = threading.Event(), threading.Event()
 
         def unavailable(_: str) -> None:
@@ -11793,12 +11793,7 @@ class TestSettingsEndpoints:
     def test_cross_origin_failures_do_not_engage_the_brake(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
-        """Origin failures need no secret; they must never lock the agent out.
-
-        A webpage's simple requests arrive with a foreign Origin at will — if
-        they fed the limiter, a background tab could hold every authenticated
-        surface at 429 indefinitely (including the settings UI).
-        """
+        """Cross-origin failures are logged but never count toward the lockout."""
         headers = {"Origin": "https://evil.example"}
         for _ in range(auth_failures.MAX_AUTH_FAILURES * 2):
             assert client.get("/wallet", headers=headers).status_code == 403
@@ -11808,11 +11803,9 @@ class TestSettingsEndpoints:
             e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
         ]
         assert "cross-origin" in reasons
-        # ...but the brake never engages: legitimate access keeps working
-        assert (
-            client.get("/wallet", headers={"Authorization": "Bearer tok"}).status_code
-            == 200
-        )
+        # ...but not counted: a wrong token still gets its own 401
+        wrong = {"Authorization": "Bearer nope"}
+        assert client.get("/wallet", headers=wrong).status_code == 401
 
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
         """The patch model names every Settings field, so a new one is settable or frozen on purpose."""
