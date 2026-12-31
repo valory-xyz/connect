@@ -14,8 +14,7 @@ other non-aea agent. It:
 2. populates the service's persistent workspace (`STORE_PATH`) for either
    harness: the MCP entry with a fresh bearer token every run (`.mcp.json` for
    Claude Code, `.codex/config.toml` for Codex; that token is the uncapped root
-   grant, so a harness must keep it out of the agent's reach and give the
-   agent only a minted, capped child token, `$PEARL_CONNECT_TOKEN` — see
+   grant, and keeping it from the agent is up to the harness — see
    [Scoped tokens](#scoped-tokens)), the context brief (`CLAUDE.md`,
    copied to `AGENTS.md`), the bundled skills (`pearl-connect` for signing,
    `connect-polymarket` for prediction markets, `connect-stocktokens` for
@@ -437,9 +436,8 @@ list would differ per operator. Two differences from Claude Code remain. Every M
 for approval, as Claude Code's do without an allow rule. And there is no
 equivalent of the `Read` deny rule: the token in `.codex/config.toml` is
 gitignored, not kept out of transcripts. It is the same uncapped root token as
-`.mcp.json`'s, and the same requirement holds: a harness must keep it out of
-the agent's reach and give the agent only a minted, capped child token
-(`$PEARL_CONNECT_TOKEN`; see [Scoped tokens](#scoped-tokens)).
+`.mcp.json`'s, and a Codex session can read it
+([Scoped tokens](#scoped-tokens)).
 
 ## Intent gate
 
@@ -604,7 +602,7 @@ value-capped token cannot sign one at all).
 
 `ocb_cli` opens [OCB](https://github.com/valory-xyz/olas-ocb-agent)'s
 `ocb-agent` CLI. OCB finds the workspace's `.mcp.json` itself and writes its
-own shim, with the bearer token, under `ocb-agent/` — so Connect writes no OCB
+own shim, with its broker's token, under `ocb-agent/` — so Connect writes no OCB
 config, and only adds `ocb-agent/` to the workspace's `.gitignore` and the
 Claude `Read` deny rules.
 
@@ -1131,9 +1129,10 @@ authentication answers the reference's 401 body and any origin is served. The
 token itself is header-only, rotated per run, dies with the process, and the
 provisioned workspace ships a `.gitignore` so it is never committed and, for
 Claude Code, `Read` deny rules on `.mcp.json*`, `.codex/config.toml*` and
-`ocb-agent/**` (OCB's own copy of the token) so it is not read into session
-transcripts. Those rules bind Claude Code only: a Codex or OCB session can read
-the token, including the one in OCB's `ocb-agent/` shim.
+`ocb-agent/**` (OCB's shim, with the token of OCB's own broker) so it is not
+read into session transcripts. Those rules bind Claude Code only: a Codex
+session can read the token, and an OCB session is designed to read only the
+token of OCB's own broker.
 
 ### Scoped tokens
 
@@ -1175,11 +1174,10 @@ narrower token without the session ever reading `.mcp.json`. A blank value is
 an error, never a fall-back to the workspace token. The cap bounds a script's
 mistakes, not a hostile script, which can still read `.mcp.json` itself.
 
-**A harness must keep `.mcp.json` (the root token) out of the agent's reach and
-give the agent only a minted, capped child token (`$PEARL_CONNECT_TOKEN`).**
-The workspace token stays the uncapped root grant on that condition: every cap
-above binds only a token minted from it, so an agent that can read
-`.mcp.json` holds the uncapped root and none of them.
+**Keeping the root token from the agent is up to the harness.** OCB is designed
+to do it with a sandbox. Claude Code and Codex, as Connect starts them, don't:
+their sessions can read the root token, which has no caps. Every cap above
+binds only a token minted from it. If you need that protection, use OCB.
 
 | Scope | Allows |
 |---|---|
