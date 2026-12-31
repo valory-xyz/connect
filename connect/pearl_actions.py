@@ -36,7 +36,7 @@ from connect.activity import (
 )
 from connect.config import AppConfig
 from connect.feed import Feed, TITLE_SETTING
-from connect.launch_errors import LaunchReason, WorkspaceNotReady
+from connect.launch_errors import HarnessUnusable, LaunchReason, WorkspaceNotReady
 from connect.launched_sessions import LaunchedSessions
 from connect.mech import MechService
 from connect.settings import HARNESS_LABELS, SettingsStore, validate_harness
@@ -192,7 +192,7 @@ def launch_session(
     Each attempt runs under `session_id` or a new one (README, "Timing logs").
 
     :raises WorkspaceNotReady: before the workspace is populated;
-    :raises ValueError: on an unknown or unusable harness, or a prompt too long.
+    :raises ValueError: on an unknown harness, or a prompt too long.
     """
     session_id = session_id or call_log.new_session_id()
     with call_log.ids(session_id=session_id):
@@ -214,13 +214,13 @@ def _launch(
         if override is not None
         else state.settings_store.load().harness
     )
-    state.settings_store.require_available(requested)
-    _write_session_notice(state)
     try:
+        state.settings_store.require_available(requested)
+        _write_session_notice(state)
         harness = state.workspace.open_session(
             requested, fallback=override is None, prompt=prompt, session_id=session_id
         )
-    except workspace.LaunchError as e:
+    except (workspace.LaunchError, HarnessUnusable) as e:
         logger.warning("session launch failed: %s", e)
         return not_launched(
             state,

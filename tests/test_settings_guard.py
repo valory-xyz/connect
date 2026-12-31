@@ -1044,18 +1044,16 @@ class TestGuard:
             guard.check_sign_digest(b"\x11" * 32, extra_rules=True)
         assert guard.mode() == MODE_RESTRICTED
         assert not asked
-        # the store's own load still applies it
-        store.load()
+        store.require_available(DEFAULT_HARNESS)  # a launch does
         assert asked
 
     @pytest.mark.parametrize(
         "read",
         [
-            SettingsStore.load,
-            # no harness in the patch: require_available would ask before the lock
-            lambda store: store.patch({"protected": {"mode": MODE_RESTRICTED}}),
+            SettingsStore.harnesses,
+            lambda store: store.patch({"harness": DEFAULT_HARNESS}),
         ],
-        ids=["load", "patch"],
+        ids=["harnesses", "patch"],
     )
     def test_a_slow_availability_check_holds_no_guarded_read(
         self,

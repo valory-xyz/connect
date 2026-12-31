@@ -56,7 +56,8 @@ other non-aea agent. It:
      `harness` is the one that opened, `requested` the one it aimed for,
      `session_id` the launch's own id (see [Timing logs](#timing-logs)), and `reason`
      (only when nothing opened) is `not_installed`, `none_opened` (every
-     tool tried as a fallback, none opened), or `install_failed`,
+     tool tried as a fallback, none opened), `not_opened` (OCB cannot run
+     here, see [OCB](#ocb)), or `install_failed`,
      `install_pending` (OCB still installing: retry in a minute) or
      `launch_failed` for OCB; `error` is then fixed words for that reason
      (each `LaunchError` class's `message`), the failure itself only in the log and
@@ -624,10 +625,14 @@ not serve; the endpoint never serves an uncapped mech. `__main__.resolve_ocb_mec
 this rule and the launch line read that value. When it finds none it logs
 why: no single chain carries a safe, the instance chain has no confirmed
 mech and no override, or the mech has no cap entry; an override for any
-other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
-refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
-become unavailable (a settings file copied between machines) loads as the
-default, logged once.
+other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings`
+refuses an unavailable harness with a 400. A saved `ocb_cli` that has become
+unavailable (a settings file copied between machines) stays the saved harness,
+and nothing opens in its place: `POST /session` and the chat's hand-off, whether
+they use the saved harness or name `ocb_cli`, answer `launched: false` with
+`reason: not_opened` and, as `error`, what the user can do about it
+(`UNAVAILABLE_MESSAGES`). The agent keeps running, and the next launch opens OCB
+once it can run.
 On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
 found neither on Connect's PATH nor where OCB's terminal runs it: from OCB
 0.1.2 its default `--sandbox auto` refuses to start without bubblewrap, and
@@ -640,7 +645,7 @@ started again; a miss is asked again on every check, so each one, while
 `bwrap` is missing from both, starts a shell waiting at most
 `LAUNCH_PROBE_SECONDS`. A signing request never starts one: the guard reads
 only the mode and whitelist (`SettingsStore.protected`), never whether the
-saved harness is available, and no read holds the settings lock while a
+saved harness is available, and nothing holds the settings lock while a
 shell runs, so one waiting on it does not hold up a send. The probe prints
 `connect-probe:found` or `connect-probe:missing` (`PROBE_FOUND` /
 `PROBE_MISSING`) on a line of its own (a blank line first, as a profile's
@@ -654,8 +659,8 @@ unless it is the failure last logged (again once the shell has answered). The
 distro packages below install it in `/usr/bin`, so the probe is not needed
 there. `bubblewrap_missing` is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
-installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
-loads as the default meanwhile, as above. The 400 and the log line add the
+installing bubblewrap makes OCB available without a restart. The 400 and the
+`session_launch_failed` record add the
 fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
 `sudo dnf install bubblewrap`. The bundled connect-ui (from v0.1.6-connect)
 shows the bubblewrap fix under the greyed-out OCB CLI.

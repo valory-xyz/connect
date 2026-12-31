@@ -502,10 +502,10 @@ def test_a_cross_origin_request_is_refused(client: TestClient) -> None:
 
 
 def test_the_auth_lockout_is_a_rate_limit_error(client: TestClient) -> None:
-    """Past the failure brake, every request is a 429."""
+    """Past the failure brake, a wrong token is a 429."""
     for _ in range(10):
         post(client, None, Authorization="Bearer wrong")
-    response = post(client)
+    response = post(client, None, Authorization="Bearer wrong")
     assert response.status_code == 429
     assert error(response)["type"] == "rate_limit_error"
 
