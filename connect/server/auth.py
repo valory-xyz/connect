@@ -849,10 +849,7 @@ class TokenCheck(t.NamedTuple):
 def check_token(
     grants: GrantStore, limiter: AuthFailureLimiter, header: str | None
 ) -> TokenCheck:
-    """Check an `Authorization` header; None is a request that sent none.
-
-    A valid token gets in whatever came before it, and only a wrong one counts.
-    """
+    """Check an `Authorization` header; None is a request that sent none."""
     token = grants.lookup(header)
     if token is not None:
         return TokenCheck(token, 200)

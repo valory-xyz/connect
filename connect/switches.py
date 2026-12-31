@@ -51,7 +51,8 @@ class Switches:  # pylint: disable=too-many-instance-attributes
     # scoped bearer tokens: per-token scopes and caps, a call with no known
     # grant read as capped, and POST /tokens
     scoped_tokens: bool = True
-    # the auth-failure lockout (429) and the cross-origin refusal (403)
+    # the auth-failure lockout (429) and log limit, the framing headers and the
+    # cross-origin refusal (403)
     auth_hardening: bool = True
     # where the asset diff comes from; `trace` needs an RPC with snapshot and
     # trace support, which is why it is the test interface's position

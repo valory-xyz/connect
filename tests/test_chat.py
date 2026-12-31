@@ -529,7 +529,9 @@ def test_a_handoff_to_ocb_with_no_chat_mech_is_a_launch_that_did_not_happen(
     response = say(client, "yes", "c2")
 
     assert response.status_code == 200
-    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    launch = response.json()["reply"]["launch"]
+    assert launch["reason"] == "not_opened"
+    assert launch["error"].startswith("OCB isn't available on this chain yet.")
     (failed,) = [
         e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
     ]

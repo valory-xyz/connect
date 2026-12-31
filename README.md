@@ -59,7 +59,7 @@ other non-aea agent. It:
      here, see [OCB](#ocb)), or `install_failed`,
      `install_pending` (OCB still installing: retry in a minute) or
      `launch_failed` for OCB; `error` is then fixed words for that reason
-     (each `LaunchError` class's `message`), the failure itself only in the log and
+     (the `message` of the error in `launch_errors.py`), the failure itself only in the log and
      the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
      rewriting what the operator chose, and an optional `{"prompt": …}`
@@ -1118,7 +1118,7 @@ The chat does spend from the Agent Safe, so its spend is bounded by its own
 `ChatBudget` instead ([Pearl chat](#pearl-chat)). A valid token always gets in. A wrong one is a 401,
 and after ten in a minute, on the HTTP routes and `/mcp` together, further wrong
 ones are a 429; a request with no `Authorization` header is a 401 and does not
-count. Failed requests, those from other origins included, are audited to the
+count. Failed requests to these surfaces, those from other origins included, are audited to the
 activity log so a probed token is loud, not silent: at most ten a minute, then
 one line saying that more were left out. Every response carries
 `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`,

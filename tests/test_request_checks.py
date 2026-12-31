@@ -39,7 +39,7 @@ from connect.signer import Signer
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 from connect.texts import ECHO_LIMIT, UNAUTHORIZED_BODY
 
-from tests.conftest import audit_entries, pay
+from tests.conftest import Clock, audit_entries, pay
 
 VALID = {"Authorization": "Bearer tok"}
 WRONG = {"Authorization": "Bearer nope"}
@@ -93,16 +93,11 @@ def client_fixture(
         yield client
 
 
-@pytest.fixture(name="later")
-def later_fixture(monkeypatch: pytest.MonkeyPatch) -> t.Callable[[float], None]:
-    """Return a way to move the limiter's clock forward."""
-    now = [1000.0]
-    monkeypatch.setattr(auth_failures.time, "monotonic", lambda: now[0])
-
-    def _later(seconds: float) -> None:
-        now[0] += seconds
-
-    return _later
+@pytest.fixture(name="limiter_clock")
+def limiter_clock_fixture(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Hand-moved clock the limiter reads."""
+    monkeypatch.setattr(auth_failures.time, "monotonic", clock)
+    return clock
 
 
 def failures(store_path: Path) -> list[dict]:
@@ -150,15 +145,13 @@ def test_both_checks_count_together(client: TestClient) -> None:
     assert mcp(client, {}).json() == dict(UNAUTHORIZED_BODY)
 
 
-def test_the_lockout_runs_out(
-    client: TestClient, later: t.Callable[[float], None]
-) -> None:
+def test_the_lockout_runs_out(client: TestClient, limiter_clock: Clock) -> None:
     """A minute after the wrong tokens; a 429 meanwhile does not extend it."""
     for _ in range(MAX_AUTH_FAILURES):
         wallet(client, WRONG)
-    later(59)
+    limiter_clock.now += 59
     assert wallet(client, WRONG).status_code == 429
-    later(2)
+    limiter_clock.now += 2
     assert wallet(client, WRONG).status_code == 401
 
 
@@ -169,7 +162,7 @@ def test_the_lockout_runs_out(
 def test_failed_requests_are_logged_up_to_a_limit(
     client: TestClient,
     store_path: Path,
-    later: t.Callable[[float], None],
+    limiter_clock: Clock,
     headers: dict[str, str],
     reason: str,
 ) -> None:
@@ -181,9 +174,35 @@ def test_failed_requests_are_logged_up_to_a_limit(
         MORE_FAILURES
     ]
     assert "path" not in logged[-1]
-    later(60)
+    limiter_clock.now += 60
     wallet(client, headers)
     assert [e["reason"] for e in failures(store_path)[len(logged) :]] == [reason]
+
+
+def test_every_kind_of_failure_shares_one_log_limit(
+    client: TestClient, store_path: Path
+) -> None:
+    """Whatever the reason, and over both checks."""
+    for headers in ({}, WRONG, FOREIGN) * 5:
+        wallet(client, headers)
+        mcp(client, headers)
+    reasons = [e["reason"] for e in failures(store_path)]
+    assert len(reasons) == MAX_LOGGED_FAILURES + 1
+    assert reasons.count(MORE_FAILURES) == 1
+
+
+def test_steady_failures_do_not_silence_the_log(
+    client: TestClient, store_path: Path, limiter_clock: Clock
+) -> None:
+    """The minute runs from its first failure, not its last."""
+    for _ in range(MAX_LOGGED_FAILURES + 1):
+        wallet(client, {})
+    limiter_clock.now += 30
+    wallet(client, {})
+    assert failures(store_path)[-1]["reason"] == MORE_FAILURES
+    limiter_clock.now += 30
+    wallet(client, {})
+    assert failures(store_path)[-1]["reason"] == "bad token"
 
 
 def test_a_transaction_is_logged_among_failed_requests(
@@ -251,28 +270,34 @@ def test_every_answer_forbids_frames(client: TestClient) -> None:
         assert policies == ["frame-ancestors 'none'"], name
 
 
-def test_an_unhandled_error_forbids_frames_too(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Starlette answers it outside the app's middleware."""
+def crash(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> t.Any:
+    """Return the answer to a request whose route raises."""
 
     def _raise(_store: SettingsStore) -> t.NoReturn:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(SettingsStore, "load", _raise)
-    answer = TestClient(
+    return TestClient(
         client.app, base_url="http://127.0.0.1:8716", raise_server_exceptions=False
     ).get("/settings")
+
+
+def test_an_unhandled_error_forbids_frames_too(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Starlette answers it outside the app's middleware."""
+    answer = crash(client, monkeypatch)
     assert (answer.status_code, answer.text) == (500, "Internal Server Error")
     assert answer.headers["x-frame-options"] == "DENY"
     assert answer.headers["content-security-policy"] == "frame-ancestors 'none'"
 
 
 def test_the_test_interface_adds_no_header(
-    serve: t.Callable[[Switches], TestClient],
+    serve: t.Callable[[Switches], TestClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its answers are the reference's."""
     with serve(TEST_INTERFACE) as client:
-        answer = client.get("/wallet", headers=VALID)
-    assert answer.status_code == 200
-    assert not {"x-frame-options", "content-security-policy"} & set(answer.headers)
+        answers = [client.get("/wallet", headers=VALID), crash(client, monkeypatch)]
+    assert [a.status_code for a in answers] == [200, 500]
+    for answer in answers:
+        assert not {"x-frame-options", "content-security-policy"} & set(answer.headers)

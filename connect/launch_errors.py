@@ -71,8 +71,7 @@ class OcbLaunchError(LaunchError):
     message = "Could not open a terminal running OCB (the cause is in Connect's log)."
 
 
-# a launch refused before any session could open: harness unusable, or a hand-off's
-# workspace not ready
+# a launch refused before any session could open
 NOT_OPENED_REASON: LaunchReason = "not_opened"
 NOT_OPENED_MESSAGE = "Could not open a coding tool on this agent right now."
 

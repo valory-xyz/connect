@@ -35,15 +35,7 @@ MORE_FAILURES = "more failed requests, not logged for the rest of the minute"
 
 
 class AuthFailureLimiter:
-    """Global brake shared by every authenticated surface.
-
-    After MAX_AUTH_FAILURES wrong bearer tokens within the window, further
-    wrong ones are refused with 429 until the window drains (`check_token`).
-    Local single-user server: a global (rather than per-client) brake is the
-    honest model — source addresses on loopback carry no identity.
-    Cross-origin rejections and requests with no token are audited but never
-    counted: they require no secret.
-    """
+    """Brake on wrong tokens, global because loopback source addresses carry no identity."""
 
     def __init__(
         self,
