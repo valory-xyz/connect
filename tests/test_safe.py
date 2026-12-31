@@ -27,6 +27,7 @@ from connect.safe import (
     MAX_BATCH_BYTES,
     MULTICALL3,
     decode_batch,
+    prefixed_address,
 )
 
 from tests.conftest import (
@@ -60,6 +61,28 @@ def test_a_batch_is_read_up_to_the_size_limit() -> None:
     with pytest.raises(BatchUndecodable) as refused:
         decode_batch(MULTICALL3, "0x" + at_limit.hex() + "00")
     assert str(refused.value.__cause__) == f"larger than {MAX_BATCH_BYTES} bytes"
+
+
+def test_a_batch_may_unpack_to_its_own_size_and_no_more() -> None:
+    """Two entries share one call: 548 bytes packed and unpacked, then two more."""
+    assert decode_batch(MULTICALL3, "0x" + shared_blob_batch(2, 274).hex())
+    with pytest.raises(BatchUndecodable):
+        decode_batch(MULTICALL3, "0x" + shared_blob_batch(2, 275).hex())
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        ("Ab" * 20, "0x" + "Ab" * 20),
+        ("0X" + "Ab" * 20, "0x" + "Ab" * 20),
+        ("0x" + "Ab" * 20, "0x" + "Ab" * 20),
+        ("not an address", "not an address"),
+        ("", ""),
+    ],
+)
+def test_an_address_is_read_in_its_0x_spelling(given: str, read: str) -> None:
+    """The case is kept, and what is no address is left for the send to refuse."""
+    assert prefixed_address(given) == read
 
 
 @pytest.mark.parametrize(

@@ -50,7 +50,7 @@ from connect.settings import HARNESSES, UnavailableReason
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
-from connect.texts import GUARD_NO_WRAPPED_SAFE_CALL
+from connect.texts import GUARD_NO_APPROVE_HASH, GUARD_NO_WRAPPED_SAFE_CALL
 from connect.wallet_value import WalletValuer
 
 from tests.conftest import (
@@ -818,6 +818,19 @@ class TestAuth:
             }
             answer = client.post("/mcp/", json=call, headers={**MCP_HEADERS, **auth()})
         assert GUARD_NO_WRAPPED_SAFE_CALL in answer.text
+        assert not fake_w3.eth.sent
+
+    def test_a_route_reads_an_address_without_its_prefix(
+        self, client: TestClient, fake_w3: FakeW3
+    ) -> None:
+        """The HTTP body's bare address meets the same rules."""
+        answer = client.post(
+            "/sign-and-send",
+            json={"chain": "testchain", "to": "22" * 20, "data": "0xd4d9bdcd"},
+            headers=auth(),
+        )
+        assert answer.status_code == 400
+        assert GUARD_NO_APPROVE_HASH in answer.text
         assert not fake_w3.eth.sent
 
     @pytest.mark.parametrize(

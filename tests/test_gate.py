@@ -891,6 +891,58 @@ class TestSignerGate:
             "TestChain", market, data="0x", via_safe=False, run_intent_gate=False
         )
         assert reason == guard_marketplace(market, "testchain")
+        for to, data, expected in (
+            (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+        ):
+            reason, _ = test_signer.check(
+                "TestChain", to, data=data, via_safe=False, run_intent_gate=False
+            )
+            assert reason == expected
+        assert not fake_w3.eth.sent
+
+    @pytest.mark.parametrize("prefix", ["", "0X"])
+    @pytest.mark.parametrize("attached", [True, False])
+    def test_the_rules_read_an_address_in_any_spelling(  # pylint: disable=too-many-arguments
+        self,
+        test_signer: Signer,
+        guard: Guard,
+        fake_w3: FakeW3,
+        market: str,
+        attached: bool,
+        prefix: str,
+    ) -> None:
+        """An address without its `0x` is the same account, so it gets the same answer."""
+        if attached:
+            test_signer.set_guard(guard)
+        self_call = exec_transaction(SAFE, 0, "0x", EOA)
+        for to, data, expected in (
+            (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+            (SAFE, self_call, GUARD_NO_SELF_CALL),
+            (market, "0x", guard_marketplace(market, "testchain")),
+        ):
+            spelled = prefix + to[2:]
+            reason, _ = test_signer.check(
+                "testchain", spelled, data=data, via_safe=False, run_intent_gate=False
+            )
+            assert reason == expected
+            with pytest.raises(SignerError) as refused:
+                test_signer.send("testchain", spelled, data=data)
+            assert str(refused.value) == expected
+        assert not fake_w3.eth.sent
+
+    def test_a_cap_reads_the_safe_s_address_in_any_spelling(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """The gate holds the safe's own call, however its address was written."""
+        calldata = exec_transaction(EOA, 7, "0x", test_signer.address)
+        fake_w3.provider.logs = [_approval_log(10)]
+        with pytest.raises(SignerError, match="'undeclared-approval'"):
+            test_signer.send(
+                "testchain", SAFE[2:], data=calldata, intent=intent_module.Capped(None)
+            )
+        assert fake_w3.provider.simulated[-1]["from"] == SAFE
         assert not fake_w3.eth.sent
 
     def test_a_dry_run_spends_no_single_use_allowance(

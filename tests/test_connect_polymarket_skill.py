@@ -2350,6 +2350,8 @@ def test_status_prints_the_labels_beside_the_approvals(monkeypatch, capsys) -> N
     deposit_wallet.cmd_status(_StubCS())
 
     report = json.loads(capsys.readouterr().out)
+    assert report["relayer_registered"] is True
+    assert "relayer_registered_unread" not in report
     assert report["approval_contracts"] == pm.approval_contracts()
     for section, names in report["approval_contracts"].items():
         assert names.keys() == report["approvals"][section].keys()

@@ -789,21 +789,22 @@ Both would outlive a switch back to restricted mode, so the guardrail refuses
 them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
 Three more hold as firmly, for the agent's own safe on that chain:
 
-- `no-approve-hash`: nothing may call its `approveHash`;
+- `no-approve-hash`: a transaction sent to it may not call `approveHash`;
 - `no-wrapped-safe-call`: its `execTransaction` or `approveHash` may not be
   called from inside a Multicall3 batch, whichever of the six batch functions
   is used, sent by the agent EOA or by a safe, nested batches included. Reads,
   plain payments and calls to other safes in a batch pass;
-- `undecodable-batch`: a Multicall3 batch must be readable. One over 128 KB,
-  one that does not decode, or one that unpacks to more data than its own size
-  is refused. On a chain where the agent has no safe, none of the three applies.
+- `undecodable-batch`: a Multicall3 batch must be readable. One over 128 KB
+  (`safe.MAX_BATCH_BYTES`), one that does not decode, or one that unpacks to
+  more data than its own size is refused. On a chain where the agent has no safe, none of the three applies.
 
 **A raw signature is not checked by these rules.** `sign_message` signs a
 32-byte hash, and Connect can't read what a hash stands for.
 
 The signer holds all of these, and `undecodable-exec-transaction` below, even
 with no guardrail attached (`guard.floor`), on a send and a dry run alike,
-under every `Switches` position.
+under every `Switches` position. An address is compared in its `0x` spelling,
+however the caller wrote it (`safe.prefixed_address`).
 One more holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
 see [Bench parity](#bench-parity)), guardrail attached or not: the mech
 marketplace takes only the calls the
@@ -2008,9 +2009,7 @@ Connect. Two public modules carry that contract:
   reference's word for word, the inexact-amount text included (its value cut to
   `texts.ECHO_LIMIT` characters, as an address's is). Connect's own are: the guardrail rules it
   adds beyond the reference's three (`no-delegatecall`, `no-self-call`,
-  `whitelist`), the `marketplace` floor among them, and `no-approve-hash`,
-  `no-wrapped-safe-call` and `undecodable-batch`, which hold in the bench too, as
-  agreed for both sides; its gate and decode details
+  `whitelist`), the `marketplace` floor among them, its gate and decode details
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,

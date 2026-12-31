@@ -218,7 +218,7 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
 
 
 def cmd_status(cs: pm.ConnectSigner) -> None:
-    """Print the DW address, owner, relayer registration and approvals."""
+    """Print the DW address, owner and approvals, and outside OCB its relayer registration."""
     dw = _resolve_dw(cs)
     result: dict = {"agent_eoa": cs.agent_eoa, "deposit_wallet": dw}
     if dw:

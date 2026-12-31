@@ -251,6 +251,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         not run here — except for a value-capped token, whose cap is Connect's
         own and binds every surface it reaches (README, "Scoped tokens").
         """
+        to = safe_module.prefixed_address(to)
         return self._send_guarded(
             chain,
             to,
@@ -474,13 +475,11 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         the gate simulates the call inside it, as the safe; to anything else,
         the EOA's own call is what runs.
 
-        :raises _GateRefused: what the gate cannot hold to an intent — another
-            safe's approveHash (it pre-approves a transaction by hash, which
-            anyone may then execute; the floor refuses the agent's own), and an
+        :raises _GateRefused: what the gate cannot hold to an intent: approveHash
+            on another safe (the floor refuses the agent's own), and an
             execTransaction that also carries EOA value or pays a gas refund.
         """
-        calldata = safe_module.calldata_hex(data)
-        if calldata.startswith(safe_module.APPROVE_HASH_SELECTOR):
+        if safe_module.is_approve_hash(data):
             raise _GateRefused(
                 "approve-hash",
                 "approveHash pre-approves a safe transaction by its hash, which "
@@ -706,6 +705,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         `run_intent_gate=False` asks the guardrail alone: nothing is simulated.
         """
         probed_target, probed_value = target, value
+        target = safe_module.prefixed_address(target)
         problems: list[intent_module.Problem] = []
         reason: str | None
         if chain.lower() not in self._config.chains:  # worded from the input

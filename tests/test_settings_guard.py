@@ -1911,7 +1911,7 @@ class TestGuard:
     def test_the_safe_s_own_approve_hash_is_still_a_self_call(
         self, store: SettingsStore
     ) -> None:
-        """Today's rules answer first, under today's names."""
+        """The self-call rule answers before the approveHash rule."""
         guard = make_guard(store, MODE_UNRESTRICTED)
         sent = exec_transaction_calldata(SAFE, data=APPROVE_HASH_CALL)
         assert self._refusal(guard, SAFE, sent) == texts.GUARD_NO_SELF_CALL

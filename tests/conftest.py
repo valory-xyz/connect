@@ -356,7 +356,6 @@ def audit_kinds(store_path: Path) -> list[str]:
     return [entry["kind"] for entry in audit_entries(store_path)]
 
 
-# each batch function's argument types, and an entry of it calling `to`
 BATCH_SHAPES: dict[str, tuple[list[str], t.Callable[[str, bytes], tuple]]] = {
     "252dba42": (["(address,bytes)[]"], lambda to, data: (to, data)),
     "c3077fa9": (["(address,bytes)[]"], lambda to, data: (to, data)),
