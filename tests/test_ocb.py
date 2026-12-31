@@ -1898,7 +1898,8 @@ def test_ocb_opens_once_it_can_run(
     monkeypatch.setattr(agent_workspace, "_ocb_mech", MECH)
     launched = client.post("/session").json()
     assert (launched["launched"], launched["harness"]) == (True, "ocb_cli")
-    assert [command.split()[0] for command in opened] == ["/opt/ocb/bin/ocb-agent"]
+    (command,) = opened
+    assert command.startswith(shlex.quote(str(Path("/opt/ocb/bin/ocb-agent"))))
 
 
 def test_selecting_ocb_starts_its_install(
