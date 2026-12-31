@@ -368,8 +368,6 @@ BATCH_SHAPES: dict[str, tuple[list[str], t.Callable[[str, bytes], tuple]]] = {
     ),
 }
 AGGREGATE3 = "82ad56cb"
-OTHER_SAFE = "0x" + "dd" * 20
-APPROVE_HASH_CALL = bytes.fromhex(APPROVE_HASH_SELECTOR + "ab" * 32)
 
 
 def batch_calldata(*calls: tuple[str, bytes], selector: str = AGGREGATE3) -> bytes:
