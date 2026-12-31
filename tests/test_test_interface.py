@@ -46,6 +46,7 @@ from connect import keystore, testing, texts
 from connect.chain_read import SELECTORS, SYMBOL_SELECTOR
 from connect.intent import NATIVE_LOG_ADDRESS
 from connect.mech_types import MechNotSent, MechNotSentFinal, MechRequestInFlight
+from connect.safe import APPROVE_HASH_SELECTOR
 from connect.server.completions import CompletionRunner
 from connect.settings import MODE_RESTRICTED
 from connect.signer import Signer
@@ -340,6 +341,17 @@ def test_an_impersonated_sender_cannot_sign_a_digest(fork: Fork) -> None:
     app = testing.build([spec(transport=fork)], impersonate=RECIPIENT)
     try:
         assert "holds no " in refusal(app, "sign_message", {"digest": "0x" + "11" * 32})
+    finally:
+        app.stop()
+
+
+def test_the_given_safe_is_read_in_its_0x_spelling(fork: Fork) -> None:
+    """The rules about the agent's own safe hold however its address was given."""
+    app = testing.build([spec(transport=fork, safe=SAFE[2:])])
+    try:
+        data = "0x" + APPROVE_HASH_SELECTOR
+        reason, _ = app.signer.check(CHAIN, SAFE, data=data, via_safe=False)
+        assert reason == texts.GUARD_NO_APPROVE_HASH
     finally:
         app.stop()
 

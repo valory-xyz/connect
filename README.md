@@ -664,8 +664,9 @@ shows the bubblewrap fix under the greyed-out OCB CLI.
 **Polymarket.** The connect-polymarket skill can't trade in OCB, which refuses
 the raw signatures it needs. Where `$OCB_MCP_CONFIG` is set, even blank, its
 commands that need one, or that fill the deposit wallet, stop with a message and
-send nothing, whether or not OCB was started with raw signing allowed. Lookups,
-wrapping and redeeming work.
+send nothing, whether or not OCB was started with raw signing allowed.
+`deposit_wallet.py status` still runs, without the relayer's registration.
+Lookups, wrapping and redeeming work.
 
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
@@ -787,7 +788,8 @@ setting lifts them: the safe may not
 `addOwnerWithThreshold`, `setGuard` — the ways a Safe changes what it *is*).
 Both would outlive a switch back to restricted mode, so the guardrail refuses
 them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
-Three more hold as firmly, for the agent's own safe on that chain:
+Three more hold as firmly, for the agent's own safe on that chain (none applies
+where it has no safe):
 
 - `no-approve-hash`: a transaction sent to it may not call `approveHash`;
 - `no-wrapped-safe-call`: its `execTransaction` or `approveHash` may not be
@@ -796,7 +798,7 @@ Three more hold as firmly, for the agent's own safe on that chain:
   plain payments and calls to other safes in a batch pass;
 - `undecodable-batch`: a Multicall3 batch must be readable. One over 128 KB
   (`safe.MAX_BATCH_BYTES`), one that does not decode, or one that unpacks to
-  more data than its own size is refused. On a chain where the agent has no safe, none of the three applies.
+  more data than its own size is refused.
 
 **A raw signature is not checked by these rules.** `sign_message` signs a
 32-byte hash, and Connect can't read what a hash stands for.
@@ -2010,7 +2012,8 @@ Connect. Two public modules carry that contract:
   `texts.ECHO_LIMIT` characters, as an address's is). Connect's own are: the guardrail rules it
   adds beyond the reference's three (`no-delegatecall`, `no-self-call`,
   `whitelist`), the `marketplace` floor among them, its gate and decode details
-  (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
+  (`gate_token_cap_positions`, `EXEC_UNDECODABLE`, `BATCH_UNDECODABLE`),
+  `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
   `EXECUTION_REVERTED`, the payload refusals (`payload_refusal` and its

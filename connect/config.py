@@ -32,12 +32,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
+from eth_utils import is_hex_address
 from web3 import Web3
 
 from connect.chains import ChainInfo, Transport, canonical_chain
 from connect.input_errors import InputError
 from connect.run_goal import check_target
-from connect.safe import ZERO_ADDRESS
+from connect.safe import ZERO_ADDRESS, prefixed_address
 from connect.texts import unknown_chain
 
 logger = logging.getLogger("agent")
@@ -192,7 +193,13 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
 
 
 def _parse_safes(raw: str) -> dict[str, str]:
-    """Parse safe addresses: a JSON dict of {chain: address}."""
+    """Parse safe addresses: a JSON dict of {chain: address}.
+
+    The middleware sends null for a chain whose safe is not deployed yet: that
+    chain has none.
+
+    :raises ValueError: on JSON of another shape, or a value that is not an address.
+    """
     raw = raw.strip()
     if not raw:
         return {}
@@ -202,7 +209,14 @@ def _parse_safes(raw: str) -> dict[str, str]:
         raise ValueError(f"{SAFES_ENV} is not valid JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ValueError(f"{SAFES_ENV} must be a JSON object of chain -> address")
-    return {canonical_chain(str(k)): str(v) for k, v in parsed.items()}
+    safes = {}
+    for chain, value in parsed.items():
+        if value is None or value == "":
+            continue
+        if not is_hex_address(value):
+            raise ValueError(f"{SAFES_ENV}: {chain}: not an address: {value!r}")
+        safes[canonical_chain(chain)] = prefixed_address(value)
+    return safes
 
 
 FUND_REQUIREMENT_ROLES = ("agent", "safe")

@@ -62,6 +62,7 @@ from connect.config import AppConfig, ChainConfig
 from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechService
+from connect.safe import prefixed_address
 from connect.server.app import create_app
 from connect.server.completions import any_mech_models
 from connect.server.feed_cards import FeedCards
@@ -562,7 +563,7 @@ def _config(given: _Given, store: Path) -> AppConfig:
         chains={
             spec.name: ChainConfig(
                 rpc_url=spec.rpc_url,
-                safe_address=spec.safe,
+                safe_address=prefixed_address(spec.safe),
                 info=spec.info(),
                 published_rpc_url=spec.published_rpc_url,
                 transport=spec.transport,

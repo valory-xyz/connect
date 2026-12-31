@@ -24,7 +24,6 @@ import pytest
 from connect.safe import (
     BatchCall,
     BatchUndecodable,
-    MAX_BATCH_BYTES,
     MULTICALL3,
     decode_batch,
     prefixed_address,
@@ -33,6 +32,7 @@ from connect.safe import (
 from tests.conftest import (
     AGGREGATE3,
     BATCH_SHAPES,
+    abi_word,
     batch_calldata,
     shared_blob_batch,
 )
@@ -54,13 +54,13 @@ def test_each_batch_function_is_read(selector: str) -> None:
 def test_a_batch_is_read_up_to_the_size_limit() -> None:
     """At the limit it is read; one byte over, it is refused before decoding."""
     data = batch_calldata(*CALLS)
-    at_limit = data + b"\x00" * (MAX_BATCH_BYTES - len(data))
+    at_limit = data + b"\x00" * (131072 - len(data))
     calls = decode_batch(MULTICALL3, "0x" + at_limit.hex())
     assert calls is not None
     assert len(calls) == len(CALLS)
     with pytest.raises(BatchUndecodable) as refused:
         decode_batch(MULTICALL3, "0x" + at_limit.hex() + "00")
-    assert str(refused.value.__cause__) == f"larger than {MAX_BATCH_BYTES} bytes"
+    assert str(refused.value.__cause__) == "larger than 131072 bytes"
 
 
 def test_a_batch_may_unpack_to_its_own_size_and_no_more() -> None:
@@ -96,9 +96,7 @@ def test_an_address_is_read_in_its_0x_spelling(given: str, read: str) -> None:
             ),
             id="invalid-address",
         ),
-        pytest.param(
-            bytes.fromhex(AGGREGATE3) + b"\xff" * 64, id="offset-past-any-index"
-        ),
+        pytest.param(bytes.fromhex(AGGREGATE3) + b"\xff" * 64, id="invalid-pointer"),
         pytest.param(shared_blob_batch(entries=3, blob=4096), id="shared-blob"),
     ],
 )
@@ -106,3 +104,12 @@ def test_a_batch_that_cannot_be_read_is_refused(data: bytes) -> None:
     """Never read as "not a batch", which would let it through unchecked."""
     with pytest.raises(BatchUndecodable):
         decode_batch(MULTICALL3, "0x" + data.hex())
+
+
+def test_a_batch_with_a_length_past_any_index_is_refused() -> None:
+    """A length the decoder cannot index overflows, which is no decoding error."""
+    words = (32, 1, 32, 1, 0, 96, 2**255)
+    data = AGGREGATE3 + "".join(abi_word(word) for word in words)
+    with pytest.raises(BatchUndecodable) as refused:
+        decode_batch(MULTICALL3, "0x" + data)
+    assert isinstance(refused.value.__cause__, OverflowError)

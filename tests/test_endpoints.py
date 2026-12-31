@@ -43,7 +43,7 @@ from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.feed import Counted, Feed, LifetimeCount
-from connect.safe import MULTICALL3, exec_transaction
+from connect.safe import APPROVE_HASH_SELECTOR, MULTICALL3, exec_transaction
 from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES, UnavailableReason
@@ -826,7 +826,11 @@ class TestAuth:
         """The HTTP body's bare address meets the same rules."""
         answer = client.post(
             "/sign-and-send",
-            json={"chain": "testchain", "to": "22" * 20, "data": "0xd4d9bdcd"},
+            json={
+                "chain": "testchain",
+                "to": "22" * 20,
+                "data": "0x" + APPROVE_HASH_SELECTOR,
+            },
             headers=auth(),
         )
         assert answer.status_code == 400

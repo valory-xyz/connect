@@ -428,6 +428,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         operation: Operation = OPERATION_CALL,
     ) -> str:
         """Act as the service safe: wrap one inner call and send it through the gate."""
+        target = safe_module.prefixed_address(target)
         problem = intent_module.calldata_problem(data)
         if problem is not None:  # composing it would fail on the same bytes
             self._refuse(chain, target, value, [problem], audit=audit)
@@ -442,8 +443,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             request_id=None if request_id is None else safe_request_key(request_id),
             gas=gas,
             audit=audit,
-            # the gate simulates the call the safe makes, as the safe: that is
-            # whose assets move, and what the intent describes
+            # simulated as the safe: its assets move, and the intent describes them
             gate=lambda: _GateCall(sender=safe, to=target, value=value, data=data),
             intent=intent,
             replay_only=replay_only,
@@ -458,8 +458,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         The intent gate holds the safe's calls, whose assets an intent
         describes; an EOA send reaches it only under a value-capped token,
         whose cap is Connect's own and binds every surface it reaches
-        (`intent.Capped`, README "Scoped tokens"). Uncapped, nothing is
-        simulated for it, as the reference simulates nothing for one.
+        (`intent.Capped`, README "Scoped tokens"). Uncapped, none is simulated.
         """
         if not isinstance(intent, intent_module.Capped):
             return None
@@ -655,6 +654,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
 
         The safe's, as the send would be: an EOA send is not gated at all.
         """
+        target = safe_module.prefixed_address(target)
         safe = self._sender(chain, via_safe=True)  # no safe / unknown chain refused
         call = _GateCall(sender=safe, to=target, value=value, data=data)
         return intent_module.simulation_answer(*self._evaluate(chain, call, intent))

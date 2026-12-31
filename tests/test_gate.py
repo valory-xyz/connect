@@ -945,6 +945,22 @@ class TestSignerGate:
         assert fake_w3.provider.simulated[-1]["from"] == SAFE
         assert not fake_w3.eth.sent
 
+    @pytest.mark.parametrize("prefix", ["", "0X", "0x"])
+    def test_a_safe_call_gets_one_verdict_in_any_address_spelling(
+        self, test_signer: Signer, fake_w3: FakeW3, prefix: str
+    ) -> None:
+        """The dry run, the simulation and the send agree on the call's own target."""
+        capped = intent_module.Capped(None)
+        spelled = prefix + EOA[2:]
+        assert test_signer.check("testchain", spelled, value=10, intent=capped) == (
+            None,
+            [],
+        )
+        simulated = test_signer.simulate("testchain", spelled, value=10, intent=capped)
+        assert simulated["problems"] == []
+        test_signer.send_via_safe("testchain", spelled, value=10, intent=capped)
+        assert len(fake_w3.eth.sent) == 1
+
     def test_a_dry_run_spends_no_single_use_allowance(
         self,
         test_signer: Signer,

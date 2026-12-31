@@ -84,14 +84,14 @@ MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
 MAX_BATCH_BYTES = 128 * 1024
 # Multicall3's batch functions: selector -> argument types. In each, the last
 # argument is the entries; an entry starts with its target and ends with its data
-BATCH_FUNCTIONS: t.Mapping[str, list[str]] = MappingProxyType(
+BATCH_FUNCTIONS: t.Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "252dba42": ["(address,bytes)[]"],  # aggregate
-        "c3077fa9": ["(address,bytes)[]"],  # blockAndAggregate
-        "bce38bd7": ["bool", "(address,bytes)[]"],  # tryAggregate
-        "399542e9": ["bool", "(address,bytes)[]"],  # tryBlockAndAggregate
-        "82ad56cb": ["(address,bool,bytes)[]"],  # aggregate3
-        "174dea71": ["(address,bool,uint256,bytes)[]"],  # aggregate3Value
+        "252dba42": ("(address,bytes)[]",),  # aggregate
+        "c3077fa9": ("(address,bytes)[]",),  # blockAndAggregate
+        "bce38bd7": ("bool", "(address,bytes)[]"),  # tryAggregate
+        "399542e9": ("bool", "(address,bytes)[]"),  # tryBlockAndAggregate
+        "82ad56cb": ("(address,bool,bytes)[]",),  # aggregate3
+        "174dea71": ("(address,bool,uint256,bytes)[]",),  # aggregate3Value
     }
 )
 
@@ -178,7 +178,7 @@ def prefixed_address(address: str) -> str:
     """
     if not is_hex_address(address):
         return address
-    return "0x" + (address[2:] if address[:2].lower() == "0x" else address)
+    return "0x" + address[-40:]
 
 
 def _hex_to_bytes(value: str) -> bytes:
@@ -384,7 +384,7 @@ def decode_batch(to: str, data: str) -> list[BatchCall] | None:
         *_, entries = abi_decode(types, bytes.fromhex(calldata[8:]))
     except (DecodingError, ValueError, ArithmeticError) as e:
         raise BatchUndecodable(BATCH_UNDECODABLE) from e
-    # ABI offsets may share one blob: nested, such batches would grow without end
+    # ABI offsets may share one blob, so nested batches could expand exponentially
     if sum(len(entry[-1]) for entry in entries) > size:
         raise BatchUndecodable(BATCH_UNDECODABLE) from ValueError(
             "larger unpacked than packed"
