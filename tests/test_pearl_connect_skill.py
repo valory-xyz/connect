@@ -53,7 +53,7 @@ from web3.middleware.proof_of_authority import ExtraDataToPOAMiddleware
 from connect import guard as guard_module
 from connect import workspace
 from connect.config import AGENT_HTTP_PORT, BIND_HOST, ChainConfig
-from connect.server.auth import MAX_AUTH_FAILURES
+from connect.server.auth_failures import MAX_AUTH_FAILURES
 from connect.settings import MODE_RESTRICTED, Protected, Settings
 
 from tests.conftest import TOKEN_EXPIRES_AT, advance_token_clock, approval_log, evm
@@ -677,9 +677,8 @@ def test_send_outcome_knows_every_refusal_the_signer_raises_before_signing(
         send()
         send(to=token)
         send(headers={**good, "Origin": "http://evil.example"})
-        for _ in range(MAX_AUTH_FAILURES):
+        for _ in range(MAX_AUTH_FAILURES + 1):
             send(headers=bad)
-        send()
     messages = [message for message, _ in outcomes]
     for status, prefixes in signer_client.SIGNER_REFUSALS.items():
         for prefix in prefixes:

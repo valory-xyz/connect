@@ -1117,9 +1117,15 @@ no Origin and no token. The first two cannot move funds or widen the
 guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.
 The chat does spend from the Agent Safe, so its spend is bounded by its own
-`ChatBudget` instead ([Pearl chat](#pearl-chat)). Repeated auth failures are audited to the activity log and
-rate-limited (429) so a probed token is loud, not silent — that lockout and
-the cross-origin refusal are `auth_hardening`
+`ChatBudget` instead ([Pearl chat](#pearl-chat)). A valid token always gets in. A wrong one is a 401,
+and after ten in a minute, on the HTTP routes and `/mcp` together, further wrong
+ones are a 429; a request with no `Authorization` header is a 401 and does not
+count. Failed requests, those from other origins included, are audited to the
+activity log so a probed token is loud, not silent: at most ten a minute, then
+one line saying that more were left out. Every response carries
+`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`,
+so no website can embed the agent UI. The lockout, the log limit, the framing
+headers and the cross-origin refusal are `auth_hardening`
 ([`connect.switches`](#bench-parity)), on in Pearl; off, every failed
 authentication answers the reference's 401 body and any origin is served. The
 token itself is header-only, rotated per run, dies with the process, and the
@@ -2075,8 +2081,8 @@ alias on the way in, so nothing the operator set stops binding.
   `POST /tokens`; off, the reference has none of it, so the route is not
   registered, no cap or scope refusal can be reached and no call is read as
   capped — the bearer token itself is still required) and `auth_hardening`
-  (on in Pearl: the auth-failure lockout and the cross-origin refusal; off,
-  as in the reference, every failed authentication answers 401 and any
+  (on in Pearl: the auth-failure lockout, the limit on logged failures, the
+  framing headers and the cross-origin refusal; off, as in the reference, every failed authentication answers 401 and any
   origin is served, on the authenticated surfaces and the settings router —
   `POST /session` and the chat keep their origin gate, which the reference
   has no counterpart for). One setting both positions

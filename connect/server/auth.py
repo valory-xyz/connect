@@ -31,7 +31,7 @@ Origin to cross-origin requests, so anything non-local is rejected before
 auth. Repeated auth failures across
 every authenticated surface are audited to the activity log and, past a
 threshold, rate-limited — a stolen token being probed should be loud and
-slow, not silent.
+slow, not silent. A valid token is never held back by either.
 """
 
 import hashlib
@@ -40,7 +40,7 @@ import secrets
 import threading
 import time
 import typing as t
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from functools import partial
 from urllib.parse import urlparse
 
@@ -53,6 +53,7 @@ from connect.chain_read import UNIVERSAL_ROUTER_NAME, known_contract
 from connect.chains import chain_info
 from connect.mech_types import SessionBudget
 from connect.send_cache import MAX_CACHED_RESULTS
+from connect.server.auth_failures import AuthFailureLimiter, RATE_LIMIT_MESSAGE
 from connect.server.strict import StrictBody
 from connect.texts import PAYLOAD_REQUIRED, PAYLOAD_SIGN_REFUSED, UNAUTHORIZED_BODY
 
@@ -837,59 +838,30 @@ LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # the Host header on ":" so a bracketed IPv6 literal could never match.
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
-MAX_AUTH_FAILURES = 10
-AUTH_FAILURE_WINDOW_SECONDS = 60.0
-RATE_LIMIT_MESSAGE = "too many failed authentication attempts; retry later"
+
+class TokenCheck(t.NamedTuple):
+    """What a request's bearer token gets it: the token, only when it is valid."""
+
+    token: str | None
+    status: t.Literal[200, 401, 429]
 
 
-class AuthFailureLimiter:
-    """Global brake shared by every authenticated surface.
+def check_token(
+    grants: GrantStore, limiter: AuthFailureLimiter, header: str | None
+) -> TokenCheck:
+    """Check an `Authorization` header; None is a request that sent none.
 
-    After MAX_AUTH_FAILURES failed attempts (a bad or missing bearer token)
-    within the window, all authenticated requests are refused with 429 until
-    the window drains. Local single-user server: a global (rather than
-    per-client) brake is the honest model — source addresses on loopback
-    carry no identity. Cross-origin rejections are audited but never counted:
-    they require no secret, so counting them would let any webpage's simple
-    requests hold the whole agent at 429.
+    A valid token gets in whatever came before it, and only a wrong one counts.
     """
-
-    def __init__(
-        self,
-        max_failures: int = MAX_AUTH_FAILURES,
-        window_seconds: float = AUTH_FAILURE_WINDOW_SECONDS,
-        *,
-        hardening: bool = True,
-    ) -> None:
-        """Initialize; `hardening` is the signer's `auth_hardening` switch.
-
-        Off, failures are still audited and counted but nothing is ever
-        blocked: the reference answers each failed authentication 401.
-        """
-        self._max_failures = max_failures
-        self._window = window_seconds
-        self._hardening = hardening
-        self._lock = threading.Lock()
-        self._failures: deque[float] = deque()
-
-    def _prune(self) -> None:
-        cutoff = time.monotonic() - self._window
-        while self._failures and self._failures[0] < cutoff:
-            self._failures.popleft()
-
-    def blocked(self) -> bool:
-        """Whether the brake is currently engaged; never, without `hardening`."""
-        if not self._hardening:
-            return False
-        with self._lock:
-            self._prune()
-            return len(self._failures) >= self._max_failures
-
-    def record_failure(self) -> None:
-        """Count one failed authentication attempt."""
-        with self._lock:
-            self._prune()
-            self._failures.append(time.monotonic())
+    token = grants.lookup(header)
+    if token is not None:
+        return TokenCheck(token, 200)
+    if header is None:
+        return TokenCheck(None, 401)
+    if limiter.blocked():
+        return TokenCheck(None, 429)
+    limiter.record_failure()
+    return TokenCheck(None, 401)
 
 
 def origin_is_local(origin: str | None) -> bool:
@@ -928,23 +900,20 @@ class RequireAuth:
             # no secret to arrive with a foreign Origin, while a bad token
             # cannot be sent cross-origin at all (the Authorization header
             # forces a CORS preflight, which fails with no CORS enabled)
-            self._activity.record(
-                "auth_failed", path=request.url.path, reason="cross-origin"
-            )
+            self._limiter.audit(self._activity, request.url.path, "cross-origin")
             raise HTTPException(
                 status_code=403, detail="cross-origin requests are not allowed"
             )
-        if self._limiter.blocked():
-            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
-        token = self._grants.lookup(request.headers.get("authorization"))
+        token, status = check_token(
+            self._grants, self._limiter, request.headers.get("authorization")
+        )
         if token is None:
-            self._fail(request.url.path, "bad token")
-            raise HTTPException(status_code=401, detail=UNAUTHORIZED_BODY["detail"])
+            self._limiter.audit(self._activity, request.url.path, "bad token")
+            detail = (
+                RATE_LIMIT_MESSAGE if status == 429 else UNAUTHORIZED_BODY["detail"]
+            )
+            raise HTTPException(status_code=status, detail=detail)
         setattr(request.state, AUTH_TOKEN, token)
-
-    def _fail(self, path: str, reason: str) -> None:
-        self._activity.record("auth_failed", path=path, reason=reason)
-        self._limiter.record_failure()
 
 
 def require_local_origin(request: Request) -> None:
