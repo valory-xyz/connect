@@ -167,6 +167,18 @@ def test_a_header_that_is_not_utf8_is_a_wrong_token(
     assert failures(store_path)[0]["reason"] == "bad token"
 
 
+@pytest.mark.parametrize("origin", ["http://[", "http://[x]"])
+def test_a_malformed_origin_is_refused_as_a_foreign_one(
+    client: TestClient, store_path: Path, origin: str
+) -> None:
+    """By both login checks, which log it, and by the routes that need no token."""
+    headers = {"Origin": origin, **VALID}
+    for ask in (wallet, mcp):
+        assert ask(client, headers).status_code == 403
+    assert [e["reason"] for e in failures(store_path)] == ["cross-origin"] * 2
+    assert client.get("/settings", headers=headers).status_code == 403
+
+
 def test_wrong_tokens_sent_at_once_are_counted_one_by_one() -> None:
     """No more than the limit answer 401, whatever thread each is on."""
     limiter, threads = AuthFailureLimiter(), MAX_AUTH_FAILURES * 3

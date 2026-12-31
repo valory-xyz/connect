@@ -11794,17 +11794,15 @@ class TestSettingsEndpoints:
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
         """Cross-origin failures are logged but never count toward the lockout."""
-        headers = {"Origin": "https://evil.example"}
+        wrong = {"Authorization": "Bearer nope"}
+        headers = {"Origin": "https://evil.example", **wrong}
         for _ in range(auth_failures.MAX_AUTH_FAILURES * 2):
             assert client.get("/wallet", headers=headers).status_code == 403
             assert client.post("/mcp/", json={}, headers=headers).status_code == 403
-        # loud in the audit log...
         reasons = [
             e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
         ]
         assert "cross-origin" in reasons
-        # ...but not counted: a wrong token still gets its own 401
-        wrong = {"Authorization": "Bearer nope"}
         assert client.get("/wallet", headers=wrong).status_code == 401
 
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
