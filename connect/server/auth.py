@@ -31,8 +31,8 @@ Origin to cross-origin requests, so anything non-local is rejected before
 auth. Failed requests on every authenticated surface are audited to the
 activity log, up to a limit a minute, and wrong tokens past a threshold are
 rate-limited — a stolen token being probed should be loud and slow, not
-silent. A request without a token is not counted, and a valid one is never
-held back.
+silent. A request with no `Authorization` header never counts toward that
+threshold, and a valid token is never held back.
 """
 
 import hashlib

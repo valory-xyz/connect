@@ -196,7 +196,8 @@ def test_the_lockout_runs_out(client: TestClient, limiter_clock: Clock) -> None:
     for _ in range(MAX_AUTH_FAILURES):
         wallet(client, WRONG)
     limiter_clock.now += 59
-    assert wallet(client, WRONG).status_code == 429
+    for _ in range(MAX_AUTH_FAILURES):
+        assert wallet(client, WRONG).status_code == 429
     limiter_clock.now += 2
     assert wallet(client, WRONG).status_code == 401
 
