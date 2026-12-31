@@ -282,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         return 1
     logger.info("agent EOA: %s", account.address)
     logger.info("configured chains: %s", sorted(config.chains) or "none")
+    logger.info("chains with a safe: %s", sorted(config.safe_chains) or "none")
     log_rpc_hosts(config)
 
     activity = ActivityLog(config.store_path, RunGoal(config.minutes_per_run))

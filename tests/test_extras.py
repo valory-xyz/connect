@@ -59,6 +59,8 @@ from connect.config import (
     FUND_REQUIREMENTS_ENV,
     MINUTES_PER_RUN_ENV,
     OCB_CHAT_MECH_ENV_PREFIX,
+    RPC_ENV_PREFIX,
+    RPC_ENV_SUFFIX,
     SAFES_ENV,
     STORE_PATH_ENV,
     load_config,
@@ -731,6 +733,26 @@ class TestMain:
         assert app.state.workspace.reason is None
         with TestClient(app, base_url="http://127.0.0.1:8716") as client:
             assert client.get("/healthcheck").json() == {"is_healthy": True}
+
+    @pytest.mark.parametrize("skipped", [None, ""])
+    def test_main_logs_which_chains_have_a_safe(
+        self,
+        boot_env: Path,
+        served: list[StubServer],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        skipped: str | None,
+    ) -> None:
+        """A chain whose configured safe is skipped is missing from the line."""
+        for chain in ("GNOSIS", "BASE"):
+            monkeypatch.setenv(
+                f"{RPC_ENV_PREFIX}{chain}{RPC_ENV_SUFFIX}", "http://127.0.0.1:9"
+            )
+        safes = {"gnosis": "0x" + "22" * 20, "base": skipped}
+        monkeypatch.setenv(SAFES_ENV, json.dumps(safes))
+        assert main_module.main(["--password", TEST_PASSWORD]) == 0
+        assert "chains with a safe: ['gnosis']" in caplog.messages
+        assert served
 
     def test_main_configures_indexers_after_logging_and_before_mech_service(
         self,

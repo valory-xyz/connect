@@ -213,7 +213,7 @@ def _parse_safes(raw: str) -> dict[str, str]:
     return {
         canonical_chain(chain): checked_safe(chain, value)
         for chain, value in parsed.items()
-        if value is not None and value != ""
+        if value not in (None, "")
     }
 
 
