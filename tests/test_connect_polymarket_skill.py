@@ -6373,3 +6373,136 @@ def test_a_v2_open_reads_its_side_from_the_position_ids(
     monkeypatch.setattr(pm, "http_get_json", lambda url, params=None: [market])
     fields = pm.market_and_side_for_token(v2)
     assert fields[1] == {"label": "Side", "value": "Yes"}
+
+
+# --- in OCB: what stops, and what the texts say ----------------------------------
+
+_OCB_MESSAGE = (
+    "Polymarket trading doesn't work in OCB, because it needs signatures that OCB "
+    "doesn't allow. Nothing was sent. You can still look up markets and redeem "
+    "winnings here. To trade, or to bring back money already in the deposit wallet, "
+    "start a session with Claude Code or Codex."
+)
+_STOPPED_IN_OCB = [
+    ("deposit_wallet", ["ensure"]),
+    ("funds", ["sweep"]),
+    ("funds", ["top-up", "--amount", "1"]),
+    ("funds", ["return-position", "--token-id", "1"]),
+    ("trade", ["quote", "--token-id", "1", "--usd", "1"]),
+    ("trade", ["buy", "--token-id", "1", "--usd", "1"]),
+    ("trade", ["sell", "--token-id", "1", "--shares", "1"]),
+    (
+        "trade",
+        ["limit", "--token-id", "1", "--side", "buy", "--price", "0.5", "--size", "5"],
+    ),
+    ("trade", ["order", "--id", "0x1"]),
+    ("trade", ["cancel", "--id", "0x1"]),
+]
+
+
+class _ReachedSigner(Exception):
+    """The command got past the stop, to the first thing that finds Connect."""
+
+
+@pytest.fixture(name="run_script")
+def run_script_fixture(monkeypatch):
+    """Run a script's command line up to where it would build its signer."""
+
+    def reached(*_args) -> None:
+        raise _ReachedSigner
+
+    monkeypatch.setattr(pm.ConnectSigner, "from_workspace", reached)
+
+    def run(script: str, argv: list) -> None:
+        monkeypatch.setattr(sys, "argv", [f"{script}.py", *argv])
+        _script(script).main()
+
+    return run
+
+
+@pytest.mark.parametrize("config", ["/session/broker.json", ""])
+@pytest.mark.parametrize(("script", "argv"), _STOPPED_IN_OCB)
+def test_a_command_that_cannot_finish_in_ocb_stops_first(
+    monkeypatch, run_script, script, argv, config
+) -> None:
+    """It exits with the message before Connect is even found, so nothing is sent."""
+    monkeypatch.setenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, config)
+    with pytest.raises(SystemExit) as stopped:
+        run_script(script, argv)
+    # a string code is printed on stderr, with exit status 1
+    assert stopped.value.code == _OCB_MESSAGE
+    if script == "trade":  # proves no order was placed
+        assert type(stopped.value).__name__ == "NotPlaced"
+
+
+@pytest.mark.parametrize(("script", "argv"), _STOPPED_IN_OCB)
+def test_outside_ocb_no_command_stops(run_script, script, argv) -> None:
+    """The stop is OCB's alone."""
+    with pytest.raises(_ReachedSigner):
+        run_script(script, argv)
+
+
+@pytest.mark.parametrize(
+    ("script", "argv"),
+    [
+        ("deposit_wallet", ["status"]),
+        ("funds", ["balances"]),
+        ("funds", ["wrap"]),
+        ("positions", ["positions"]),
+        ("redeem", ["list"]),
+        ("redeem", ["approve"]),
+        ("redeem", ["all"]),
+    ],
+)
+def test_what_needs_no_signature_still_runs_in_ocb(
+    monkeypatch, run_script, script, argv
+) -> None:
+    """Lookups, wrapping and redeeming get past the stop."""
+    monkeypatch.setenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, "/session/broker.json")
+    with pytest.raises(_ReachedSigner):
+        run_script(script, argv)
+
+
+def test_markets_still_run_in_ocb(monkeypatch, run_script) -> None:
+    """Market discovery reads public APIs and never needs Connect."""
+    monkeypatch.setenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, "/session/broker.json")
+    asked: list = []
+    monkeypatch.setattr(
+        pm, "http_get_json", lambda url, params=None: asked.append(url) or []
+    )
+    run_script("markets", ["list"])
+    assert asked
+
+
+@pytest.mark.parametrize("dw", [None, DW_ADDR])
+def test_status_in_ocb_asks_for_no_signature(monkeypatch, capsys, dw) -> None:
+    """The relayer's registration is left out, with the reason; the rest is there."""
+    monkeypatch.setenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, "/session/broker.json")
+
+    def signs(_cs) -> None:
+        raise AssertionError("the relayer proxy signs a challenge for each request")
+
+    monkeypatch.setattr(deposit_wallet, "RelayerProxyClient", signs)
+    monkeypatch.setattr(deposit_wallet, "_resolve_dw", lambda cs: dw)
+    monkeypatch.setattr(pm, "contract_owner", lambda w3, a: _StubCS.agent_eoa)
+    monkeypatch.setattr(pm, "_eth_call", lambda w3, to, data: bytes(32))
+    deposit_wallet.cmd_status(_StubCS())
+    report = json.loads(capsys.readouterr().out)
+    assert report["deposit_wallet"] == dw
+    assert "relayer_registered" not in report
+    if dw:
+        assert "signature" in report["relayer_registered_unread"]
+        assert report["owner"] == _StubCS.agent_eoa
+        assert "approvals" in report
+
+
+def test_the_texts_say_early_that_ocb_cannot_trade() -> None:
+    """In the description OCB shows (300 characters), the skill's top and the brief."""
+    doc = (_SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    description = re.search(r"^description: (.*)$", doc, re.M)[1]
+    assert "not in OCB" in description[:300]
+    assert ": " not in description  # a colon would end the YAML scalar
+    assert doc.index("In OCB, this skill can't trade") < doc.index("## Step zero")
+    brief = (workspace.assets_dir() / "CLAUDE.md").read_text(encoding="utf-8")
+    polygon = brief[brief.index("**`polygon`**") : brief.index("**`robinhood`**")]
+    assert polygon.index("In OCB") < polygon.index("back the answer")

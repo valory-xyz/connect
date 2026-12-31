@@ -126,7 +126,9 @@ expert AI services questions and acting on what they say:
   answer and what actually happened in this workspace, and report the record.
 
 **`polygon`** — mechs *and* prediction markets, via the
-**connect-polymarket** skill:
+**connect-polymarket** skill. In OCB (`$OCB_MCP_CONFIG` is set) that skill
+can't trade: don't suggest the trades below there, only forecasts, market
+lookups and redeeming winnings.
 
 - **Ask a mech, then back the answer** — get a forecast on an event, find the
   Polymarket market on it, and take the position the forecast argues for.

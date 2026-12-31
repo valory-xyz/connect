@@ -661,6 +661,12 @@ fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
 `sudo dnf install bubblewrap`. The bundled connect-ui (from v0.1.6-connect)
 shows the bubblewrap fix under the greyed-out OCB CLI.
 
+**Polymarket.** The connect-polymarket skill can't trade in OCB, which refuses
+the raw signatures it needs. Where `$OCB_MCP_CONFIG` is set, even blank, its
+commands that need one, or that fill the deposit wallet, stop with a message and
+send nothing, whether or not OCB was started with raw signing allowed. Lookups,
+wrapping and redeeming work.
+
 **Install.** Connect installs OCB from PyPI with OCB's `install.sh`, the
 release named in `VERSION`, both under `connect/assets/ocb/` (its README says
 what goes there); the OCB team supplies the script, committed as given.
