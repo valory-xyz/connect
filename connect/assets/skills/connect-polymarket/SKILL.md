@@ -54,9 +54,14 @@ USDC.e in safe --wrap--> pUSD in safe --top-up--> DW --buy--> position in DW
 Re-running after a failure is **not** uniformly a no-op — check what a step
 actually did before repeating it:
 
-- **Safe to re-run:** `deposit_wallet.py ensure` (deploy is detected,
-  approvals are checked on-chain) and `funds.py sweep` (moves whatever is
-  there). These converge.
+- **Safe to re-run:** `deposit_wallet.py ensure` (it looks for an
+  existing DW and approvals on chain first) and `funds.py sweep` (moves
+  whatever is there). These converge. If `ensure` stops because a deploy
+  failed or did not confirm in time, run it again, even after
+  `receipt pending`. If the signer refused the deploy (a guardrail or
+  token rule), tell the user, and run it again only once it is allowed. If
+  `ensure` cannot save `polymarket/state.json`, it stops and names the file:
+  that has to be fixed first.
 - **NOT idempotent — a re-run repeats the action:** `funds.py wrap` /
   `top-up` / `return-position` and `redeem.py` each send a fresh transaction
   every run, and `trade.py buy` / `sell` / `limit` place a *new* order each
@@ -78,7 +83,7 @@ Run them from anywhere in the workspace (they locate `.mcp.json` upwards).
 
 | Script | What it does |
 |---|---|
-| `deposit_wallet.py status\|ensure` | Deploy the DW via the relayer proxy and grant its trading approvals (idempotent: run it before trading, it adds any approval the DW lacks) |
+| `deposit_wallet.py status\|ensure` | `ensure` finds the agent's DW, or, once it knows the record can be saved, deploys it via the relayer proxy if there is none, and grants its trading approvals (idempotent: run it before trading, it adds any approval the DW lacks); `status` reports the DW on record |
 | `funds.py balances\|wrap\|top-up\|sweep\|return-position` | Treasury flows between safe and DW; `return-position` stages an already-swept position back in the DW for selling |
 | `markets.py list\|market\|group\|book\|price` | Market discovery and prices (public reads); `list --query` searches, `list --ends-within 48h\|7d\|2w` filters by resolution date, `group` lists a neg-risk market's siblings |
 | `trade.py quote\|buy\|sell\|limit\|order\|cancel` | CLOB orders (POLY_1271, DW-funded); `quote` prices a buy without placing it; market orders take `--order-type fok\|fak`, limit orders `gtc\|gtd --expires-in` |
@@ -233,7 +238,8 @@ yet", never "no position".
   A receipt not in by then prints
   `sent, receipt pending: transaction <hash>` and the command stops
   (`redeem.py all` first prints what it redeemed so far). Check that hash
-  with `transaction_status`; do not rerun until it has landed or failed.
+  with `transaction_status`; do not rerun until it has landed or failed
+  (`deposit_wallet.py ensure` is the exception for its deploy: run it again).
 - Report every order response, tx hash and failure honestly. A guardrail
   refusal names the violated rule — relay it to the user rather than
   retrying around it.

@@ -35,6 +35,7 @@ are the SDK's own.
 # mypy: ignore-errors
 
 import base64
+import errno
 import importlib.util
 import io
 import json
@@ -45,9 +46,12 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
+from urllib.error import URLError
 
 import httpx
 import pytest
@@ -87,10 +91,13 @@ from web3.exceptions import (  # noqa: E402
     BadFunctionCallOutput,
     ContractLogicError,
     TimeExhausted,
+    Web3RPCError,
 )
 
 from connect import workspace  # noqa: E402
+from connect.server.auth import GrantRefused, RATE_LIMIT_MESSAGE  # noqa: E402
 from connect.server.chat_routes import FeedEventReport  # noqa: E402
+from connect.texts import GUARD_RAW_DIGEST  # noqa: E402
 
 # The skill ships as bundled assets, not an installed package; put its scripts
 # dir on the path so we can import the modules under test. pm_common locates
@@ -1699,7 +1706,7 @@ class _DeployCS:
     def __init__(self, tmp_path) -> None:
         self.workspace = tmp_path
 
-    def wait_receipt(self, tx_hash, timeout=300):
+    def wait_receipt(self, tx_hash, timeout=300, pending_advice=None):
         return {"status": 1, "tx_hash": tx_hash}
 
 
@@ -1738,7 +1745,7 @@ def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> No
     cs = _DeployCS(tmp_path)
     timeouts: list = []
 
-    def wait_receipt(tx_hash, timeout=None):
+    def wait_receipt(tx_hash, timeout=None, pending_advice=None):
         timeouts.append(timeout)
         return {"status": 1, "tx_hash": tx_hash}
 
@@ -1755,6 +1762,497 @@ def test_relayed_receipts_keep_their_own_300_s_wait(monkeypatch, tmp_path) -> No
     assert deposit_wallet._deploy(cs, _Batch()) == DW_ADDR
     deposit_wallet._approve(cs, _Batch(), DW_ADDR)
     assert timeouts == [300, 300]
+
+
+# --- deposit_wallet ensure: one wallet per agent ----------------------------------
+
+_IMPLEMENTATION = "0x58CA52ebe0DadfdF531CDE7062e76746de4Db1eB"
+_FACTORY = "0x00000000000Fb5C9ADea0298D729A0CB3823Cc07"
+_IMPLEMENTATION_SELECTOR = "0x5c60da1b"
+_PREDICT_SELECTOR = "0x1f264778"
+_OWNER_SELECTOR = "0x8da5cb5b"
+
+
+def _raiser(error: BaseException):
+    def fail(*args, **kwargs):
+        raise error
+
+    return fail
+
+
+def _word(address: str) -> bytes:
+    return bytes.fromhex(address.removeprefix("0x")).rjust(32, b"\x00")
+
+
+class _Chain:
+    """Polygon as `ensure` reads it: the factory, and DW_ADDR once it has an owner."""
+
+    def __init__(self) -> None:
+        self.dw_owner: str | None = None
+        self.eth = self
+        self.calls: list[tuple[str, str]] = []
+        self.answers = {
+            (_FACTORY, _IMPLEMENTATION_SELECTOR): _word(_IMPLEMENTATION),
+            (_FACTORY, _PREDICT_SELECTOR): _word(DW_ADDR),
+        }
+
+    def call(self, tx: dict) -> bytes:
+        self.calls.append((tx["to"], tx["data"]))
+        if (tx["to"], tx["data"]) == (DW_ADDR, _OWNER_SELECTOR):
+            return _word(self.dw_owner) if self.dw_owner else b""
+        answer = self.answers[(tx["to"], tx["data"][:10])]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def get_code(self, address: str) -> bytes:
+        assert address == DW_ADDR
+        return b"\x60" if self.dw_owner else b""
+
+
+class _EnsureRun:
+    """One agent's workspace, chain and relayer, and the `ensure` runs on them."""
+
+    def __init__(self, monkeypatch, tmp_path) -> None:
+        self.cs = _DeployCS(tmp_path)
+        self.chain = self.cs.w3 = _Chain()
+        self.deploys = 0
+        self.deploy_lands = True
+        self.outcome = (True, "STATE_MINED", "0xhash")
+        self.refusal: Exception | None = None
+        monkeypatch.setattr(deposit_wallet, "RelayerProxyClient", lambda cs: self)
+        monkeypatch.setattr(
+            deposit_wallet, "extract_dw_from_receipt", lambda c, h: DW_ADDR
+        )
+        monkeypatch.setattr(deposit_wallet, "OWNER_CONFIRM_BACKOFF", 0)
+        monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: [])
+
+    def deploy_dw(self) -> str:
+        self.deploys += 1
+        if self.refusal:
+            raise self.refusal
+        if self.deploy_lands:
+            self.chain.dw_owner = self.cs.agent_eoa
+        return "deploy-tx"
+
+    def wait_terminal(self, tx_id: str) -> tuple:
+        return self.outcome
+
+    def exec_wallet_batch(self, dw: str, nonce: int, calls: list) -> str:
+        return "batch-tx"
+
+    def ensure(self) -> None:
+        deposit_wallet.cmd_ensure(self.cs)
+
+    @property
+    def state(self) -> dict:
+        return pm.load_state(self.cs)
+
+    @property
+    def record(self) -> dict | None:
+        return self.state.get("deposit_wallet")
+
+
+@pytest.fixture(name="run")
+def fixture_run(monkeypatch, tmp_path) -> _EnsureRun:
+    """Return an agent with no record and no wallet, whose deploys land."""
+    return _EnsureRun(monkeypatch, tmp_path)
+
+
+_OWN_RECORD = {"address": DW_ADDR, "owner": _DeployCS.agent_eoa}
+
+
+def _result(capsys) -> dict:
+    out = capsys.readouterr().out
+    return json.loads(out[out.index("{") :])
+
+
+def _fail_saves_after(monkeypatch, good: int) -> None:
+    """Let `good` saves through, then fail each one as a read-only disk does."""
+    save, saves = pm.save_state, []
+
+    def save_state(cs, state) -> None:
+        saves.append(state)
+        if len(saves) > good:
+            raise OSError(errno.EROFS, "Read-only file system")
+        save(cs, state)
+
+    monkeypatch.setattr(pm, "save_state", save_state)
+
+
+def test_ensure_deploys_nothing_when_the_record_cannot_be_saved(run, tmp_path) -> None:
+    """A state folder that cannot be made stops `ensure`, naming the file."""
+    (tmp_path / pm.STATE_SUBDIR).write_text("a file where the folder goes")
+    with pytest.raises(SystemExit, match="cannot save the DepositWallet record") as e:
+        run.ensure()
+    assert str(tmp_path / "polymarket" / "state.json") in str(e.value)
+    assert run.deploys == 0
+
+
+def test_ensure_deploys_nothing_with_a_read_only_workspace(
+    run, tmp_path, monkeypatch
+) -> None:
+    """Run from the skill's own folder, `ensure` stops on a read-only workspace root."""
+    entry = {"url": "http://127.0.0.1:1/mcp/", "headers": {"Authorization": "Bearer t"}}
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {pm.signer_client.MCP_SERVER_NAME: entry}})
+    )
+    skill = tmp_path / ".agents" / "skills" / "connect-polymarket"
+    skill.mkdir(parents=True)
+    monkeypatch.chdir(skill)
+    monkeypatch.delenv(pm.signer_client.SESSION_CONFIG_ENV_VAR, raising=False)
+    monkeypatch.setattr(sys, "argv", ["deposit_wallet.py", "ensure"])
+
+    read_only = OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(Path, "mkdir", _raiser(read_only))
+    with pytest.raises(SystemExit, match="cannot save the DepositWallet record") as e:
+        deposit_wallet.main()
+    assert str(tmp_path / "polymarket" / "state.json") in str(e.value)
+    assert run.deploys == 0
+
+
+def test_ensure_reuses_a_wallet_whose_record_was_lost(run, capsys) -> None:
+    """A wallet on chain with no record is recorded and used, not deployed again."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    run.ensure()
+    assert _result(capsys) == {
+        "deposit_wallet": DW_ADDR,
+        "deployed_now": False,
+        "approvals": "already complete",
+    }
+    assert run.record == _OWN_RECORD
+    assert run.deploys == 0
+
+
+@pytest.mark.parametrize(
+    ("unread", "reason"),
+    [
+        ("relayer", "state=TIMEOUT"),
+        ("signer", "refused"),
+        ("receipt", "has not confirmed yet"),
+        ("node", "busy"),
+        ("reverted", "failed on-chain (status=0)"),
+        ("no status", "failed on-chain (status=None)"),
+        ("log", "could not read the DW address"),
+        ("owner", "owner reads as None"),
+    ],
+)
+def test_ensure_after_an_unconfirmed_deploy_reuses_the_wallet(
+    run, monkeypatch, capsys, unread, reason
+) -> None:
+    """A deploy that lands after its run gave up is found by the next run."""
+    run.deploy_lands = False
+    with monkeypatch.context() as patch:
+        if unread == "relayer":
+            run.outcome = (False, "TIMEOUT", None)
+        elif unread == "signer":
+            patch.setattr(run, "wait_terminal", _raiser(URLError("refused")))
+        elif unread == "node":
+            patch.setattr(run.cs, "wait_receipt", _raiser(Web3RPCError("busy")))
+        elif unread == "receipt":
+            run.chain.wait_for_transaction_receipt = _raiser(TimeExhausted())
+            wait_receipt = partial(pm.ConnectSigner.wait_receipt, run.cs)
+            patch.setattr(run.cs, "wait_receipt", wait_receipt)
+        elif unread == "reverted":
+            patch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": 0})
+        elif unread == "no status":
+            patch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": None})
+        elif unread == "log":
+            patch.setattr(deposit_wallet, "extract_dw_from_receipt", lambda c, h: None)
+        with pytest.raises(SystemExit) as e:
+            run.ensure()
+    assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    assert reason in str(e.value)
+    assert "not a no-op" not in str(e.value)
+    assert "before resending" not in str(e.value)
+    assert run.record is None
+
+    run.chain.dw_owner = run.cs.agent_eoa
+    printed = capsys.readouterr()
+    assert "Traceback" not in printed.err
+    assert "before sending anything again" not in printed.out
+    pending = "transaction 0xhash; run `deposit_wallet.py ensure` again\n"
+    assert (pending in printed.out) == (unread == "receipt")
+    run.ensure()
+    assert _result(capsys)["deployed_now"] is False
+    assert run.record == _OWN_RECORD
+    assert run.deploys == 1
+
+
+@pytest.mark.parametrize(
+    ("refusal", "outcome", "reason"),
+    [
+        (relayer_proxy.RelayerProxyError("already exists"), None, "already exists"),
+        # names a rule, but is not the signer's answer
+        (relayer_proxy.RelayerProxyError("rule 'x': no"), None, "rule 'x'"),
+        (pm.ConnectError.answered(401, "unauthorized"), None, "HTTP 401"),
+        (pm.ConnectError.answered(429, RATE_LIMIT_MESSAGE), None, "HTTP 429"),
+        (pm.ConnectError.answered(500, "Internal Server Error"), None, "HTTP 500"),
+        (requests.ConnectionError("node is down"), None, "node is down"),
+        (TimeoutError(), None, "completed: TimeoutError. Nothing"),
+        (IncompleteRead(b""), None, "IncompleteRead"),
+        (None, (False, "STATE_FAILED", "0xdead"), "completed: DW deploy did not mine"),
+    ],
+)
+def test_ensure_failed_deploy_says_to_run_again(
+    run, capsys, refusal, outcome, reason
+) -> None:
+    """A refused or failed deploy stops with its reason, recording nothing."""
+    run.deploy_lands = False
+    run.refusal, run.outcome = refusal, outcome
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert reason in str(e.value)
+    assert "Nothing was recorded; run `deposit_wallet.py ensure` again:" in str(e.value)
+    assert "Traceback" not in capsys.readouterr().err
+    assert run.record is None
+
+
+@pytest.mark.parametrize("refused_at", ["deploy_dw", "wait_terminal"])
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [
+        (400, GUARD_RAW_DIGEST),
+        (401, GrantRefused("token-expired", "this token has expired", 401).message),
+        (
+            403,
+            GrantRefused(
+                "token-cap-sign",
+                "a value-capped token may not sign raw digests: a digest can "
+                "authorize a safe transaction that no cap or intent sees",
+            ).message,
+        ),
+    ],
+)
+def test_ensure_a_deploy_the_signer_refuses_says_to_tell_the_user(
+    run, monkeypatch, refused_at, status, detail
+) -> None:
+    """A signer refusal, also while polling, is for the user to lift before a rerun."""
+    refusal = pm.ConnectError.answered(status, detail)
+    monkeypatch.setattr(run, refused_at, _raiser(refusal))
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert detail in str(e.value)
+    assert (
+        "tell the user, and run `deposit_wallet.py ensure` again only once it is allowed"
+    ) in str(e.value)
+    assert run.record is None
+
+
+def test_ensure_an_unexpected_deploy_error_keeps_its_traceback(run, capsys) -> None:
+    """A fault in the code shows its type and traceback, and still says to run again."""
+    run.refusal = KeyError("transactionID")
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert "KeyError: 'transactionID'" in str(e.value)
+    assert "run `deposit_wallet.py ensure` again" in str(e.value)
+    err = capsys.readouterr().err
+    assert "Traceback" in err
+    assert "in deploy_dw" in err
+
+
+def test_ensure_deploys_once_when_there_is_no_wallet(run, capsys) -> None:
+    """With no record and no wallet, one is deployed; the next run uses its record."""
+    run.ensure()
+    assert _result(capsys)["deployed_now"] is True
+    assert run.record == _OWN_RECORD
+    run.ensure()
+    assert _result(capsys)["deployed_now"] is False
+    assert run.deploys == 1
+
+
+def test_ensure_with_a_record_skips_the_lookup(run, monkeypatch) -> None:
+    """A valid record costs only its owner() read and the approvals save."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    pm.save_state(run.cs, {"deposit_wallet": _OWN_RECORD})
+    save, saves = pm.save_state, []
+    monkeypatch.setattr(
+        pm, "save_state", lambda cs, state: (saves.append(state), save(cs, state))
+    )
+    run.ensure()
+    assert run.chain.calls == [(DW_ADDR, _OWNER_SELECTOR)]
+    assert saves == [{"deposit_wallet": _OWN_RECORD, "approvals_done": True}]
+    assert run.deploys == 0
+
+
+@pytest.mark.parametrize("unread", ["factory", "code", "owner", "no owner"])
+def test_ensure_deploys_nothing_when_the_lookup_fails(run, monkeypatch, unread) -> None:
+    """An unreadable factory, code or owner stops `ensure`; it is not "no wallet"."""
+    down = requests.ConnectionError("node is down")
+    run.chain.dw_owner = run.cs.agent_eoa
+    if unread == "factory":
+        run.chain.answers[(_FACTORY, _PREDICT_SELECTOR)] = down
+    elif unread == "code":
+        monkeypatch.setattr(run.chain, "get_code", _raiser(down))
+    elif unread == "owner":
+        monkeypatch.setattr(pm, "contract_owner", _raiser(down))
+    else:
+        monkeypatch.setattr(pm, "contract_owner", lambda w3, address: None)
+    with pytest.raises((requests.ConnectionError, SystemExit)):
+        run.ensure()
+    assert run.deploys == 0
+    assert run.record is None
+
+
+@pytest.mark.parametrize("view", [_IMPLEMENTATION_SELECTOR, _PREDICT_SELECTOR])
+@pytest.mark.parametrize(
+    "answer", [b"", b"\x01" * 20, bytes(32), b"\x01" * 32, _word(DW_ADDR) * 2]
+)
+def test_predicted_dw_rejects_a_bad_answer(view, answer) -> None:
+    """A factory answer that is not one non-zero address raises, naming the factory."""
+    chain = _Chain()
+    chain.answers[(_FACTORY, view)] = answer
+    with pytest.raises(SystemExit, match=f"{_FACTORY}.*not an address"):
+        pm.predicted_dw(chain, ADDR_A)
+
+
+def test_ensure_stops_on_a_wallet_with_another_owner(run) -> None:
+    """A wallet at the agent's address owned by someone else is not used or replaced."""
+    run.chain.dw_owner = ADDR_B
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert DW_ADDR in str(e.value)
+    assert ADDR_B in str(e.value)
+    assert run.record is None
+    assert run.deploys == 0
+
+
+def test_ensure_does_not_record_a_deployed_wallet_with_another_owner(
+    run, monkeypatch
+) -> None:
+    """A deploy that yields someone else's wallet is not recorded."""
+
+    def deploy_dw() -> str:
+        run.chain.dw_owner = ADDR_B
+        return "deploy-tx"
+
+    monkeypatch.setattr(run, "deploy_dw", deploy_dw)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert ADDR_B in str(e.value)
+    assert run.record is None
+
+
+def test_ensure_looks_up_after_discarding_a_foreign_record(
+    run, monkeypatch, capsys
+) -> None:
+    """A record of another agent's wallet is dropped, then this agent's is found."""
+    foreign = to_checksum_address("0x" + "fe" * 20)
+    run.chain.dw_owner = run.cs.agent_eoa
+    owners = {foreign: ADDR_B, DW_ADDR: run.cs.agent_eoa}
+    monkeypatch.setattr(pm, "contract_owner", lambda w3, address: owners[address])
+    pm.save_state(run.cs, {"deposit_wallet": {"address": foreign, "owner": ADDR_B}})
+    run.ensure()
+    assert "discarding the record" in capsys.readouterr().err
+    assert run.record == _OWN_RECORD
+    assert run.deploys == 0
+
+
+@pytest.mark.parametrize("on_chain", [True, False])
+def test_ensure_names_the_wallet_when_the_later_save_fails(
+    run, monkeypatch, on_chain
+) -> None:
+    """A save failing after the check names the file and wallet; a rerun finds it."""
+    if on_chain:
+        run.chain.dw_owner = run.cs.agent_eoa
+    with monkeypatch.context() as patch:
+        _fail_saves_after(patch, good=1)
+        with pytest.raises(SystemExit) as e:
+            run.ensure()
+    assert str(pm.state_path(run.cs)) in str(e.value)
+    assert DW_ADDR in str(e.value)
+    deploys = run.deploys
+    run.ensure()
+    assert run.record == _OWN_RECORD
+    assert run.deploys == deploys == (0 if on_chain else 1)
+
+
+@pytest.mark.parametrize("missing", [[], [["call"]]])
+def test_ensure_names_the_wallet_when_the_approvals_save_fails(
+    run, monkeypatch, missing
+) -> None:
+    """With a valid record, a failed save after the approvals names file and wallet."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    pm.save_state(run.cs, {"deposit_wallet": _OWN_RECORD})
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: missing)
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+    _fail_saves_after(monkeypatch, good=0)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert str(pm.state_path(run.cs)) in str(e.value)
+    assert DW_ADDR in str(e.value)
+
+
+def test_ensure_a_reverted_approval_batch_is_not_recorded_as_done(
+    run, monkeypatch
+) -> None:
+    """A reverted approval batch stops `ensure`, leaving the approvals not done."""
+    run.chain.dw_owner = run.cs.agent_eoa
+    pm.save_state(run.cs, {"deposit_wallet": _OWN_RECORD})
+    monkeypatch.setattr(pm, "missing_approval_calls", lambda w3, dw: [["call"]])
+    monkeypatch.setattr(pm, "dw_nonce", lambda w3, dw: 7)
+    monkeypatch.setattr(run.cs, "wait_receipt", lambda h, **_: {"status": 0})
+    with pytest.raises(SystemExit, match="approval batch"):
+        run.ensure()
+    assert "approvals_done" not in run.state
+
+
+def test_ensure_names_the_file_when_a_foreign_record_cannot_be_dropped(
+    run, monkeypatch
+) -> None:
+    """A failed save while discarding another agent's record deploys nothing."""
+    run.chain.dw_owner = ADDR_B
+    pm.save_state(run.cs, {"deposit_wallet": {"address": DW_ADDR, "owner": ADDR_B}})
+    _fail_saves_after(monkeypatch, good=0)
+    with pytest.raises(SystemExit) as e:
+        run.ensure()
+    assert str(pm.state_path(run.cs)) in str(e.value)
+    assert run.deploys == 0
+
+
+def test_ensure_stops_on_a_corrupt_record(run) -> None:
+    """A corrupt state file stops `ensure` before any lookup or deploy."""
+    path = pm.state_path(run.cs)
+    path.parent.mkdir()
+    path.write_text("{ not json")
+    with pytest.raises(SystemExit, match="unreadable/corrupt"):
+        run.ensure()
+    assert path.read_text() == "{ not json"
+    assert run.chain.calls == []
+    assert run.deploys == 0
+
+
+def test_ensure_keeps_the_rest_of_the_state(run, monkeypatch) -> None:
+    """The save check and the new record both leave the other keys alone."""
+    others = {"dw_open_tokens": [7], "clob_creds": {"key": "k"}}
+    pm.save_state(run.cs, others)
+    with monkeypatch.context() as patch:
+        _fail_saves_after(patch, good=1)
+        with pytest.raises(SystemExit):
+            run.ensure()
+    assert run.state == others
+    run.ensure()
+    assert run.state == {
+        **others,
+        "deposit_wallet": _OWN_RECORD,
+        "approvals_done": True,
+    }
+
+
+def test_predicted_dw_encodes_the_factory_call() -> None:
+    """The factory is asked as on Polygon, where it answered this wallet for this owner."""
+    chain = _Chain()
+    chain.answers[(_FACTORY, _PREDICT_SELECTOR)] = _word(_AGENT_DW)
+    assert pm.predicted_dw(chain, _AGENT_EOA) == _AGENT_DW
+    assert chain.calls == [
+        (_FACTORY, _IMPLEMENTATION_SELECTOR),
+        (
+            _FACTORY,
+            "0x1f264778"
+            "00000000000000000000000058ca52ebe0dadfdf531cde7062e76746de4db1eb"
+            "0000000000000000000000002c7536e3605d9c16a7a3d7b1898e529396a65c23",
+        ),
+    ]
 
 
 def test_the_user_s_approval_time_is_not_receipt_time(monkeypatch) -> None:

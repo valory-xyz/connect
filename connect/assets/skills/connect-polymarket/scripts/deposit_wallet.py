@@ -26,31 +26,64 @@ after (see funds.py).
 
 Usage:
     python deposit_wallet.py status   # DW address, owner, approvals
-    python deposit_wallet.py ensure   # deploy if needed + grant approvals
+    python deposit_wallet.py ensure   # find or deploy the DW + grant approvals
 """
 
 import argparse
+import http.client
 import sys
 import time
+import traceback
 
 import pm_common as pm
-from relayer_proxy import RelayerProxyClient, extract_dw_from_receipt
+from relayer_proxy import (
+    RelayerProxyClient,
+    RelayerProxyError,
+    extract_dw_from_receipt,
+)
+from web3.exceptions import Web3Exception
 
 # Retries for reading a just-deployed DW's owner() while the node indexes it.
 OWNER_CONFIRM_ATTEMPTS = 6
 OWNER_CONFIRM_BACKOFF = 5
 
+_RUN_AGAIN = "run `deposit_wallet.py ensure` again"
+
+# Deploy failures whose message is enough; any other also prints its traceback.
+_EXPECTED_DEPLOY_ERRORS = (
+    SystemExit,
+    RelayerProxyError,
+    pm.ConnectError,
+    OSError,  # signer and node transport, requests' errors included
+    http.client.HTTPException,
+    Web3Exception,
+)
+
+
+def _save_state(cs: pm.ConnectSigner, state: dict, dw: str | None = None) -> None:
+    """Save the state, or exit naming the file and the agent's DW if known."""
+    try:
+        pm.save_state(cs, state)
+    except OSError as e:
+        wallet = f" This agent's DepositWallet is {dw}." if dw else ""
+        raise SystemExit(
+            f"cannot save the DepositWallet record to {pm.state_path(cs)} ({e})."
+            f"{wallet} Once it can be written, {_RUN_AGAIN}."
+        ) from e
+
+
+def _update_state(cs: pm.ConnectSigner, dw: str, **fields: object) -> None:
+    """Persist `fields` about the agent's DW, keeping the rest of the state."""
+    _save_state(cs, {**pm.load_state(cs), **fields}, dw)
+
+
+def _record_dw(cs: pm.ConnectSigner, dw: str) -> None:
+    """Persist `dw` as the agent's DW."""
+    _update_state(cs, dw, deposit_wallet={"address": dw, "owner": cs.agent_eoa})
+
 
 def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
-    """Return the persisted DW if its on-chain owner is still the agent EOA.
-
-    Returns None only when there is NO usable record (none persisted, or a
-    persisted one owned by a different EOA — a restored/foreign workspace —
-    which is discarded so a fresh deploy is safe). A persisted record whose
-    owner cannot be read is a hard error, NOT a silent None: treating it as
-    "deploy a new one" would orphan the recorded DW and any funds in it. RPC
-    failures propagate out of ``contract_owner`` for the same reason.
-    """
+    """Return the recorded DW if the agent EOA owns it, None if no record is usable."""
     state = pm.load_state(cs)
     dw = (state.get("deposit_wallet") or {}).get("address")
     if not dw:
@@ -71,26 +104,70 @@ def _resolve_dw(cs: pm.ConnectSigner) -> str | None:
         )
         state.pop("deposit_wallet", None)
         state.pop("approvals_done", None)
-        pm.save_state(cs, state)
+        _save_state(cs, state)
         return None
     return dw
 
 
+def _find_dw(cs: pm.ConnectSigner) -> str | None:
+    """Return the agent's DW, None only if it has none of the factory's current type."""
+    dw = pm.predicted_dw(cs.w3, cs.agent_eoa)
+    if not cs.w3.eth.get_code(dw):
+        return None
+    owner = pm.contract_owner(cs.w3, dw)
+    if owner is None or owner.lower() != cs.agent_eoa.lower():
+        raise SystemExit(
+            f"the DepositWallet at {dw} has owner {owner}, expected the agent EOA "
+            f"{cs.agent_eoa}; not using it and not deploying another"
+        )
+    return dw
+
+
 def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
-    """Deploy a fresh DW via the relayer proxy and persist its address."""
+    """Deploy a fresh DW and persist its address, or exit saying what to do next."""
+    try:
+        dw = _deploy_and_confirm(cs, proxy)
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - it may still land
+        if not isinstance(e, _EXPECTED_DEPLOY_ERRORS):
+            pm.warn("".join(traceback.format_exception(e)))
+        kind = "" if isinstance(e, SystemExit) else type(e).__name__
+        reason = ": ".join(filter(None, (kind, str(e))))
+        advice = _RUN_AGAIN
+        # a stale token or a rate limit names no rule, and a rerun can clear it
+        if pm.refused_by_rule(e):
+            advice = f"tell the user, and {_RUN_AGAIN} only once it is allowed"
+        raise SystemExit(
+            f"DW deploy not completed: {reason}. Nothing was recorded; {advice}: "
+            "it looks for the wallet on chain before deploying."
+        ) from e
+    _record_dw(cs, dw)
+    return dw
+
+
+def _deploy_and_confirm(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
+    """Deploy a DW via the relayer proxy; return it once its owner is confirmed."""
     tx_id = proxy.deploy_dw()
     print(f"deploy_dw submitted (relayer tx {tx_id}); waiting to mine...")
     ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"DW deploy did not mine: state={tx_state} hash={tx_hash}")
-    # Confirm the deploy tx actually succeeded on-chain, not just that the
-    # relayer classified it "mined".
-    pm.check_mined(cs.wait_receipt(tx_hash, timeout=300), "DW deploy")
+    try:
+        receipt = cs.wait_receipt(
+            tx_hash,
+            timeout=pm.RELAYED_RECEIPT_TIMEOUT_S,
+            pending_advice=_RUN_AGAIN,
+        )
+    except pm.ReceiptPending as e:
+        raise SystemExit(f"deploy tx {tx_hash} has not confirmed yet") from e
+    status = receipt.get("status")
+    # not check_mined: its advice against re-running is wrong here
+    if status != 1:
+        raise SystemExit(f"deploy tx {tx_hash} failed on-chain (status={status})")
     dw = extract_dw_from_receipt(cs, tx_hash)
     if not dw:
         raise SystemExit(
-            f"could not find the DW address in deploy receipt {tx_hash}; "
-            "re-run `ensure` once the tx is indexed"
+            f"could not read the DW address from deploy receipt {tx_hash} (the "
+            "node did not return the receipt, or it has no factory log)"
         )
     # Require a POSITIVE owner match before persisting — a None owner (indexing
     # lag) is retried, then treated as failure, never skipped.
@@ -105,9 +182,6 @@ def _deploy(cs: pm.ConnectSigner, proxy: RelayerProxyClient) -> str:
             f"deployed DW {dw} owner reads as {owner}, expected the agent EOA "
             f"{cs.agent_eoa}; not persisting an unverified DW"
         )
-    state = pm.load_state(cs)
-    state["deposit_wallet"] = {"address": dw, "owner": cs.agent_eoa}
-    pm.save_state(cs, state)
     return dw
 
 
@@ -129,9 +203,7 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     """
     calls = pm.missing_approval_calls(cs.w3, dw)
     if not calls:
-        state = pm.load_state(cs)
-        state["approvals_done"] = True
-        pm.save_state(cs, state)
+        _update_state(cs, dw, approvals_done=True)
         return {"approvals": "already complete"}
     nonce = pm.dw_nonce(cs.w3, dw)
     tx_id = proxy.exec_wallet_batch(dw, nonce, calls)
@@ -139,11 +211,9 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
     ok, tx_state, tx_hash = proxy.wait_terminal(tx_id)
     if not ok or not tx_hash:
         raise SystemExit(f"approval batch failed: state={tx_state} hash={tx_hash}")
-    # relayer-agnostic; its own 300 s, not the command budget
-    pm.check_mined(cs.wait_receipt(tx_hash, timeout=300), "approval batch")
-    state = pm.load_state(cs)
-    state["approvals_done"] = True
-    pm.save_state(cs, state)
+    receipt = cs.wait_receipt(tx_hash, timeout=pm.RELAYED_RECEIPT_TIMEOUT_S)
+    pm.check_mined(receipt, "approval batch")
+    _update_state(cs, dw, approvals_done=True)
     return {"approvals": f"granted {len(calls)} missing", "tx_hash": tx_hash}
 
 
@@ -164,13 +234,20 @@ def cmd_status(cs: pm.ConnectSigner) -> None:
 
 
 def cmd_ensure(cs: pm.ConnectSigner) -> None:
-    """Deploy the DW if absent and grant any missing approvals (idempotent)."""
+    """Find or deploy the DW and grant any missing approvals (idempotent)."""
     proxy = RelayerProxyClient(cs)
     dw = _resolve_dw(cs)
     deployed_now = False
     if not dw:
-        dw = _deploy(cs, proxy)
-        deployed_now = True
+        # prove the record can be saved before anything is deployed
+        _save_state(cs, pm.load_state(cs))
+        dw = _find_dw(cs)
+        if dw:
+            pm.warn(f"found this agent's DepositWallet {dw} on chain; recording it")
+            _record_dw(cs, dw)
+        else:
+            dw = _deploy(cs, proxy)
+            deployed_now = True
     approvals = _approve(cs, proxy, dw)
     pm.print_json(
         {

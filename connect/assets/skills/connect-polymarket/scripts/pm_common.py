@@ -266,6 +266,8 @@ BLANK_VALUE = signer_client.BLANK_VALUE
 send_outcome = signer_client.send_outcome
 REFUSED_BEFORE_SIGNING = signer_client.REFUSED_BEFORE_SIGNING
 REVERTED_BEFORE_SIGNING = signer_client.REVERTED_BEFORE_SIGNING
+# how a refusal under a guardrail, intent or token rule names that rule
+SIGNER_RULE_MARKER = "rule '"
 
 # every receipt wait of one command together, the shared library's
 # `evm.RECEIPT_TIMEOUT_S` budget (pinned equal by a test): an agent harness may
@@ -275,9 +277,21 @@ RECEIPT_TIMEOUT_S = 100
 RECEIPT_POLL_S = 2.0
 # the shortest wait, even once the budget is spent: three receipt reads
 RECEIPT_MIN_WAIT_S = 6.0
+# a relayed transaction's own wait, outside the command budget
+RELAYED_RECEIPT_TIMEOUT_S = 300
+PENDING_ADVICE = (
+    "check it with the transaction_status tool before sending anything again"
+)
 # when this command started (a script is one command per process), moved
 # later by the time spent outside the budget (`outside_budget`)
 _STARTED = time.monotonic()
+
+
+def refused_by_rule(exc: Exception) -> bool:
+    """Whether the signer refused before signing, naming the rule it refused under."""
+    return (
+        send_outcome(exc) == REFUSED_BEFORE_SIGNING and SIGNER_RULE_MARKER in exc.detail
+    )
 
 
 def receipt_wait() -> float:
@@ -435,7 +449,12 @@ class ConnectSigner(signer_client.SignerClient):
         with outside_budget():
             return super().send_transaction(tx, request_id=request_id, intent=intent)
 
-    def wait_receipt(self, tx_hash: str, timeout: float | None = None) -> dict:
+    def wait_receipt(
+        self,
+        tx_hash: str,
+        timeout: float | None = None,
+        pending_advice: str = PENDING_ADVICE,
+    ) -> dict:
         """Wait for the tx receipt via web3; returns {'status': 1|0, 'tx_hash'}.
 
         Delegates polling to web3 (which handles a not-yet-mined tx
@@ -444,8 +463,7 @@ class ConnectSigner(signer_client.SignerClient):
 
         Raises:
             ReceiptPending: when no receipt came in time, after printing a
-                "sent, receipt pending" line: the command stops rather than
-                send anything more, and a rerun must check the hash first.
+                "sent, receipt pending" line that ends with `pending_advice`.
         """
         wait = receipt_wait() if timeout is None else timeout
         try:
@@ -453,10 +471,7 @@ class ConnectSigner(signer_client.SignerClient):
                 tx_hash, timeout=wait, poll_latency=RECEIPT_POLL_S
             )
         except TimeExhausted as exc:
-            say(
-                f"sent, receipt pending: transaction {tx_hash}; check it with "
-                "the transaction_status tool before sending anything again"
-            )
+            say(f"sent, receipt pending: transaction {tx_hash}; {pending_advice}")
             raise ReceiptPending(
                 f"transaction {tx_hash} was sent but has not confirmed within "
                 f"{wait:.0f}s; its fate is unknown and it "
@@ -478,14 +493,7 @@ def state_path(cs: ConnectSigner) -> Path:
 
 
 def load_state(cs: ConnectSigner) -> dict:
-    """Load the persisted skill state.
-
-    A missing file is an empty state. A *corrupt* file is NOT silently reset:
-    it would send callers down the "no DepositWallet recorded" path and
-    redeploy over a funded DW (orphaning it). The atomic write in
-    ``save_state`` makes corruption unlikely, but if it happens the operator
-    must see it, not have it hidden.
-    """
+    """Load the persisted skill state: empty if missing, an error if corrupt."""
     path = state_path(cs)
     if not path.exists():
         return {}
@@ -784,6 +792,30 @@ def contract_owner(w3: Web3, address: str) -> str | None:
     if len(raw) < 32:
         return None  # no code / empty return → not Ownable
     return to_checksum_address("0x" + raw.hex()[-40:])
+
+
+def _ask_factory_for_address(w3: Web3, signature: str, types: list, args: list) -> str:
+    """Return the non-zero address a DW factory view answers, or raise."""
+    raw = _eth_call(w3, DW_FACTORY, _call(signature, types, args))
+    if len(raw) != 32 or any(raw[:12]) or not any(raw[12:]):
+        raise SystemExit(
+            f"the DepositWallet factory {DW_FACTORY} answered {signature} with "
+            f"0x{raw.hex()}, which is not an address; cannot tell whether this "
+            "agent already has a DepositWallet"
+        )
+    return to_checksum_address(raw[12:])
+
+
+def predicted_dw(w3: Web3, owner: str) -> str:
+    """Return the address the factory gives `owner`'s DepositWallet, deployed or not."""
+    implementation = _ask_factory_for_address(w3, "implementation()", [], [])
+    owner_id = abi_encode(["address"], [owner])
+    return _ask_factory_for_address(
+        w3,
+        "predictWalletAddress(address,bytes32)",
+        ["address", "bytes32"],
+        [implementation, owner_id],
+    )
 
 
 # --- canonical approval set ------------------------------------------------------------
