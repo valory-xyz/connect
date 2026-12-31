@@ -105,7 +105,7 @@ refuse() {
 # opens for reading (a sandbox can deny that while `-r` says yes).
 refuse_unreadable() {
   if ! { : <"$1"; } 2>/dev/null; then
-    refuse "$1 is there but this process may not read it; let it read the file, or name a config it may read in OCB_MCP_CONFIG"
+    refuse "$1 is there but this process may not read it; let it read the file"
   fi
 }
 

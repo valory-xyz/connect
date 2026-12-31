@@ -6507,4 +6507,7 @@ def test_the_texts_say_early_that_ocb_cannot_trade() -> None:
     assert doc.index("In OCB, this skill can't trade") < doc.index("## Step zero")
     brief = (workspace.assets_dir() / "CLAUDE.md").read_text(encoding="utf-8")
     polygon = brief[brief.index("**`polygon`**") : brief.index("**`robinhood`**")]
-    assert polygon.index("In OCB") < polygon.index("back the answer")
+    polygon = " ".join(polygon.split())
+    notice = polygon[: polygon.index("back the answer")]
+    assert "In OCB" in notice
+    assert "can't trade: don't suggest the trades below there" in notice

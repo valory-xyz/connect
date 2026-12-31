@@ -58,7 +58,7 @@ from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.guard import Guard
 from connect.intent import APPROVAL, NATIVE_LOG_ADDRESS, TRANSFER, TRANSFER_SINGLE
 from connect.mech import MechService
-from connect.safe import EXEC_TRANSACTION_SELECTOR
+from connect.safe import APPROVE_HASH_SELECTOR, EXEC_TRANSACTION_SELECTOR
 from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
@@ -368,6 +368,8 @@ BATCH_SHAPES: dict[str, tuple[list[str], t.Callable[[str, bytes], tuple]]] = {
     ),
 }
 AGGREGATE3 = "82ad56cb"
+OTHER_SAFE = "0x" + "dd" * 20
+APPROVE_HASH_CALL = bytes.fromhex(APPROVE_HASH_SELECTOR + "ab" * 32)
 
 
 def batch_calldata(*calls: tuple[str, bytes], selector: str = AGGREGATE3) -> bytes:

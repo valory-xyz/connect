@@ -515,6 +515,8 @@ def test_a_config_this_process_may_not_read_is_an_error(tmp_path, monkeypatch) -
     with pytest.raises(PermissionError, match="may not read it") as raised:
         signer_client.load_mcp_config_dir(closed)
     assert "127.0.0.1:3" not in str(raised.value)
+    # setting it would mark any tool's session as OCB (connect-polymarket)
+    assert signer_client.SESSION_CONFIG_ENV_VAR not in str(raised.value)
     assert isinstance(raised.value.__cause__, PermissionError)
     assert signer_client.find_workspace(closed) == closed.resolve()
 

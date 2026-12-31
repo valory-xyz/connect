@@ -146,7 +146,6 @@ from connect.mech_types import (
     time_left,
 )
 from connect.safe import (
-    APPROVE_HASH_SELECTOR,
     APPROVE_SELECTOR,
     DEPOSIT_SELECTOR,
     EXEC_TRANSACTION_SELECTOR,
@@ -190,12 +189,14 @@ from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
     AGGREGATE3,
+    APPROVE_HASH_CALL,
     BATCH_SHAPES,
     EXEC_TRANSACTION_OVERFLOW,
     FakeW3,
 )
 from tests.conftest import MARKETPLACE as FLOOR_MARKETPLACE
 from tests.conftest import (
+    OTHER_SAFE,
     TOKEN_EXPIRES_AT,
     audit_entries,
     audit_kinds,
@@ -263,10 +264,6 @@ def exec_transaction_calldata(  # pylint: disable=too-many-arguments
         [to, value, data, operation, 0, 0, gas_price, gas_token, refund_receiver, b""],
     )
     return "0x" + EXEC_TRANSACTION_SELECTOR + encoded.hex()
-
-
-APPROVE_HASH_CALL = bytes.fromhex(APPROVE_HASH_SELECTOR + "ab" * 32)
-OTHER_SAFE = "0x" + "dd" * 20
 
 
 def wrapped_safe_call() -> bytes:

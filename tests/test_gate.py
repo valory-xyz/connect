@@ -45,7 +45,6 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.input_errors import InputError
 from connect.safe import (
-    APPROVE_HASH_SELECTOR,
     APPROVE_SELECTOR,
     MULTICALL3,
     exec_transaction,
@@ -77,8 +76,10 @@ from connect.texts import (
 
 from tests.conftest import (
     AGGREGATE3,
+    APPROVE_HASH_CALL,
     Erc20Fake,
     FakeW3,
+    OTHER_SAFE,
     abi_word,
     approval_log,
     audit_entries,
@@ -97,8 +98,7 @@ EOA = "0x" + "aa" * 20
 TOKEN = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
 TOKEN_CALL = "0x" + "12" * 4
-OTHER_SAFE = "0x" + "dd" * 20
-APPROVE_HASH_CALL = "0x" + APPROVE_HASH_SELECTOR + "ab" * 32
+APPROVE_HASH_DATA = "0x" + APPROVE_HASH_CALL.hex()
 TOKEN_TOKEN = "unit-test-token"  # nosec B105
 WRAPPED_SAFE_CALL = (
     "0x"
@@ -710,7 +710,7 @@ class TestSignerGate:
         )
         fake_w3.provider.logs = [_approval_log(10)]  # an undeclared approval
         test_signer.send("testchain", SAFE, data=wrapped)
-        test_signer.send("testchain", OTHER_SAFE, data=APPROVE_HASH_CALL)
+        test_signer.send("testchain", OTHER_SAFE, data=APPROVE_HASH_DATA)
         test_signer.send("testchain", SAFE, value=1, data=wrapped)
         test_signer.send("testchain", EOA, value=7)
         assert len(fake_w3.eth.sent) == 4
@@ -799,7 +799,7 @@ class TestSignerGate:
             ),
             "undecodable": (SAFE, "0x6a761202" + "00" * 4, GUARD_UNDECODABLE),
             "marketplace": (market, "0x", guard_marketplace(market, "testchain")),
-            "approve-hash": (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            "approve-hash": (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
             "wrapped": (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
             "unreadable-batch": (
                 MULTICALL3,
@@ -823,7 +823,7 @@ class TestSignerGate:
     @pytest.mark.parametrize(
         ("to", "data", "expected"),
         [
-            (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
             (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
             (MULTICALL3, "0x" + AGGREGATE3, GUARD_BATCH_UNDECODABLE),
         ],
@@ -892,7 +892,7 @@ class TestSignerGate:
         )
         assert reason == guard_marketplace(market, "testchain")
         for to, data, expected in (
-            (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
             (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
         ):
             reason, _ = test_signer.check(
@@ -909,15 +909,19 @@ class TestSignerGate:
         guard: Guard,
         fake_w3: FakeW3,
         market: str,
+        store_path: Path,
         attached: bool,
         prefix: str,
     ) -> None:
-        """An address without its `0x` is the same account, so it gets the same answer."""
+        """An address without its `0x` is the same account, so it gets the same answer.
+
+        The `checked` entry keeps the caller's spelling.
+        """
         if attached:
             test_signer.set_guard(guard)
         self_call = exec_transaction(SAFE, 0, "0x", EOA)
         for to, data, expected in (
-            (SAFE, APPROVE_HASH_CALL, GUARD_NO_APPROVE_HASH),
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
             (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
             (SAFE, self_call, GUARD_NO_SELF_CALL),
             (market, "0x", guard_marketplace(market, "testchain")),
@@ -927,6 +931,8 @@ class TestSignerGate:
                 "testchain", spelled, data=data, via_safe=False, run_intent_gate=False
             )
             assert reason == expected
+            checked = audit_entries(store_path)[-1]
+            assert (checked["kind"], checked["probed_target"]) == ("checked", spelled)
             with pytest.raises(SignerError) as refused:
                 test_signer.send("testchain", spelled, data=data)
             assert str(refused.value) == expected
@@ -1079,7 +1085,7 @@ class TestSignerGate:
         calldata += abi_encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
         to = SAFE
         if field == "approve_hash":
-            to, calldata = OTHER_SAFE, APPROVE_HASH_CALL
+            to, calldata = OTHER_SAFE, APPROVE_HASH_DATA
         capped = intent_module.Capped(None)
         value = 1 if field == "value" else 0
         with pytest.raises(SignerError, match=f"rule '{rule}'"):
@@ -1100,7 +1106,7 @@ class TestSignerGate:
         """The floor answers before the gate, so the rule named is the guardrail's."""
         capped = intent_module.Capped(None)
         with pytest.raises(SignerError) as refused:
-            test_signer.send("testchain", SAFE, data=APPROVE_HASH_CALL, intent=capped)
+            test_signer.send("testchain", SAFE, data=APPROVE_HASH_DATA, intent=capped)
         assert str(refused.value) == GUARD_NO_APPROVE_HASH
         assert not fake_w3.eth.sent
 

@@ -806,7 +806,10 @@ where it has no safe):
 The signer holds all of these, and `undecodable-exec-transaction` below, even
 with no guardrail attached (`guard.floor`), on a send and a dry run alike,
 under every `Switches` position. An address is compared in its `0x` spelling,
-however the caller wrote it (`safe.prefixed_address`).
+however the caller wrote it (`safe.prefixed_address`). A configured safe is read
+the same way: one that is not an address stops Connect at start-up, and `null`
+or an empty value means the chain has no safe. The start-up log names the chains
+that have one.
 One more holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
 see [Bench parity](#bench-parity)), guardrail attached or not: the mech
 marketplace takes only the calls the
