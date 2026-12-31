@@ -167,7 +167,9 @@ def test_a_chain_whose_safe_is_not_deployed_has_none(
 def test_a_safe_that_is_not_an_address_raises(tmp_path: Path, value: object) -> None:
     """The rules would never match it, so it is refused by chain at the start."""
     env = base_env(tmp_path) | {SAFES_ENV: json.dumps({"gnosis": value})}
-    with pytest.raises(ValueError, match="gnosis: not an address"):
+    with pytest.raises(
+        ValueError, match="the safe of chain 'gnosis' is not an address"
+    ):
         load_config(env)
 
 

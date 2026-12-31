@@ -192,14 +192,15 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
         return None if configured is None else configured.safe_address
 
 
+def checked_safe(chain: str, value: object) -> str:
+    """Return a configured safe in its `0x` spelling, or refuse it by chain."""
+    if not is_hex_address(value):
+        raise ValueError(f"the safe of chain '{chain}' is not an address: {value!r}")
+    return prefixed_address(cast(str, value))
+
+
 def _parse_safes(raw: str) -> dict[str, str]:
-    """Parse safe addresses: a JSON dict of {chain: address}.
-
-    The middleware sends null for a chain whose safe is not deployed yet: that
-    chain has none.
-
-    :raises ValueError: on JSON of another shape, or a value that is not an address.
-    """
+    """Parse {chain: address} JSON; null is a chain whose safe is not deployed yet."""
     raw = raw.strip()
     if not raw:
         return {}
@@ -209,14 +210,11 @@ def _parse_safes(raw: str) -> dict[str, str]:
         raise ValueError(f"{SAFES_ENV} is not valid JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ValueError(f"{SAFES_ENV} must be a JSON object of chain -> address")
-    safes = {}
-    for chain, value in parsed.items():
-        if value is None or value == "":
-            continue
-        if not is_hex_address(value):
-            raise ValueError(f"{SAFES_ENV}: {chain}: not an address: {value!r}")
-        safes[canonical_chain(chain)] = prefixed_address(value)
-    return safes
+    return {
+        canonical_chain(chain): checked_safe(chain, value)
+        for chain, value in parsed.items()
+        if value is not None and value != ""
+    }
 
 
 FUND_REQUIREMENT_ROLES = ("agent", "safe")

@@ -174,7 +174,7 @@ def prefixed_address(address: str) -> str:
 
     A signer reads a bare or `0X` address as the same account, so a rule that
     compared the caller's own spelling would miss it. Anything that is not an
-    address is returned as it is, and fails when the transaction is filled.
+    address is returned as it is.
     """
     if not is_hex_address(address):
         return address

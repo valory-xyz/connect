@@ -356,6 +356,13 @@ def test_the_given_safe_is_read_in_its_0x_spelling(fork: Fork) -> None:
         app.stop()
 
 
+@pytest.mark.parametrize("safe", ["", "0x1234"])
+def test_a_build_refuses_a_safe_that_is_not_an_address(fork: Fork, safe: str) -> None:
+    """The rules about the agent's own safe would never match it."""
+    with pytest.raises(ValueError, match="the safe of chain .* is not an address"):
+        testing.build([spec(transport=fork, safe=safe)])
+
+
 def test_a_build_needs_an_account_or_an_address_to_impersonate(
     monkeypatch: pytest.MonkeyPatch, fork: Fork
 ) -> None:

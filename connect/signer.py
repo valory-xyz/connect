@@ -458,7 +458,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         The intent gate holds the safe's calls, whose assets an intent
         describes; an EOA send reaches it only under a value-capped token,
         whose cap is Connect's own and binds every surface it reaches
-        (`intent.Capped`, README "Scoped tokens"). Uncapped, none is simulated.
+        (`intent.Capped`, README "Scoped tokens").
         """
         if not isinstance(intent, intent_module.Capped):
             return None
