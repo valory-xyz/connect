@@ -860,7 +860,7 @@ def check_token(
 
 
 def origin_is_local(origin: str | None) -> bool:
-    """Origin is local; one that is not a valid URL is not."""
+    """Origin is local."""
     if not origin:
         return True  # non-browser clients (Claude Code, scripts) send no Origin
     try:
