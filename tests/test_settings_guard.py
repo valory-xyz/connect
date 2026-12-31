@@ -146,10 +146,12 @@ from connect.mech_types import (
     time_left,
 )
 from connect.safe import (
+    APPROVE_HASH_SELECTOR,
     APPROVE_SELECTOR,
     DEPOSIT_SELECTOR,
     EXEC_TRANSACTION_SELECTOR,
     EXEC_TRANSACTION_TYPES,
+    MULTICALL3,
     TRANSFER_SELECTOR,
     ZERO_ADDRESS,
     decode_approve,
@@ -187,6 +189,8 @@ from connect.signer_errors import (
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 
 from tests.conftest import (
+    AGGREGATE3,
+    BATCH_SHAPES,
     EXEC_TRANSACTION_OVERFLOW,
     FakeW3,
 )
@@ -195,10 +199,12 @@ from tests.conftest import (
     TOKEN_EXPIRES_AT,
     audit_entries,
     audit_kinds,
+    batch_calldata,
     feed_cards,
     feed_on_disk,
     grant_store,
     pay,
+    shared_blob_batch,
 )
 
 SAFE = "0x" + "22" * 20
@@ -259,6 +265,15 @@ def exec_transaction_calldata(  # pylint: disable=too-many-arguments
     return "0x" + EXEC_TRANSACTION_SELECTOR + encoded.hex()
 
 
+APPROVE_HASH_CALL = bytes.fromhex(APPROVE_HASH_SELECTOR + "ab" * 32)
+OTHER_SAFE = "0x" + "dd" * 20
+
+
+def wrapped_safe_call() -> bytes:
+    """Return a plain transaction of the agent's safe, as bytes."""
+    return bytes.fromhex(exec_transaction_calldata(OTHER)[2:])
+
+
 # one call per guardrail rule check_transaction answers, and its whole refusal
 GUARD_RULE_CASES = [
     (
@@ -292,6 +307,15 @@ GUARD_RULE_CASES = [
         0,
         EXEC_TRANSACTION_OVERFLOW,
     ),
+    ("no-approve-hash", "testchain", SAFE, 0, "0x" + APPROVE_HASH_CALL.hex()),
+    (
+        "no-wrapped-safe-call",
+        "testchain",
+        MULTICALL3,
+        0,
+        "0x" + batch_calldata((SAFE, wrapped_safe_call())).hex(),
+    ),
+    ("undecodable-batch", "testchain", MULTICALL3, 0, "0x" + AGGREGATE3),
 ]
 GUARD_REFUSALS = {
     "no-delegatecall": texts.GUARD_NO_DELEGATECALL,
@@ -300,6 +324,9 @@ GUARD_REFUSALS = {
     "payment-token-approve": texts.guard_payment_token_approve(TRACKER, PAYMENT_TOKEN),
     "marketplace": texts.guard_marketplace(FLOOR_MARKETPLACE, "testchain"),
     "undecodable-exec-transaction": texts.GUARD_UNDECODABLE,
+    "no-approve-hash": texts.GUARD_NO_APPROVE_HASH,
+    "no-wrapped-safe-call": texts.GUARD_NO_WRAPPED_SAFE_CALL,
+    "undecodable-batch": texts.GUARD_BATCH_UNDECODABLE,
 }
 
 
@@ -1776,6 +1803,138 @@ class TestGuard:
                 extra_rules=True,
                 via_safe=True,
             )
+
+    @staticmethod
+    def _refusal(
+        guard: Guard, to: str, data: bytes | str, chain: str = "testchain"
+    ) -> str | None:
+        """Return the guard's refusal of an EOA send, None when it is permitted."""
+        calldata = data if isinstance(data, str) else "0x" + data.hex()
+        try:
+            guard.check_transaction(
+                chain, to, 0, calldata, extra_rules=False, via_safe=False
+            )
+        except GuardError as e:
+            return e.text
+        return None
+
+    @pytest.mark.parametrize("sender", ["eoa", "safe", "another safe"])
+    @pytest.mark.parametrize("inner", ["execTransaction", "approveHash"])
+    @pytest.mark.parametrize("selector", sorted(BATCH_SHAPES))
+    def test_a_batched_transaction_of_the_agent_s_safe_is_refused(
+        self, store: SettingsStore, selector: str, inner: str, sender: str
+    ) -> None:
+        """Every batch function, whoever sends the batch, beside a harmless call."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        call = wrapped_safe_call() if inner == "execTransaction" else APPROVE_HASH_CALL
+        batch = batch_calldata((OTHER, b"\x01" * 4), (SAFE, call), selector=selector)
+        if sender == "eoa":
+            refusal = self._refusal(guard, MULTICALL3, batch)
+        else:
+            to = SAFE if sender == "safe" else OTHER_SAFE
+            sent = exec_transaction_calldata(MULTICALL3, data=batch)
+            refusal = self._refusal(guard, to, sent)
+        assert refusal == texts.GUARD_NO_WRAPPED_SAFE_CALL
+
+    @pytest.mark.parametrize("levels", [2, 300])
+    def test_a_nested_batch_is_read_to_the_bottom(
+        self, store: SettingsStore, levels: int
+    ) -> None:
+        """No depth hides the call, and a harmless batch as deep still passes."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        for call, expected in (
+            ((SAFE, wrapped_safe_call()), texts.GUARD_NO_WRAPPED_SAFE_CALL),
+            ((OTHER, b"\x01" * 4), None),
+        ):
+            batch = batch_calldata(call)
+            for _ in range(levels - 1):
+                batch = batch_calldata((MULTICALL3, batch))
+            assert self._refusal(guard, MULTICALL3, batch) == expected
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_a_batch_that_unpacks_to_more_than_its_size_is_refused(
+        self, store: SettingsStore, nested: bool
+    ) -> None:
+        """Entries that share one blob are refused, at the top level and nested."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        batch = shared_blob_batch(entries=100, blob=4096)
+        assert len(batch) < 4096 * 2
+        if nested:
+            batch = batch_calldata((MULTICALL3, batch))
+        assert self._refusal(guard, MULTICALL3, batch) == texts.GUARD_BATCH_UNDECODABLE
+
+    @pytest.mark.parametrize(
+        ("to", "data"),
+        [
+            pytest.param(
+                MULTICALL3,
+                batch_calldata(
+                    (SAFE, bytes.fromhex("affed0e0")),  # nonce(), a read
+                    (SAFE, b""),
+                    (SAFE, b"\x6a\x76\x12"),  # under 4 bytes: a plain payment
+                    (OTHER_SAFE, wrapped_safe_call()),
+                    (OTHER_SAFE, APPROVE_HASH_CALL),
+                ),
+                id="batch",
+            ),
+            pytest.param(
+                MULTICALL3,
+                batch_calldata(*[(OTHER, b"\x01" * 68)] * 480),
+                id="large-batch",
+            ),
+            pytest.param(MULTICALL3, bytes.fromhex("0f28c97d"), id="not-a-batch"),
+            pytest.param(MULTICALL3, b"", id="no-data"),
+            pytest.param(OTHER_SAFE, APPROVE_HASH_CALL, id="another-safe"),
+            pytest.param(OTHER, bytes.fromhex(AGGREGATE3), id="not-multicall3"),
+        ],
+    )
+    def test_what_leaves_the_agent_s_safe_alone_is_permitted(
+        self, store: SettingsStore, to: str, data: bytes
+    ) -> None:
+        """Reads, payments, other safes and other functions of Multicall3 pass."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        assert self._refusal(guard, to, data) is None
+
+    def test_a_chain_with_no_safe_has_no_batch_rules(
+        self, store: SettingsStore
+    ) -> None:
+        """The three rules are about the agent's own safe, which "nosafe" lacks."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        batch = batch_calldata((SAFE, wrapped_safe_call()))
+        for to, data in (
+            (SAFE, APPROVE_HASH_CALL),
+            (MULTICALL3, batch),
+            (MULTICALL3, bytes.fromhex(AGGREGATE3)),
+        ):
+            assert self._refusal(guard, to, data, chain="nosafe") is None
+
+    def test_the_safe_s_own_approve_hash_is_still_a_self_call(
+        self, store: SettingsStore
+    ) -> None:
+        """Today's rules answer first, under today's names."""
+        guard = make_guard(store, MODE_UNRESTRICTED)
+        sent = exec_transaction_calldata(SAFE, data=APPROVE_HASH_CALL)
+        assert self._refusal(guard, SAFE, sent) == texts.GUARD_NO_SELF_CALL
+
+    def test_the_case_of_an_address_selector_or_prefix_changes_no_answer(
+        self, store: SettingsStore
+    ) -> None:
+        """Upper-case hex and `0X` are the same bytes, so they get the same refusal."""
+        store.save(Settings(protected=Protected(mode=MODE_UNRESTRICTED, whitelist={})))
+        lettered = "0x" + "Fe" * 20
+        config = AppConfig(
+            chains={"testchain": ChainConfig(rpc_url="", safe_address=lettered)},
+            store_path=Path("/nonexistent"),
+        )
+        guard = Guard(store, config, agent_signer=AGENT)
+        batch = batch_calldata((lettered, wrapped_safe_call()))
+        for to, data, expected in (
+            (lettered, APPROVE_HASH_CALL, texts.GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, batch, texts.GUARD_NO_WRAPPED_SAFE_CALL),
+        ):
+            shouted = "0x" + to[2:].upper()
+            calldata = "0X" + data.hex().upper()
+            assert self._refusal(guard, shouted, calldata, "TestChain") == expected
 
     def test_unrestricted_still_signs_everything_else(
         self, store: SettingsStore

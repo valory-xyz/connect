@@ -185,6 +185,11 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
         except KeyError:
             raise InputError(unknown_chain(name, self.chains)) from None
 
+    def safe_address(self, chain: str) -> str | None:
+        """Return the agent's safe on `chain`, None for a chain with none or unknown."""
+        configured = self.chains.get(chain.lower())
+        return None if configured is None else configured.safe_address
+
 
 def _parse_safes(raw: str) -> dict[str, str]:
     """Parse safe addresses: a JSON dict of {chain: address}."""

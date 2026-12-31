@@ -36,7 +36,7 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from connect.input_errors import InputError, checked_address, checked_hex
-from connect.safe import calldata_hex
+from connect.safe import MULTICALL3, calldata_hex
 from connect.texts import ABI_UNVERIFIED, UNKNOWN_SELECTOR
 
 # EIP-1967: bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)
@@ -80,8 +80,6 @@ OTHER_SIGNATURES = (
     "redeemPositions(address,bytes32,bytes32,uint256[])",
     "multicall(bytes[])",
 )
-
-MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
 
 # the calls Connect's own skills make, named per contract
 MULTICALL3_SIGNATURES = ("aggregate3((address,bool,bytes)[])",)

@@ -32,6 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 from eth_account.signers.local import LocalAccount
+from eth_utils import to_checksum_address
 from fastapi.testclient import TestClient
 from mech_client import NonceAllocator, NonceRefused, RULE_QUEUE_LOCKED
 from web3 import Web3
@@ -42,12 +43,14 @@ from connect import workspace
 from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.feed import Counted, Feed, LifetimeCount
+from connect.safe import MULTICALL3, exec_transaction
 from connect.server import app as app_module
 from connect.server import receipts
 from connect.settings import HARNESSES, UnavailableReason
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
+from connect.texts import GUARD_NO_WRAPPED_SAFE_CALL
 from connect.wallet_value import WalletValuer
 
 from tests.conftest import (
@@ -55,6 +58,7 @@ from tests.conftest import (
     MCP_HEADERS,
     audit_entries,
     audit_kinds,
+    batch_calldata,
     feed_on_disk,
     pay,
 )
@@ -775,6 +779,46 @@ class TestAuth:
         assert response.status_code == 200
         assert response.json()["tx_hash"].startswith("0x")
         assert len(fake_w3.eth.sent) == 1
+
+    @pytest.mark.parametrize("surface", ["http", "mcp"])
+    @pytest.mark.parametrize(
+        ("tool", "path", "to_key"),
+        [
+            ("safe_transaction", "/safe-transaction", "target"),
+            ("send_transaction", "/sign-and-send", "to"),
+            ("preflight_transaction", "/preflight-transaction", "target"),
+        ],
+    )
+    def test_a_wrapped_safe_call_is_refused_on_every_surface(  # pylint: disable=too-many-arguments
+        self,
+        client: TestClient,
+        fake_w3: FakeW3,
+        surface: str,
+        tool: str,
+        path: str,
+        to_key: str,
+    ) -> None:
+        """MCP and HTTP, a send and the question before it, name the same rule."""
+        wrapped = exec_transaction("0x" + "aa" * 20, 0, "0x", "0x" + "aa" * 20)
+        batch = batch_calldata(("0x" + "22" * 20, bytes.fromhex(wrapped[2:])))
+        arguments = {
+            "chain": "testchain",
+            to_key: to_checksum_address(MULTICALL3),
+            "value": 0,
+            "data": "0x" + batch.hex(),
+        }
+        if surface == "http":
+            answer = client.post(path, json=arguments, headers=auth())
+        else:
+            call = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+            answer = client.post("/mcp/", json=call, headers={**MCP_HEADERS, **auth()})
+        assert GUARD_NO_WRAPPED_SAFE_CALL in answer.text
+        assert not fake_w3.eth.sent
 
     @pytest.mark.parametrize(
         ("path", "to_key"), [("/safe-transaction", "target"), ("/sign-and-send", "to")]

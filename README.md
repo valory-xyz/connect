@@ -533,9 +533,10 @@ is `execTransaction` as the safe's inner call (to any other address the EOA's
 own call is what runs, and what is simulated), and refused before simulating as
 `bad-exec-transaction` if it also carries value from the EOA, is not a CALL, or
 pays a gas refund (any of `gasPrice`, `gasToken`, `refundReceiver` set), which
-the inner call's simulation would not show, or as `approve-hash` for the safe's
-`approveHash`, which pre-approves a safe transaction by hash that anyone may
-then execute, so no intent could hold it. These refusals are audited like the
+the inner call's simulation would not show, or as `approve-hash` for another
+safe's `approveHash`, which pre-approves a safe transaction by hash that anyone
+may then execute, so no intent could hold it (on the agent's own safe the
+guardrail has already refused it, as `no-approve-hash`, with or without a cap). These refusals are audited like the
 rest, after the guard has answered. Calldata that is not strictly hex of whole
 bytes (a space or a newline included) is refused before anything reaches the
 RPC (`bad-calldata`), on a send, `preflight_transaction`
@@ -774,15 +775,30 @@ happen unnoticed.
 
 ## Guardrail
 
-Two rules hold in **every** mode, and no setting lifts them: the safe may not
+For the transactions Connect sends, two rules hold in **every** mode, and no
+setting lifts them: the safe may not
 `delegatecall`, and the safe may not call itself (`enableModule`,
 `addOwnerWithThreshold`, `setGuard` — the ways a Safe changes what it *is*).
 Both would outlive a switch back to restricted mode, so the guardrail refuses
 them regardless of mode; the reasoning lives at the top of `connect/guard.py`.
-The signer holds both, and `undecodable-exec-transaction` below, even with no
-guardrail attached (`guard.floor`), on a send and a dry run alike, under every
-`Switches` position.
-A third holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
+Three more hold as firmly, for the agent's own safe on that chain:
+
+- `no-approve-hash`: nothing may call its `approveHash`;
+- `no-wrapped-safe-call`: its `execTransaction` or `approveHash` may not be
+  called from inside a Multicall3 batch, whichever of the six batch functions
+  is used, sent by the agent EOA or by a safe, nested batches included. Reads,
+  plain payments and calls to other safes in a batch pass;
+- `undecodable-batch`: a Multicall3 batch must be readable. One over 128 KB,
+  one that does not decode, or one that unpacks to more data than its own size
+  is refused. On a chain where the agent has no safe, none of the three applies.
+
+**A raw signature is not checked by these rules.** `sign_message` signs a
+32-byte hash, and Connect can't read what a hash stands for.
+
+The signer holds all of these, and `undecodable-exec-transaction` below, even
+with no guardrail attached (`guard.floor`), on a send and a dry run alike,
+under every `Switches` position.
+One more holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
 see [Bench parity](#bench-parity)), guardrail attached or not: the mech
 marketplace takes only the calls the
 server's own mech flow composes (`mech_request`, bounded by `max_payment` and
@@ -801,7 +817,8 @@ the reference's, verbatim (`connect.texts`): `no-delegatecall`,
 and the chain). Connect's own rules use the same form, their texts in
 `connect.texts` beside the reference's (`GuardRule` names every rule id).
 Under every `Switches` position: `undecodable-exec-transaction` (an
-`execTransaction` it cannot decode). Only while `guardrail_extra_rules` is on
+`execTransaction` it cannot decode), `no-approve-hash`, `no-wrapped-safe-call`
+and `undecodable-batch`. Only while `guardrail_extra_rules` is on
 (`PRODUCTION`): `marketplace` and, in restricted mode,
 `payment-token-approve` and `raw-digest`.
 
@@ -965,8 +982,9 @@ id to bind, it sends nothing.
 Funding the safe is the operator's job, through Pearl — the agent has no
 EOA→safe sweep, because it never needed one.
 
-There is a single gate with no bypass: the MCP tools, the HTTP signing
-endpoints and the mech request flow all pass the same check. State persists in
+There is a single gate: the MCP tools, the HTTP signing
+endpoints and the mech request flow all pass the same check, which reads what a
+transaction does but not what a raw hash stands for. State persists in
 `pearl-connect.settings.json` at STORE_PATH; the security-critical fields
 (mode, whitelist) are HMAC'd with a key derived from the agent private key
 and verified on every read — an edit by the agent (or anything else without
@@ -1984,7 +2002,9 @@ Connect. Two public modules carry that contract:
   reference's word for word, the inexact-amount text included (its value cut to
   `texts.ECHO_LIMIT` characters, as an address's is). Connect's own are: the guardrail rules it
   adds beyond the reference's three (`no-delegatecall`, `no-self-call`,
-  `whitelist`), the `marketplace` floor among them, its gate and decode details
+  `whitelist`), the `marketplace` floor among them, and `no-approve-hash`,
+  `no-wrapped-safe-call` and `undecodable-batch`, which hold in the bench too, as
+  agreed for both sides; its gate and decode details
   (`gate_token_cap_positions`, `EXEC_UNDECODABLE`), `AMOUNT_REFUSED` /
   `CAP_REFUSED` for an amount that is not one, `VALUE_REFUSED`, `tool_failed`,
   `BATCH_REFUSED`, `BODY_TOO_DEEP`, `CHAIN_REQUIRED`, `UNAUTHORIZED_CALL`,
@@ -2005,7 +2025,9 @@ alias on the way in, so nothing the operator set stops binding.
   differ, Connect does what the reference does in every position, Pearl
   included, until a difference is agreed for both sides; only a feature the
   reference lacks keeps a switch that differs, on in `PRODUCTION` and off in
-  `TEST_INTERFACE`. The set is given once, to
+  `TEST_INTERFACE`. The guardrail's `no-approve-hash`, `no-wrapped-safe-call`
+  and `undecodable-batch` are an agreed exception: the reference lacks them, and
+  they have no switch. The set is given once, to
   `Signer(..., switches=)`, and `create_app` / `build_mcp` read it from the
   signer, so one build cannot mix two sets: no env var,
   setting or route can set one, `__main__` passes none, and the release binary

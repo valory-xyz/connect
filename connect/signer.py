@@ -474,10 +474,10 @@ class Signer:  # pylint: disable=too-many-instance-attributes
         the gate simulates the call inside it, as the safe; to anything else,
         the EOA's own call is what runs.
 
-        :raises _GateRefused: what the gate cannot hold to an intent — the
+        :raises _GateRefused: what the gate cannot hold to an intent — another
             safe's approveHash (it pre-approves a transaction by hash, which
-            anyone may then execute), and an execTransaction that also carries
-            EOA value or pays a gas refund.
+            anyone may then execute; the floor refuses the agent's own), and an
+            execTransaction that also carries EOA value or pays a gas refund.
         """
         calldata = safe_module.calldata_hex(data)
         if calldata.startswith(safe_module.APPROVE_HASH_SELECTOR):
@@ -800,6 +800,7 @@ class Signer:  # pylint: disable=too-many-instance-attributes
             chain,
             to,
             data,
+            safe=self._config.safe_address(chain),
             server_built=server_built,
             extra_rules=self._switches.guardrail_extra_rules,
         )
