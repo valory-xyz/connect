@@ -45,6 +45,7 @@ from connect.config import AppConfig
 from connect.guard import Guard
 from connect.input_errors import InputError
 from connect.safe import (
+    APPROVE_HASH_SELECTOR,
     APPROVE_SELECTOR,
     MULTICALL3,
     exec_transaction,
@@ -76,10 +77,8 @@ from connect.texts import (
 
 from tests.conftest import (
     AGGREGATE3,
-    APPROVE_HASH_CALL,
     Erc20Fake,
     FakeW3,
-    OTHER_SAFE,
     abi_word,
     approval_log,
     audit_entries,
@@ -94,11 +93,12 @@ from tests.conftest import (
 )
 
 SAFE = "0x" + "22" * 20
+OTHER_SAFE = "0x" + "dd" * 20
 EOA = "0x" + "aa" * 20
 TOKEN = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
 TOKEN_CALL = "0x" + "12" * 4
-APPROVE_HASH_DATA = "0x" + APPROVE_HASH_CALL.hex()
+APPROVE_HASH_DATA = "0x" + APPROVE_HASH_SELECTOR + "ab" * 32
 TOKEN_TOKEN = "unit-test-token"  # nosec B105
 WRAPPED_SAFE_CALL = (
     "0x"

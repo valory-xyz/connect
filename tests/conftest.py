@@ -58,7 +58,7 @@ from connect.feed import FEED_FILE, Feed, LifetimeCount
 from connect.guard import Guard
 from connect.intent import APPROVAL, NATIVE_LOG_ADDRESS, TRANSFER, TRANSFER_SINGLE
 from connect.mech import MechService
-from connect.safe import APPROVE_HASH_SELECTOR, EXEC_TRANSACTION_SELECTOR
+from connect.safe import EXEC_TRANSACTION_SELECTOR
 from connect.server import app as app_module
 from connect.server import auth as auth_module
 from connect.server.app import create_app
