@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -1500,6 +1500,7 @@ BUNDLED_TAKES_SESSION_FLAGS = {
     "0.1.3": False,
     "0.1.4": False,
     "0.1.5": True,
+    "0.1.6": True,
 }
 
 

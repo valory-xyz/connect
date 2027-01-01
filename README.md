@@ -586,7 +586,8 @@ as `simulation-unavailable`, so Pearl must give Connect, on every chain, an RPC
 that serves `eth_simulateV1` (Celo's `forno.celo.org` does not). The
 transactions the server builds itself — the mech flow (`MechSigner`), the
 agent top-up and the staking checkpoint — pass the private `SERVER_BUILT`
-marker and skip the gate; they are bounded by `max_payment`, the top-up plan
+marker and skip the gate; they are bounded by `max_payment` and the request's
+deposit cap ([Mech requests](#mech-requests)), the top-up plan
 and the fixed `checkpoint()` call (no value, to the configured staking
 contract), and while restricted by their single-use allowances. The diff names each token's `symbol()` for the reader
 (display only: nothing is checked against it, and a token without one reads
@@ -813,8 +814,9 @@ that have one.
 One more holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
 see [Bench parity](#bench-parity)), guardrail attached or not: the mech
 marketplace takes only the calls the
-server's own mech flow composes (`mech_request`, bounded by `max_payment` and
-the token's mech budget). A call to the chain's marketplace (every
+server's own mech flow composes (`mech_request`, whose payment to the mech is
+bounded by `max_payment`, whose deposits by their own cap
+([Mech requests](#mech-requests)), and both by the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
 own table (`chains.MECH_MARKETPLACES`), so the rule holds when mech-client's configuration cannot be read
 and still covers an address a later pin moved away from) through any
@@ -868,9 +870,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   sends an off-chain request that may auto-deposit, the mech flow pre-authorizes
   the one safe→balance-tracker payment a 402 top-up would send, single-use,
   shape-checked (bare native transfer or `deposit(uint256)` with no inner
-  value) and capped at the same bound mech-client itself enforces on the
-  shortfall (the request's `max_payment`, within 10× the mech's per-request
-  rate). The
+  value) and capped at what the request may still deposit
+  ([Mech requests](#mech-requests)). The
   [agent top-up](#agent-top-up) arms the same bare native shape for the agent
   EOA, and the [staking checkpoint](#staking) arms one `checkpoint()` call, no
   value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain
@@ -1864,7 +1865,7 @@ the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 On a replay, `payment` repeats the original charge with `replayed: true`,
 as a replayed answer does, so a client summing its spend should skip
 replayed entries; `payment` is null when the mech reported no charge.
-The bundled OCB (0.1.5) makes its model calls through
+The bundled OCB (0.1.6) makes its model calls through
 [Chat completions](#chat-completions), not this tool, and counts a charged
 error there (`connect_charged`) toward its `--model-budget`; Connect's
 session budget keeps the charge either way.
@@ -1921,7 +1922,7 @@ answer, the `session_launched` / `session_launch_failed` record, OCB's
 line the launch logs, the launch check's probes included. A call's id is the caller's
 `request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
 `session_id`, which an OCB handed `--session-id` sends back (the bundled
-0.1.5 does, see [OCB](#ocb)); anything but the `connect-<uuid4>` form
+0.1.6 does, see [OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
 tool listing stays the reference's ([Bench parity](#bench-parity)). A
 `mech_request` that names none, and every `POST /v1/chat/completions`, is
@@ -2185,13 +2186,28 @@ only that token, logged. The guardrail mode is not among the keys, and
 `actionable_chains` is. The per-chain `actionable`,
 `not_actionable_because`, `marketplace` and `facilitator` sit beside these
 while `extra_response_fields` is on, which is how a Pearl session knows
-which chain it can act on at all. `GET /wallet` and `/funds-status` keep
+which chain it can act on at all. `GET /wallet` keeps
 Connect's own answer throughout, with those four in every position and a
-`balances.error` object for a chain they could not read: the bundled skills
+`balances.error` object for a chain it could not read: the bundled skills
 read that route, and the bench compares the MCP surface. `GET /wallet`
 reads the chains at once, as `wallet_info` does, and `GET /wallet?chain=<name>`
 answers that chain alone, reading no other (the skills' `connect()` asks for
 its one chain; a chain not configured answers an empty `chains`).
+
+Each chain in `GET /wallet` also carries `known_tokens`, Connect's table of the
+chain's common tokens (`tokens.known_token_table` over `WELL_KNOWN_TOKENS`), by
+lowercase address:
+
+```json
+{"0x2a22f9c3b484c3629090feed35f17ff8f88f76f0": {
+  "symbol": "USDC.e", "name": "Gnosis xDAI Bridged USDC", "decimals": 6, "usd_stable": true}}
+```
+
+OCB reads it at session start and names tokens from it in its approval prompt
+(from OCB 0.1.6); `usd_stable` marks the ones whose amount it may show in
+dollars, at $1. It is fixed data, read from no chain, so it is there when the
+balances are not, and `{}` for a chain the table does not hold. `wallet_info`
+and `/funds-status` do not carry it.
 
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
