@@ -252,10 +252,10 @@ def _chain_answer(  # pylint: disable=too-many-arguments
 def tool_overview(config: AppConfig, signer: Signer, *, extras: bool = True) -> dict:
     """Return what the `wallet_info` tool answers: the reference's keys (B24).
 
-    `wallet_overview` is Pearl's, for `GET /wallet` and `/funds-status`, whose
-    shape is Connect's own throughout; this answer carries the reference's
-    keys, and Connect's own per-chain ones beside them only while `extras`
-    (`extra_response_fields`, S5) is on, so the bench compares it as a whole.
+    `wallet_overview` is what `GET /wallet` answers, whose shape is Connect's
+    own throughout; this answer carries the reference's keys, and Connect's own
+    per-chain ones beside them only while `extras` (`extra_response_fields`,
+    S5) is on, so the bench compares it as a whole.
     A balance it cannot read is an error rather than a reported one, as the
     reference reads it, so no caller mistakes an unreadable chain for an empty
     one.

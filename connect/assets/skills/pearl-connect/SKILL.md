@@ -240,8 +240,8 @@ Check these before composing a prompt:
   `auto_deposit=true` (the default) Connect may first send a deposit from the
   safe into the BalanceTracker, before the request when the balance would not
   cover it, or on a 402 retry. `max_payment` limits what the mech is paid, not
-  the deposits: together they can be larger than it, up to one call's price or
-  0.1 of the payment asset, whichever is more. What the request does not use
+  the deposits: together they can reach one call's price, 0.1 of the payment
+  asset or `max_payment`, whichever is most. What the request does not use
   stays in the safe's prepaid balance for later ones. Deposits count against
   your token's mech session budget like the price.
 - `timeout` (seconds, default 300, max 900) bounds each phase of the wait —
