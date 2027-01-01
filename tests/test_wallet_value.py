@@ -1522,10 +1522,63 @@ def test_a_name_in_the_well_known_table_is_the_tables_token_whatever_answers_to_
     assert signer.token_by_symbol("polygon", "usdc.e") == USDC_E.lower()
 
 
-GNOSIS_KNOWN = {
-    symbol: token.address.lower()
-    for symbol, token in tokens_module.WELL_KNOWN_TOKENS["gnosis"].items()
+KNOWN_ADDRESSES = {
+    "arbitrum": {
+        "WETH": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+        "USDC": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+        "OLAS": "0x064f8b858c2a603e1b106a2039f5446d32dc81c1",
+    },
+    "base": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "OLAS": "0x54330d28ca3357f294334bdc454a032e7f353416",
+    },
+    "celo": {
+        "WETH": "0xd221812de1bd094f35587ee8e174b07b6167d9af",
+        "USDC": "0xceba9300f2b948710d2653dd7b07f33a8b32118c",
+        "OLAS": "0xacffae8e57ec6e394eb1b41939a8cf7892dbdc51",
+    },
+    "ethereum": {
+        "WETH": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+        "USDC": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "USDG": "0xe343167631d89b6ffc58b88d6b7fb0228795491d",
+        "OLAS": "0x0001a500a6b18995b03f44bb040a5ffc28e45cb0",
+    },
+    "gnosis": {
+        "WXDAI": "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d",
+        "USDC": "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83",
+        "USDC.e": "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0",
+        "sDAI": "0xaf204776c7245bf4147c2612bf6e5972ee483701",
+        "GNO": "0x9c58bacc331c9aa871afd802db6379a98e80cedb",
+        "WETH": "0x6a023ccd1ff6f2045c3309768ead9e68f978f6e1",
+        "OLAS": "0xce11e14225575945b8e6dc0d4f2dd4c570f79d9f",
+    },
+    "mode": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0xd988097fb8612cc24eec14542bc03424c656005f",
+        "OLAS": "0xcfd1d50ce23c46d3cf6407487b2f8934e96dc8f9",
+    },
+    "optimism": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+        "USDC.e": "0x7f5c764cbc14f9669b88837ca1490cca17c31607",
+        "OLAS": "0xfc2e6e6bcbd49ccf3a5f029c79984372dcbfe527",
+    },
+    "polygon": {
+        "WPOL": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270",
+        "USDC": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+        "USDC.e": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+        "USDT": "0xc2132d05d31c914a87c6611c10748aeb04b58e8f",
+        "WETH": "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619",
+        "OLAS": "0xfef5d947472e72efbb2e388c730b7428406f2f95",
+    },
+    "robinhood": {
+        "WETH": "0x0bd7d308f8e1639fab988df18a8011f41eacad73",
+        "USDG": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+        "OLAS": "0x092963938debd8013a2e545b3549f8a5ec0d2286",
+    },
 }
+GNOSIS_KNOWN = KNOWN_ADDRESSES["gnosis"]
 NO_RULE = FundRequirement(threshold=0, topup=0)
 
 
@@ -1672,65 +1725,6 @@ def test_each_known_token_has_its_own_name() -> None:
             assert token.name == expected, (chain, symbol)
 
 
-# every address, written out: one on the wrong symbol is still a valid address
-KNOWN_ADDRESSES = {
-    "arbitrum": {
-        "WETH": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
-        "USDC": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
-        "OLAS": "0x064f8b858c2a603e1b106a2039f5446d32dc81c1",
-    },
-    "base": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-        "OLAS": "0x54330d28ca3357f294334bdc454a032e7f353416",
-    },
-    "celo": {
-        "WETH": "0xd221812de1bd094f35587ee8e174b07b6167d9af",
-        "USDC": "0xceba9300f2b948710d2653dd7b07f33a8b32118c",
-        "OLAS": "0xacffae8e57ec6e394eb1b41939a8cf7892dbdc51",
-    },
-    "ethereum": {
-        "WETH": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-        "USDC": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-        "USDG": "0xe343167631d89b6ffc58b88d6b7fb0228795491d",
-        "OLAS": "0x0001a500a6b18995b03f44bb040a5ffc28e45cb0",
-    },
-    "gnosis": {
-        "WXDAI": "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d",
-        "USDC": "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83",
-        "USDC.e": "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0",
-        "sDAI": "0xaf204776c7245bf4147c2612bf6e5972ee483701",
-        "GNO": "0x9c58bacc331c9aa871afd802db6379a98e80cedb",
-        "WETH": "0x6a023ccd1ff6f2045c3309768ead9e68f978f6e1",
-        "OLAS": "0xce11e14225575945b8e6dc0d4f2dd4c570f79d9f",
-    },
-    "mode": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0xd988097fb8612cc24eec14542bc03424c656005f",
-        "OLAS": "0xcfd1d50ce23c46d3cf6407487b2f8934e96dc8f9",
-    },
-    "optimism": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
-        "USDC.e": "0x7f5c764cbc14f9669b88837ca1490cca17c31607",
-        "OLAS": "0xfc2e6e6bcbd49ccf3a5f029c79984372dcbfe527",
-    },
-    "polygon": {
-        "WPOL": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270",
-        "USDC": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
-        "USDC.e": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
-        "USDT": "0xc2132d05d31c914a87c6611c10748aeb04b58e8f",
-        "WETH": "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619",
-        "OLAS": "0xfef5d947472e72efbb2e388c730b7428406f2f95",
-    },
-    "robinhood": {
-        "WETH": "0x0bd7d308f8e1639fab988df18a8011f41eacad73",
-        "USDG": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
-        "OLAS": "0x092963938debd8013a2e545b3549f8a5ec0d2286",
-    },
-}
-
-
 def test_each_known_token_has_its_own_address() -> None:
     """An address under the wrong symbol would send an intent to another token."""
     table = {
@@ -1763,14 +1757,14 @@ def test_usd_stable_matches_stablecoin_table() -> None:
 @pytest.mark.parametrize(
     ("chain", "symbol", "address"),
     [
-        ("gnosis", "USDC", "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83"),
-        ("gnosis", "usdc.e", "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0"),
-        ("optimism", "USDC", "0x0b2c639c533813f4aa9d7837caf62653d097ff85"),
-        ("optimism", "USDC.e", "0x7f5c764cbc14f9669b88837ca1490cca17c31607"),
-        ("polygon", "USDC", "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359"),
-        ("polygon", "USDC.e", "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"),
-        ("polygon", "usdt", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"),
-        ("Base", "olas", "0x54330d28ca3357f294334bdc454a032e7f353416"),
+        ("gnosis", "USDC", KNOWN_ADDRESSES["gnosis"]["USDC"]),
+        ("gnosis", "usdc.e", KNOWN_ADDRESSES["gnosis"]["USDC.e"]),
+        ("optimism", "USDC", KNOWN_ADDRESSES["optimism"]["USDC"]),
+        ("optimism", "USDC.e", KNOWN_ADDRESSES["optimism"]["USDC.e"]),
+        ("polygon", "USDC", KNOWN_ADDRESSES["polygon"]["USDC"]),
+        ("polygon", "USDC.e", KNOWN_ADDRESSES["polygon"]["USDC.e"]),
+        ("polygon", "usdt", KNOWN_ADDRESSES["polygon"]["USDT"]),
+        ("Base", "olas", KNOWN_ADDRESSES["base"]["OLAS"]),
     ],
 )
 def test_symbol_lookup_unchanged(
