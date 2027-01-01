@@ -1643,10 +1643,17 @@ def test_known_token_entries_are_complete() -> None:
             assert re.fullmatch(r"0x[0-9a-f]{40}", address), (chain, address)
             assert set(entry) == {"symbol", "name", "decimals", "usd_stable"}
             assert entry["name"].strip(), (chain, address)
-            assert type(entry["decimals"]) is int, (chain, address)
-            assert 0 < entry["decimals"] <= 18, (chain, address)
+            dollars = entry["symbol"] in {"USDC", "USDC.e", "USDG", "USDT"}
+            assert entry["decimals"] == (6 if dollars else 18), (chain, address)
         names = [entry["name"] for entry in table.values()]
         assert len(set(names)) == len(names), chain
+
+
+def test_a_known_token_table_is_found_by_its_chain_in_any_case() -> None:
+    """As an intent's symbol is; a chain it does not hold has an empty one."""
+    gnosis = tokens_module.known_token_table("gnosis")
+    assert tokens_module.known_token_table("Gnosis") == gnosis != {}
+    assert tokens_module.known_token_table("mainnet") == {}
 
 
 def test_usd_stable_matches_stablecoin_table() -> None:

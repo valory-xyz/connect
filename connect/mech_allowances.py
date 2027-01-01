@@ -181,7 +181,7 @@ class _TopUp(t.NamedTuple):
     """The deposits a send may make: its tracker, bound, budget and spend."""
 
     tracker: str
-    cap: int  # max_payment, within mech-client's ratio of the mech's rate
+    cap: int  # `deposit_cap` of the request
     budget: TopUpBudget | None  # None: a caller with no token, nothing to draw on
     deposited: int = 0  # what this send has put in already, prepaid or on a 402
     drawn: int = 0  # what its deposits have drawn on the session budget
@@ -325,9 +325,7 @@ class MechAllowances:
 
         A deposit pays the balance tracker from the safe, whether this flow
         prepaid it (`prefund`) or the mech asks for a shortfall over HTTP
-        402. Together they are bounded by the same cap mech-client itself
-        enforces on the shortfall: the request's `max_payment`, within ratio
-        x the mech's per-request rate. What the request has deposited already
+        402. Together they are bounded by `deposit_cap`. What the request has deposited already
         comes from the send's own hook, which carries it across mech-client's
         503 resends, so the bound counts the prepaid deposit and every resend
         of the request alike, as mech-client's `max_price` does; the prepaid
@@ -490,7 +488,7 @@ class MechAllowances:
         whose outcome is unknown strands no slot and holds no queue. What it
         deposits is remembered on the plan, and the send's own cap is that
         much smaller (`_arm_deposit`), so one request's deposits together
-        stay within its max_payment; and it is armed, bounded and audited
+        stay within `deposit_cap`; and it is armed, bounded and audited
         while it is made exactly as the 402 top-up is, so nothing is armed at
         all for a request that turns out to need no deposit.
 

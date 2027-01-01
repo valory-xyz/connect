@@ -841,10 +841,8 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   sends an off-chain request that may auto-deposit, the mech flow pre-authorizes
   the one safe→balance-tracker payment a 402 top-up would send, single-use,
   shape-checked (bare native transfer or `deposit(uint256)` with no inner
-  value) and capped at what the request may still deposit: one call's price, a
-  tenth of a whole unit of the payment asset, or the request's `max_payment`
-  within 10× the mech's per-request rate, whichever is most, less what it has
-  deposited already. The
+  value) and capped at what the request may still deposit
+  ([Mech requests](#mech-requests)). The
   [agent top-up](#agent-top-up) arms the same bare native shape for the agent
   EOA, and the [staking checkpoint](#staking) arms one `checkpoint()` call, no
   value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain

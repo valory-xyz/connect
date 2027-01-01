@@ -41,7 +41,6 @@ from connect.signer import Signer
 # re-exported so `wallet.token_symbol` and the rest still resolve
 from connect.tokens import (  # noqa: F401  pylint: disable=unused-import
     ERC20_ABI,
-    KnownToken,
     SKILL_TOKENS,
     SymbolUnreadable,
     TokenEntry,
@@ -472,7 +471,6 @@ def _overview_entry(signer: Signer, chain: str, chain_config: ChainConfig) -> di
         "safe": safe,
         "balances": balances,
         "actionable": reason is None,
-        # what OCB names this chain's tokens by in its approval prompt
         "known_tokens": known_token_table(chain),
     }
     if reason is not None:

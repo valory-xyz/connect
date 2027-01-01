@@ -86,9 +86,8 @@ class WellKnownToken(t.NamedTuple):
 # (`known_token_table`); they are not listed by `wallet_info` nor valued. The
 # symbol is the table's, because a token's own symbol() is not unique: on Polygon
 # both USDC contracts answer "USDC" (so a skill's USDC.e would otherwise take
-# the symbol), and USDT answers "USDT0". The full name is ours too, and tells
-# two tokens of one chain apart: on Optimism both USDC contracts answer "USD
-# Coin". OLAS is the address olas.network publishes for each chain
+# the symbol), and USDT answers "USDT0". The name is the table's too: on
+# Optimism both USDC contracts answer "USD Coin". OLAS is the address olas.network publishes for each chain
 # (olas.network/olas-token).
 WELL_KNOWN_TOKENS: dict[str, dict[str, WellKnownToken]] = {
     "arbitrum": {
@@ -251,11 +250,7 @@ class KnownToken(t.TypedDict):
 
 
 def known_token_table(chain: str) -> dict[str, KnownToken]:
-    """Return the chain's well-known tokens by lowercase address; {} where it has none.
-
-    Fixed data, read from no chain. The chain name is read in any case, as
-    `chain_info` reads it.
-    """
+    """Return the chain's well-known tokens by lowercase address; {} where it has none."""
     return {
         token.address.lower(): KnownToken(
             symbol=symbol,
