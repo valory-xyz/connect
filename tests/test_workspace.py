@@ -145,7 +145,7 @@ def test_skill_states_deposit_rule() -> None:
     assert not re.search(r"deposits?\b[^.]*\bwithin `max_payment`", text)
     assert "`max_payment` limits what the mech is paid, not the deposits" in text
     assert (
-        "one call's price, 0.1 of the payment asset or `max_payment`, whichever is most"
+        "never exceed one call's price, 0.1 of the payment asset or `max_payment`, whichever is most"
         in text
     )
     assert "stays in the safe's prepaid balance" in text

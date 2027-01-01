@@ -2153,9 +2153,9 @@ only that token, logged. The guardrail mode is not among the keys, and
 `actionable_chains` is. The per-chain `actionable`,
 `not_actionable_because`, `marketplace` and `facilitator` sit beside these
 while `extra_response_fields` is on, which is how a Pearl session knows
-which chain it can act on at all. `GET /wallet` and `/funds-status` keep
+which chain it can act on at all. `GET /wallet` keeps
 Connect's own answer throughout, with those four in every position and a
-`balances.error` object for a chain they could not read: the bundled skills
+`balances.error` object for a chain it could not read: the bundled skills
 read that route, and the bench compares the MCP surface. `GET /wallet`
 reads the chains at once, as `wallet_info` does, and `GET /wallet?chain=<name>`
 answers that chain alone, reading no other (the skills' `connect()` asks for

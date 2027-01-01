@@ -1650,6 +1650,35 @@ def test_known_token_entries_are_complete() -> None:
         assert len(set(names)) == len(names), chain
 
 
+# what each symbol is called, and where a chain's own token has another name
+KNOWN_NAMES = {
+    "WETH": "Wrapped Ether",
+    "USDC": "USD Coin",
+    "USDG": "Global Dollar",
+    "USDT": "USDT0",
+    "OLAS": "Autonolas",
+    "WXDAI": "Wrapped xDAI",
+    "sDAI": "Savings xDAI",
+    "GNO": "Gnosis",
+    "WPOL": "Wrapped POL",
+}
+CHAIN_NAMES = {
+    ("gnosis", "USDC"): "USD//C on xDai",
+    ("gnosis", "USDC.e"): "Gnosis xDAI Bridged USDC",
+    ("mode", "USDC"): "Mode Bridged USDC",
+    ("optimism", "USDC.e"): "Optimism Bridged USDC",
+    ("polygon", "USDC.e"): "Polygon Bridged USDC",
+}
+
+
+def test_each_known_token_has_its_own_name() -> None:
+    """A name on the wrong token would show one token as another."""
+    for chain, rows in tokens_module.WELL_KNOWN_TOKENS.items():
+        for symbol, token in rows.items():
+            expected = CHAIN_NAMES.get((chain, symbol)) or KNOWN_NAMES[symbol]
+            assert token.name == expected, (chain, symbol)
+
+
 def test_a_known_token_table_is_found_by_its_chain_in_any_case() -> None:
     """As an intent's symbol is; a chain it does not hold has an empty one."""
     gnosis = tokens_module.known_token_table("gnosis")
@@ -1671,50 +1700,24 @@ def test_usd_stable_matches_stablecoin_table() -> None:
 
 
 @pytest.mark.parametrize(
-    ("chain", "symbol", "address", "name"),
+    ("chain", "symbol", "address"),
     [
-        (
-            "gnosis",
-            "USDC",
-            "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83",
-            "USD//C on xDai",
-        ),
-        (
-            "gnosis",
-            "usdc.e",
-            "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0",
-            "Gnosis xDAI Bridged USDC",
-        ),
-        ("optimism", "USDC", "0x0b2c639c533813f4aa9d7837caf62653d097ff85", "USD Coin"),
-        (
-            "optimism",
-            "USDC.e",
-            "0x7f5c764cbc14f9669b88837ca1490cca17c31607",
-            "Optimism Bridged USDC",
-        ),
-        ("polygon", "USDC", "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", "USD Coin"),
-        (
-            "polygon",
-            "USDC.e",
-            "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
-            "Polygon Bridged USDC",
-        ),
-        ("polygon", "usdt", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f", "USDT0"),
-        ("Base", "olas", "0x54330d28ca3357f294334bdc454a032e7f353416", "Autonolas"),
+        ("gnosis", "USDC", "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83"),
+        ("gnosis", "usdc.e", "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0"),
+        ("optimism", "USDC", "0x0b2c639c533813f4aa9d7837caf62653d097ff85"),
+        ("optimism", "USDC.e", "0x7f5c764cbc14f9669b88837ca1490cca17c31607"),
+        ("polygon", "USDC", "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359"),
+        ("polygon", "USDC.e", "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"),
+        ("polygon", "usdt", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"),
+        ("Base", "olas", "0x54330d28ca3357f294334bdc454a032e7f353416"),
     ],
 )
 def test_symbol_lookup_unchanged(
-    account: LocalAccount,
-    store_path: Path,
-    chain: str,
-    symbol: str,
-    address: str,
-    name: str,
+    account: LocalAccount, store_path: Path, chain: str, symbol: str, address: str
 ) -> None:
-    """A symbol in an intent resolves to the table's address, and that one has its name."""
+    """A symbol in an intent resolves to the table's address, with no chain read."""
     signer, _ = make_signer(account, store_path, {chain.lower(): ChainW3({})})
     assert signer.token_by_symbol(chain, symbol) == address
-    assert tokens_module.known_token_table(chain)[address]["name"] == name
 
 
 def test_wallet_lists_known_tokens(account: LocalAccount, store_path: Path) -> None:
