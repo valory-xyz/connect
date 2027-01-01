@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -80,15 +80,15 @@ class WellKnownToken(t.NamedTuple):
 
 # Well-known ERC-20s by the symbol an agent names them by, per chain: the
 # wrapped native coin, the main stablecoins and OLAS, plus a chain's own common
-# tokens (GNO and sDAI on Gnosis). Read to resolve an
-# intent's symbol (`token_by_symbol`), where a symbol here comes before any
-# token's own symbol(), and to tell OCB what a token is called
+# tokens (GNO and sDAI on Gnosis). Read to resolve an intent's symbol
+# (`token_by_symbol`), where a symbol here comes before any token's own
+# symbol(), and to tell OCB what a token is called
 # (`known_token_table`); they are not listed by `wallet_info` nor valued. The
 # symbol is the table's, because a token's own symbol() is not unique: on Polygon
 # both USDC contracts answer "USDC" (so a skill's USDC.e would otherwise take
 # the symbol), and USDT answers "USDT0". The name is the table's too: on
-# Optimism both USDC contracts answer "USD Coin". OLAS is the address olas.network publishes for each chain
-# (olas.network/olas-token).
+# Optimism both USDC contracts answer "USD Coin". OLAS is the address
+# olas.network publishes for each chain (olas.network/olas-token).
 WELL_KNOWN_TOKENS: dict[str, dict[str, WellKnownToken]] = {
     "arbitrum": {
         "WETH": WellKnownToken(

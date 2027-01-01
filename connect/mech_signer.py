@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -40,9 +40,9 @@ class MechSigner:
     Signer.sign_digest(), both guardrail-checked. Transactions go as
     SERVER_BUILT and skip the intent gate: the mech flow builds them itself,
     bounded by max_payment, `mech_allowances.deposit_cap` and its single-use
-    allowances. `check` sees each
-    transaction first (`MechAllowances.check_top_up`); it is required, so no
-    construction signs a top-up unchecked.
+    allowances. `check` sees each transaction first
+    (`MechAllowances.check_top_up`); it is required, so no construction signs
+    a top-up unchecked.
     """
 
     def __init__(self, signer: Signer, chain: str, check: SendCheck) -> None:

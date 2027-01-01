@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -325,9 +325,9 @@ class MechAllowances:
 
         A deposit pays the balance tracker from the safe, whether this flow
         prepaid it (`prefund`) or the mech asks for a shortfall over HTTP
-        402. Together they are bounded by `deposit_cap`. What the request has deposited already
-        comes from the send's own hook, which carries it across mech-client's
-        503 resends, so the bound counts the prepaid deposit and every resend
+        402. Together they are bounded by `deposit_cap`. What the request has
+        deposited already comes from the send's own hook, which carries it
+        across mech-client's 503 resends, so the bound counts the prepaid deposit and every resend
         of the request alike, as mech-client's `max_price` does; the prepaid
         amount is handed to the first hook for both to count.
         `check_top_up` holds the send's deposits to what is left of that cap
