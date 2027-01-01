@@ -182,10 +182,12 @@ outcome-token position out of the safe. A token can only mint a narrower one.
 
 ## The guardrail
 
-Every signing request passes a guardrail. Two of its rules never move: the
-safe may not delegatecall, and the safe may not call itself. Don't plan
-around them — if you think you need one, you need the operator, not a
-workaround.
+Every signing request passes a guardrail. For the transactions Connect sends,
+these rules never move: the safe may not delegatecall or call itself, you may
+not call its `approveHash`, and its transactions may not go inside a Multicall3
+batch. A Multicall3 batch Connect can't read is refused too. Act as the safe
+with `safe_transaction`, and don't plan around these rules — if you think you
+need one lifted, you need the operator, not a workaround.
 
 Any blocked request fails with the violated rule named; you cannot lift a
 restriction yourself, and neither the agent UI nor any route changes the

@@ -447,6 +447,8 @@ def main() -> None:
     cancel = sub.add_parser("cancel")
     cancel.add_argument("--id", required=True)
     args = parser.parse_args()
+    if pm.in_ocb():
+        raise NotPlaced(pm.OCB_MESSAGE)
     cs = pm.ConnectSigner.from_workspace()
     if args.command == "quote":
         cmd_quote(cs, args.token_id, args.usd, args.order_type)

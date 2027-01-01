@@ -147,6 +147,32 @@ def test_safes_invalid_json_raises(tmp_path: Path) -> None:
         load_config(env)
 
 
+@pytest.mark.parametrize("prefix", ["", "0X", "0x"])
+def test_a_safe_is_read_in_its_0x_spelling(tmp_path: Path, prefix: str) -> None:
+    """The guardrail compares it with `0x` addresses, so a bare one must match."""
+    env = base_env(tmp_path) | {SAFES_ENV: json.dumps({"gnosis": prefix + "Ab" * 20})}
+    assert load_config(env).safe_address("gnosis") == "0x" + "Ab" * 20
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_a_chain_whose_safe_is_not_deployed_has_none(
+    tmp_path: Path, value: str | None
+) -> None:
+    """The middleware sends null for it, which must not stop the start."""
+    env = base_env(tmp_path) | {SAFES_ENV: json.dumps({"gnosis": value})}
+    assert load_config(env).safe_address("gnosis") is None
+
+
+@pytest.mark.parametrize("value", ["0x1234", "None", 7, ["0x" + "11" * 20]])
+def test_a_safe_that_is_not_an_address_raises(tmp_path: Path, value: object) -> None:
+    """The rules would never match it, so it is refused by chain at the start."""
+    env = base_env(tmp_path) | {SAFES_ENV: json.dumps({"gnosis": value})}
+    with pytest.raises(
+        ValueError, match="the safe of chain 'gnosis' is not an address"
+    ):
+        load_config(env)
+
+
 def test_store_path_required(tmp_path: Path) -> None:
     """Test store path required."""
     env = base_env(tmp_path)

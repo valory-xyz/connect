@@ -174,6 +174,9 @@ GuardRule = t.Literal[
     "whitelist",
     "raw-digest",
     "undecodable-exec-transaction",
+    "no-approve-hash",
+    "no-wrapped-safe-call",
+    "undecodable-batch",
     "marketplace",
     "payment-token-approve",
 ]
@@ -239,6 +242,21 @@ GUARD_RAW_DIGEST = guard_refusal(
 EXEC_UNDECODABLE = "could not decode execTransaction calldata"
 NOT_EXEC_TRANSACTION = "not execTransaction calldata"
 GUARD_UNDECODABLE = guard_refusal("undecodable-exec-transaction", EXEC_UNDECODABLE)
+GUARD_NO_APPROVE_HASH = guard_refusal(
+    "no-approve-hash",
+    "the safe's approveHash may not be called: it lets anyone run the approved "
+    "transaction; the guardrail never allows it. Use safe_transaction to act as "
+    "the safe",
+)
+GUARD_NO_WRAPPED_SAFE_CALL = guard_refusal(
+    "no-wrapped-safe-call",
+    "a transaction of the safe may not be sent inside a Multicall3 batch; the "
+    "guardrail never allows it. Use safe_transaction to act as the safe",
+)
+BATCH_UNDECODABLE = "could not read the Multicall3 batch"
+GUARD_BATCH_UNDECODABLE = guard_refusal(
+    "undecodable-batch", f"{BATCH_UNDECODABLE}, so it is not signed"
+)
 
 
 def guard_marketplace(marketplace: str, chain: str) -> GuardText:

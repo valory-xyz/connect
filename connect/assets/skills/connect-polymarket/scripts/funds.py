@@ -45,6 +45,9 @@ from relayer_proxy import RelayerProxyClient
 
 POSITIONS_PAGE_LIMIT = 500
 
+# need a signature, or fill the DW, which only a signature can empty again
+STOPPED_IN_OCB = ("top-up", "sweep", "return-position")
+
 
 def cmd_balances(cs: pm.ConnectSigner) -> None:
     """Report pUSD / USDC.e / USDC / POL for the safe, DW and agent EOA."""
@@ -429,6 +432,8 @@ def main() -> None:
     ret.add_argument("--token-id", type=int, required=True)
     ret.add_argument("--shares", type=float, default=None, help="default: all")
     args = parser.parse_args()
+    if args.command in STOPPED_IN_OCB:
+        pm.refuse_in_ocb()
     cs = pm.ConnectSigner.from_workspace()
     # moves around a trade, not transfers the user made: no Sent funds card
     with cs.action("polymarket-funds"):

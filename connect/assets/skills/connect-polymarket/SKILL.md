@@ -1,6 +1,6 @@
 ---
 name: connect-polymarket
-description: Trade on Polymarket as this Olas Pearl agent — discover markets, manage the deposit wallet, place and sell bets, sweep funds back to the service safe, and redeem winnings. All signing goes through the pearl-connect signing service; no key material ever enters this session.
+description: Trade on Polymarket as this Olas Pearl agent (not in OCB, where only lookups, wrapping and redeeming work) — discover markets, manage the deposit wallet, place and sell bets, sweep funds back to the service safe, and redeem winnings. All signing goes through the pearl-connect signing service; no key material ever enters this session.
 ---
 
 # Trading on Polymarket (connect-polymarket)
@@ -10,6 +10,16 @@ per-owner smart wallet deployed by Polymarket's factory — signed with
 signature type 3 (`POLY_1271`). For this agent, the DW is owned by the agent
 EOA and every signature (CLOB auth, orders, DW batches, relayer challenges,
 safe transactions) is produced by the connect signer. You compose; it signs.
+
+**In OCB, this skill can't trade.** You are in OCB when `$OCB_MCP_CONFIG` is
+set. If the user wants a trade there, tell them before any research: orders
+need signatures that OCB doesn't allow, and Claude Code and Codex can make
+them. In OCB, `deposit_wallet.py ensure`, every `trade.py` command, and
+`funds.py top-up`, `sweep` and `return-position` stop with a message and send
+nothing. Never move money or positions into the deposit wallet another way:
+they can't be brought back from OCB. `markets.py`, `positions.py`,
+`redeem.py`, `funds.py balances` and `wrap`, and `deposit_wallet.py status`
+(without the relayer's registration) work.
 
 ## Step zero — before researching anything
 
@@ -186,7 +196,8 @@ yet", never "no position".
 - **Signing allowed by the guardrail.** Order signing, CLOB auth, DW batches
   and relayer challenges are all raw-digest signatures, and the safe legs
   (wrap, top-up, redeem) are safe calls — any of them may be refused by the
-  operator's guardrail settings, with the violated rule named. You cannot
+  operator's guardrail settings, with the violated rule named. OCB allows no
+  raw-digest signature (see the top of this file). You cannot
   lift a restriction, and never ask the user for a password: Connect takes
   none.
 - **Polygon actionable.** The step-zero check above.

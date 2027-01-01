@@ -58,7 +58,7 @@ from connect.activity import ActivityLog
 from connect.chain_read import Tables
 from connect.chains import ChainInfo, Transport
 from connect.chat import ChatAgent
-from connect.config import AppConfig, ChainConfig
+from connect.config import AppConfig, ChainConfig, checked_safe
 from connect.feed import Feed, LifetimeCount
 from connect.guard import Guard
 from connect.mech import MechService
@@ -562,7 +562,7 @@ def _config(given: _Given, store: Path) -> AppConfig:
         chains={
             spec.name: ChainConfig(
                 rpc_url=spec.rpc_url,
-                safe_address=spec.safe,
+                safe_address=checked_safe(spec.name, spec.safe),
                 info=spec.info(),
                 published_rpc_url=spec.published_rpc_url,
                 transport=spec.transport,

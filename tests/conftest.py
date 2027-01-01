@@ -356,6 +356,43 @@ def audit_kinds(store_path: Path) -> list[str]:
     return [entry["kind"] for entry in audit_entries(store_path)]
 
 
+BATCH_SHAPES: dict[str, tuple[list[str], t.Callable[[str, bytes], tuple]]] = {
+    "252dba42": (["(address,bytes)[]"], lambda to, data: (to, data)),
+    "c3077fa9": (["(address,bytes)[]"], lambda to, data: (to, data)),
+    "bce38bd7": (["bool", "(address,bytes)[]"], lambda to, data: (to, data)),
+    "399542e9": (["bool", "(address,bytes)[]"], lambda to, data: (to, data)),
+    "82ad56cb": (["(address,bool,bytes)[]"], lambda to, data: (to, True, data)),
+    "174dea71": (
+        ["(address,bool,uint256,bytes)[]"],
+        lambda to, data: (to, True, 0, data),
+    ),
+}
+AGGREGATE3 = "82ad56cb"
+
+
+def batch_calldata(*calls: tuple[str, bytes], selector: str = AGGREGATE3) -> bytes:
+    """Encode a Multicall3 batch of (target, calldata) calls."""
+    types, entry = BATCH_SHAPES[selector]
+    entries = [entry(to, data) for to, data in calls]
+    args: list = [entries] if len(types) == 1 else [False, entries]
+    return bytes.fromhex(selector) + abi_encode(types, args)
+
+
+def shared_blob_batch(entries: int, blob: int) -> bytes:
+    """Encode an aggregate3 whose entries all point at one `blob`-byte call."""
+    one = batch_calldata(("0x" + "bb" * 20, b"\x00" * blob))[4:]
+    # outer offset, length, then the one entry's offset and its body
+    body = one[96:]
+    offsets = (32 * entries).to_bytes(32, "big") * entries
+    return (
+        bytes.fromhex(AGGREGATE3)
+        + one[:32]
+        + entries.to_bytes(32, "big")
+        + offsets
+        + body
+    )
+
+
 @pytest.fixture
 def app_config(store_path: Path) -> AppConfig:
     """Config with one fake chain, in sequential mode (README, "One payer per safe")."""

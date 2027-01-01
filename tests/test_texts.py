@@ -221,6 +221,23 @@ CONNECT_GUARD = [
         "execTransaction calldata",
     ),
     (
+        texts.GUARD_NO_APPROVE_HASH,
+        "guardrail: rule 'no-approve-hash': the safe's approveHash may not be "
+        "called: it lets anyone run the approved transaction; the guardrail never "
+        "allows it. Use safe_transaction to act as the safe",
+    ),
+    (
+        texts.GUARD_NO_WRAPPED_SAFE_CALL,
+        "guardrail: rule 'no-wrapped-safe-call': a transaction of the safe may not "
+        "be sent inside a Multicall3 batch; the guardrail never allows it. Use "
+        "safe_transaction to act as the safe",
+    ),
+    (
+        texts.GUARD_BATCH_UNDECODABLE,
+        "guardrail: rule 'undecodable-batch': could not read the Multicall3 batch, "
+        "so it is not signed",
+    ),
+    (
         texts.guard_marketplace(ADDR, "gnosis"),
         f"guardrail: rule 'marketplace': the mech marketplace {ADDR} on gnosis "
         "takes only the requests Connect composes; send a mech request with "

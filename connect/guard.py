@@ -19,26 +19,32 @@
 
 """The transaction guardrail — one gate for every signing path.
 
-There is deliberately no bypass: the mech request flow, the MCP tools and the
-HTTP signing endpoints all funnel into the same checks.
+The mech request flow, the MCP tools and the HTTP signing endpoints all funnel
+into the same checks. Those on what a transaction does hold for the
+transactions this signer sends: a raw digest is an opaque hash, which no rule
+here can read.
 
-Two of those checks hold in *every* mode. The safe may never delegatecall, and
-the safe may never call itself. Both are how a Safe changes what it is —
+Two of those checks hold in *every* mode. The safe may not delegatecall, and
+the safe may not call itself. Both are how a Safe changes what it is —
 enableModule, addOwnerWithThreshold, setGuard, or arbitrary code run against
 its own storage — and what they install goes on moving funds after this signer
 stops signing: on-chain, directly, forever. They would outlive restricted
 mode, which relies on nothing the safe installed while unrestricted still
-acting. For the safe's own configuration, unrestricted is meant to be a
-wider gate, not a one-way door.
+acting.
 
-A third holds in every mode in Pearl: a marketplace takes only the requests
+In every mode too, a transaction sent to the agent's own safe may not call its
+`approveHash`, and no Multicall3 batch may carry either that call or one of
+the safe's own transactions, at any depth. A batch that cannot be read is
+refused as well. Other safes keep both calls.
+
+One more holds in every mode in Pearl: a marketplace takes only the requests
 the server's mech flow composes (`check_transaction(server_built=True)`). The
 marketplaces are Connect's own table (`chains.MECH_MARKETPLACES`), so the
 rule holds whether or not mech-client's configuration can be read. It, the
 payment-token approve rule and the restricted-mode raw-digest refusal below
 are the signer's `guardrail_extra_rules` (connect/switches.py, `extra_rules=`).
 
-That guarantee is scoped to the safe itself. State granted on *other*
+The rules about the safe reach the safe alone. State granted on *other*
 contracts while unrestricted — an ERC-20 allowance above all — persists until
 explicitly revoked, and an unlimited approve lets its spender drain the safe
 with no further signing. The floor cannot see allowances; restricted mode
@@ -91,20 +97,27 @@ from dataclasses import dataclass
 from connect.chains import MECH_MARKETPLACES
 from connect.config import AppConfig
 from connect.safe import (
+    BatchUndecodable,
     CHECKPOINT_SELECTOR,
     OPERATION_CALL,
     SafeExec,
     calldata_hex,
     decode_approve,
+    decode_batch,
     decode_deposit,
     decode_exec,
     erc20_counterparty,
+    is_approve_hash,
     is_exec_transaction,
 )
 from connect.settings import MODE_RESTRICTED, SettingsStore, token_approve_targets
+from connect.signer_errors import cause_of
 from connect.texts import (
+    GUARD_BATCH_UNDECODABLE,
+    GUARD_NO_APPROVE_HASH,
     GUARD_NO_DELEGATECALL,
     GUARD_NO_SELF_CALL,
+    GUARD_NO_WRAPPED_SAFE_CALL,
     GUARD_RAW_DIGEST,
     GUARD_UNDECODABLE,
     GuardText,
@@ -169,10 +182,40 @@ def checked_exec(chain: str, to: str, data: str) -> SafeExec:
     return exec_call
 
 
-def floor(
-    chain: str, to: str, data: str, *, server_built: bool, extra_rules: bool
+def _check_batch(chain: str, to: str, data: str, *, safe: str) -> None:
+    """Refuse a Multicall3 batch that carries a transaction of `safe`, at any depth."""
+    pending = [(to, data)]
+    while pending:
+        target, calldata = pending.pop()
+        try:
+            calls = decode_batch(target, calldata)
+        except BatchUndecodable as e:
+            logger.warning(
+                "%s on %s (%d bytes): %s",
+                e,
+                chain,
+                len(calldata_hex(calldata)) // 2,
+                cause_of(e.__cause__ or e),
+            )
+            raise GuardError(GUARD_BATCH_UNDECODABLE) from e
+        for call in calls or ():
+            if call.to.lower() == safe.lower() and (
+                is_exec_transaction(call.data) or is_approve_hash(call.data)
+            ):
+                raise GuardError(GUARD_NO_WRAPPED_SAFE_CALL)
+            pending.append((call.to, call.data))
+
+
+def floor(  # pylint: disable=too-many-arguments
+    chain: str,
+    to: str,
+    data: str,
+    *,
+    safe: str | None,
+    server_built: bool,
+    extra_rules: bool,
 ) -> SafeExec | None:
-    """Enforce the floor; `extra_rules`: the signer's `guardrail_extra_rules`."""
+    """Enforce the floor; `safe`: the agent's own on this chain, None when it has none."""
     chain = chain.lower()
     exec_call = checked_exec(chain, to, data) if is_exec_transaction(data) else None
     if extra_rules and not server_built:
@@ -180,6 +223,12 @@ def floor(
         marketplaces = sorted(called & MECH_MARKETPLACES.get(chain, frozenset()))
         if marketplaces:
             raise GuardError(guard_marketplace(marketplaces[0], chain))
+    if safe:
+        if to.lower() == safe.lower() and is_approve_hash(data):
+            raise GuardError(GUARD_NO_APPROVE_HASH)
+        _check_batch(chain, to, data, safe=safe)
+        if exec_call is not None:
+            _check_batch(chain, exec_call.to, exec_call.data, safe=safe)
     return exec_call
 
 
@@ -378,7 +427,12 @@ class Guard:
         chain = chain.lower()
         calldata = calldata_hex(data)
         exec_call = floor(
-            chain, to, calldata, server_built=server_built, extra_rules=extra_rules
+            chain,
+            to,
+            calldata,
+            safe=self._config.safe_address(chain),
+            server_built=server_built,
+            extra_rules=extra_rules,
         )
         if self._store.protected().mode == MODE_RESTRICTED:
             self._check_restricted(

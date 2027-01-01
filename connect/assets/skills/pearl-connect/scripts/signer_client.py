@@ -562,8 +562,7 @@ def _read_config(path: Path, source: str) -> str:
     except PermissionError as exc:
         raise PermissionError(
             f"{source} ({path}) is there but this process may not read it, so "
-            "Connect's address and token are unknown — let this process read "
-            f"it, or name a config it may read in ${SESSION_CONFIG_ENV_VAR}"
+            "Connect's address and token are unknown — let this process read it"
         ) from exc
     except OSError as exc:
         raise FileNotFoundError(

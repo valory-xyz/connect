@@ -35,15 +35,17 @@ to predict it; the Safe reads and increments its own.
 import logging
 import typing as t
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
 from eth_abi.exceptions import DecodingError
+from eth_utils import is_hex_address
 from web3 import Web3
 
 from connect.input_errors import InputError
 from connect.signer_errors import cause_of
-from connect.texts import EXEC_UNDECODABLE, NOT_EXEC_TRANSACTION
+from connect.texts import BATCH_UNDECODABLE, EXEC_UNDECODABLE, NOT_EXEC_TRANSACTION
 
 # Safe v1.x execTransaction(address,uint256,bytes,uint8,uint256,uint256,
 #                           uint256,address,address,bytes)
@@ -75,6 +77,23 @@ TRANSFER_SELECTOR = "a9059cbb"  # transfer(address,uint256)
 APPROVE_HASH_SELECTOR = "d4d9bdcd"
 DEPOSIT_SELECTOR = "b6b55f25"  # deposit(uint256) — mech BalanceTracker top-up
 CHECKPOINT_SELECTOR = "c2c4c5c1"  # checkpoint() — staking contract
+
+# the same address on every chain
+MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11"
+# the largest transaction Ethereum nodes relay by default (geth's txMaxSize)
+MAX_BATCH_BYTES = 128 * 1024
+# Multicall3's batch functions: selector -> argument types. In each, the last
+# argument is the entries; an entry starts with its target and ends with its data
+BATCH_FUNCTIONS: t.Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "252dba42": ("(address,bytes)[]",),  # aggregate
+        "c3077fa9": ("(address,bytes)[]",),  # blockAndAggregate
+        "bce38bd7": ("bool", "(address,bytes)[]"),  # tryAggregate
+        "399542e9": ("bool", "(address,bytes)[]"),  # tryBlockAndAggregate
+        "82ad56cb": ("(address,bool,bytes)[]",),  # aggregate3
+        "174dea71": ("(address,bool,uint256,bytes)[]",),  # aggregate3Value
+    }
+)
 
 # EIP-712 typehashes of the Safe v1.3.0+ SafeMessage wrapping (unchanged in
 # v1.4.1): the domain the CompatibilityFallbackHandler rehashes a bare digest
@@ -148,6 +167,18 @@ def calldata_hex(data: str | None) -> str:
     """
     raw = data or ""
     return (raw[2:] if raw[:2].lower() == "0x" else raw).lower()
+
+
+def prefixed_address(address: str) -> str:
+    """Return an address in the `0x` spelling the rules compare.
+
+    A signer reads a bare or `0X` address as the same account, so a rule that
+    compared the caller's own spelling would miss it. Anything that is not an
+    address is returned as it is.
+    """
+    if not is_hex_address(address):
+        return address
+    return "0x" + address[-40:]
 
 
 def _hex_to_bytes(value: str) -> bytes:
@@ -317,3 +348,45 @@ def decode_exec(data: str, *, chain: str, to: str) -> SafeExec:
 def is_exec_transaction(data: str) -> bool:
     """Whether calldata calls execTransaction."""
     return calldata_hex(data).startswith(EXEC_TRANSACTION_SELECTOR)
+
+
+def is_approve_hash(data: str) -> bool:
+    """Whether calldata calls a safe's approveHash."""
+    return calldata_hex(data).startswith(APPROVE_HASH_SELECTOR)
+
+
+class BatchCall(t.NamedTuple):
+    """One entry of a Multicall3 batch: the call Multicall3 makes."""
+
+    to: str
+    data: str  # 0x-hex
+
+
+class BatchUndecodable(InputError):
+    """A Multicall3 batch that cannot be read (`BATCH_UNDECODABLE`)."""
+
+
+def decode_batch(to: str, data: str) -> list[BatchCall] | None:
+    """Return a Multicall3 batch's calls, None when this is not one.
+
+    :raises BatchUndecodable: too large, not decodable, or larger unpacked than packed.
+    """
+    calldata = calldata_hex(data)
+    types = BATCH_FUNCTIONS.get(calldata[:8])
+    if to.lower() != MULTICALL3 or types is None:
+        return None
+    size = len(calldata) // 2
+    if size > MAX_BATCH_BYTES:
+        raise BatchUndecodable(BATCH_UNDECODABLE) from ValueError(
+            f"larger than {MAX_BATCH_BYTES} bytes"
+        )
+    try:
+        *_, entries = abi_decode(types, bytes.fromhex(calldata[8:]))
+    except (DecodingError, ValueError, ArithmeticError) as e:
+        raise BatchUndecodable(BATCH_UNDECODABLE) from e
+    # ABI offsets may share one blob, so nested batches could expand exponentially
+    if sum(len(entry[-1]) for entry in entries) > size:
+        raise BatchUndecodable(BATCH_UNDECODABLE) from ValueError(
+            "larger unpacked than packed"
+        )
+    return [BatchCall(str(e[0]), "0x" + bytes(e[-1]).hex()) for e in entries]

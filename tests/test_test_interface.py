@@ -46,6 +46,7 @@ from connect import keystore, testing, texts
 from connect.chain_read import SELECTORS, SYMBOL_SELECTOR
 from connect.intent import NATIVE_LOG_ADDRESS
 from connect.mech_types import MechNotSent, MechNotSentFinal, MechRequestInFlight
+from connect.safe import APPROVE_HASH_SELECTOR
 from connect.server.completions import CompletionRunner
 from connect.settings import MODE_RESTRICTED
 from connect.signer import Signer
@@ -342,6 +343,24 @@ def test_an_impersonated_sender_cannot_sign_a_digest(fork: Fork) -> None:
         assert "holds no " in refusal(app, "sign_message", {"digest": "0x" + "11" * 32})
     finally:
         app.stop()
+
+
+def test_the_given_safe_is_read_in_its_0x_spelling(fork: Fork) -> None:
+    """The rules about the agent's own safe hold however its address was given."""
+    app = testing.build([spec(transport=fork, safe=SAFE[2:])])
+    try:
+        data = "0x" + APPROVE_HASH_SELECTOR
+        reason, _ = app.signer.check(CHAIN, SAFE, data=data, via_safe=False)
+        assert reason == texts.GUARD_NO_APPROVE_HASH
+    finally:
+        app.stop()
+
+
+@pytest.mark.parametrize("safe", ["", "0x1234"])
+def test_a_build_refuses_a_safe_that_is_not_an_address(fork: Fork, safe: str) -> None:
+    """The rules about the agent's own safe would never match it."""
+    with pytest.raises(ValueError, match="the safe of chain .* is not an address"):
+        testing.build([spec(transport=fork, safe=safe)])
 
 
 def test_a_build_needs_an_account_or_an_address_to_impersonate(

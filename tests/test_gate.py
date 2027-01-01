@@ -44,7 +44,12 @@ from connect.activity import ActivityLog
 from connect.config import AppConfig
 from connect.guard import Guard
 from connect.input_errors import InputError
-from connect.safe import APPROVE_SELECTOR
+from connect.safe import (
+    APPROVE_HASH_SELECTOR,
+    APPROVE_SELECTOR,
+    MULTICALL3,
+    exec_transaction,
+)
 from connect.signer import SERVER_BUILT, Signer, SignerError
 from connect.signer_errors import (
     ReplayRefused,
@@ -56,9 +61,13 @@ from connect.signer_errors import (
 )
 from connect.switches import PRODUCTION, Switches, TEST_INTERFACE
 from connect.texts import (
+    BATCH_UNDECODABLE,
     EXEC_UNDECODABLE,
+    GUARD_BATCH_UNDECODABLE,
+    GUARD_NO_APPROVE_HASH,
     GUARD_NO_DELEGATECALL,
     GUARD_NO_SELF_CALL,
+    GUARD_NO_WRAPPED_SAFE_CALL,
     GUARD_RAW_DIGEST,
     GUARD_UNDECODABLE,
     INTENT_UNKNOWN_TOKEN,
@@ -67,25 +76,36 @@ from connect.texts import (
 )
 
 from tests.conftest import (
+    AGGREGATE3,
     Erc20Fake,
     FakeW3,
     abi_word,
     approval_log,
     audit_entries,
+    batch_calldata,
     erc20_contracts,
     log_topic,
     on_fake_chain,
     pay,
     position_out_log,
+    shared_blob_batch,
     transfer_log,
 )
 
 SAFE = "0x" + "22" * 20
+OTHER_SAFE = "0x" + "dd" * 20
 EOA = "0x" + "aa" * 20
 TOKEN = "0x" + "70" * 20
 SPENDER = "0x" + "5e" * 20
 TOKEN_CALL = "0x" + "12" * 4
+APPROVE_HASH_DATA = "0x" + APPROVE_HASH_SELECTOR + "ab" * 32
 TOKEN_TOKEN = "unit-test-token"  # nosec B105
+WRAPPED_SAFE_CALL = (
+    "0x"
+    + batch_calldata(
+        (SAFE, bytes.fromhex(exec_transaction(EOA, 0, "0x", EOA)[2:]))
+    ).hex()
+)
 
 
 def _rules(problems: list[str]) -> list[str]:
@@ -677,7 +697,7 @@ class TestSignerGate:
         """The gate holds the safe's calls; an EOA send never reaches it.
 
         Nothing is simulated for one, so an execTransaction it carries to the
-        safe, an approveHash and a value-moving call alike are signed as sent,
+        safe, another safe's approveHash and a value-moving call alike are signed as sent,
         gas refund and all. The guardrail answers first either way, and in the
         whitelist mode it holds the EOA to the same list as the safe.
         """
@@ -689,8 +709,8 @@ class TestSignerGate:
             target=EOA, value=7, data="0xabcdef", owner=test_signer.address
         )
         fake_w3.provider.logs = [_approval_log(10)]  # an undeclared approval
-        for data in (wrapped, "0xd4d9bdcd" + "ab" * 32):
-            test_signer.send("testchain", SAFE, data=data)
+        test_signer.send("testchain", SAFE, data=wrapped)
+        test_signer.send("testchain", OTHER_SAFE, data=APPROVE_HASH_DATA)
         test_signer.send("testchain", SAFE, value=1, data=wrapped)
         test_signer.send("testchain", EOA, value=7)
         assert len(fake_w3.eth.sent) == 4
@@ -737,7 +757,15 @@ class TestSignerGate:
         ("case", "switches"),
         [
             (case, switches)
-            for case in ("delegatecall", "self-call", "undecodable", "marketplace")
+            for case in (
+                "delegatecall",
+                "self-call",
+                "undecodable",
+                "marketplace",
+                "approve-hash",
+                "wrapped",
+                "unreadable-batch",
+            )
             for switches in (STRICT, TEST_INTERFACE)
             # the marketplace rule is one of the extra rules, off in the test interface
             if not (case == "marketplace" and switches == TEST_INTERFACE)
@@ -771,6 +799,13 @@ class TestSignerGate:
             ),
             "undecodable": (SAFE, "0x6a761202" + "00" * 4, GUARD_UNDECODABLE),
             "marketplace": (market, "0x", guard_marketplace(market, "testchain")),
+            "approve-hash": (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
+            "wrapped": (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+            "unreadable-batch": (
+                MULTICALL3,
+                "0x" + AGGREGATE3,
+                GUARD_BATCH_UNDECODABLE,
+            ),
         }[case]
         reason, _ = test_signer.check(
             "testchain", target, data=data, via_safe=False, run_intent_gate=False
@@ -780,6 +815,70 @@ class TestSignerGate:
             test_signer.send("testchain", target, data=data)
         assert str(refused.value) == expected
         assert not fake_w3.eth.sent
+
+    @pytest.mark.parametrize(
+        "switches", [PRODUCTION, TEST_INTERFACE], ids=["pearl", "bench"]
+    )
+    @pytest.mark.parametrize("restricted", [False, True])
+    @pytest.mark.parametrize(
+        ("to", "data", "expected"),
+        [
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+            (MULTICALL3, "0x" + AGGREGATE3, GUARD_BATCH_UNDECODABLE),
+        ],
+        ids=["approve-hash", "wrapped", "unreadable"],
+    )
+    def test_the_guardrail_refuses_them_in_every_mode_and_position(  # pylint: disable=too-many-arguments
+        self,
+        signer_with: t.Callable[[Switches], Signer],
+        request: pytest.FixtureRequest,
+        fake_w3: FakeW3,
+        store_path: t.Any,
+        to: str,
+        data: str,
+        expected: str,
+        restricted: bool,
+        switches: Switches,
+    ) -> None:
+        """Nothing is signed or sent, and the refusal is in the activity log."""
+        signer = signer_with(switches)
+        guard = request.getfixturevalue("restricted_guard" if restricted else "guard")
+        signer.set_guard(guard)
+        with pytest.raises(SignerError) as refused:
+            signer.send("testchain", to, data=data)
+        assert str(refused.value) == expected
+        assert not fake_w3.eth.sent
+        (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "blocked"]
+        assert entry["reason"] == expected
+
+    def test_preflight_answers_a_batch_the_safe_would_send_as_the_send_does(
+        self, test_signer: Signer, guard: Guard, fake_w3: FakeW3
+    ) -> None:
+        """Asked about as the safe's call, the batch gets the send's own refusal."""
+        test_signer.set_guard(guard)
+        reason, _ = test_signer.check(
+            "testchain", MULTICALL3, data=WRAPPED_SAFE_CALL, run_intent_gate=False
+        )
+        assert reason == GUARD_NO_WRAPPED_SAFE_CALL
+        with pytest.raises(SignerError) as refused:
+            test_signer.send_via_safe("testchain", MULTICALL3, data=WRAPPED_SAFE_CALL)
+        assert str(refused.value) == reason
+        assert not fake_w3.eth.sent
+
+    def test_an_unreadable_batch_is_logged_with_its_cause(
+        self, test_signer: Signer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The caller gets the fixed line; the log says what was wrong with it."""
+        data = "0x" + shared_blob_batch(entries=3, blob=4096).hex()
+        with caplog.at_level("WARNING", logger="agent"), pytest.raises(SignerError):
+            test_signer.send("testchain", MULTICALL3, data=data)
+        (record,) = [
+            r for r in caplog.records if r.message.startswith(BATCH_UNDECODABLE)
+        ]
+        size = len(data) // 2 - 1
+        assert f"on testchain ({size} bytes): " in record.message
+        assert "larger unpacked than packed" in record.message
 
     def test_with_no_guardrail_the_floor_reads_a_chain_name_in_any_case(
         self,
@@ -792,7 +891,81 @@ class TestSignerGate:
             "TestChain", market, data="0x", via_safe=False, run_intent_gate=False
         )
         assert reason == guard_marketplace(market, "testchain")
+        for to, data, expected in (
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+        ):
+            reason, _ = test_signer.check(
+                "TestChain", to, data=data, via_safe=False, run_intent_gate=False
+            )
+            assert reason == expected
         assert not fake_w3.eth.sent
+
+    @pytest.mark.parametrize("prefix", ["", "0X"])
+    @pytest.mark.parametrize("attached", [True, False])
+    def test_the_rules_read_an_address_in_any_spelling(  # pylint: disable=too-many-arguments
+        self,
+        test_signer: Signer,
+        guard: Guard,
+        fake_w3: FakeW3,
+        market: str,
+        store_path: Path,
+        attached: bool,
+        prefix: str,
+    ) -> None:
+        """An address without its `0x` is the same account, so it gets the same answer.
+
+        The `checked` entry keeps the caller's spelling.
+        """
+        if attached:
+            test_signer.set_guard(guard)
+        self_call = exec_transaction(SAFE, 0, "0x", EOA)
+        for to, data, expected in (
+            (SAFE, APPROVE_HASH_DATA, GUARD_NO_APPROVE_HASH),
+            (MULTICALL3, WRAPPED_SAFE_CALL, GUARD_NO_WRAPPED_SAFE_CALL),
+            (SAFE, self_call, GUARD_NO_SELF_CALL),
+            (market, "0x", guard_marketplace(market, "testchain")),
+        ):
+            spelled = prefix + to[2:]
+            reason, _ = test_signer.check(
+                "testchain", spelled, data=data, via_safe=False, run_intent_gate=False
+            )
+            assert reason == expected
+            checked = audit_entries(store_path)[-1]
+            assert (checked["kind"], checked["probed_target"]) == ("checked", spelled)
+            with pytest.raises(SignerError) as refused:
+                test_signer.send("testchain", spelled, data=data)
+            assert str(refused.value) == expected
+        assert not fake_w3.eth.sent
+
+    def test_a_cap_reads_the_safe_s_address_in_any_spelling(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """The gate holds the safe's own call, however its address was written."""
+        calldata = exec_transaction(EOA, 7, "0x", test_signer.address)
+        fake_w3.provider.logs = [_approval_log(10)]
+        with pytest.raises(SignerError, match="'undeclared-approval'"):
+            test_signer.send(
+                "testchain", SAFE[2:], data=calldata, intent=intent_module.Capped(None)
+            )
+        assert fake_w3.provider.simulated[-1]["from"] == SAFE
+        assert not fake_w3.eth.sent
+
+    @pytest.mark.parametrize("prefix", ["", "0X", "0x"])
+    def test_a_safe_call_gets_one_verdict_in_any_address_spelling(
+        self, test_signer: Signer, fake_w3: FakeW3, prefix: str
+    ) -> None:
+        """The dry run, the simulation and the send agree on the call's own target."""
+        capped = intent_module.Capped(None)
+        spelled = prefix + EOA[2:]
+        assert test_signer.check("testchain", spelled, value=10, intent=capped) == (
+            None,
+            [],
+        )
+        simulated = test_signer.simulate("testchain", spelled, value=10, intent=capped)
+        assert simulated["problems"] == []
+        test_signer.send_via_safe("testchain", spelled, value=10, intent=capped)
+        assert len(fake_w3.eth.sent) == 1
 
     def test_a_dry_run_spends_no_single_use_allowance(
         self,
@@ -896,9 +1069,9 @@ class TestSignerGate:
 
         The gate reads the safe's call inside an execTransaction the EOA
         carries, and refuses before simulating what it could not hold to a
-        cap: the safe's approveHash, and EOA value or a gas refund beside it.
-        The floor refuses a DELEGATECALL or undecodable calldata before the
-        gate is reached.
+        cap: another safe's approveHash, and EOA value or a gas refund beside it.
+        The floor refuses the agent's own approveHash, a DELEGATECALL or
+        undecodable calldata before the gate is reached.
         """
         from connect import (
             safe as safe_module,  # pylint: disable=import-outside-toplevel
@@ -910,23 +1083,32 @@ class TestSignerGate:
             args[6] = 10**18
         calldata = "0x" + safe_module.EXEC_TRANSACTION_SELECTOR
         calldata += abi_encode(safe_module.EXEC_TRANSACTION_TYPES, args).hex()
+        to = SAFE
         if field == "approve_hash":
-            calldata = "0xd4d9bdcd" + "ab" * 32
+            to, calldata = OTHER_SAFE, APPROVE_HASH_DATA
         capped = intent_module.Capped(None)
         value = 1 if field == "value" else 0
         with pytest.raises(SignerError, match=f"rule '{rule}'"):
-            test_signer.send(
-                "testchain", SAFE, value=value, data=calldata, intent=capped
-            )
+            test_signer.send("testchain", to, value=value, data=calldata, intent=capped)
         assert fake_w3.provider.simulated == []
         assert fake_w3.eth.sent == []
         (entry,) = [e for e in audit_entries(store_path) if e["kind"] == "refusal"]
         assert entry["rule"] == rule
         reason, problems = test_signer.check(
-            "testchain", SAFE, value=value, data=calldata, via_safe=False, intent=capped
+            "testchain", to, value=value, data=calldata, via_safe=False, intent=capped
         )
         assert f"rule '{rule}'" in str(reason)
         assert problems[0]["rule"] == rule
+
+    def test_a_cap_leaves_the_agent_s_own_approve_hash_to_the_guardrail(
+        self, test_signer: Signer, fake_w3: FakeW3
+    ) -> None:
+        """The floor answers before the gate, so the rule named is the guardrail's."""
+        capped = intent_module.Capped(None)
+        with pytest.raises(SignerError) as refused:
+            test_signer.send("testchain", SAFE, data=APPROVE_HASH_DATA, intent=capped)
+        assert str(refused.value) == GUARD_NO_APPROVE_HASH
+        assert not fake_w3.eth.sent
 
     def test_a_capped_token_s_eoa_exec_transaction_is_gated_as_the_safe(
         self, test_signer: Signer, fake_w3: FakeW3

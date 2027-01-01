@@ -259,6 +259,25 @@ DEFAULT_RELAYER_PROXY_URL = "https://mpp.valory.xyz"
 
 HTTP_TIMEOUT = 30
 
+OCB_MESSAGE = (
+    "Polymarket trading doesn't work in OCB, because it needs signatures that OCB "
+    "doesn't allow. Nothing was sent. You can still look up markets and redeem "
+    "winnings here. To trade, or to bring back money already in the deposit wallet, "
+    "start a session with Claude Code or Codex."
+)
+
+
+def in_ocb() -> bool:
+    """Whether this session runs in OCB, which alone sets the variable (blank counts)."""
+    return signer_client.SESSION_CONFIG_ENV_VAR in os.environ
+
+
+def refuse_in_ocb() -> None:
+    """Exit with OCB_MESSAGE when this session runs in OCB."""
+    if in_ocb():
+        raise SystemExit(OCB_MESSAGE)
+
+
 # re-exported so the scripts never reach into signer_client
 ConnectError = signer_client.SignerRequestError
 FeedField = signer_client.FeedField

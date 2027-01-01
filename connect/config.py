@@ -32,12 +32,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
+from eth_utils import is_hex_address
 from web3 import Web3
 
 from connect.chains import ChainInfo, Transport, canonical_chain
 from connect.input_errors import InputError
 from connect.run_goal import check_target
-from connect.safe import ZERO_ADDRESS
+from connect.safe import ZERO_ADDRESS, prefixed_address
 from connect.texts import unknown_chain
 
 logger = logging.getLogger("agent")
@@ -185,9 +186,21 @@ class AppConfig:  # pylint: disable=too-many-instance-attributes
         except KeyError:
             raise InputError(unknown_chain(name, self.chains)) from None
 
+    def safe_address(self, chain: str) -> str | None:
+        """Return the agent's safe on `chain`, None for a chain with none or unknown."""
+        configured = self.chains.get(chain.lower())
+        return None if configured is None else configured.safe_address
+
+
+def checked_safe(chain: str, value: object) -> str:
+    """Return a configured safe in its `0x` spelling, or refuse it by chain."""
+    if not is_hex_address(value):
+        raise ValueError(f"the safe of chain '{chain}' is not an address: {value!r}")
+    return prefixed_address(cast(str, value))
+
 
 def _parse_safes(raw: str) -> dict[str, str]:
-    """Parse safe addresses: a JSON dict of {chain: address}."""
+    """Parse {chain: address} JSON; null is a chain whose safe is not deployed yet."""
     raw = raw.strip()
     if not raw:
         return {}
@@ -197,7 +210,11 @@ def _parse_safes(raw: str) -> dict[str, str]:
         raise ValueError(f"{SAFES_ENV} is not valid JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ValueError(f"{SAFES_ENV} must be a JSON object of chain -> address")
-    return {canonical_chain(str(k)): str(v) for k, v in parsed.items()}
+    return {
+        canonical_chain(chain): checked_safe(chain, value)
+        for chain, value in parsed.items()
+        if value not in (None, "")
+    }
 
 
 FUND_REQUIREMENT_ROLES = ("agent", "safe")

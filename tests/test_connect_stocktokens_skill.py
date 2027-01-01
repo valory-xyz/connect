@@ -3179,6 +3179,8 @@ def test_a_config_this_process_may_not_read_is_refused(
     assert result.returncode != 0
     assert "export PY=" not in result.stdout
     assert "may\\ not\\ read\\ it" in result.stdout  # shell-quoted, for the eval
+    if which != "session":  # setting it would mark any tool's session as OCB
+        assert "OCB_MCP_CONFIG" not in result.stdout
 
 
 def _denied_layout(tmp_path: Path) -> tuple[Path, Path]:

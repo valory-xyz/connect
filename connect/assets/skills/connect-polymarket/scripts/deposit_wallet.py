@@ -218,13 +218,17 @@ def _approve(cs: pm.ConnectSigner, proxy: RelayerProxyClient, dw: str) -> dict:
 
 
 def cmd_status(cs: pm.ConnectSigner) -> None:
-    """Print the DW address, owner, relayer registration and approvals."""
-    proxy = RelayerProxyClient(cs)
+    """Print the DW address, owner and approvals, and outside OCB its relayer registration."""
     dw = _resolve_dw(cs)
     result: dict = {"agent_eoa": cs.agent_eoa, "deposit_wallet": dw}
     if dw:
         result["owner"] = pm.contract_owner(cs.w3, dw)
-        result["relayer_registered"] = proxy.deployed(dw)
+        if pm.in_ocb():
+            result["relayer_registered_unread"] = (
+                "asking the relayer needs a signature, which OCB doesn't allow"
+            )
+        else:
+            result["relayer_registered"] = RelayerProxyClient(cs).deployed(dw)
         result["approvals"] = pm.approvals_status(cs.w3, dw)
         result["approval_contracts"] = pm.approval_contracts()
         result["pusd_balance"] = pm.units_to_usd(
@@ -263,6 +267,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["status", "ensure"])
     args = parser.parse_args()
+    if args.command == "ensure":
+        pm.refuse_in_ocb()
     cs = pm.ConnectSigner.from_workspace()
     {"status": cmd_status, "ensure": cmd_ensure}[args.command](cs)
 
