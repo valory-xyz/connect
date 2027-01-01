@@ -239,9 +239,11 @@ Check these before composing a prompt:
   draws on the prepaid balance held by the mech BalanceTracker. With
   `auto_deposit=true` (the default) Connect may first send a deposit from the
   safe into the BalanceTracker, before the request when the balance would not
-  cover it, or on a 402 retry; one request's deposits together stay within
-  `max_payment`, and count against your token's mech session budget like the
-  price.
+  cover it, or on a 402 retry. `max_payment` limits what the mech is paid, not
+  the deposits: together they never exceed one call's price, 0.1 of the
+  payment asset or `max_payment`, whichever is most. What the request does not use
+  stays in the safe's prepaid balance for later ones. Deposits count against
+  your token's mech session budget like the price.
 - `timeout` (seconds, default 300, max 900) bounds each phase of the wait —
   the marketplace naming a delivering mech, then reading that mech's logs —
   so the call itself can take up to twice it. A timeout does not lose the

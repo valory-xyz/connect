@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -46,6 +46,7 @@ from connect.tokens import (  # noqa: F401  pylint: disable=unused-import
     TokenEntry,
     erc20,
     erc20_assets,
+    known_token_table,
     known_tokens,
     token_by_symbol,
     token_decimals,
@@ -251,10 +252,10 @@ def _chain_answer(  # pylint: disable=too-many-arguments
 def tool_overview(config: AppConfig, signer: Signer, *, extras: bool = True) -> dict:
     """Return what the `wallet_info` tool answers: the reference's keys (B24).
 
-    `wallet_overview` is Pearl's, for `GET /wallet` and `/funds-status`, whose
-    shape is Connect's own throughout; this answer carries the reference's
-    keys, and Connect's own per-chain ones beside them only while `extras`
-    (`extra_response_fields`, S5) is on, so the bench compares it as a whole.
+    `wallet_overview` is what `GET /wallet` answers, whose shape is Connect's
+    own throughout; this answer carries the reference's keys, and Connect's own
+    per-chain ones beside them only while `extras` (`extra_response_fields`,
+    S5) is on, so the bench compares it as a whole.
     A balance it cannot read is an error rather than a reported one, as the
     reference reads it, so no caller mistakes an unreadable chain for an empty
     one.
@@ -470,6 +471,7 @@ def _overview_entry(signer: Signer, chain: str, chain_config: ChainConfig) -> di
         "safe": safe,
         "balances": balances,
         "actionable": reason is None,
+        "known_tokens": known_token_table(chain),
     }
     if reason is not None:
         entry["not_actionable_because"] = reason
