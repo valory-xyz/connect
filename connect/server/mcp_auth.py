@@ -26,20 +26,21 @@ import typing as t
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import INVALID_REQUEST as JSONRPC_INVALID_REQUEST
 from mcp.types import PARSE_ERROR as JSONRPC_PARSE_ERROR
+from starlette.datastructures import Headers
 
 from connect.activity import ActivityLog
 from connect.payloads import PayloadRefused
 from connect.server.auth import (
     AUTHORIZED,
     AUTH_TOKEN,
-    AuthFailureLimiter,
     GrantRefused,
     GrantStore,
     PAYLOAD_BOUND,
-    RATE_LIMIT_MESSAGE,
     REPLAYS,
+    check_token,
     origin_is_local,
 )
+from connect.server.auth_failures import AuthFailureLimiter, RATE_LIMIT_MESSAGE
 from connect.texts import BATCH_REFUSED, BODY_TOO_DEEP, UNAUTHORIZED_BODY, cut
 
 logger = logging.getLogger("agent")
@@ -113,22 +114,24 @@ class AuthMiddleware:  # pylint: disable=too-many-instance-attributes
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close"})
             return  # nothing serves non-http scopes
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        headers = Headers(raw=list(scope.get("headers", [])))
         path = scope.get("path", "")
         if self._hardening and not origin_is_local(headers.get("origin")):
             # audited, never brake-counted — see RequireAuth for the rationale
-            self._activity.record("auth_failed", path=path, reason="cross-origin")
+            self._limiter.audit(self._activity, path, "cross-origin")
             await _send_json(
                 send, 403, {"error": "cross-origin requests are not allowed"}
             )
             return
-        if self._limiter.blocked():
-            await _send_json(send, 429, {"error": RATE_LIMIT_MESSAGE})
-            return
-        token = self._grants.lookup(headers.get("authorization"))
+        token, status = check_token(
+            self._grants, self._limiter, headers.get("authorization")
+        )
         if token is None:
-            self._fail(path, "bad token")
-            await _send_json(send, 401, dict(UNAUTHORIZED_BODY))
+            self._limiter.audit(self._activity, path, "bad token")
+            limited = {"error": RATE_LIMIT_MESSAGE}
+            await _send_json(
+                send, status, limited if status == 429 else dict(UNAUTHORIZED_BODY)
+            )
             return
         body = await _read_body(receive)
         call = _parsed(body)
@@ -201,10 +204,6 @@ class AuthMiddleware:  # pylint: disable=too-many-instance-attributes
     def _refuse(self, rule: str, reason: str, **extra: t.Any) -> None:
         """Audit a refusal the mount answered."""
         self._activity.record("refusal", rule=rule, reason=reason, **extra)
-
-    def _fail(self, path: str, reason: str) -> None:
-        self._activity.record("auth_failed", path=path, reason=reason)
-        self._limiter.record_failure()
 
 
 def _unrun(call: t.Any) -> None:

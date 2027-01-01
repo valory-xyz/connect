@@ -26,6 +26,8 @@ was lost, and a not-charged answer no longer proves the first was unpaid.
 
 import typing as t
 
+from connect.server.response_headers import stamped
+
 BOOT_ID_HEADER = "x-connect-boot-id"
 BOOT_ID_PATHS = ("/v1/chat/completions", "/v1/models")
 
@@ -47,11 +49,4 @@ class BootId:  # pylint: disable=too-few-public-methods
         if scope["type"] != "http" or scope["path"] not in BOOT_ID_PATHS:
             await self.app(scope, receive, send)
             return
-
-        async def stamped(message: dict) -> None:
-            if message["type"] == "http.response.start":
-                headers = list(message.get("headers") or [])
-                message = {**message, "headers": [*headers, self.header]}
-            await send(message)
-
-        await self.app(scope, receive, stamped)
+        await self.app(scope, receive, stamped(send, (self.header,)))

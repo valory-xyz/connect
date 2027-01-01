@@ -14,8 +14,7 @@ other non-aea agent. It:
 2. populates the service's persistent workspace (`STORE_PATH`) for either
    harness: the MCP entry with a fresh bearer token every run (`.mcp.json` for
    Claude Code, `.codex/config.toml` for Codex; that token is the uncapped root
-   grant, so a harness must keep it out of the agent's reach and give the
-   agent only a minted, capped child token, `$PEARL_CONNECT_TOKEN` — see
+   grant, and keeping it from the agent is up to the harness — see
    [Scoped tokens](#scoped-tokens)), the context brief (`CLAUDE.md`,
    copied to `AGENTS.md`), the bundled skills (`pearl-connect` for signing,
    `connect-polymarket` for prediction markets, `connect-stocktokens` for
@@ -56,11 +55,13 @@ other non-aea agent. It:
      `harness` is the one that opened, `requested` the one it aimed for,
      `session_id` the launch's own id (see [Timing logs](#timing-logs)), and `reason`
      (only when nothing opened) is `not_installed`, `none_opened` (every
-     tool tried as a fallback, none opened), or `install_failed`,
+     tool tried as a fallback, none opened), `not_opened` (OCB cannot run
+     here, see [OCB](#ocb)), or `install_failed`,
      `install_pending` (OCB still installing: retry in a minute) or
-     `launch_failed` for OCB; `error` is then fixed words for that reason
-     (each `LaunchError` class's `message`), the failure itself only in the log and
-     the `session_launch_failed` record. An optional `{"harness": …}`
+     `launch_failed` for OCB; `error` is then fixed words (the
+     error's `message` in `launch_errors.py`; for `not_opened`, the cause's entry
+     in `UNAVAILABLE_MESSAGES`, see [OCB](#ocb)), the failure itself only in the
+     log and the `session_launch_failed` record. An optional `{"harness": …}`
      body overrides the saved preference for that launch alone, without
      rewriting what the operator chose, and an optional `{"prompt": …}`
      (at most `workspace.MAX_PROMPT_CHARS` characters, else a 400) is typed into the session's prompt box in
@@ -436,9 +437,8 @@ list would differ per operator. Two differences from Claude Code remain. Every M
 for approval, as Claude Code's do without an allow rule. And there is no
 equivalent of the `Read` deny rule: the token in `.codex/config.toml` is
 gitignored, not kept out of transcripts. It is the same uncapped root token as
-`.mcp.json`'s, and the same requirement holds: a harness must keep it out of
-the agent's reach and give the agent only a minted, capped child token
-(`$PEARL_CONNECT_TOKEN`; see [Scoped tokens](#scoped-tokens)).
+`.mcp.json`'s, and a Codex session can read it
+([Scoped tokens](#scoped-tokens)).
 
 ## Intent gate
 
@@ -604,7 +604,7 @@ value-capped token cannot sign one at all).
 
 `ocb_cli` opens [OCB](https://github.com/valory-xyz/olas-ocb-agent)'s
 `ocb-agent` CLI. OCB finds the workspace's `.mcp.json` itself and writes its
-own shim, with the bearer token, under `ocb-agent/` — so Connect writes no OCB
+own shim, with its broker's token, under `ocb-agent/` — so Connect writes no OCB
 config, and only adds `ocb-agent/` to the workspace's `.gitignore` and the
 Claude `Read` deny rules.
 
@@ -625,10 +625,14 @@ not serve; the endpoint never serves an uncapped mech. `__main__.resolve_ocb_mec
 this rule and the launch line read that value. When it finds none it logs
 why: no single chain carries a safe, the instance chain has no confirmed
 mech and no override, or the mech has no cap entry; an override for any
-other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings` and `POST /session`
-refuse an unavailable harness with a 400, and a saved `ocb_cli` that has
-become unavailable (a settings file copied between machines) loads as the
-default, logged once.
+other chain is logged as having no effect. An override must be a `0x` address, checksummed if mixed case. `PATCH /settings`
+refuses an unavailable harness with a 400. A saved `ocb_cli` that has become
+unavailable (a settings file copied between machines) stays the saved harness,
+and nothing opens in its place: `POST /session` and the chat's hand-off, whether
+they use the saved harness or name `ocb_cli`, answer `launched: false` with
+`reason: not_opened` and, as `error`, what the user can do about it
+(`UNAVAILABLE_MESSAGES`). The agent keeps running, and the next launch opens OCB
+once it can run.
 On Linux, OCB is also unavailable with `bubblewrap_missing` while `bwrap` is
 found neither on Connect's PATH nor where OCB's terminal runs it: from OCB
 0.1.2 its default `--sandbox auto` refuses to start without bubblewrap, and
@@ -641,7 +645,7 @@ started again; a miss is asked again on every check, so each one, while
 `bwrap` is missing from both, starts a shell waiting at most
 `LAUNCH_PROBE_SECONDS`. A signing request never starts one: the guard reads
 only the mode and whitelist (`SettingsStore.protected`), never whether the
-saved harness is available, and no read holds the settings lock while a
+saved harness is available, and nothing holds the settings lock while a
 shell runs, so one waiting on it does not hold up a send. The probe prints
 `connect-probe:found` or `connect-probe:missing` (`PROBE_FOUND` /
 `PROBE_MISSING`) on a line of its own (a blank line first, as a profile's
@@ -655,8 +659,8 @@ unless it is the failure last logged (again once the shell has answered). The
 distro packages below install it in `/usr/bin`, so the probe is not needed
 there. `bubblewrap_missing` is checked last, so a chain with no chat
 mech still reads `model_unavailable`, and it is read again on every check, so
-installing bubblewrap makes OCB available without a restart. A saved `ocb_cli`
-loads as the default meanwhile, as above. The 400 and the log line add the
+installing bubblewrap makes OCB available without a restart. The 400 and the
+`session_launch_failed` record add the
 fix: install bubblewrap, e.g. `sudo apt-get install bubblewrap` or
 `sudo dnf install bubblewrap`. The bundled connect-ui (from v0.1.6-connect)
 shows the bubblewrap fix under the greyed-out OCB CLI.
@@ -1113,17 +1117,24 @@ no Origin and no token. The first two cannot move funds or widen the
 guardrail: any local process, the agent's own session included, can open a
 session window, change which harness it opens in, or change minutes per run.
 The chat does spend from the Agent Safe, so its spend is bounded by its own
-`ChatBudget` instead ([Pearl chat](#pearl-chat)). Repeated auth failures are audited to the activity log and
-rate-limited (429) so a probed token is loud, not silent — that lockout and
-the cross-origin refusal are `auth_hardening`
+`ChatBudget` instead ([Pearl chat](#pearl-chat)). A valid token always gets in. A wrong one is a 401,
+and after ten in a minute, on the HTTP routes and `/mcp` together, further wrong
+ones are a 429; a request with no `Authorization` header is a 401 and does not
+count. Failed requests to the bearer-token routes and `/mcp`, those from other
+origins included, are audited to the activity log so a probed token is loud, not silent: at most ten a minute, then
+one line saying that more were left out. Every response carries
+`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`,
+so no website can embed the agent UI. The lockout, the log limit, the framing
+headers and the cross-origin refusal are `auth_hardening`
 ([`connect.switches`](#bench-parity)), on in Pearl; off, every failed
 authentication answers the reference's 401 body and any origin is served. The
 token itself is header-only, rotated per run, dies with the process, and the
 provisioned workspace ships a `.gitignore` so it is never committed and, for
 Claude Code, `Read` deny rules on `.mcp.json*`, `.codex/config.toml*` and
-`ocb-agent/**` (OCB's own copy of the token) so it is not read into session
-transcripts. Those rules bind Claude Code only: a Codex or OCB session can read
-the token, including the one in OCB's `ocb-agent/` shim.
+`ocb-agent/**` (OCB's shim, with the token of OCB's own broker) so it is not
+read into session transcripts. Those rules bind Claude Code only: a Codex
+session can read the token, and an OCB session is designed to read only the
+token of OCB's own broker.
 
 ### Scoped tokens
 
@@ -1165,11 +1176,10 @@ narrower token without the session ever reading `.mcp.json`. A blank value is
 an error, never a fall-back to the workspace token. The cap bounds a script's
 mistakes, not a hostile script, which can still read `.mcp.json` itself.
 
-**A harness must keep `.mcp.json` (the root token) out of the agent's reach and
-give the agent only a minted, capped child token (`$PEARL_CONNECT_TOKEN`).**
-The workspace token stays the uncapped root grant on that condition: every cap
-above binds only a token minted from it, so an agent that can read
-`.mcp.json` holds the uncapped root and none of them.
+**Keeping the root token from the agent is up to the harness.** OCB is designed
+to do it with a sandbox. Claude Code and Codex, as Connect starts them, don't:
+their sessions can read the root token, which has no caps. Every cap above
+binds only a token minted from it. If you need that protection, use OCB.
 
 | Scope | Allows |
 |---|---|
@@ -2071,8 +2081,8 @@ alias on the way in, so nothing the operator set stops binding.
   `POST /tokens`; off, the reference has none of it, so the route is not
   registered, no cap or scope refusal can be reached and no call is read as
   capped — the bearer token itself is still required) and `auth_hardening`
-  (on in Pearl: the auth-failure lockout and the cross-origin refusal; off,
-  as in the reference, every failed authentication answers 401 and any
+  (on in Pearl: the auth-failure lockout, the limit on logged failures, the
+  framing headers and the cross-origin refusal; off, as in the reference, every failed authentication answers 401 and any
   origin is served, on the authenticated surfaces and the settings router —
   `POST /session` and the chat keep their origin gate, which the reference
   has no counterpart for). One setting both positions

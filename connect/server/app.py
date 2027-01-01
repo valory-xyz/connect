@@ -55,11 +55,11 @@ from connect.server import (
 )
 from connect.server.auth import (
     ALLOWED_HOSTS,
-    AuthFailureLimiter,
     GrantStore,
     RequireAuth,
     local_origin_gate,
 )
+from connect.server.auth_failures import AuthFailureLimiter
 from connect.server.boot_id import BootId
 from connect.server.feed_cards import FeedCards
 from connect.server.mcp_auth import AuthMiddleware
@@ -70,6 +70,7 @@ from connect.server.mcp_tools import (
     payload_gate,
 )
 from connect.server.receipts import wait_mined
+from connect.server.response_headers import FrameHeaders, unhandled_error
 from connect.settings import MODE_RESTRICTED, SettingsStore
 from connect.signer import SERVER_BUILT, Signer
 from connect.signer_errors import logged_cause
@@ -293,9 +294,13 @@ def _include_routers(app: FastAPI, auth: RequireAuth, switches: Switches) -> Non
         completions.router, dependencies=[Depends(completions.openai_auth(auth))]
     )
     app.add_exception_handler(completions.CompletionError, completions.error_response)
-    # outermost (added last), so a Host refusal carries it too; see boot_id.py
+    # outermost (added last), so a Host refusal carries them too
     app.state.boot_id = secrets.token_hex(8)
     app.add_middleware(BootId, boot_id=app.state.boot_id)
+    if switches.auth_hardening:
+        app.add_middleware(FrameHeaders)
+        # answered outside every middleware
+        app.add_exception_handler(Exception, unhandled_error)
 
 
 def _serve_completions(

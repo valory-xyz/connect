@@ -62,6 +62,7 @@ from connect.settings import (
     SETTINGS_FILE,
     Settings,
     SettingsStore,
+    UNAVAILABLE_MESSAGES,
     UnavailableReason,
     derive_mac_key,
     harness_unavailable_reason,
@@ -446,24 +447,17 @@ def store_with(
     )
 
 
-def test_a_saved_ocb_that_became_unavailable_loads_as_the_default(
-    store_path: Path,
-    account: LocalAccount,
-    activity: ActivityLog,
-    caplog: pytest.LogCaptureFixture,
+def test_a_saved_ocb_that_became_unavailable_stays_the_choice(
+    store_path: Path, account: LocalAccount, activity: ActivityLog
 ) -> None:
-    """A settings file copied to a machine where OCB cannot run, said once."""
+    """A settings file copied to a machine where OCB cannot run."""
     saved = Settings(
         protected=Protected(mode=MODE_UNRESTRICTED, whitelist={}),
         harness=HARNESS_OCB_CLI,
     )
     store_with(store_path, account, activity, None).save(saved)
     elsewhere = store_with(store_path, account, activity, "windows_unsupported")
-    for _ in range(3):  # load() runs on every guarded request
-        assert elsewhere.load().harness == DEFAULT_HARNESS
-    assert caplog.text.count("saved harness ocb_cli is unavailable") == 1
-    # the file keeps the choice, so it applies again where OCB can run
-    assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
+    assert elsewhere.load().harness == HARNESS_OCB_CLI
 
 
 def test_patching_something_else_keeps_a_harness_unavailable_here(
@@ -477,7 +471,7 @@ def test_patching_something_else_keeps_a_harness_unavailable_here(
     store_with(store_path, account, activity, None).save(saved)
     elsewhere = store_with(store_path, account, activity, "windows_unsupported")
     previous, updated = elsewhere.patch({"protected": {"mode": "restricted"}})
-    assert (previous.harness, updated.harness) == (DEFAULT_HARNESS, DEFAULT_HARNESS)
+    assert (previous.harness, updated.harness) == (HARNESS_OCB_CLI, HARNESS_OCB_CLI)
     assert '"ocb_cli"' in (store_path / SETTINGS_FILE).read_text()
 
 
@@ -490,7 +484,7 @@ def test_require_available_names_why_a_harness_is_unusable(
     activity: ActivityLog,
     reason: UnavailableReason,
 ) -> None:
-    """HarnessUnusable, which the chat's hand-off catches, and still a ValueError (400)."""
+    """HarnessUnusable, which a launch catches, and still a ValueError (400)."""
     store = store_with(store_path, account, activity, reason)
     with pytest.raises(HarnessUnusable, match=f"ocb_cli is unavailable: {reason}"):
         store.require_available(HARNESS_OCB_CLI)
@@ -498,29 +492,23 @@ def test_require_available_names_why_a_harness_is_unusable(
     store.require_available(DEFAULT_HARNESS)  # an available one passes
 
 
+def test_every_unavailable_reason_has_a_message() -> None:
+    """A refusal looks its reason up there, so none may be left out."""
+    assert set(UNAVAILABLE_MESSAGES) == set(t.get_args(UnavailableReason))
+
+
 def test_a_missing_bubblewrap_says_how_to_install_it(
-    store_path: Path,
-    account: LocalAccount,
-    activity: ActivityLog,
-    caplog: pytest.LogCaptureFixture,
+    store_path: Path, account: LocalAccount, activity: ActivityLog
 ) -> None:
-    """The refusal and the log line both carry the apt and dnf commands."""
+    """The refusal carries the apt and dnf commands."""
     hint = (
         "bubblewrap_missing; install bubblewrap (e.g. `sudo apt-get install"
         " bubblewrap` or `sudo dnf install bubblewrap`)"
-    )
-    store_with(store_path, account, activity, None).save(
-        Settings(
-            protected=Protected(mode=MODE_UNRESTRICTED, whitelist={}),
-            harness=HARNESS_OCB_CLI,
-        )
     )
     store = store_with(store_path, account, activity, "bubblewrap_missing")
     with pytest.raises(HarnessUnusable) as refused:
         store.require_available(HARNESS_OCB_CLI)
     assert str(refused.value) == f"harness ocb_cli is unavailable: {hint}"
-    assert store.load().harness == DEFAULT_HARNESS
-    assert f"saved harness ocb_cli is unavailable here ({hint})" in caplog.text
 
 
 def test_patching_to_an_unavailable_ocb_is_refused(
@@ -1794,7 +1782,7 @@ def test_selecting_an_unavailable_ocb_is_a_400(
     monkeypatch: pytest.MonkeyPatch,
     reason: UnavailableReason,
 ) -> None:
-    """Neither the preference nor a one-off launch can reach it, nor install it."""
+    """It can't be saved, and nothing is installed."""
     started: list[bool] = []
     monkeypatch.setattr(OcbInstaller, "start", lambda self: started.append(True))
     ocb_reason["reason"] = reason
@@ -1802,14 +1790,123 @@ def test_selecting_an_unavailable_ocb_is_a_400(
     assert patched.status_code == 400
     assert reason in patched.json()["detail"]
     assert started == []
-    launched = client.post("/session", json={"harness": "ocb_cli"})
-    assert launched.status_code == 400
-    assert reason in launched.json()["detail"]
     assert client.get("/settings").json()["harnesses"][-1] == {
         "id": "ocb_cli",
         "available": False,
         "unavailable_reason": reason,
     }
+
+
+UNAVAILABLE_WORDS: dict[UnavailableReason, str] = {
+    "bubblewrap_missing": "OCB can't run: bubblewrap isn't installed. Install it and"
+    " retry, or choose another coding tool on the Profile tab.",
+    "windows_unsupported": "OCB isn't available on Windows yet. Choose another coding"
+    " tool on the Profile tab.",
+    "model_unavailable": "OCB isn't available on this chain yet. Choose another coding"
+    " tool on the Profile tab.",
+}
+
+
+@pytest.fixture(name="opened")
+def opened_fixture(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every tool a launch opens and every OCB install, doing neither."""
+    done: list[str] = []
+
+    def terminal(path: Path, command: str) -> bool:
+        del path
+        done.append(command)
+        return True
+
+    def url(link: str, path: Path) -> bool:
+        del path
+        done.append(link)
+        return True
+
+    def ensure(self: OcbInstaller, wait: float) -> Path:
+        del self, wait
+        return Path("/opt/ocb/bin/ocb-agent")
+
+    monkeypatch.setattr(workspace, "_open_terminal", terminal)
+    monkeypatch.setattr(workspace, "_open_url", url)
+    monkeypatch.setattr(OcbInstaller, "start", lambda self: done.append("install"))
+    monkeypatch.setattr(OcbInstaller, "ensure", ensure)
+    return done
+
+
+@pytest.mark.parametrize("body", [None, {"harness": "ocb_cli"}])
+@pytest.mark.parametrize("reason", UNAVAILABLE_WORDS)
+def test_an_ocb_that_cannot_run_opens_nothing_and_says_why(
+    client: TestClient,
+    store_path: Path,
+    settings_store: SettingsStore,
+    ocb_reason: dict[str, UnavailableReason | None],
+    opened: list[str],
+    reason: UnavailableReason,
+    body: dict | None,
+) -> None:
+    """Saved or named for one launch: no other tool, no install, one line in the log."""
+    if body is None:
+        settings_store.patch({"harness": HARNESS_OCB_CLI})
+    before = (store_path / SETTINGS_FILE).read_bytes()
+    ocb_reason["reason"] = reason
+
+    response = client.post("/session", json=body)
+
+    answer = response.json()
+    assert (response.status_code, answer) == (
+        200,
+        {
+            "launched": False,
+            "harness": "ocb_cli",
+            "requested": "ocb_cli",
+            "reason": "not_opened",
+            "error": UNAVAILABLE_WORDS[reason],
+            "session_id": answer["session_id"],
+        },
+    )
+    assert opened == []
+    launches = [e for e in audit_entries(store_path) if "session" in e["kind"]]
+    assert [(e["kind"], e["reason"]) for e in launches] == [
+        ("session_launch_failed", "not_opened")
+    ]
+    assert reason in launches[0]["error"]
+    assert (store_path / SETTINGS_FILE).read_bytes() == before
+
+
+@pytest.mark.parametrize("reason", UNAVAILABLE_WORDS)
+def test_settings_keep_a_saved_ocb_that_cannot_run(
+    client: TestClient,
+    settings_store: SettingsStore,
+    ocb_reason: dict[str, UnavailableReason | None],
+    reason: UnavailableReason,
+) -> None:
+    """The tool the user chose, with its reason in the list; the agent stays healthy."""
+    settings_store.patch({"harness": HARNESS_OCB_CLI})
+    ocb_reason["reason"] = reason
+    settings = client.get("/settings").json()
+    assert settings["harness"] == "ocb_cli"
+    assert settings["harnesses"][-1]["unavailable_reason"] == reason
+    assert client.get("/healthcheck").json() == {"is_healthy": True}
+
+
+def test_ocb_opens_once_it_can_run(
+    client: TestClient,
+    settings_store: SettingsStore,
+    ocb_reason: dict[str, UnavailableReason | None],
+    opened: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next launch, with no restart and no new choice."""
+    settings_store.patch({"harness": HARNESS_OCB_CLI})
+    ocb_reason["reason"] = "bubblewrap_missing"
+    assert client.post("/session").json()["launched"] is False
+    ocb_reason["reason"] = None
+    agent_workspace = client.app.state.workspace  # type: ignore[attr-defined]
+    monkeypatch.setattr(agent_workspace, "_ocb_mech", MECH)
+    launched = client.post("/session").json()
+    assert (launched["launched"], launched["harness"]) == (True, "ocb_cli")
+    (command,) = opened
+    assert command.startswith(shlex.quote(str(Path("/opt/ocb/bin/ocb-agent"))))
 
 
 def test_selecting_ocb_starts_its_install(

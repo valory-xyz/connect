@@ -76,6 +76,8 @@ from connect.settings import (
     HARNESS_CODEX_CLI,
     HARNESS_CODEX_DESKTOP,
     HARNESS_OCB_CLI,
+    UNAVAILABLE_MESSAGES,
+    UNAVAILABLE_MODEL,
 )
 
 logger = logging.getLogger("agent")
@@ -513,7 +515,8 @@ class Workspace:
         """
         if self._ocb_mech is None:
             raise HarnessUnusable(
-                "OCB has no confirmed chat mech on this instance's chain"
+                "OCB has no confirmed chat mech on this instance's chain",
+                message=UNAVAILABLE_MESSAGES[UNAVAILABLE_MODEL],
             )
         path = self.ocb.ensure(OCB_SESSION_WAIT_SECONDS)
         session: OcbSession | None = None

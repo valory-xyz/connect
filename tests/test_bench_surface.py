@@ -50,9 +50,8 @@ from connect.safe import TRANSFER_SELECTOR
 from connect.server.auth import (
     ACTION_SCOPES,
     GrantRefused,
-    MAX_AUTH_FAILURES,
-    RATE_LIMIT_MESSAGE,
 )
+from connect.server.auth_failures import MAX_AUTH_FAILURES, RATE_LIMIT_MESSAGE
 from connect.server.mcp_tools import with_aliases
 from connect.settings import MODE_RESTRICTED, Protected, Settings, SettingsStore
 from connect.signer import Signer, SignerError

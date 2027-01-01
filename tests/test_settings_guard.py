@@ -157,7 +157,7 @@ from connect.safe import (
     safe_message_hash,
 )
 from connect.server import auth as auth_module
-from connect.server import settings_routes
+from connect.server import auth_failures, settings_routes
 from connect.server.settings_routes import PROTECTED_FROZEN, SettingsPatch
 from connect.server.strict import PROTECTED_FROZEN_RULE
 from connect.settings import (
@@ -1044,18 +1044,16 @@ class TestGuard:
             guard.check_sign_digest(b"\x11" * 32, extra_rules=True)
         assert guard.mode() == MODE_RESTRICTED
         assert not asked
-        # the store's own load still applies it
-        store.load()
+        store.require_available(DEFAULT_HARNESS)  # a launch does
         assert asked
 
     @pytest.mark.parametrize(
         "read",
         [
-            SettingsStore.load,
-            # no harness in the patch: require_available would ask before the lock
-            lambda store: store.patch({"protected": {"mode": MODE_RESTRICTED}}),
+            SettingsStore.harnesses,
+            lambda store: store.patch({"harness": DEFAULT_HARNESS}),
         ],
-        ids=["load", "patch"],
+        ids=["harnesses", "patch"],
     )
     def test_a_slow_availability_check_holds_no_guarded_read(
         self,
@@ -1064,7 +1062,7 @@ class TestGuard:
         store_path: Path,
         activity: ActivityLog,
     ) -> None:
-        """A settings read waiting on the login shell does not hold the store lock."""
+        """An availability check waiting on the login shell does not hold the store lock."""
         probing, release = threading.Event(), threading.Event()
 
         def unavailable(_: str) -> None:
@@ -11765,59 +11763,47 @@ class TestSettingsEndpoints:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Bearer-token probing is recorded and, past the threshold, answered 429."""
+        wrong = {"Authorization": "Bearer nope"}
         # a failed token lands in the audit log
-        assert client.get("/wallet").status_code == 401
+        assert client.get("/wallet", headers=wrong).status_code == 401
         reasons = [
             e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
         ]
         assert reasons == ["bad token"]
 
-        # cross the threshold: every authenticated surface goes 429
-        for _ in range(auth_module.MAX_AUTH_FAILURES):
-            client.get("/wallet")
-        assert client.get("/wallet").status_code == 429
-        assert (
-            client.get("/wallet", headers={"Authorization": "Bearer tok"}).status_code
-            == 429
-        )
-        assert client.post("/mcp/", json={}).status_code == 429
-
-        # the brake releases once the window drains
-        real_monotonic = auth_module.time.monotonic
-        monkeypatch.setattr(
-            auth_module.time,
-            "monotonic",
-            lambda: real_monotonic() + auth_module.AUTH_FAILURE_WINDOW_SECONDS + 1,
-        )
-        assert client.get("/healthcheck").status_code == 200
+        # cross the threshold: a wrong token gets 429 on every authenticated surface
+        for _ in range(auth_failures.MAX_AUTH_FAILURES):
+            client.get("/wallet", headers=wrong)
+        assert client.get("/wallet", headers=wrong).status_code == 429
+        assert client.post("/mcp/", json={}, headers=wrong).status_code == 429
         assert (
             client.get("/wallet", headers={"Authorization": "Bearer tok"}).status_code
             == 200
         )
+
+        # the brake releases once the window drains
+        real_monotonic = auth_failures.time.monotonic
+        monkeypatch.setattr(
+            auth_failures.time,
+            "monotonic",
+            lambda: real_monotonic() + auth_failures.AUTH_FAILURE_WINDOW_SECONDS + 1,
+        )
+        assert client.get("/wallet", headers=wrong).status_code == 401
 
     def test_cross_origin_failures_do_not_engage_the_brake(
         self, store_path: Path, client: TestClient, activity: ActivityLog
     ) -> None:
-        """Origin failures need no secret; they must never lock the agent out.
-
-        A webpage's simple requests arrive with a foreign Origin at will — if
-        they fed the limiter, a background tab could hold every authenticated
-        surface at 429 indefinitely (including the settings UI).
-        """
-        headers = {"Origin": "https://evil.example"}
-        for _ in range(auth_module.MAX_AUTH_FAILURES * 2):
+        """Cross-origin failures are logged but never count toward the lockout."""
+        wrong = {"Authorization": "Bearer nope"}
+        headers = {"Origin": "https://evil.example", **wrong}
+        for _ in range(auth_failures.MAX_AUTH_FAILURES * 2):
             assert client.get("/wallet", headers=headers).status_code == 403
             assert client.post("/mcp/", json={}, headers=headers).status_code == 403
-        # loud in the audit log...
         reasons = [
             e["reason"] for e in audit_entries(store_path) if e["kind"] == "auth_failed"
         ]
         assert "cross-origin" in reasons
-        # ...but the brake never engages: legitimate access keeps working
-        assert (
-            client.get("/wallet", headers={"Authorization": "Bearer tok"}).status_code
-            == 200
-        )
+        assert client.get("/wallet", headers=wrong).status_code == 401
 
     def test_the_patch_models_cover_the_whole_settings_shape(self) -> None:
         """The patch model names every Settings field, so a new one is settable or frozen on purpose."""

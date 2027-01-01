@@ -79,7 +79,11 @@ from connect.mech_types import (
     top_up_failure,
 )
 from connect.server import chat_routes
-from connect.settings import HARNESS_OCB_CLI
+from connect.settings import (
+    HARNESS_OCB_CLI,
+    UNAVAILABLE_MESSAGES,
+    UnavailableReason,
+)
 from connect.signer import Signer, SignerError
 from connect.signer_errors import SendUnknown, TopUpBudgetSpent, send_failure
 from connect.wallet_value import Holding
@@ -484,11 +488,15 @@ def test_a_handoff_the_launcher_refuses_as_unusable_says_so(
     """An unusable harness (OCB with no chat mech) is a launch that did not happen, audited."""
 
     def unusable(self: t.Any, harness: str, **kwargs: t.Any) -> str:
-        raise HarnessUnusable("OCB has no confirmed chat mech on this instance's chain")
+        raise HarnessUnusable(
+            "OCB has no confirmed chat mech on this instance's chain",
+            message="No chat mech.",
+        )
 
     response = handoff(client, fake_mech, monkeypatch, unusable)
     assert response.status_code == 200
-    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    launch = response.json()["reply"]["launch"]
+    assert (launch["reason"], launch["error"]) == ("not_opened", "No chat mech.")
     (failed,) = [
         e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
     ]
@@ -522,40 +530,57 @@ def test_a_handoff_to_ocb_with_no_chat_mech_is_a_launch_that_did_not_happen(
     response = say(client, "yes", "c2")
 
     assert response.status_code == 200
-    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    launch = response.json()["reply"]["launch"]
+    assert launch["reason"] == "not_opened"
+    assert launch["error"].startswith("OCB isn't available on this chain yet.")
     (failed,) = [
         e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
     ]
     assert "no confirmed chat mech" in failed["error"]
 
 
-def test_a_handoff_to_an_unavailable_harness_is_refused_by_the_settings_store(
+@pytest.mark.parametrize("reason", UNAVAILABLE_MESSAGES)
+def test_a_handoff_to_a_saved_ocb_that_cannot_run_says_why(
     client: TestClient,
     fake_mech: FakeMech,
     monkeypatch: pytest.MonkeyPatch,
     store_path: Path,
+    reason: UnavailableReason,
 ) -> None:
-    """require_available's own HarnessUnusable: no launcher is reached, the miss audited."""
+    """The question names OCB CLI, no launcher is reached, and the launch carries the reason."""
 
     def opened(self: t.Any, harness: str, **kwargs: t.Any) -> str:
         raise AssertionError("an unavailable harness must not reach a launcher")
 
     monkeypatch.setattr(workspace_module.Workspace, "open_session", opened)
+    store = client.app.state.settings_store  # type: ignore[attr-defined]
+    store.patch({"harness": HARNESS_OCB_CLI})
+    monkeypatch.setattr(store, "_unavailable", lambda harness: reason)
     fake_mech.answers.append(
         answer("Ok.", {"type": "open_session", "prompt": "Buy 10 USDG of TSLA"})
     )
-    say(client, "Start a session to buy 10 USDG of TSLA")
-    store = client.app.state.settings_store  # type: ignore[attr-defined]
-    monkeypatch.setattr(store, "_unavailable", lambda harness: "windows_unsupported")
+    asked = say(client, "Start a session to buy 10 USDG of TSLA")
+    assert "Open OCB CLI" in asked.json()["reply"]["text"]
+    sent = json.loads(fake_mech.requests[-1]["prompt"])
+    assert any('"coding_tool": "OCB CLI"' in message["content"] for message in sent)
 
     response = say(client, "yes", "c2")
 
     assert response.status_code == 200
-    assert response.json()["reply"]["launch"]["reason"] == "not_opened"
+    reply = response.json()["reply"]
+    assert reply["text"] == "I couldn't open a coding tool, so nothing was started."
+    assert reply["launch"] == {
+        "launched": False,
+        "harness": "ocb_cli",
+        "requested": "ocb_cli",
+        "reason": "not_opened",
+        "error": UNAVAILABLE_MESSAGES[reason],
+        "session_id": reply["launch"]["session_id"],
+    }
     (failed,) = [
         e for e in audit_entries(store_path) if e["kind"] == "session_launch_failed"
     ]
-    assert "is unavailable: windows_unsupported" in failed["error"]
+    assert f"is unavailable: {reason}" in failed["error"]
 
 
 def test_a_handoff_s_own_bug_is_not_read_as_a_tool_that_would_not_open(
@@ -1393,7 +1418,7 @@ def test_a_handoff_that_opened_nothing_and_was_not_saved_says_nothing_opened(
     """A confirmed hand-off that failed is never answered as done when unsaved."""
 
     def unusable(self: object, harness: str, **kw: object) -> str:
-        raise HarnessUnusable("no harness")
+        raise HarnessUnusable("no harness", message="No tool.")
 
     monkeypatch.setattr(workspace_module.Workspace, "open_session", unusable)
     fake_mech.answers.append(

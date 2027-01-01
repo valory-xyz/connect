@@ -32,10 +32,6 @@ LaunchReason = t.Literal[
 ]
 
 
-class HarnessUnusable(ValueError):
-    """A harness this instance cannot open: unavailable here, or OCB with no chat mech."""
-
-
 class LaunchError(Exception):
     """An agent session could not be opened in the requested harness."""
 
@@ -75,9 +71,27 @@ class OcbLaunchError(LaunchError):
     message = "Could not open a terminal running OCB (the cause is in Connect's log)."
 
 
-# a hand-off refused before any session could open: workspace not ready or harness unusable
+# a launch refused before any session could open
 NOT_OPENED_REASON: LaunchReason = "not_opened"
 NOT_OPENED_MESSAGE = "Could not open a coding tool on this agent right now."
+
+
+class HarnessUnusable(ValueError):
+    """A harness this instance cannot open: unavailable here, or OCB with no chat mech."""
+
+    reason: LaunchReason = NOT_OPENED_REASON
+
+    def __init__(  # noqa: B042  never pickled
+        self, cause: str, *, message: str
+    ) -> None:
+        """Initialize with the cause, for the log and a refused patch, and a launch's words."""
+        super().__init__(cause, message)
+        self.cause = cause
+        self.message = message
+
+    def __str__(self) -> str:
+        """Return the cause."""
+        return self.cause
 
 
 class WorkspaceNotReady(Exception):

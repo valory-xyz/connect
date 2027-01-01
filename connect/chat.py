@@ -32,7 +32,6 @@ from connect import call_log
 from connect.activity import chat_time
 from connect.feed import Card, Message, USER_ROLE
 from connect.launch_errors import (
-    HarnessUnusable,
     NOT_OPENED_MESSAGE,
     NOT_OPENED_REASON,
     WorkspaceNotReady,
@@ -569,7 +568,7 @@ def carry_out(state: ChatState, proposal: Proposal) -> Acted:
     session_id = call_log.new_session_id()
     try:
         launch = launch_session(state, prompt=proposal.prompt, session_id=session_id)
-    except (WorkspaceNotReady, HarnessUnusable) as e:
+    except WorkspaceNotReady as e:
         with call_log.ids(session_id=session_id):
             logger.warning("hand-off not opened: %s", e)
             launch = not_launched(
