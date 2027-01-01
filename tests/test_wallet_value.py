@@ -1517,7 +1517,7 @@ def test_a_name_in_the_well_known_table_is_the_tables_token_whatever_answers_to_
     )
     signer, _ = make_signer(account, store_path, {"polygon": polygon})
 
-    usdc = tokens_module.WELL_KNOWN_TOKENS["polygon"]["USDC"].lower()
+    usdc = tokens_module.WELL_KNOWN_TOKENS["polygon"]["USDC"].address.lower()
     assert signer.token_by_symbol("polygon", "USDC") == usdc
     assert signer.token_by_symbol("polygon", "usdc.e") == USDC_E.lower()
 
@@ -1541,11 +1541,15 @@ def test_a_symbol_no_known_token_answers_is_looked_up_in_the_well_known_table(
 ) -> None:
     """An agent can name a chain's common tokens without the service listing them."""
     signer, _ = _gnosis(account, store_path, {})
-    assert signer.token_by_symbol("gnosis", "weth") == GNOSIS_KNOWN["WETH"].lower()
-    assert signer.token_by_symbol("gnosis", " USDC.E ") == (
-        GNOSIS_KNOWN["USDC.e"].lower()
+    assert (
+        signer.token_by_symbol("gnosis", "weth") == GNOSIS_KNOWN["WETH"].address.lower()
     )
-    assert signer.token_by_symbol("Gnosis", "WETH") == GNOSIS_KNOWN["WETH"].lower()
+    assert signer.token_by_symbol("gnosis", " USDC.E ") == (
+        GNOSIS_KNOWN["USDC.e"].address.lower()
+    )
+    assert (
+        signer.token_by_symbol("Gnosis", "WETH") == GNOSIS_KNOWN["WETH"].address.lower()
+    )
     assert signer.token_by_symbol("gnosis", "DOGE") is None  # in no table
     assert signer.token_by_symbol("mainnet", "WETH") is None  # a chain it has none for
 
@@ -1556,7 +1560,9 @@ def test_a_name_in_the_well_known_table_comes_before_a_known_token_answering_to_
     """A name means one token: the table's, whatever a service token calls itself."""
     own = "0x" + "4e" * 20
     signer, _ = _gnosis(account, store_path, {own: Token("OLAS", 18, 0)})
-    assert signer.token_by_symbol("gnosis", "OLAS") == GNOSIS_KNOWN["OLAS"].lower()
+    assert (
+        signer.token_by_symbol("gnosis", "OLAS") == GNOSIS_KNOWN["OLAS"].address.lower()
+    )
 
 
 def test_a_symbol_two_known_tokens_share_is_the_tables_when_the_table_names_it(
@@ -1566,7 +1572,9 @@ def test_a_symbol_two_known_tokens_share_is_the_tables_when_the_table_names_it(
     one, two = "0x" + "4e" * 20, "0x" + "4f" * 20
     funded = {one: Token("USDC", 6, 0), two: Token("USDC", 6, 0)}
     signer, _ = _gnosis(account, store_path, funded)
-    assert signer.token_by_symbol("gnosis", "USDC") == GNOSIS_KNOWN["USDC"].lower()
+    assert (
+        signer.token_by_symbol("gnosis", "USDC") == GNOSIS_KNOWN["USDC"].address.lower()
+    )
 
 
 @pytest.mark.parametrize("symbol", ["xDAI", "XDAI", " xdai "])
@@ -1619,10 +1627,116 @@ def test_every_chain_names_each_well_known_token_once() -> None:
     """One address per name and one name per address, on every chain, OLAS among them."""
     for chain, table in tokens_module.WELL_KNOWN_TOKENS.items():
         assert "OLAS" in table, chain
-        addresses = [a.lower() for a in table.values()]
+        addresses = [token.address.lower() for token in table.values()]
         assert len(set(addresses)) == len(addresses), chain
         assert len({s.casefold() for s in table}) == len(table), chain
         assert all(re.fullmatch(r"0x[0-9a-fA-F]{40}", a) for a in addresses)
+
+
+def test_known_token_entries_are_complete() -> None:
+    """Every entry has its address, symbol, name and decimals, and no two share a name."""
+    assert set(tokens_module.WELL_KNOWN_TOKENS) == set(chains.SUPPORTED_CHAINS)
+    for chain, rows in tokens_module.WELL_KNOWN_TOKENS.items():
+        table = tokens_module.known_token_table(chain)
+        assert [entry["symbol"] for entry in table.values()] == list(rows), chain
+        for address, entry in table.items():
+            assert re.fullmatch(r"0x[0-9a-f]{40}", address), (chain, address)
+            assert set(entry) == {"symbol", "name", "decimals", "usd_stable"}
+            assert entry["name"].strip(), (chain, address)
+            assert type(entry["decimals"]) is int, (chain, address)
+            assert 0 < entry["decimals"] <= 18, (chain, address)
+        names = [entry["name"] for entry in table.values()]
+        assert len(set(names)) == len(names), chain
+
+
+def test_usd_stable_matches_stablecoin_table() -> None:
+    """Only the USD stablecoins are marked, with the decimals a dollar amount is read by."""
+    marked = set()
+    for chain in tokens_module.WELL_KNOWN_TOKENS:
+        for address, entry in tokens_module.known_token_table(chain).items():
+            decimals = tokens_module.usd_stablecoin_decimals(chain, address)
+            assert entry["usd_stable"] is (decimals is not None), (chain, address)
+            if entry["usd_stable"]:
+                assert entry["decimals"] == decimals, (chain, address)
+                marked.add(entry["symbol"])
+    assert marked == {"USDC", "USDC.e", "USDG", "USDT"}
+
+
+@pytest.mark.parametrize(
+    ("chain", "symbol", "address"),
+    [
+        ("gnosis", "USDC", "0xddafbb505ad214d7b80b1f830fccc89b60fb7a83"),
+        ("gnosis", "usdc.e", "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0"),
+        ("optimism", "USDC", "0x0b2c639c533813f4aa9d7837caf62653d097ff85"),
+        ("optimism", "USDC.e", "0x7f5c764cbc14f9669b88837ca1490cca17c31607"),
+        ("polygon", "USDC", "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359"),
+        ("polygon", "USDC.e", "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"),
+        ("polygon", "usdt", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f"),
+        ("Base", "olas", "0x54330d28ca3357f294334bdc454a032e7f353416"),
+    ],
+)
+def test_symbol_lookup_unchanged(
+    account: LocalAccount, store_path: Path, chain: str, symbol: str, address: str
+) -> None:
+    """A symbol in an intent resolves to the table's address, with no chain read."""
+    signer, _ = make_signer(account, store_path, {chain.lower(): ChainW3({})})
+    assert signer.token_by_symbol(chain, symbol) == address
+
+
+def test_wallet_lists_known_tokens(account: LocalAccount, store_path: Path) -> None:
+    """Every token of the table is there, by lowercase address, in the agreed shape."""
+    signer, config = make_signer(account, store_path, {"gnosis": ChainW3({})})
+
+    known = wallet.wallet_overview(config, signer)["chains"]["gnosis"]["known_tokens"]
+
+    assert set(known) == {row.address.lower() for row in GNOSIS_KNOWN.values()}
+    assert known["0x2a22f9c3b484c3629090feed35f17ff8f88f76f0"] == {
+        "symbol": "USDC.e",
+        "name": "Gnosis xDAI Bridged USDC",
+        "decimals": 6,
+        "usd_stable": True,
+    }
+    assert known[GNOSIS_KNOWN["OLAS"].address.lower()] == {
+        "symbol": "OLAS",
+        "name": "Autonolas",
+        "decimals": 18,
+        "usd_stable": False,
+    }
+
+
+def test_wallet_chain_without_table(account: LocalAccount, store_path: Path) -> None:
+    """A configured chain the table does not hold answers an empty one."""
+    signer, config = make_signer(account, store_path, {"testchain": ChainW3({})})
+    entry = wallet.wallet_overview(config, signer)["chains"]["testchain"]
+    assert entry["known_tokens"] == {}
+
+
+def test_known_tokens_survive_failed_read(
+    account: LocalAccount, store_path: Path
+) -> None:
+    """The table is read from no chain, so an unreachable one still has it."""
+    gnosis = ChainW3({})
+
+    def unreachable(address: str) -> int:
+        raise ConnectionError(f"rpc down for {address}")
+
+    gnosis.eth.get_balance = unreachable  # type: ignore[method-assign]
+    signer, config = make_signer(account, store_path, {"gnosis": gnosis})
+
+    entry = wallet.wallet_overview(config, signer)["chains"]["gnosis"]
+
+    assert entry["balances"] == {"error": wallet.BALANCE_READ_FAILED}
+    assert entry["known_tokens"] == tokens_module.known_token_table("gnosis") != {}
+
+
+@pytest.mark.parametrize("extras", [True, False])
+def test_wallet_info_has_no_known_tokens(
+    account: LocalAccount, store_path: Path, extras: bool
+) -> None:
+    """The tool's answer, which the bench compares, does not carry the table."""
+    signer, config = make_signer(account, store_path, {"gnosis": ChainW3({})})
+    answer = wallet.tool_overview(config, signer, extras=extras)
+    assert "known_tokens" not in json.dumps(answer)
 
 
 def test_symbols_differing_only_in_case_resolve_to_neither(

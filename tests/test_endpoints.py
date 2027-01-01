@@ -48,6 +48,7 @@ from connect.settings import HARNESSES, UnavailableReason
 from connect.signer import Signer
 from connect.signer_errors import ReplayRefused
 from connect.switches import Switches
+from connect.tokens import known_token_table
 from connect.wallet_value import WalletValuer
 
 from tests.conftest import (
@@ -660,6 +661,23 @@ class TestAuth:
         none = client.get("/wallet?chain=nowhere", headers=auth()).json()
         assert none["chains"] == {}
         assert none["actionable_chains"] == []
+
+    def test_wallet_single_chain_known_tokens(
+        self,
+        client: TestClient,
+        app_config: AppConfig,
+        fake_w3: FakeW3,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`?chain=gnosis` answers that chain alone, with its own table."""
+        for chain in ("gnosis", "base"):
+            app_config.chains[chain] = app_config.chains["testchain"]
+        monkeypatch.setattr(Signer, "w3", lambda self, chain: fake_w3)
+        answer = client.get("/wallet?chain=gnosis", headers=auth()).json()
+        assert list(answer["chains"]) == ["gnosis"]
+        known = answer["chains"]["gnosis"]["known_tokens"]
+        assert known == known_token_table("gnosis")
+        assert known != known_token_table("base")
 
     def test_cross_origin_rejected_even_with_token(self, client: TestClient) -> None:
         """Test cross origin rejected even with token."""

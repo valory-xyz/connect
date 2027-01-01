@@ -2160,6 +2160,21 @@ reads the chains at once, as `wallet_info` does, and `GET /wallet?chain=<name>`
 answers that chain alone, reading no other (the skills' `connect()` asks for
 its one chain; a chain not configured answers an empty `chains`).
 
+Each chain in `GET /wallet` also carries `known_tokens`, Connect's table of the
+chain's common tokens (`tokens.known_token_table` over `WELL_KNOWN_TOKENS`), by
+lowercase address:
+
+```json
+{"0x2a22f9c3b484c3629090feed35f17ff8f88f76f0": {
+  "symbol": "USDC.e", "name": "Gnosis xDAI Bridged USDC", "decimals": 6, "usd_stable": true}}
+```
+
+OCB reads it at session start and names tokens from it in its approval prompt
+(from OCB 0.1.6); `usd_stable` marks the ones whose amount it may show in
+dollars, at $1. It is fixed data, read from no chain, so it is there when the
+balances are not, and `{}` for a chain the table does not hold. `wallet_info`
+and `/funds-status` do not carry it.
+
 Mech amounts are JSON integers, as the reference answers them: `mech_tools`'
 `max_delivery_rate` and `default_max_payment`, and `mech_request`'s
 `payment`, so an agent compares a price with its own `max_payment` without

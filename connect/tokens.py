@@ -69,70 +69,154 @@ SKILL_TOKENS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+
+class WellKnownToken(t.NamedTuple):
+    """One token of `WELL_KNOWN_TOKENS`, under the symbol an agent names it by."""
+
+    address: str
+    name: str
+    decimals: int
+
+
 # Well-known ERC-20s by the symbol an agent names them by, per chain: the
 # wrapped native coin, the main stablecoins and OLAS, plus a chain's own common
-# tokens (GNO and sDAI on Gnosis). Read only to resolve an
-# intent's symbol (`token_by_symbol`), where a name here comes before any
-# token's own symbol(); they are not listed by `wallet_info` nor valued. The
-# name is the table's, because a token's own symbol() is not unique: on Polygon
+# tokens (GNO and sDAI on Gnosis). Read to resolve an
+# intent's symbol (`token_by_symbol`), where a symbol here comes before any
+# token's own symbol(), and to tell OCB what a token is called
+# (`known_token_table`); they are not listed by `wallet_info` nor valued. The
+# symbol is the table's, because a token's own symbol() is not unique: on Polygon
 # both USDC contracts answer "USDC" (so a skill's USDC.e would otherwise take
-# the name), and USDT answers "USDT0". OLAS is the address olas.network
-# publishes for each chain (olas.network/olas-token).
-WELL_KNOWN_TOKENS: dict[str, dict[str, str]] = {
+# the symbol), and USDT answers "USDT0". The full name is ours too, and tells
+# two tokens of one chain apart: on Optimism both USDC contracts answer "USD
+# Coin". OLAS is the address olas.network publishes for each chain
+# (olas.network/olas-token).
+WELL_KNOWN_TOKENS: dict[str, dict[str, WellKnownToken]] = {
     "arbitrum": {
-        "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
-        "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-        "OLAS": "0x064F8B858C2A603e1b106a2039f5446D32dc81c1",
+        "WETH": WellKnownToken(
+            "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "USD Coin", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0x064F8B858C2A603e1b106a2039f5446D32dc81c1", "Autonolas", 18
+        ),
     },
     "base": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-        "OLAS": "0x54330d28ca3357F294334BDC454a032e7f353416",
+        "WETH": WellKnownToken(
+            "0x4200000000000000000000000000000000000006", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "USD Coin", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0x54330d28ca3357F294334BDC454a032e7f353416", "Autonolas", 18
+        ),
     },
     "celo": {
         # Celo's native coin is its own ERC-20, so its wrapped asset is WETH
-        "WETH": "0xD221812de1BD094f35587EE8E174B07B6167D9Af",
-        "USDC": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
-        "OLAS": "0xaCFfAe8e57Ec6E394Eb1b41939A8CF7892DbDc51",
+        "WETH": WellKnownToken(
+            "0xD221812de1BD094f35587EE8E174B07B6167D9Af", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0xcebA9300f2b948710d2653dD7B07f33A8B32118C", "USD Coin", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0xaCFfAe8e57Ec6E394Eb1b41939A8CF7892DbDc51", "Autonolas", 18
+        ),
     },
     "ethereum": {
-        "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
-        "USDC": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-        "USDG": "0xe343167631d89B6Ffc58B88d6b7fB0228795491D",
-        "OLAS": "0x0001A500A6B18995B03f44bb040A5fFc28E45CB0",
+        "WETH": WellKnownToken(
+            "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "USD Coin", 6
+        ),
+        "USDG": WellKnownToken(
+            "0xe343167631d89B6Ffc58B88d6b7fB0228795491D", "Global Dollar", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0x0001A500A6B18995B03f44bb040A5fFc28E45CB0", "Autonolas", 18
+        ),
     },
     "gnosis": {
-        "WXDAI": "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
-        "USDC": "0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83",
-        "USDC.e": "0x2a22f9c3b484c3629090FeED35F17Ff8F88f76F0",
-        "sDAI": "0xaf204776c7245bF4147c2612BF6e5972Ee483701",
-        "GNO": "0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb",
-        "WETH": "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1",
-        "OLAS": "0xcE11e14225575945b8E6Dc0D4F2dD4C570f79d9f",
+        "WXDAI": WellKnownToken(
+            "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d", "Wrapped xDAI", 18
+        ),
+        "USDC": WellKnownToken(
+            "0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83", "USD//C on xDai", 6
+        ),
+        "USDC.e": WellKnownToken(
+            "0x2a22f9c3b484c3629090FeED35F17Ff8F88f76F0", "Gnosis xDAI Bridged USDC", 6
+        ),
+        "sDAI": WellKnownToken(
+            "0xaf204776c7245bF4147c2612BF6e5972Ee483701", "Savings xDAI", 18
+        ),
+        "GNO": WellKnownToken(
+            "0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb", "Gnosis", 18
+        ),
+        "WETH": WellKnownToken(
+            "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1", "Wrapped Ether", 18
+        ),
+        "OLAS": WellKnownToken(
+            "0xcE11e14225575945b8E6Dc0D4F2dD4C570f79d9f", "Autonolas", 18
+        ),
     },
     "mode": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0xd988097fb8612cc24eeC14542bC03424c656005f",
-        "OLAS": "0xcfD1D50ce23C46D3Cf6407487B2F8934e96DC8f9",
+        "WETH": WellKnownToken(
+            "0x4200000000000000000000000000000000000006", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0xd988097fb8612cc24eeC14542bC03424c656005f", "Mode Bridged USDC", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0xcfD1D50ce23C46D3Cf6407487B2F8934e96DC8f9", "Autonolas", 18
+        ),
     },
     "optimism": {
-        "WETH": "0x4200000000000000000000000000000000000006",
-        "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
-        "USDC.e": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607",
-        "OLAS": "0xFC2E6e6BCbd49ccf3A5f029c79984372DcBFE527",
+        "WETH": WellKnownToken(
+            "0x4200000000000000000000000000000000000006", "Wrapped Ether", 18
+        ),
+        "USDC": WellKnownToken(
+            "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", "USD Coin", 6
+        ),
+        "USDC.e": WellKnownToken(
+            "0x7F5c764cBc14f9669B88837ca1490cCa17c31607", "Optimism Bridged USDC", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0xFC2E6e6BCbd49ccf3A5f029c79984372DcBFE527", "Autonolas", 18
+        ),
     },
     "polygon": {
-        "WPOL": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
-        "USDC": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
-        "USDC.e": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
-        "USDT": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
-        "WETH": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
-        "OLAS": "0xFEF5d947472e72Efbb2E388c730B7428406F2F95",
+        "WPOL": WellKnownToken(
+            "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270", "Wrapped POL", 18
+        ),
+        "USDC": WellKnownToken(
+            "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", "USD Coin", 6
+        ),
+        "USDC.e": WellKnownToken(
+            "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174", "Polygon Bridged USDC", 6
+        ),
+        "USDT": WellKnownToken(
+            "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "USDT0", 6
+        ),
+        "WETH": WellKnownToken(
+            "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619", "Wrapped Ether", 18
+        ),
+        "OLAS": WellKnownToken(
+            "0xFEF5d947472e72Efbb2E388c730B7428406F2F95", "Autonolas", 18
+        ),
     },
     "robinhood": {
-        "WETH": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
-        "USDG": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
-        "OLAS": "0x092963938deBD8013a2e545b3549f8A5ec0D2286",
+        "WETH": WellKnownToken(
+            "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "Wrapped Ether", 18
+        ),
+        "USDG": WellKnownToken(
+            "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar", 6
+        ),
+        "OLAS": WellKnownToken(
+            "0x092963938deBD8013a2e545b3549f8A5ec0D2286", "Autonolas", 18
+        ),
     },
 }
 
@@ -151,10 +235,36 @@ def usd_stablecoin_decimals(chain: str, asset: str) -> int | None:
     """
     if asset == NATIVE_KEY:
         return USD_NATIVE_DECIMALS.get(chain)
-    for symbol, address in WELL_KNOWN_TOKENS.get(chain, {}).items():
-        if address.lower() == asset.lower():
+    for symbol, token in WELL_KNOWN_TOKENS.get(chain, {}).items():
+        if token.address.lower() == asset.lower():
             return USD_STABLECOIN_DECIMALS.get(symbol)
     return None
+
+
+class KnownToken(t.TypedDict):
+    """One well-known token, as `GET /wallet` describes it."""
+
+    symbol: str
+    name: str
+    decimals: int
+    usd_stable: bool  # an amount of it may be shown in dollars, at $1
+
+
+def known_token_table(chain: str) -> dict[str, KnownToken]:
+    """Return the chain's well-known tokens by lowercase address; {} where it has none.
+
+    Fixed data, read from no chain. The chain name is read in any case, as
+    `chain_info` reads it.
+    """
+    return {
+        token.address.lower(): KnownToken(
+            symbol=symbol,
+            name=token.name,
+            decimals=token.decimals,
+            usd_stable=symbol in USD_STABLECOIN_DECIMALS,
+        )
+        for symbol, token in WELL_KNOWN_TOKENS.get(chain.lower(), {}).items()
+    }
 
 
 _decimals_cache: dict[tuple[str, str], int] = {}
@@ -298,7 +408,7 @@ def _well_known(chain: str, wanted: str) -> str | None:
 
     The chain name is read in any case, as `chain_info` reads it.
     """
-    for name, address in WELL_KNOWN_TOKENS.get(chain.lower(), {}).items():
-        if name.casefold() == wanted:
-            return address.lower()
+    for symbol, token in WELL_KNOWN_TOKENS.get(chain.lower(), {}).items():
+        if symbol.casefold() == wanted:
+            return token.address.lower()
     return None

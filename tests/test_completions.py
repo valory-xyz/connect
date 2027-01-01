@@ -1737,11 +1737,12 @@ def test_a_charge_in_gnosis_xdai_is_usage_cost_in_dollars(
 
 def test_only_known_usd_assets_have_decimals_to_read_as_dollars() -> None:
     """A stablecoin's decimals, xDAI's on Gnosis; any other token or chain none."""
-    usdc = WELL_KNOWN_TOKENS["base"]["USDC"]
+    usdc = WELL_KNOWN_TOKENS["base"]["USDC"].address
     assert usd_stablecoin_decimals("base", usdc.lower()) == 6
     assert usd_stablecoin_decimals("gnosis", "native") == 18
     assert usd_stablecoin_decimals("base", "native") is None
-    assert usd_stablecoin_decimals("base", WELL_KNOWN_TOKENS["base"]["OLAS"]) is None
+    olas = WELL_KNOWN_TOKENS["base"]["OLAS"].address
+    assert usd_stablecoin_decimals("base", olas) is None
     assert usd_stablecoin_decimals("base", "0x" + "12" * 20) is None
     assert usd_stablecoin_decimals("testchain", usdc) is None
 
