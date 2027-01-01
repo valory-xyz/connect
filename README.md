@@ -585,7 +585,8 @@ as `simulation-unavailable`, so Pearl must give Connect, on every chain, an RPC
 that serves `eth_simulateV1` (Celo's `forno.celo.org` does not). The
 transactions the server builds itself — the mech flow (`MechSigner`), the
 agent top-up and the staking checkpoint — pass the private `SERVER_BUILT`
-marker and skip the gate; they are bounded by `max_payment`, the top-up plan
+marker and skip the gate; they are bounded by `max_payment` and the request's
+deposit cap ([Mech requests](#mech-requests)), the top-up plan
 and the fixed `checkpoint()` call (no value, to the configured staking
 contract), and while restricted by their single-use allowances. The diff names each token's `symbol()` for the reader
 (display only: nothing is checked against it, and a token without one reads
@@ -785,8 +786,9 @@ guardrail attached (`guard.floor`), on a send and a dry run alike, under every
 A third holds in every mode while `guardrail_extra_rules` is on (`PRODUCTION`,
 see [Bench parity](#bench-parity)), guardrail attached or not: the mech
 marketplace takes only the calls the
-server's own mech flow composes (`mech_request`, bounded by `max_payment` and
-the token's mech budget). A call to the chain's marketplace (every
+server's own mech flow composes (`mech_request`, whose payment to the mech is
+bounded by `max_payment`, whose deposits by their own cap
+([Mech requests](#mech-requests)), and both by the token's mech budget). A call to the chain's marketplace (every
 `mech_marketplace_contract` a pinned mech-client has named, kept in Connect's
 own table (`chains.MECH_MARKETPLACES`), so the rule holds when mech-client's configuration cannot be read
 and still covers an address a later pin moved away from) through any
@@ -839,9 +841,10 @@ the agent-visible mode readouts (`mode` in `wallet_info`/`GET /wallet` and the
   sends an off-chain request that may auto-deposit, the mech flow pre-authorizes
   the one safe→balance-tracker payment a 402 top-up would send, single-use,
   shape-checked (bare native transfer or `deposit(uint256)` with no inner
-  value) and capped at the same bound mech-client itself enforces on the
-  shortfall (the request's `max_payment`, within 10× the mech's per-request
-  rate). The
+  value) and capped at what the request may still deposit: one call's price, a
+  tenth of a whole unit of the payment asset, or the request's `max_payment`
+  within 10× the mech's per-request rate, whichever is most, less what it has
+  deposited already. The
   [agent top-up](#agent-top-up) arms the same bare native shape for the agent
   EOA, and the [staking checkpoint](#staking) arms one `checkpoint()` call, no
   value, from the agent EOA to the configured staking contract. The MechMarketplace contract per chain
