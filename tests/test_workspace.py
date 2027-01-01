@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ------------------------------------------------------------------------------
 #
-#   Copyright 2026 Valory AG
+#   Copyright 2026-2027 Valory AG
 #
 #   Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@
 """Test workspace module."""
 
 import json
+import re
 import shlex
 import stat
 import sys
@@ -135,6 +136,19 @@ def test_skills_installed_and_overwritten(store_path: Path) -> None:
     stale.write_text("old")
     provisioned(store_path)
     assert not stale.exists()
+
+
+def test_skill_states_deposit_rule() -> None:
+    """The skill says what `max_payment` limits, and how large a deposit can be."""
+    skill = workspace.assets_dir() / "skills" / "pearl-connect" / "SKILL.md"
+    text = " ".join(skill.read_text(encoding="utf-8").split())
+    assert not re.search(r"deposits?\b[^.]*\bwithin `max_payment`", text)
+    assert "`max_payment` limits what the mech is paid, not the deposits" in text
+    assert (
+        "never exceed one call's price, 0.1 of the payment asset or `max_payment`, whichever is most"
+        in text
+    )
+    assert "stays in the safe's prepaid balance" in text
 
 
 def test_a_file_in_place_of_a_tree_is_replaced(store_path: Path) -> None:
