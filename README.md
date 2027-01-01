@@ -1837,7 +1837,7 @@ the charge as data, `structuredContent`: `payment`, `request_ids`, `chain`,
 On a replay, `payment` repeats the original charge with `replayed: true`,
 as a replayed answer does, so a client summing its spend should skip
 replayed entries; `payment` is null when the mech reported no charge.
-The bundled OCB (0.1.5) makes its model calls through
+The bundled OCB (0.1.6) makes its model calls through
 [Chat completions](#chat-completions), not this tool, and counts a charged
 error there (`connect_charged`) toward its `--model-budget`; Connect's
 session budget keeps the charge either way.
@@ -1894,7 +1894,7 @@ answer, the `session_launched` / `session_launch_failed` record, OCB's
 line the launch logs, the launch check's probes included. A call's id is the caller's
 `request_id` (OCB's is `olas-ocb-agent-<uuid>`). `mech_request` also takes a
 `session_id`, which an OCB handed `--session-id` sends back (the bundled
-0.1.5 does, see [OCB](#ocb)); anything but the `connect-<uuid4>` form
+0.1.6 does, see [OCB](#ocb)); anything but the `connect-<uuid4>` form
 is dropped and the call goes ahead. It is taken but not published, so the
 tool listing stays the reference's ([Bench parity](#bench-parity)). A
 `mech_request` that names none, and every `POST /v1/chat/completions`, is

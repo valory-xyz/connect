@@ -1500,6 +1500,7 @@ BUNDLED_TAKES_SESSION_FLAGS = {
     "0.1.3": False,
     "0.1.4": False,
     "0.1.5": True,
+    "0.1.6": True,
 }
 
 
